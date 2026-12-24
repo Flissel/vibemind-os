@@ -955,6 +955,10 @@ pre { white-space: pre-wrap; font: inherit; margin: 6px 0; }
 .editor select, .editor input[type=date], .anlegen select { font: inherit; font-weight: 400; padding: 6px 10px;
   border: 1px solid var(--linie); border-radius: 10px; background: var(--flaeche2); color: var(--text); }
 .editor .zeile { display: flex; flex-wrap: wrap; gap: 10px; } .editor .zeile label { flex: 1 1 10rem; }
+.editor ul.stimmen { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.editor ul.stimmen li { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.editor ul.stimmen li span { min-width: 12rem; }
+.editor ul.stimmen audio { height: 36px; max-width: 100%; }
 .einrichtung-schritte { margin: 6px 0 10px 1.2rem; padding: 0; }
 .einrichtung-schritte li { margin: 2px 0; } .einrichtung-schritte li.erledigt { color: var(--leise); }
 /* Aufklapper als leiser Knopf mit Plus statt rosa Link mit Dreieck; in Karten bleibt er schlicht */

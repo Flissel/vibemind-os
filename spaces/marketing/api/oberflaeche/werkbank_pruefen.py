@@ -1143,6 +1143,11 @@ def zaehler_kaputt_heute(d: dict) -> bool:
 
 
 _NUR_LOKAL = re.compile(r"stimme_nur_lokal_(\d{4})_(\d{2})_(\d{2})")
+_SETUP_NICHT_LESBAR = re.compile(r"setup_nicht_lesbar_(\d{4})_(\d{2})_(\d{2})")
+_KONTO_STIMME = re.compile(r"stimme_konto_(\d{4})_(\d{2})_(\d{2})_[a-z0-9]{1,24}")
+_TAG_HINWEISE = (_NUR_LOKAL, _SETUP_NICHT_LESBAR, _KONTO_STIMME)     # gelten nur am Tag aus dem Schluessel
+_WARTEN_HINWEISE = (_SETUP_NICHT_LESBAR, _KONTO_STIMME)               # dazu nur, solange eine Szene wartet
+SZENE_WARTET = ("text_ok", "wird_erzeugt")      # Staende, aus denen der Arbeiter eine Szene zum Sprechen nimmt
 _MOTIV_HINWEIS = re.compile(r"motiv_(?:neu|fehlt)_([0-9a-f]{8})_f([0-9]{1,9})")
 KURZFORM_HINWEIS = "kurzform_"
 BILDER_FEHLEN_HINWEIS = "kurzform_bilder_fehlen"
@@ -1171,6 +1176,11 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
     - motiv_neu_<8 hex>_f<n> (Bild neu nicht gelungen) und motiv_fehlt_<8 hex>_f<n> (Bild kommt nie): solange das
       Motiv im Stand noch auf Fassung n steht (_motiv_hinweis_gilt).
     - stimme_nur_lokal_<JJJJ_MM_TT>: nur am selben Tag.
+    - setup_nicht_lesbar_<JJJJ_MM_TT> (Video-Einstellungen der Marke nicht lesbar, das Video wartet) und
+      stimme_konto_<JJJJ_MM_TT>_<kennung, 1 bis 24 Zeichen a-z0-9> (die fuer die Marke gewaehlte Stimme kennt der
+      Sprech-Rechner nicht, das Video wartet): nur am selben Tag und nur, solange eine Szene des Werks in text_ok
+      oder wird_erzeugt steht (SZENE_WARTET). Sonst ist die Ursache weg (ein einzelner Fehlschlag, eine andere Stimme
+      an der Marke) oder das Video hat nichts mehr zu sprechen.
 
     Jeder Satz einmal, gekuerzt wie die API ihn annimmt, in der Reihenfolge der Ablage; escaped wird beim Einsetzen."""
     zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
@@ -1179,13 +1189,14 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
     karte = motive_karte(d)
     fehlen_gilt = not karte or any(m.get("stand") != "fertig" for m in karte.values())
     motive_db_gilt = not karte or any(m.get("erledigt") is not True for m in karte.values())
+    szene_wartet = any(s.get("stand") in SZENE_WARTET for s in _szenen(werk))
     for h in _liste(zaehler.get("hinweise")):
         if not isinstance(h, dict):
             continue
         key, satz = str(h.get("key") or ""), _kurz(h.get("satz"))
         if not satz or satz in saetze:
             continue
-        lokal, motiv = _NUR_LOKAL.fullmatch(key), _MOTIV_HINWEIS.fullmatch(key)
+        motiv = _MOTIV_HINWEIS.fullmatch(key)
         if key == BILDER_FEHLEN_HINWEIS:
             gilt = fehlen_gilt
         elif key == DATENBANK_HINWEIS:
@@ -1197,8 +1208,10 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
         elif motiv:
             gilt = _motiv_hinweis_gilt(karte, motiv[1], int(motiv[2]))
         else:
-            gilt = bool(lokal) and (int(lokal[1]), int(lokal[2]), int(lokal[3])) == (heute.year, heute.month,
-                                                                                    heute.day)
+            tag = next((t for t in (m.fullmatch(key) for m in _TAG_HINWEISE) if t), None)
+            gilt = bool(tag) and (int(tag[1]), int(tag[2]), int(tag[3])) == (heute.year, heute.month, heute.day)
+            if gilt and tag.re in _WARTEN_HINWEISE:
+                gilt = szene_wartet
         if gilt:
             saetze.append(satz)
     return saetze
@@ -1271,7 +1284,7 @@ def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "zaehler_kaputt"))}</p>')
     for name in stimmen_fehlen_heute(d):                 # Brief 9: gewaehlte Stimme am Sprech-Rechner nicht eingetragen
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimme_fehlt", name=name))}</p>')
-    for satz in gespeicherte_hinweise(d):                # Reel-Weg und nur lokal: der Satz des Arbeiters
+    for satz in gespeicherte_hinweise(d):                # Reel-Weg, nur lokal, Stimme der Marke: Satz des Arbeiters
         teile.append(f'<p class="hinweis">{e(satz)}</p>')
     # Bild neu (120): solange ein Bild aussteht, geht das Reel nicht an Sales (fertig_erlaubt, pult_an_sales). Nur
     # solange das Video offen ist und die Gliederung steht; waehrend der ersten Gliederung gibt es kein Video.

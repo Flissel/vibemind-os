@@ -30,9 +30,10 @@ from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_slides,
-                                   video_texte)
+from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_setup,
+                                   video_slides, video_texte)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
+from spaces.marketing.workers import konto_stimmen as konto_liste
 from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_ablage, werkbank_kurzform
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
@@ -64,7 +65,17 @@ SATZ_DECKEL = ("Für diese Fassung sind alle Modell-Aufrufe verbraucht. Weiter g
 SATZ_TAGESGRENZE = "Tagesgrenze für ElevenLabs erreicht ({n} Szenen heute). Die Szene wartet bis morgen."
 SATZ_ZAEHLER = "Der Zähler für ElevenLabs ist gerade nicht nutzbar. Die Szene wartet."
 SATZ_STIMME = "Die Stimme \u201a{name}\u2018 ist am Sprech-Rechner nicht eingetragen. Die Szene wartet."
+SATZ_KONTO_STIMME = ("Die für die Marke gewählte Stimme kennt der Sprech-Rechner gerade nicht. Das Video wartet, bis "
+                     "sie wieder gemeldet ist oder an der Marke eine andere gewählt wird.")
+SATZ_SETUP_NICHT_LESBAR = "Die Video-Einstellungen der Marke lassen sich gerade nicht lesen. Das Video wartet."
+KONTO_HINWEIS_ZEICHEN = 24       # so viel der Kennung steht im Schluessel: die API nimmt hoechstens 60 Zeichen
 STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
+KONTO_ABSTAND_S = 3600           # die Stimmenliste des Kontos hoechstens einmal je Stunde lesen
+KONTO_FEHLER_ABSTAND_S = 600     # nach einem Fehler beim Lesen der naechste Versuch
+KONTO_MELDEN_MAX = 500           # so viele Stimmen des Kontos werden gemeldet (wie konto_stimmen.HOECHSTENS)
+# welche Arten von Stimmen des Kontos der Arbeiter durchlaesst: die Art, wie die Liste sie im Feld `art` liefert
+KONTO_ARTEN_ENV = "WERKBANK_KONTO_STIMMEN_ARTEN"
+KONTO_ARTEN_VORGABE = ("premade",)
 NUR_LOKAL_ENV = "WERKBANK_STIMME_NUR_LOKAL"
 SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst liegt nicht auf diesem Rechner oder "
                   "die bezahlte Stimme ist direkt eingestellt. Gesprochen wird nichts.")
@@ -204,7 +215,7 @@ class _Lauf:
     """Alles, was ein Durchlauf braucht (die einspritzbaren Teile und das Gedaechtnis des Arbeiters)."""
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-                 stimme_bereit=None, tageszaehler=None, stimmen=None):
+                 stimme_bereit=None, tageszaehler=None, stimmen=None, konto_stimmen=None):
         self.stimme_bereit = stimme_bereit
         # Stimmwahl (Brief 9): im Betrieb (echtes szene_sprechen) die Namen dieses Sprech-Rechners; mit eingespritztem
         # `sprechen` ohne eingespritzte Liste (Tests) nicht feststellbar und nichts gemeldet.
@@ -212,6 +223,14 @@ class _Lauf:
             stimmen = bekannte_stimmen
         self.stimmen_quelle = stimmen
         self.stimmen = Stimmen(None, False)
+        # Kennungen der Stimmen des Kontos (konto:<kennung> im Setup der Marke): leer = keine bekannt, None = nicht
+        # feststellbar. Eine Wahl konto:<kennung> spricht nur, wenn ihre Kennung hier steht. Quelle der Liste: im
+        # Betrieb (echtes szene_sprechen) die Stimmen des Kontos; mit eingespritztem `sprechen` ohne eingespritzte
+        # Quelle (Tests) wird nichts gelesen (_konto_feststellen).
+        if konto_stimmen is None and sprechen is szene_sprechen:
+            konto_stimmen = konto_liste.liste
+        self.konto_quelle = konto_stimmen
+        self.konto: frozenset[str] | None = frozenset()
         # Tagesgrenze fuers Sprechen ueber ElevenLabs (Brief 5): im Betrieb (echtes szene_sprechen) immer mit dem
         # Zaehler am PC; mit eingespritztem `sprechen` ohne eingespritzten Zaehler (Tests) wird nicht gezaehlt.
         if tageszaehler is None and sprechen is szene_sprechen:
@@ -325,12 +344,16 @@ def _wunsch_zusatz(wuensche) -> str:
 
 def _gedaechtnis(api) -> dict:
     """Merkzettel je Api-Objekt: geparkte Aufgaben (bis neuer Wunsch), noch nicht gemeldete Aufgaben und Videos
-    (meldungen_offen, N1), Szenenfehler zum Nachmelden und die Budget-Pause."""
+    (meldungen_offen, N1), Szenenfehler zum Nachmelden, die Budget-Pause und der Stand der Stimmenliste des Kontos
+    (konto_*: Kennungen, None = nie gelesen; naechster Zeitpunkt zum Lesen; die gelesene, noch nicht gemeldete Liste
+    und der naechste Zeitpunkt zum Melden; letzte Fehler und die letzten Zahlen des Filters nach Art fuers Log)."""
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
              "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None,
+             "konto_kennungen": None, "konto_naechst": None, "konto_fehler": None, "konto_melden_fehler": None,
+             "konto_offen": None, "konto_melden_naechst": None, "konto_arten_zahlen": None,
              "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
              "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set()}
         try:
@@ -1259,6 +1282,16 @@ def nur_lokal() -> bool:
     return os.environ.get(NUR_LOKAL_ENV, "").strip() == "1"
 
 
+def konto_arten() -> frozenset[str] | None:
+    """Schalter WERKBANK_KONTO_STIMMEN_ARTEN: die Arten von Stimmen des Kontos, die gemeldet und nutzbar sind, durch
+    Komma getrennt, gross/klein egal; "*" heisst jede Art, auch eine Stimme ohne Art (None). Leer oder nicht gesetzt:
+    KONTO_ARTEN_VORGABE (die gemeldete Liste gilt fuer alle Marken). Bei jedem Aufruf gelesen."""
+    arten = {a.strip().lower() for a in os.environ.get(KONTO_ARTEN_ENV, "").split(",")} - {""}
+    if "*" in arten:
+        return None
+    return frozenset(arten or KONTO_ARTEN_VORGABE)
+
+
 def _nur_lokal_gesperrt() -> bool:
     """Schalter an, aber die bezahlte Stimme ist direkt eingestellt oder der Sprech-Dienst liegt nicht auf diesem
     Rechner: dann wird gar nicht gesprochen."""
@@ -1380,24 +1413,20 @@ def _tagesgrenze_frei(c: _Lauf, werk: dict, weg: str | None) -> bool | None:
 
 
 # --- Stimmwahl je Auftrag und je Szene (Brief 9, Migration 116) ----------------------------------------------------
-# Die Stimme einer Szene: Szene stimme_wahl, sonst Werk stimme_wahl, sonst die Markenstimme (werk["stimme"] aus der
-# API), sonst "standard". Ein GEWAEHLTER Name, den dieser Sprech-Rechner nicht kennt, spricht nie still mit einer
-# anderen Stimme: die Szene wartet vor dem Nehmen (nichts gesprochen, nichts gezaehlt) und das Werk bekommt einen
-# Hinweis, einmal je Werk und Tag. Ohne Feld stimme_wahl (alte API oder Datenbank ohne 116) bleibt alles wie bisher.
+# Die Stimme einer Szene: Szene stimme_wahl, sonst Werk stimme_wahl, sonst die Stimme im Setup der Marke
+# (werk["setup"]["stimme"], auch konto:<kennung>), sonst die Markenstimme (werk["stimme"] aus der API), sonst
+# "standard". Ein GEWAEHLTER Name, den dieser Sprech-Rechner nicht kennt, spricht nie still mit einer anderen Stimme:
+# die Szene wartet vor dem Nehmen (nichts gesprochen, nichts gezaehlt) und das Werk bekommt einen Hinweis, einmal je
+# Werk und Tag. Ein Setup, das sich nicht lesen liess, laesst das Werk ebenso warten. Ohne Feld stimme_wahl und ohne
+# Setup (alte API oder Datenbank ohne 116/117) bleibt alles wie bisher.
 
-def stimme_bestimmen(werk: dict, szene: dict, stimmen: Stimmen) -> tuple[str, bool]:
-    """(Name, wartet). wartet = True: gewaehlt, aber hier nicht eingetragen (oder nicht feststellbar oder kein
-    gueltiger Name). Ausnahme: nichts gewaehlt und die Markenstimme ist auf dem direkten Weg nicht eingetragen ->
-    "standard" (so sprach es schon bisher; jetzt wird es auch so gemeldet)."""
-    for wahl in (szene.get("stimme_wahl"), werk.get("stimme_wahl")):
-        if isinstance(wahl, str) and wahl:
-            bekannt = (STIMME_NAME.fullmatch(wahl) is not None and stimmen.namen is not None
-                       and wahl in stimmen.namen)
-            return wahl, not bekannt
-    marke = str(werk.get("stimme") or "standard")
-    if stimmen.standard_ersatz and stimmen.namen is not None and marke not in stimmen.namen:
-        return "standard", False
-    return marke, False
+def stimme_bestimmen(werk: dict, szene: dict, stimmen: Stimmen,
+                     konto: frozenset[str] | None = frozenset()) -> tuple[str, bool]:
+    """(Name, wartet) nach video_setup.stimme_fuer. wartet = True: gewaehlt, aber hier nicht eingetragen (oder nicht
+    feststellbar oder kein gueltiger Name); konto:<kennung> gilt als eingetragen, wenn die Kennung in `konto` steht.
+    Ausnahme: nichts gewaehlt und die Markenstimme ist auf dem direkten Weg nicht eingetragen -> "standard" (so sprach
+    es schon bisher; jetzt wird es auch so gemeldet)."""
+    return video_setup.stimme_fuer(werk, szene, stimmen.namen, konto, standard_ersatz=stimmen.standard_ersatz)
 
 
 def _stimmen_feststellen(c: _Lauf) -> None:
@@ -1423,6 +1452,86 @@ def _stimmen_feststellen(c: _Lauf) -> None:
             LOG.warning("Stimmen melden scheiterte: %s", fehler)
 
 
+def _konto_feststellen(c: _Lauf) -> None:
+    """Je Durchlauf: c.konto = die Kennungen der Stimmen des Kontos (konto:<kennung>). Ohne Quelle, nicht auf dem
+    direkten Weg oder mit dem Schalter nur lokal bleibt es leer und nichts wird gelesen. Sonst gilt der Stand im
+    Gedaechtnis: gelesen wird beim ersten Mal und dann, wenn c.jetzt() den vermerkten Zeitpunkt erreicht hat. Erfolg:
+    nur die Stimmen der Arten aus konto_arten() zaehlen (Vorgabe: fertige), ihre Kennungen merken, hoechstens
+    KONTO_MELDEN_MAX davon melden, wieder lesen nach KONTO_ABSTAND_S; laesst der Filter keine durch, gilt das als
+    gelesen (keine Kennung, leere Meldung). Scheitert die Meldung, wird bis dahin nur die gemerkte Liste alle
+    KONTO_FEHLER_ABSTAND_S erneut gemeldet. Fehler oder eine leere Liste: die alten Kennungen bleiben (nie gelesen:
+    None = nicht feststellbar), nichts gemeldet, neuer Versuch nach KONTO_FEHLER_ABSTAND_S. Logzeilen nur mit dem
+    Namen der Ausnahmeklasse (ihr Text koennte den Schluessel tragen) oder mit Zahlen, eine je Wechsel. Wirft nie."""
+    if c.konto_quelle is None or not direkt_elevenlabs() or nur_lokal():
+        c.konto = frozenset()
+        return
+    g = c.gedaechtnis
+    try:
+        jetzt = c.jetzt()
+        if g["konto_naechst"] is None or jetzt >= g["konto_naechst"]:
+            _konto_lesen(c, jetzt)
+        elif g["konto_offen"] is not None and jetzt >= (g["konto_melden_naechst"] or 0.0):
+            _konto_melden(c, jetzt)
+    except Exception as e:  # noqa: BLE001 - die Stimmenliste kostet den Durchlauf nie
+        LOG.warning("Stimmenliste des Kontos nicht feststellbar: %s", type(e).__name__)
+    c.konto = g["konto_kennungen"]
+
+
+def _konto_lesen(c: _Lauf, jetzt: float) -> None:
+    """Liest die Liste. Eine Liste ohne brauchbare Kennung gilt wie ein Fehler als nicht lesbar ("leer"): sonst
+    loeschte sie die Liste der Markenseiten und machte jede Stimme des Kontos unbekannt. Erfolg: nur Stimmen, deren
+    `art` in konto_arten() steht, bleiben (ohne Art oder mit einer, die kein Text ist, nur bei "*"): die gemeldete
+    Liste gilt fuer alle Marken, eine nachgebildete Stimme waere sonst bei jeder waehlbar. Der Rest wird zur offenen
+    Meldung (ersetzt eine aeltere, auch leer) und sofort gemeldet. Eine Logzeile je Wechsel der Zahlen (gemeldet,
+    wegen der Art nicht), nie Namen, Kennungen oder Arten."""
+    g = c.gedaechtnis
+    try:
+        stimmen = c.konto_quelle()
+        if not isinstance(stimmen, list):
+            raise TypeError("keine Liste")
+        kennungen = konto_liste.kennungen(stimmen)
+        fehler = None if kennungen else "leer"
+    except Exception as e:  # noqa: BLE001 - jede Ausnahme der Quelle heisst: nicht lesbar
+        fehler = type(e).__name__
+    if fehler:
+        g["konto_naechst"] = jetzt + KONTO_FEHLER_ABSTAND_S
+        if fehler != g["konto_fehler"]:
+            g["konto_fehler"] = fehler
+            LOG.warning("Stimmenliste des Kontos nicht lesbar: %s", fehler)
+        return
+    arten, gelesen = konto_arten(), len(stimmen)
+    if arten is not None:
+        stimmen = [s for s in stimmen if isinstance(s, dict) and isinstance(s.get("art"), str)
+                   and s["art"].strip().lower() in arten]
+        kennungen = konto_liste.kennungen(stimmen)
+    g["konto_kennungen"], g["konto_naechst"], g["konto_fehler"] = kennungen, jetzt + KONTO_ABSTAND_S, None
+    g["konto_offen"] = stimmen[:KONTO_MELDEN_MAX]
+    zahlen = (len(g["konto_offen"]), gelesen - len(stimmen))
+    if zahlen != g["konto_arten_zahlen"]:
+        g["konto_arten_zahlen"] = zahlen
+        LOG.info("Stimmen des Kontos: %d durchgelassen, %d wegen ihrer Art nicht", *zahlen)
+    _konto_melden(c, jetzt)
+
+
+def _konto_melden(c: _Lauf, jetzt: float) -> None:
+    """Meldet die offene Liste (konto_offen). Erfolg: nichts mehr offen. Fehler: die Liste bleibt offen, neuer
+    Versuch nach KONTO_FEHLER_ABSTAND_S ohne neues Lesen (sonst zeigte die Markenseite eine Stunde lang keine
+    Stimmen). Eine Logzeile je Wechsel des Fehlers."""
+    g = c.gedaechtnis
+    try:
+        fehler = None if c.api.konto_stimmen(g["konto_offen"]) else "abgelehnt"
+    except Exception as e:  # noqa: BLE001 - eine alte API ohne die Route oder ein Fehler kostet den Durchlauf nicht
+        fehler = type(e).__name__
+    if fehler:
+        g["konto_melden_naechst"] = jetzt + KONTO_FEHLER_ABSTAND_S
+    else:
+        g["konto_offen"], g["konto_melden_naechst"] = None, None
+    if fehler != g["konto_melden_fehler"]:
+        g["konto_melden_fehler"] = fehler
+        if fehler:
+            LOG.warning("Stimmen des Kontos melden scheiterte: %s", fehler)
+
+
 def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
     """Die Szene, die szene_nehmen jetzt vergeben wuerde (kleinste nr, wie video_szene_nehmen), oder None."""
     jetzt, offen = datetime.now(timezone.utc), c.gedaechtnis["fehler_offen"]
@@ -1437,12 +1546,29 @@ def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
 
 
 def _stimme_fehlt(c: _Lauf, aid: str, name: str) -> str:
-    """Hinweis zur nicht eingetragenen Stimme (einmal je Werk, Name und Tag); nur mit gueltigem Namen."""
-    if STIMME_NAME.fullmatch(name):
+    """Hinweis zur nicht eingetragenen Stimme (einmal je Werk, Name und Tag); nur mit gueltigem Namen. Eine Stimme
+    des Kontos (konto:<kennung>) bekommt ihren eigenen Satz unter stimme_konto_<JJJJ_MM_TT>_<kennung>, die Kennung
+    kleingeschrieben und auf KONTO_HINWEIS_ZEICHEN gekuerzt (nicht im Muster stimme_<Tag>_<Name> der Pruefseite)."""
+    kennung = name[len(video_setup.KONTO_PRAEFIX):] if name.startswith(video_setup.KONTO_PRAEFIX) else ""
+    if video_setup.KONTO_MUSTER.fullmatch(kennung):
+        _tag_hinweis(c, aid, f"stimme_konto_{c.heute():%Y_%m_%d}_{kennung.lower()[:KONTO_HINWEIS_ZEICHEN]}",
+                     SATZ_KONTO_STIMME)
+    elif STIMME_NAME.fullmatch(name):
         _tag_hinweis(c, aid, f"stimme_{c.heute():%Y_%m_%d}_{name.replace('-', '_')}", SATZ_STIMME.format(name=name))
     else:
         LOG.warning("Gewaehlte Stimme ist kein gueltiger Name - die Szene wartet")
     return "stimme_fehlt"
+
+
+def _setup_wartet(c: _Lauf, werk: dict) -> bool:
+    """Das Setup der Marke liess sich nicht lesen: das Werk wartet (Hinweis einmal je Werk und Tag), nie still mit
+    einer anderen Stimme. Vor und nach dem Nehmen derselbe Schluessel."""
+    setup = werk.get("setup")
+    if not (isinstance(setup, dict) and setup.get("nicht_lesbar") is True):
+        return False
+    _tag_hinweis(c, str(werk["auftrag"]), f"{video_setup.SETUP_NICHT_LESBAR}_{c.heute():%Y_%m_%d}",
+                 SATZ_SETUP_NICHT_LESBAR)
+    return True
 
 
 def _buchen(c: _Lauf, art: str, aid8: str, nr: int, weg: str, ergebnis: str) -> bool:
@@ -1650,7 +1776,7 @@ def _ton_vorab(c: _Lauf, werk: dict, naechste: dict) -> bool:
     if _ton_schluessel(aid, naechste) in c.gedaechtnis["ton_kaputt"]:
         return False
     try:
-        stimme, _ = stimme_bestimmen(werk, naechste, c.stimmen)     # nur der Name; nicht eingetragen hindert nicht
+        stimme, _ = stimme_bestimmen(werk, naechste, c.stimmen, c.konto)   # nur der Name; unbekannt hindert nicht
         ordner = Path(c.ordner(aid.replace("-", "")[:8], naechste["nr"]))
         shutil.rmtree(ordner, ignore_errors=True)
         passt = _ton_wiederverwenden(c, werk, naechste, stimme, ordner) is not None
@@ -1695,7 +1821,9 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         if not _stimme_bereit(c):   # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
             return None
         if naechste is not None:    # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
-            name, wartet = stimme_bestimmen(werk, naechste, c.stimmen)
+            if _setup_wartet(c, werk):
+                return "wartet"
+            name, wartet = stimme_bestimmen(werk, naechste, c.stimmen, c.konto)
             if wartet:
                 return _stimme_fehlt(c, aid, name)
         weg = _sprech_weg(c)
@@ -1708,7 +1836,9 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     sid, nr = str(zeile["id"]), int(zeile["nr"])
     if sid in c.gedaechtnis["fehler_offen"]:        # der Server kennt ihren Fehler noch nicht: nicht noch einmal rendern
         return "fehler"
-    stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen)     # die frisch genommene Zeile zaehlt
+    if not wieder and _setup_wartet(c, werk):       # auch ohne Kandidat vor dem Nehmen: weder sprechen noch buchen
+        return "wartet"
+    stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen, c.konto)     # die frisch genommene Zeile zaehlt
     if wartet and not wieder:
         # inzwischen umgestellt: nicht sprechen, nicht buchen; die Leihe laeuft ab und die Szene wird neu vergeben
         return _stimme_fehlt(c, aid, stimme)
@@ -1841,7 +1971,7 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
 def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen=szene_sprechen, rendern=szene_rendern,
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
-                  stimmen=None) -> str:
+                  stimmen=None, konto_stimmen=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, neue Bilder eines Reels einsetzen (_motive), hoechstens eine Szene erzeugen, fertigstellen.
     Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, motiv, clip, video, wartet, deckel, tagesgrenze,
@@ -1849,10 +1979,12 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     Tagesgrenze der Modell-Aufrufe im Durchlauf getroffen wurde; tagesgrenze = die Szene wartet auf den naechsten Tag
     fuers Sprechen; stimme_fehlt = die gewaehlte Stimme ist am Sprech-Rechner nicht eingetragen). Am Deckel haelt nur
     das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen. `stimmen`: liefert die bekannten
-    Stimmnamen (Brief 9; im Betrieb bekannte_stimmen)."""
+    Stimmnamen (Brief 9; im Betrieb bekannte_stimmen). `konto_stimmen`: liefert die Stimmen des Kontos (im Betrieb
+    konto_stimmen.liste, siehe _konto_feststellen)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-              stimme_bereit, tageszaehler, stimmen)
+              stimme_bereit, tageszaehler, stimmen, konto_stimmen)
     _stimmen_feststellen(c)
+    _konto_feststellen(c)
     _meldungen_nachholen(c)          # N1: vor dem Lesen, damit arbeit() den gemeldeten Grund schon zeigt
     werke = api.arbeit()
     # Selbstlauf (112): Vorschlaege, die ein Absturz offen liess, vor dem ersten Modellaufruf entscheiden

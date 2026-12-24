@@ -37,7 +37,6 @@ from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 ANKER = "video"
 WEG = f"{marke.SEITE}/video"
 OHNE = "-"                          # Wert "keine Figur" in der Auswahl; keine Kennung einer Figur sieht so aus
-STIMMEN_OFFEN_MAX = 12              # mehr Stimmen stehen in einem <details>
 MELDUNGEN = ("gespeichert", "figur_neu", "freigegeben", "zurueckgenommen", "geloescht", "verworfen")
 HINWEISE = ("figur_nicht_mehr_erlaubt", "foliensatz_nicht_gemeldet", "skill_nicht_gemeldet", "stimme_nicht_gemeldet")
 FIGUR_ANNEHMEN = "image/png,image/jpeg"
@@ -70,9 +69,9 @@ TEXTE = {
         "figur_freigegeben": "{name} – freigegeben",
         "stimme": "Stimme",
         "stimme_profil": "wie im Markenprofil",
-        "stimmen_alle": "Alle {n} Stimmen des Kontos",
+        "stimme_nicht_gemeldet": "{name} (nicht gemeldet)",
+        "hoerproben": "Hörproben",
         "probe": "Hörprobe: {name}",
-        "keine_probe": "keine Hörprobe",
         "keine_stimmen": "Der Rechner hat noch keine Stimmen gemeldet.",
         "speichern": "Speichern",
         "ordner_titel": "Ordner",
@@ -169,9 +168,9 @@ TEXTE = {
         "figur_freigegeben": "{name} – shared",
         "stimme": "Voice",
         "stimme_profil": "as in the brand profile",
-        "stimmen_alle": "All {n} voices of the account",
+        "stimme_nicht_gemeldet": "{name} (not reported)",
+        "hoerproben": "Voice samples",
         "probe": "Voice sample: {name}",
-        "keine_probe": "no voice sample",
         "keine_stimmen": "The computer has not reported any voices yet.",
         "speichern": "Save",
         "ordner_titel": "Folders",
@@ -395,39 +394,40 @@ def _figur(k: Kontext, setup: dict, figuren: dict) -> str:
             f'</label>')
 
 
-def _radio(wert: str, text: str, aktuell: str) -> str:
-    an = " checked" if wert == aktuell else ""
-    return f'<label><input type="radio" name="stimme" value="{e(wert)}"{an}> {e(text)}</label>'
-
-
 def _stimme(k: Kontext, setup: dict, auswahl: dict) -> str:
-    """Radioknoepfe: wie im Markenprofil, dann jede gemeldete Stimme des Kontos (konto:<kennung>) mit Name, Art,
-    Sprache und Hoerprobe; mehr als STIMMEN_OFFEN_MAX in einem <details>. Steht im Setup eine Stimme, die die Liste
-    nicht kennt (ein Name aus dem Startskript), bleibt sie als eigener Knopf gewaehlt: Speichern behaelt sie."""
+    """Feld wie _foliensatz und _figur (Beschriftung und Auswahlliste): wie im Markenprofil, dann jede gemeldete Stimme
+    des Kontos (konto:<kennung>) mit Name, Art und Sprache; eine doppelt gemeldete Kennung nur mit ihrem ersten
+    Eintrag. Steht im Setup eine Stimme, die die Liste nicht kennt (ein Name aus dem Startskript), bleibt sie als
+    eigene Option gewaehlt: Speichern behaelt sie; ihr Text ist der gespeicherte Wert mit dem Zusatz
+    stimme_nicht_gemeldet, damit niemand sie fuer eine gemeldete haelt. Darunter in einem <details> je Stimme mit
+    Hoerprobe Name und <audio> (ohne eine einzige Hoerprobe kein <details>), ohne gemeldete Stimmen der Satz
+    keine_stimmen. Ohne Skript."""
     aktuell = _text(setup.get("stimme"))
-    stimmen = [s for s in _liste(auswahl.get("stimmen"))
-               if video_setup.STIMME_MUSTER.fullmatch(_text(s.get("kennung")))]
+    erste: dict[str, dict] = {}                     # je Kennung nur der erste Eintrag: nie zwei Optionen gewaehlt
+    for s in _liste(auswahl.get("stimmen")):
+        if video_setup.STIMME_MUSTER.fullmatch(_text(s.get("kennung"))):
+            erste.setdefault(s["kennung"], s)
+    stimmen = list(erste.values())
+    optionen = [_option("", k.t(TEXTE, "stimme_profil"), aktuell)]
+    if aktuell and aktuell not in {"konto:" + s["kennung"] for s in stimmen}:
+        optionen.append(_option(aktuell, k.t(TEXTE, "stimme_nicht_gemeldet", name=aktuell), aktuell))
     zeilen = []
     for s in stimmen:
         name = _text(s.get("name")) or s["kennung"]
         beschriftung = " · ".join(t for t in (name, _text(s.get("art")), _text(s.get("sprache"))) if t)
+        optionen.append(_option("konto:" + s["kennung"], beschriftung, aktuell))
         src = probe_adresse(str(k.firma or ""), s["kennung"]) if s.get("hoerprobe") is True else None
-        probe = (f'<audio controls preload="none" src="{e(src)}" aria-label="{e(k.t(TEXTE, "probe", name=name))}">'
-                 f'</audio>' if src else f'<span class="meta">{e(k.t(TEXTE, "keine_probe"))}</span>')
-        zeilen.append(f'<li>{_radio("konto:" + s["kennung"], beschriftung, aktuell)} {probe}</li>')
-    werte = {"konto:" + s["kennung"] for s in stimmen}
-    teile = [f'<legend>{e(k.t(TEXTE, "stimme"))}</legend>', _radio("", k.t(TEXTE, "stimme_profil"), aktuell)]
-    if aktuell and aktuell not in werte:
-        teile.append(_radio(aktuell, aktuell, aktuell))
-    if not zeilen:
+        if src:
+            zeilen.append(f'<li><span>{e(name)}</span> <audio controls preload="none" src="{e(src)}" '
+                          f'aria-label="{e(k.t(TEXTE, "probe", name=name))}"></audio></li>')
+    teile = [f'<label><span>{e(k.t(TEXTE, "stimme"))}</span> <select name="stimme">{"".join(optionen)}</select>'
+             f'</label>']
+    if zeilen:
+        teile.append(f'<details class="aufklapp"><summary>{e(k.t(TEXTE, "hoerproben"))}</summary>'
+                     f'<ul class="stimmen">{"".join(zeilen)}</ul></details>')
+    if not stimmen:
         teile.append(f'<p class="leer">{e(k.t(TEXTE, "keine_stimmen"))}</p>')
-    elif len(zeilen) > STIMMEN_OFFEN_MAX:
-        offen = " open" if aktuell in werte else ""
-        teile.append(f'<details class="aufklapp"{offen}><summary>{e(k.t(TEXTE, "stimmen_alle", n=len(zeilen)))}'
-                     f'</summary><ul class="stimmen">{"".join(zeilen)}</ul></details>')
-    else:
-        teile.append(f'<ul class="stimmen">{"".join(zeilen)}</ul>')
-    return f'<fieldset class="kp-wahl stimmen">{"".join(teile)}</fieldset>'
+    return "".join(teile)
 
 
 def _setup_formular(k: Kontext, kopf: str, stand: dict) -> str:
