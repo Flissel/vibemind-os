@@ -1,0 +1,382 @@
+# Starter für den zweiten Ausführer
+
+Das Gehirn kann eine Desktop-Aufgabe mit seiner eigenen Schleife erledigen oder von einem fremden Programm erledigen
+lassen, dem zweiten Ausführer. Dieses Programm heißt Freefall. Der Starter ist der kleine Dienst dazwischen: Er läuft an
+dem PC, der bedient wird, nimmt vom Gehirn einen Auftrag an, startet Freefall dafür, wacht darüber und beendet es wieder.
+
+**Stand:** gebaut und bis zu einem Stellvertreter-Programm getestet, nicht ausgerollt. Mit dem echten Freefall lief noch
+nichts ([Nicht geprüft](#nicht-geprüft)).
+
+```text
+Auftrag → Gehirn (Leitstelle) → Starter, Port 8183 → Freefall mit eigenem Gehirn, Port 8184 → Word, Excel oder Editor
+                                                             ↓
+                                                 Abo-Zugang auf diesem PC → Modell
+```
+
+- **Ein Auftrag nennt genau eine App:** Word, Excel oder den Editor. Nennt er keine oder zwei, startet nichts.
+- **Es läuft höchstens ein Auftrag.** Kann Freefall nicht, endet die Aufgabe mit einem Grund. Die Schleife springt nicht ein.
+- **Der Starter installiert nichts,** sucht nichts und beendet nur, was er selbst gestartet hat.
+
+Drei Wörter kommen öfter vor. Die **Schleife** ist der eingebaute Weg des Gehirns, einen Schritt nach dem anderen. Der
+**Werkzeug-Dienst** führt das Aufgabenbuch und bedient für die Schleife Maus und Tastatur. Der **Abo-Zugang** ist ein Dienst auf
+diesem PC, über den ein Programm das Modell aus dem Abo fragt.
+
+## Zuerst: Sind echte Klicks an?
+
+**Im Betrieb sind echte Klicks normalerweise an.** Einen Trockenlauf gibt es nur, wenn sie jemand vorher ausschaltet.
+Entschieden wird das allein am Werkzeug-Dienst (Eintrag `spaces-desktop` in OpenFang): Steht dort
+`VIBEMIND_DESKTOP_AUSFUEHREN` auf `1`, bedient jeder Auftrag wirklich Programme. Im Starter gibt es dafür keinen Schalter,
+und im PowerShell-Fenster hat er keine Wirkung.
+
+So siehst du nach, ohne einen Auftrag zu geben: Frage im Chat **„Läuft der Desktop-Dienst?“**
+
+| In der Antwort steht | Bedeutung |
+|---|---|
+| „Trockenlauf“ | Die Schleife fasst nichts an, und Freefall bekommt jeden Auftrag als Trockenlauf |
+| „echte Klicks an“ | **Hier aufhören.** Der nächste Auftrag klickt und tippt echt |
+
+Kommt keine von beiden Antworten, ebenfalls aufhören. **Ohne diese Prüfung keinen Auftrag geben.**
+
+Der Schalter gilt für alle Desktop-Aufgaben, auch für die der Schleife. Ihn umzulegen ist eine eigene Entscheidung des
+Betreibers und kein Schritt dieser Anleitung. Danach hier noch einmal fragen.
+
+## Einstellungen
+
+### Am Starter
+
+Alle kommen aus der Umgebung. Ein falscher Wert beendet den Start mit einem Satz und Rückgabe 2.
+
+| Name | Vorgabe | Erlaubt |
+|---|---|---|
+| `VIBEMIND_DESKTOP_STARTER_PORT` | `8183` | 1024 bis 65535, nicht 8765 und 8766, nicht derselbe wie der nächste |
+| `VIBEMIND_DESKTOP_FREEFALL_PORT` | `8184` | ebenso; hier läuft das mitgelieferte Gehirn von Freefall |
+| `VIBEMIND_DESKTOP_FREEFALL_EXE` | leer | vollständiger Pfad zu `freefall-windows.exe` |
+| `VIBEMIND_DESKTOP_FREEFALL_ABO_URL` | leer | nur `http://127.0.0.1:<Port>/v1`, ohne Schrägstrich am Ende |
+| `VIBEMIND_DESKTOP_FREEFALL_MODELL` | `sonnet` | höchstens 60 Zeichen aus `a-z`, `A-Z`, Ziffern, Punkt, Unterstrich, Bindestrich |
+| `VIBEMIND_DESKTOP_FREEFALL_RUNDEN` | `10` | 1 bis 30 Planungsrunden je Auftrag; jede ist ein Aufruf des Abos |
+| `VIBEMIND_SPRACHE_SCHLUESSEL_FILE` oder `VIBEMIND_SPRACHE_SCHLUESSEL` | leer | mindestens 32 Zeichen; die Datei geht vor |
+
+Dazu `VIBEMIND_DESKTOP_AUFGABEN_DIR`, der Aufgaben-Ordner. Es muss derselbe sein wie beim Werkzeug-Dienst, sonst sieht der
+Starter den [Not-Aus](../sprache/README.md#not-aus) nicht. Ohne die Angabe gilt `%LOCALAPPDATA%\VibeMind\desktop-aufgaben`.
+
+### Am Gehirn
+
+| Name | Wert |
+|---|---|
+| `VIBEMIND_DESKTOP_ZWEITER_URL` | `http://127.0.0.1:8183`. Läuft das Gehirn im Container: `http://host.docker.internal:8183` |
+| `VIBEMIND_SPRACHE_SCHLUESSEL_FILE` oder `VIBEMIND_SPRACHE_SCHLUESSEL` | derselbe Schlüssel wie am Starter |
+| `VIBEMIND_DESKTOP_AUSFUEHRER` | nicht setzen. Mit `zweiter` ginge **jede** Desktop-Aufgabe an Freefall. Ohne die Angabe nur ein Auftrag, der es ausdrücklich verlangt |
+
+Der Schlüssel ist derselbe wie beim Sprachdienst: [so wird er angelegt](../sprache/README.md#schlüssel-anlegen). Er geht
+nie über die Leitung. Die Uhren von Gehirn und Starter dürfen höchstens 60 Sekunden auseinander gehen.
+
+## Ausprobieren ohne Freefall
+
+Hier wird nichts bedient und kein Auftrag gegeben. Gebraucht wird Windows und dasselbe Python wie für den Sprachdienst,
+aber weder Mikrofon noch Gehirn.
+
+### 1. Vorbereiten
+
+Ein PowerShell-Fenster öffnen, beide Pfade anpassen:
+
+```powershell
+$python = "C:\Pfad\zur\Umgebung\Scripts\python.exe"
+Set-Location "C:\Pfad\zu\vibemind-os"
+$env:VIBEMIND_SPRACHE_SCHLUESSEL_FILE = "$env:LOCALAPPDATA\VibeMind\sprache-schluessel.txt"
+```
+
+### 2. Starten
+
+```powershell
+& $python -m spaces.desktop.starter
+```
+
+Zu sehen sind drei Sätze:
+
+```text
+Starter läuft auf http://127.0.0.1:8183. Beenden: Strg+C.
+Das fremde Programm ist nicht eingerichtet. Seinen Ort nennt VIBEMIND_DESKTOP_FREEFALL_EXE.
+Der Abo-Zugang ist nicht eingerichtet. Seine Adresse nennt VIBEMIND_DESKTOP_FREEFALL_ABO_URL.
+```
+
+Steht dort auch „Es gilt kein Schlüssel“, stimmt der Pfad zur Schlüsseldatei nicht. „Port 8183 ist belegt“ heißt meistens:
+Der Starter läuft schon.
+
+### 3. Den Stand lesen
+
+In einem **zweiten** PowerShell-Fenster zuerst Schritt 1 wiederholen. Dann diesen Block einfügen. Er zeigt den Schlüssel
+nicht an:
+
+```powershell
+$stand = @'
+import http.client, json, time
+from spaces.desktop.starter.dienst import KOPF, zeichen
+from spaces.desktop.starter.einstellungen import laden
+e = laden()
+kopf = {KOPF: zeichen(e.schluessel, "GET", "/stand", b"", int(time.time()))}
+leitung = http.client.HTTPConnection("127.0.0.1", e.port, timeout=10)
+leitung.request("GET", "/stand", headers=kopf)
+print(json.dumps(json.loads(leitung.getresponse().read()), indent=2))
+'@
+$stand | & $python -
+```
+
+Zu sehen ist:
+
+```text
+{
+  "ok": true,
+  "dienst": "desktop-starter",
+  "grund": "zweiter_nicht_eingerichtet",
+  "lauf": null
+}
+```
+
+`grund` nennt das erste Hindernis ([was die Gründe heißen](#gründe-und-was-hilft)); `null` heißt bereit. `lauf` ist der
+letzte Auftrag. Steht dort `zweiter_schluessel`, benutzen die beiden Fenster nicht denselben Schlüssel. Endet der Block mit
+`ConnectionRefusedError`, läuft der Starter nicht.
+
+### 4. Beenden
+
+Im ersten Fenster Strg+C. Es erscheint „Starter wird beendet. …“, und nach höchstens einigen Sekunden ist die Eingabe
+wieder frei.
+
+## Ausprobieren mit Freefall, im Trockenlauf
+
+Im Trockenlauf soll Freefall die App nur lesen und planen, aber weder klicken noch tippen. Geprüft hat das noch niemand,
+darum nur mit einem leeren Editor probieren. Auch im Trockenlauf [verlässt etwas den Rechner](#was-den-rechner-verlässt),
+und jede Planungsrunde kostet einen Aufruf des Abos.
+
+Vorher muss da sein:
+
+- **Freefall 0.3.0,** vom Betreiber selbst installiert. Neben dem Ordner `bin` mit `freefall-windows.exe` muss der Ordner
+  `brain` liegen, darin `python\python.exe`.
+- **Eine eigene Instanz des Abo-Zugangs** mit eigenem Budget. Es gibt sie noch nicht
+  ([was dafür zu tun ist](#was-zum-ausrollen-gehört-und-nicht-getan-ist)).
+- **Das Gehirn** mit den [Einstellungen von oben](#am-gehirn), einem Prozess (`BRAIN_HTTP_WORKERS=1`) und danach neu gestartet.
+
+Bitte in dieser Reihenfolge, und erst weiter, wenn ein Schritt klappt.
+
+### 1. Prüfen, dass echte Klicks aus sind
+
+[Wie oben](#zuerst-sind-echte-klicks-an): Die Antwort muss „Trockenlauf“ enthalten. Sonst hier aufhören.
+
+### 2. Freefall und den Abo-Zugang nennen
+
+Im ersten Fenster, nach Schritt 1 „Vorbereiten“ von oben. Pfad und Port anpassen:
+
+```powershell
+$env:VIBEMIND_DESKTOP_FREEFALL_EXE = "C:\Pfad\zu\Freefall\bin\freefall-windows.exe"
+$env:VIBEMIND_DESKTOP_FREEFALL_ABO_URL = "http://127.0.0.1:8185/v1"
+& $python -m spaces.desktop.starter
+```
+
+Jetzt darf nur noch der Satz „Starter läuft auf …“ erscheinen.
+
+### 3. Den Stand lesen
+
+Im zweiten Fenster, Block von oben. Jetzt muss `"grund": null` dastehen.
+
+### 4. Den Editor vorbereiten
+
+Alles speichern, was offen ist. Den Editor öffnen und leer lassen. Im Trockenlauf startet der Starter keine App, sie muss
+schon offen sein.
+
+### 5. Noch einmal prüfen, diesmal über den ganzen Weg
+
+Im zweiten Fenster diesen Block einfügen. Er merkt sich nur, wie ein Auftrag an Freefall geht, und sendet noch nichts. Läuft
+das Gehirn nicht unter `http://127.0.0.1:5000`, vorher `$env:VIBEMIND_SPRACHE_BRAIN_URL` setzen.
+
+```powershell
+$bestelle = @'
+import sys, time
+from spaces.desktop.sprache.einstellungen import laden
+from spaces.desktop.sprache.uebergabe import Klient
+e = laden()
+klient = Klient(e.brain_url, e.schluessel)
+kennung = klient.auftrag(sys.argv[1], "zweiter")["id"]
+while not (stand := klient.stand(kennung))["fertig"]:
+    time.sleep(1)
+print("trocken:", stand["trocken"])
+print("grund:", stand["grund"])
+print(stand["bericht"])
+'@
+```
+
+Jetzt geht der erste Satz hinaus, und zwar einer ohne App. Damit fährt Freefall gar nicht los, auch wenn echte Klicks an
+wären. Die Antwort verrät aber, ob sie an sind:
+
+```powershell
+$bestelle | & $python - "Sage nur, ob echte Klicks an sind"
+```
+
+Es muss dastehen:
+
+```text
+trocken: True
+grund: keine_ziel_app
+Nicht geschafft: Sage nur, ob echte Klicks an sind. Der Auftrag nennt keine App, die der zweite Ausführer bedienen darf. …
+```
+
+**Steht bei `trocken` `False` oder `None`, hier aufhören.** Steht dort ein anderer Grund, hilft die
+[Tabelle](#gründe-und-was-hilft). Endet der Block mit `LeitstelleWeg`, läuft das Gehirn nicht. Endet er mit
+`nicht_belegt`, hat das Gehirn einen anderen Schlüssel.
+
+### 6. Der erste Auftrag
+
+```powershell
+$bestelle | & $python - "Schreibe im Editor Hallo Welt"
+```
+
+Das kann einige Minuten dauern. Danach steht `trocken: True` da und ein Bericht, der mit „Trockenlauf, nichts ausgeführt“
+oder „Nicht geschafft“ beginnt. Der Editor muss immer noch leer sein. Steht etwas darin, nicht weitermachen.
+
+Echte Klicks gehören nicht in diese Anleitung. Darüber entscheidet der Betreiber, wenn der Trockenlauf samt Anhalten
+geklappt hat.
+
+## Anhalten
+
+- **Über das Gehirn,** hält alle Desktop-Aufträge an, auch wartende. `ok` ist nur `True`, wenn das Anhalten bestätigt ist:
+
+  ```powershell
+  Invoke-RestMethod -Method Post http://127.0.0.1:5000/api/desktop/stopp
+  ```
+
+- **Not-Aus:** die Datei `STOP` im Aufgaben-Ordner ([Befehle](../sprache/README.md#not-aus)). Der Starter sieht auch dann
+  danach, wenn das Gehirn ausfällt.
+- **Den Starter beenden** (Strg+C): Er hält den Auftrag an. Das Programm kann dabei noch bis zu 4 Sekunden weiterlaufen.
+  Wird der Starter abgeschossen, endet das Programm sofort mit ihm.
+- **Zweimal Esc** sehen Freefall und der Sprachdienst. Der Sprachdienst hält damit nur an, was er selbst übergeben hat, und
+  mit dem echten Freefall ist es nicht geprüft. Also nicht darauf verlassen.
+
+Reißt nur die Verbindung zum Gehirn ab, beendet der Starter den Auftrag spätestens nach 30 Sekunden selbst.
+
+## Wenn der Desktop belegt bleibt
+
+Hält Freefall nicht an, startet das Gehirn keine neue Desktop-Aufgabe, auch keine für die Schleife. Jeder Auftrag endet dann
+mit „Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei. …“. Das hilft:
+
+1. **Den Starter neu starten:** Strg+C, dann wieder `& $python -m spaces.desktop.starter`. Das Programm endet mit ihm, und
+   das Gehirn gibt den Platz nach wenigen Sekunden frei.
+2. **Wurde der Schlüssel getauscht?** Dann nimmt der Starter auch das Anhalten nicht an. Auf beiden Seiten denselben
+   Schlüssel eintragen und den Starter neu starten. Liest das Gehirn ihn aus der Datei, merkt es den neuen von selbst. Steht
+   er in seiner Umgebung, muss auch das Gehirn neu starten.
+
+## Gründe und was hilft
+
+Links steht, was die beiden Blöcke oben als `grund` zeigen. Der Bericht sagt dasselbe als Satz.
+
+| Grund | Was hilft |
+|---|---|
+| `zweiter_nicht_erreichbar` | Starter starten; `VIBEMIND_DESKTOP_ZWEITER_URL` am Gehirn prüfen |
+| `trockenlauf_nicht_moeglich` | Am Gehirn fehlt `VIBEMIND_DESKTOP_ZWEITER_URL`, oder die Adresse zeigt nicht auf diesen Rechner |
+| `zweiter_nicht_eingerichtet` | Adresse am Gehirn, Pfad zu Freefall oder Adresse des Abo-Zugangs fehlt oder stimmt nicht |
+| `zweiter_unvollstaendig` | Der Ordner `brain` neben `bin` fehlt; Freefall neu installieren |
+| `zweiter_schluessel` | Verschiedene Schlüssel, oder die Uhren gehen mehr als 60 Sekunden auseinander |
+| `zweiter_port_belegt` | Auf Port 8184 läuft etwas anderes, etwa ein offenes Freefall oder die Vorschau des Portfolio-Space |
+| `zweiter_abo_nicht_erreichbar` | Die eigene Instanz des Abo-Zugangs starten |
+| `zweiter_beschaeftigt` | Der letzte Auftrag ist noch nicht zu Ende; warten oder anhalten |
+| `zweiter_anderer_laeuft` | Ein von Hand geöffnetes Freefall beenden |
+| `keine_ziel_app` | Im Auftrag genau eine App nennen: Word, Excel oder Editor |
+| `ziel_app_nicht_offen` | Trockenlauf: Die App vorher selbst öffnen |
+| `ziel_app_startet_nicht` | Die App von Hand öffnen und den Auftrag noch einmal geben |
+| `fenster_gesperrt` | Ein Fenster der App steht auf der Sperrliste; dieses Fenster schließen |
+| `braucht_bestaetigung` | [Siehe unten](#bestätigungen) |
+| `reagiert_nicht`, `maus_nicht_frei` | [Der Desktop bleibt belegt](#wenn-der-desktop-belegt-bleibt) |
+| `budget_erschoepft` | Das Tagesbudget für Freefall ist aufgebraucht |
+
+## Was den Rechner verlässt
+
+Freefall plant mit einem Modell. Dorthin gehen über den Abo-Zugang:
+
+- der Auftrag,
+- Namen und Werte der Bedienelemente der **einen** App, die der Auftrag nennt, also auch Text, der dort in Feldern steht,
+- die Antworten des Modells, als Verlauf bei jeder weiteren Runde.
+
+**Auch im Trockenlauf.** Kein Bild, kein Ton und nichts aus anderen Fenstern: Das Bild, das Freefall mitschickt, verwirft der
+Abo-Zugang auf diesem PC. Freefall fragt vor dem ersten Mal nach einer Zustimmung dazu. Der Starter gibt sie bei jedem Aufruf
+mit (`--yes`), und Freefall merkt sie sich im Benutzerordner. Wer das nicht will, darf Freefall hier nicht eintragen.
+
+Den Auftrag und die Ausgabe von Freefall schreibt der Starter in kein Log. Auftrag und Bericht stehen im Aufgabenbuch auf
+diesem PC, wie bei der Schleife. Freefall bekommt von ihm weder unseren Schlüssel
+noch andere Zugangsdaten aus der Umgebung.
+
+## Bestätigungen
+
+Vor Senden, Löschen, Bezahlen und Zugangsdaten fragt Freefall nach. Hier sitzt niemand, der antwortet, darum lautet die
+Antwort immer Nein. Der Schritt geschieht nicht, und die Aufgabe endet mit „Ein Schritt hätte eine Bestätigung gebraucht und
+wurde deshalb nicht ausgeführt.“, auch wenn Freefall selbst Erfolg meldet. Solche Schritte von Hand erledigen. Von selbst
+bestätigt niemand etwas; das bleibt so, bis der Sprachdienst prüfen kann, wer spricht.
+
+Welcher Schritt eine Bestätigung braucht, entscheidet Freefall, nicht wir.
+
+## Grenzen
+
+**Was Freefall in der App tut, prüft niemand Schritt für Schritt.** Die Regeln der Schleife (nur Text aus dem Auftrag tippen,
+heikle Knöpfe meiden) gelten hier nicht.
+
+**Ungespeicherte Arbeit kann verloren gehen.**
+
+- Öffnet Freefall selbst ein Programm, wird es am Ende des Auftrags hart beendet, ohne zu speichern.
+- Die App, die der Auftrag nennt, bleibt offen, gleich ob sie schon offen war oder der Starter sie geöffnet hat. Beim Anhalten
+  kann halb getippter Text darin stehen bleiben.
+
+**Die Sperrliste schützt nur zum Teil.** Vor dem Start sieht der Starter die Titel aller Fenster der App durch. Steht eines auf
+der Sperrliste (Kennwörter, Bank, Privates), startet nichts, auch wenn es minimiert ist. Nicht bemerkt werden:
+
+- Fenster, die zu einem anderen gehören (etwa ein Kennwort-Dialog), und Fenster auf einem anderen virtuellen Desktop,
+- Fenster ohne Titel, ohne Programmnamen oder solche, die sich nicht auslesen lassen,
+- Reiter, die gerade nicht vorn sind,
+- ein gesperrtes Fenster, das erst während des Auftrags aufgeht.
+
+**Sonst noch:**
+
+- Tastenkürzel mit Strg, Alt oder Umschalt lehnt Freefall in dieser Betriebsart ab. Aufgaben, die nur so gehen, schafft es nicht.
+- „Fertig“ ist die Meldung von Freefall. Auch ein Auftrag, der mit einer Rückfrage endete, kann so gemeldet werden. Am
+  Bildschirm nachsehen.
+- „Nie zwei zugleich“ gilt je Gehirn-Prozess. Der Starter selbst nimmt immer nur einen Auftrag an.
+- Der Not-Aus wirkt während des App-Starts bis zu 20 Sekunden später. Freefall startet danach nicht mehr.
+- Fällt der Starter mitten im Auftrag aus, stehen 0 Schritte im Bericht, auch wenn schon etwas geschehen ist.
+- Jeder Auftrag an den Starter gilt nur einmal und nur 60 Sekunden lang. Nach seinem Neustart weiß er nicht mehr, welche schon
+  da waren; ein mitgelesener ließe sich in dieser Minute noch einmal schicken.
+- Port 8184 ist auch die Vorgabe der Vorschau in `spaces/portfolio/tests/vorschau.py`. Beides zugleich geht nur, wenn eines
+  einen anderen Port bekommt.
+
+## Nicht geprüft
+
+Getestet ist der ganze Weg vom Auftrag bis zum Bericht mit einem Stellvertreter für Freefall, auch Anhalten, falscher
+Schlüssel und ein Starter, der mitten im Auftrag stirbt. Fenster, App-Start und Abo-Zugang waren dabei Attrappen. Offen ist:
+
+- **alles mit dem echten Freefall:** ob es mit unseren Einstellungen startet, was es ausgibt, wie es anhält, ob ein
+  Trockenlauf wirklich nichts anfasst
+- ob der Abo-Zugang die Anfragen von Freefall annimmt, ob es ohne Bild zurechtkommt, und wie lange eine Runde dauert
+- der echte Start von Word, Excel und Editor: Ob das Startbild von Office schon als Fenster zählt, und was geschieht, wenn die
+  App dabei eine frühere Sitzung mit alten Dokumenten wiederherstellt
+- der Weg aus dem Container als Ganzes. Gemessen ist dort nur ein einzelner Ruf an einen Starter, der nicht läuft: Er wird in
+  etwa 10 Millisekunden abgewiesen
+- der Starter im Dauerbetrieb, mit Ruhezustand und Bildschirmsperre
+
+## Was zum Ausrollen gehört und nicht getan ist
+
+1. **Zwei Zeilen in die Port-Registry** `vibemind.config.json` (die für 8182 und 8183 stehen schon darin). 8185 ist ein
+   Vorschlag:
+
+   ```json
+   "desktop_freefall_gehirn": 8184,
+   "desktop_freefall_shim": 8185,
+   ```
+
+2. **Ein Eintrag im Budget** unter `agenten`, in der Datei, auf die `VIBEMIND_BUDGET_CONFIG` zeigt. Mit 10 Runden je Auftrag
+   reichen 150 Aufrufe für mindestens 15 Aufträge am Tag:
+
+   ```yaml
+   desktop-freefall: {bereich: betrieb, klasse: auftrag, modell: sonnet, tagesgrenze: 150, wrapper: shim}
+   ```
+
+3. **Eine eigene Instanz des Abo-Zugangs** auf Port 8185, nur an `127.0.0.1`, die als `desktop-freefall` bucht
+   (`VIBEMIND_AGENT=desktop-freefall`).
+4. **Freefall 0.3.0 installieren.** Das macht der Betreiber selbst.
+5. **Den Schlüssel** am Gehirn und am Starter hinterlegen, dazu `VIBEMIND_DESKTOP_ZWEITER_URL` am Gehirn.
+6. **Starter und Abo-Zugang in die Startliste** des Betriebs aufnehmen. Es gibt keine geplante Aufgabe und keinen Autostart.
+
+Ob Freefall besser ist als die Schleife, misst danach der Rahmen für [Probeaufgaben](../probeaufgaben/README.md).

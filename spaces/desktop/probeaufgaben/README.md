@@ -1,11 +1,13 @@
 # Probeaufgaben: Ist der zweite Ausführer besser?
 
 Die Leitstelle im Gehirn kann eine Desktop-Aufgabe mit zwei Ausführern erledigen: mit `schleife` (dem heutigen) oder mit
-`zweiter` (einem fremden Programm, bisher nur ein Platzhalter). Dieser Messrahmen gibt beiden dieselben Aufgaben, misst
-und sagt am Ende, ob der zweite besser ist. Bedient wird er von einem Menschen am Terminal.
+`zweiter` (einem fremden Programm, das der [Starter](../starter/README.md) fährt). Dieser Messrahmen gibt beiden
+dieselben Aufgaben, misst und sagt am Ende, ob der zweite besser ist. Bedient wird er von einem Menschen am Terminal.
 
 **Stand:** gebaut und gegen Attrappen getestet. Die zehn echten Aufgaben fehlen noch, in der Liste stehen nur drei
-Beispiele. Der zweite Ausführer ist noch nicht angebunden. Bis beides da ist, lautet das Urteil immer „offen“.
+Beispiele. Der zweite Ausführer ist angebunden, aber noch nicht eingerichtet
+([was fehlt](../starter/README.md#was-zum-ausrollen-gehört-und-nicht-getan-ist)). Bis beides da ist, lautet das Urteil immer
+„offen“.
 
 ## Was gemessen wird
 
@@ -148,6 +150,7 @@ oder nennt Eintrag und Feld, die nicht stimmen.
 
 - ein Lauf gegen ein laufendes Gehirn, trocken wie echt
 - Strg+C und Not-Aus dabei
-- der zweite Ausführer mit einem echten Programm: Es gibt noch keine Anbindung
+- der zweite Ausführer mit dem echten Programm; bisher lief nur ein Stellvertreter
+  ([mehr dazu](../starter/README.md#nicht-geprüft))
 - ob die Reihenfolge etwas ausmacht: Der zweite Ausführer ist immer als zweiter dran und könnte davon haben, dass Programme
   schon einmal geöffnet waren

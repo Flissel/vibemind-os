@@ -1,8 +1,7 @@
 """Stellvertreter für das fremde Programm: nimmt dessen Argumente an und tut, was die Angabe sagt.
 
-Aufruf: ``python stellvertreter_freefall.py [angabe.json] --brain … --text … --mode … --private … --seconds … --yes``.
-Die Angabe ist eine JSON-Datei vor den echten Argumenten oder, wo die Umgebung durchgereicht wird, der Text in
-``STELLVERTRETER``. Alle Felder sind freiwillig:
+Aufruf: ``python stellvertreter_freefall.py angabe.json --brain … --text … --mode … --private … --seconds … --yes``.
+Die Angabe ist eine JSON-Datei vor den echten Argumenten. Alle Felder sind freiwillig:
 
 ``flut``        so viele Bytes ohne Zeilenende in die Ausgabe, vor allem anderen
 ``ausgabe``     Text für die Ausgabe, genau so; ``\\udc80`` bis ``\\udcff`` werden zu einzelnen (kaputten) Bytes
@@ -33,11 +32,8 @@ _MIT_WERT = ("--brain", "--text", "--mode", "--private", "--seconds")
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--kind"]:
         return _kind(int(argv[1]))
-    if argv and not argv[0].startswith("--"):
-        angabe = json.loads(Path(argv[0]).read_text("utf-8"))
-        argv = argv[1:]
-    else:
-        angabe = json.loads(os.environ.get("STELLVERTRETER") or "{}")
+    angabe = json.loads(Path(argv[0]).read_text("utf-8"))
+    argv = argv[1:]
 
     protokoll = {"pid": os.getpid(), "argumente": argv, "umgebung": dict(os.environ), "ordner": os.getcwd()}
     if "kind_port" in angabe:

@@ -148,7 +148,7 @@ def test_umgebung_vollstaendig():
         "ANTHROPIC_API_KEY": "geheim", "OPENAI_API_KEY": "geheim", "GITHUB_TOKEN": "geheim",
         "VIBEMIND_SPRACHE_SCHLUESSEL": "geheim", "FREEFALL_API_KEY": "geheim", "FREEFALL_DRIVE_ALLOWED": "true",
         "FREEFALL_CONFIRMATIONS": "false", "HTTP_PROXY": "http://192.0.2.1:1", "NO_PROXY": "*", "Path": r"C:\fremd",
-        "PYTHONPATH": r"C:\fremd", "USERNAME": "jemand", "STELLVERTRETER": "{}"}
+        "PYTHONPATH": r"C:\fremd", "USERNAME": "jemand"}
     # Wie ``os.environ`` unter Windows: alle Namen groß.
     quelle = {name.upper(): wert for name, wert in durchgereicht.items()} | fremd
     ergebnis = umgebung(E, sekunden=385, ordner=Path("C:/arbeit"), quelle=quelle)

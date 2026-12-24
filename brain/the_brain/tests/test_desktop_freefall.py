@@ -730,6 +730,7 @@ def test_auch_beim_sperren_eines_verlorenen_starts_nicht(s):
         s.auftrag()
     assert "Fremd" not in alles_von(fehler.value) and fehler.value.grund == "zweiter_abgebrochen"
 
+
 def test_kein_proxy_keine_weiterleitung_und_der_richtige_host(anschluss_an, monkeypatch):
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY"):
         monkeypatch.setenv(name, "http://127.0.0.1:1")
