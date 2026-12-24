@@ -1,8 +1,9 @@
 """Sichtpruefung: Kein Bild und kein Clip kommt ungeprueft ins Video. Alles laeuft am PC, ohne Sprachmodell.
 
-Form und Doppeltes rechnet dieses Modul selbst. Schrift liest die Texterkennung von Windows, das Motiv misst CLIP, Clips
-lesen ffprobe und ffmpeg; das steht in ``Augen``, Tests setzen Attrappen ein. Ein Mangel ist ein Satz. Kann die Pruefung
-selbst nicht laufen, ist das ``PruefungFehlt`` und nie ein Mangel: Dann ist offen, ob das Bild gut ist.
+Form und Doppeltes rechnet dieses Modul selbst. Schrift liest die Texterkennung von Windows; was sie ueberliest, sucht
+der Schriftfinder von EasyOCR. Das Motiv misst CLIP, Clips lesen ffprobe und ffmpeg. Das steht in ``Augen``, Tests
+setzen Attrappen ein. Ein Mangel ist ein Satz. Kann die Pruefung selbst nicht laufen, ist das ``PruefungFehlt`` und nie
+ein Mangel: Dann ist offen, ob das Bild gut ist.
 """
 
 from __future__ import annotations
@@ -14,9 +15,11 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -39,11 +42,17 @@ SCHRIFT_SKRIPT = Path(__file__).with_name("schrift_lesen.ps1")
 SCHRIFT_ZEITLIMIT_S = 60
 SCHRIFT_KLEIN = 640             # grosse Schrift ueberliest die Texterkennung in voller Groesse, so breit findet sie sie
 EXIT_OHNE_SPRACHE = 3           # aus schrift_lesen.ps1
+FINDER_SKRIPT = Path(__file__).with_name("schrift_finden.py")
+FINDER_ZEITLIMIT_S = 180
+STELLEN_MIN = 2                 # eine einzelne Stelle meldet der Schriftfinder auch bei Raedern, Uhren und Knoepfen
 
-_SCHRIFT = re.compile(r"[^\W_]{2,}")            # zwei Buchstaben oder Ziffern in Folge
+_WORT = re.compile(r"[^\W_]{2,}")              # zwei Buchstaben oder Ziffern in Folge
+EINZELNE_MIN = 3                # so viele einzelne Zeichen nebeneinander sind auch Schrift, wie ``7 3 4`` auf einer Skala
+_STRICHE = frozenset("iIlLjJoO01")              # so liest die Texterkennung Streifen, Maserung und Kreise
 
 SATZ_SCHRIFT_FEHLT = "Die Texterkennung von Windows läuft hier nicht."
 SATZ_SPRACHE_FEHLT = "Für die Texterkennung von Windows ist keine Sprache eingerichtet."
+SATZ_FINDER_FEHLT = "Der Schriftfinder fehlt hier oder lässt sich nicht laden."
 SATZ_MODELL_FEHLT = "Das Messmodell für Motive fehlt hier oder lässt sich nicht laden."
 SATZ_FFMPEG_FEHLT = "Ohne ffmpeg und ffprobe lassen sich Clips nicht prüfen."
 SATZ_CLIP_UNLESBAR = "Der Clip ist nicht lesbar."
@@ -53,6 +62,8 @@ SATZ_BILD_WEG = "Ein abgelegtes Bild ließ sich nicht wieder lesen."
 ABHILFE = {
     SATZ_SCHRIFT_FEHLT: "Sie gehört zu Windows 10 und 11 und läuft über powershell.exe; beides muss da sein.",
     SATZ_SPRACHE_FEHLT: "Füg in den Windows-Einstellungen eine Sprache mit Texterkennung hinzu, etwa Deutsch.",
+    SATZ_FINDER_FEHLT: ("Er braucht das Paket easyocr und sein Modell craft_mlt_25k.pth, von selbst geladen wird es nie. "
+                        "Liegt es woanders als im Benutzerordner, setz EASYOCR_MODULE_PATH."),
     SATZ_MODELL_FEHLT: "Setz FASTEMBED_CACHE_PATH auf den Ordner, in dem es liegt; geladen wird es nie von selbst.",
     SATZ_FFMPEG_FEHLT: "Installier beide und nimm ihren Ordner in den PATH auf."}
 
@@ -72,13 +83,15 @@ class Augen:
     kaputten Clip werfen ``clip`` und ``clipbild`` ``RenderFehler``."""
 
     schrift: Callable[[list[Path]], list[str]]      # je Datei der gelesene Text
+    stellen: Callable[[list[Path]], list[int]]      # je Datei die Zahl der Stellen, die nach Schrift aussehen
     motiv: Callable[[Path, str], float]             # Kosinus Bild gegen Motiv
     clip: Callable[[Path], dict]                    # breite, hoehe, dauer_s
     clipbild: Callable[[Path, float, Path], None]   # Clip, Sekunde, Ziel
 
     @classmethod
     def echt(cls) -> Augen:
-        return cls(schrift=_schrift_lesen, motiv=_Messmodell(), clip=_clip_messen, clipbild=_clipbild)
+        return cls(schrift=_schrift_lesen, stellen=_stellen_finden, motiv=_Messmodell(), clip=_clip_messen,
+                   clipbild=_clipbild)
 
 
 def _schrift_lesen(bilder: list[Path]) -> list[str]:
@@ -109,6 +122,23 @@ def _schrift_lesen(bilder: list[Path]) -> list[str]:
     if code != 0 or len(texte) != 2 * len(bilder) or not all(isinstance(text, str) for text in texte):
         raise PruefungFehlt(SATZ_SCHRIFT_FEHLT)
     return ["\n".join(beide) for beide in zip(texte[:len(bilder)], texte[len(bilder):], strict=True)]
+
+
+def _stellen_finden(bilder: list[Path]) -> list[int]:
+    flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+    try:
+        with tempfile.TemporaryFile() as ausgabe:
+            code = subprocess.run(          # -P: Der Ordner dieser Datei verdeckt sonst gleichnamige Module
+                [sys.executable, "-P", str(FINDER_SKRIPT), *(str(bild.resolve()) for bild in bilder)],
+                stdin=subprocess.DEVNULL, stdout=ausgabe, stderr=subprocess.DEVNULL, timeout=FINDER_ZEITLIMIT_S,
+                check=False, **flags).returncode
+            ausgabe.seek(0)
+            stellen = json.loads(ausgabe.read().splitlines()[-1])
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        raise PruefungFehlt(SATZ_FINDER_FEHLT) from None
+    if code != 0 or not isinstance(stellen, list) or not all(type(zahl) is int for zahl in stellen):
+        raise PruefungFehlt(SATZ_FINDER_FEHLT)
+    return stellen
 
 
 class _Messmodell:
@@ -215,12 +245,30 @@ def bild_zurichten(roh: bytes, ziel: Path) -> str | None:
     return None
 
 
+def _ist_schrift(text: str) -> bool:
+    """Ein Wort oder eine Zahl, oder genug einzelne Zeichen nebeneinander, von denen eines mehr ist als ein Strich."""
+    if _WORT.search(text):
+        return True
+    for zeile in text.splitlines():
+        for einzeln, gruppe in groupby(zeile.split(), str.isalnum):
+            zeichen = list(gruppe)
+            if einzeln and len(zeichen) >= EINZELNE_MIN and not _STRICHE.issuperset(zeichen):
+                return True
+    return False
+
+
 def _schrift(bilder: list[Path], augen: Augen) -> bool:
-    """Steht in einem der Bilder Schrift?"""
+    """Steht in einem der Bilder Schrift? Der Schriftfinder braucht Sekunden je Bild und sucht nur, wenn nichts
+    gelesen wurde."""
     texte = augen.schrift(bilder)
     if len(texte) != len(bilder):
         raise PruefungFehlt(SATZ_SCHRIFT_FEHLT)
-    return any(_SCHRIFT.search(text) for text in texte)
+    if any(map(_ist_schrift, texte)):
+        return True
+    stellen = augen.stellen(bilder)
+    if len(stellen) != len(bilder):
+        raise PruefungFehlt(SATZ_FINDER_FEHLT)
+    return max(stellen) >= STELLEN_MIN
 
 
 def _grau(bild: Path, breite: int, hoehe: int) -> np.ndarray:

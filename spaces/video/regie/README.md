@@ -125,10 +125,10 @@ still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `n
   weiter, auch beim Wechsel zwischen Clip und Bild. Satz, Schlagwort und Unterzeile kosten nichts.
 - **Trockenlauf:** bestellt nichts und zeichnet Musterbilder, auch mit Obergrenze und ohne `--mit-kosten`.
 - **Prüfung:** Jedes Bild und jeder Clip wird am PC gemessen: Größe, lesbare Schrift, Nähe zum Motiv, Doppeltes,
-  Bewegung. Dazu braucht es Windows, ffmpeg und das Messmodell in `FASTEMBED_CACHE_PATH`; geladen wird es nie von
-  selbst. Ohne sie wird kein Bild beschafft, auch kein bezahltes.
-- **Was sie nicht sieht:** Sehr große Schrift (ab etwa 140 Punkt Höhe) überliest sie oft. Ob ein Bild schön ist, ob
-  Hände und Gesichter stimmen und ob es den Satz trifft, beurteilt sie nicht. Vor dem Veröffentlichen ansehen.
+  Bewegung. Dazu braucht es Windows, ffmpeg, EasyOCR und das Messmodell in `FASTEMBED_CACHE_PATH`; geladen wird nie
+  von selbst. Fehlt eines, wird kein Bild beschafft, auch kein bezahltes.
+- **Was sie nicht sieht:** oft sehr große Schrift (ab etwa 140 Punkt Höhe) und stark verkürzte oder winzige Schrift auf
+  Bildschirmen. Ob Hände stimmen und das Bild zum Satz passt, beurteilt sie nicht. Vor dem Veröffentlichen ansehen.
 - **Bericht:** Sekunden je Art, Bilder und Clips nach Herkunft, Credits (auch die des Films, wenn er mehr ausgab), jeder
   entfallene Einschub mit Grund. Er nennt, was das Video zeigt; Bezahltes, das darin fehlt, steht als eigener Satz da.
 

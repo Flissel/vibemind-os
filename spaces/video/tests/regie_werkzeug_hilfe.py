@@ -212,7 +212,7 @@ class QuellenAttrappe:
 
     def quellen(self) -> Quellen:
         return Quellen(
-            augen=Augen(schrift=self._schrift, motiv=lambda *_: 0.3,
+            augen=Augen(schrift=self._schrift, stellen=lambda bilder: [0] * len(bilder), motiv=lambda *_: 0.3,
                         clip=lambda _: {"breite": 1920, "hoehe": 1080, "dauer_s": 5.0},
                         clipbild=lambda _, sekunde, ziel: ziel.write_bytes(self._bild(round(sekunde * 100)))),
             bild_preis=lambda _: self._preis("bild"), bild_bestellen=lambda _: (self._nummer("bild"), None),
