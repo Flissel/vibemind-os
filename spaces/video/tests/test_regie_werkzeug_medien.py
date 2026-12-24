@@ -82,7 +82,8 @@ class Welt:
 
     def quellen(self) -> Quellen:
         return Quellen(
-            augen=Augen(schrift=self._schrift, motiv=self._motiv, clip=lambda datei: self.clip_lesen(datei),
+            augen=Augen(schrift=self._schrift, stellen=lambda bilder: [0] * len(bilder), motiv=self._motiv,
+                        clip=lambda datei: self.clip_lesen(datei),
                         clipbild=lambda _, sekunde, ziel: ziel.write_bytes(bild_bytes(round(sekunde * 100)))),
             bild_preis=lambda _: self._preis("bild"), bild_bestellen=self._bild_bestellen,
             clip_preis=lambda *_: self._preis("clip"), clip_bestellen=self._clip_bestellen,

@@ -55,7 +55,8 @@ def augen(**ersatz: Any) -> Augen:
     def clipbild(_: Path, sekunde: float, ziel: Path) -> None:
         bild(round(sekunde * 100)).save(ziel)
 
-    return Augen(**({"schrift": lambda bilder: [""] * len(bilder), "motiv": lambda *_: 0.3, "clipbild": clipbild,
+    return Augen(**({"schrift": lambda bilder: [""] * len(bilder), "stellen": lambda bilder: [0] * len(bilder),
+                     "motiv": lambda *_: 0.3, "clipbild": clipbild,
                      "clip": lambda _: {"breite": 1920, "hoehe": 1080, "dauer_s": 5.0}} | ersatz))
 
 
@@ -117,16 +118,30 @@ def test_kaputte_exif_daten_heissen_nicht_lesbar(tmp_path: Path, angabe: tuple[i
 # --- Schrift, Motiv, Doppeltes -------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("text", ["", ".", "i", "I . |", "a - 1", " \n "])
+@pytest.mark.parametrize("text", ["", ".", "i", "I . |", "a - 1", " \n ", "7 3", "7\n3\n4", "i l I 1", "1 1 1 1"])
 def test_einzelne_zeichen_sind_keine_schrift(tmp_path: Path, text: str) -> None:
     assert bild_maengel(ablegen(tmp_path / "a.jpg"), MOTIV, [], augen(schrift=lambda _: [text])) == []
 
 
-@pytest.mark.parametrize("text", ["Mutual Bank", "a1", "42", "Öl", ". ab ."])
+@pytest.mark.parametrize("text", ["Mutual Bank", "a1", "42", "Öl", ". ab .", "7 3 4 5 6", "1 + 1 7 3 4", "S A L E"])
 def test_schrift_faellt_durch(tmp_path: Path, text: str) -> None:
     maengel = bild_maengel(ablegen(tmp_path / "a.jpg"), MOTIV, [], augen(schrift=lambda _: [text]))
     assert len(maengel) == 1 and "Schrift" in maengel[0]
     assert text not in maengel[0]
+
+
+@pytest.mark.parametrize(("stellen", "gut"), [(0, True), (1, True), (2, False), (30, False)])
+def test_schriftstellen_ab_grenzwert(tmp_path: Path, stellen: int, gut: bool) -> None:
+    """Kleine, schraege Schrift findet nur der Schriftfinder; eine einzelne Stelle ist oft Rad oder Knopf."""
+    maengel = bild_maengel(ablegen(tmp_path / "a.jpg"), MOTIV, [], augen(stellen=lambda _: [stellen]))
+    assert maengel == ([] if gut else ["Im Bild steht Schrift."])
+
+
+def test_schriftfinder_laeuft_nur_ohne_gelesenes(tmp_path: Path) -> None:
+    """Er braucht Sekunden je Bild: Was die Texterkennung schon gelesen hat, sucht er nicht noch einmal."""
+    maengel = bild_maengel(ablegen(tmp_path / "a.jpg"), MOTIV, [],
+                           augen(schrift=lambda _: ["SALE"], stellen=fehlt("nicht noetig")))
+    assert maengel == ["Im Bild steht Schrift."]
 
 
 @pytest.mark.parametrize(("wert", "gut"), [(0.23, True), (0.31, True), (0.2299, False), (float("nan"), False)])
@@ -276,7 +291,7 @@ def test_bereit_probiert_alles_einmal() -> None:
     assert bereit(augen()) is None
 
 
-@pytest.mark.parametrize("stueck", ["schrift", "motiv", "clip", "clipbild"])
+@pytest.mark.parametrize("stueck", ["schrift", "stellen", "motiv", "clip", "clipbild"])
 def test_bereit_nennt_was_fehlt(stueck: str) -> None:
     assert bereit(augen(**{stueck: fehlt("Das fehlt hier.")})) == "Das fehlt hier."
 
@@ -338,6 +353,64 @@ def test_bereit_ohne_messmodell(monkeypatch: pytest.MonkeyPatch) -> None:
     fastembed_attrappe(monkeypatch, ValueError("Could not load model from C:/irgendwo"))
     satz = bereit(augen(motiv=Augen.echt().motiv))
     assert satz is not None and "Messmodell" in satz and "irgendwo" not in satz
+
+
+# --- Schriftfinder -------------------------------------------------------------------------------
+
+
+def finder_attrappe(monkeypatch: pytest.MonkeyPatch, ausgabe: bytes, code: int = 0,
+                    fehler: Exception | None = None) -> list[tuple[list[str], dict]]:
+    aufrufe = []
+
+    def run(args: list[str], **angaben: Any) -> Any:
+        aufrufe.append((args, angaben))
+        if fehler is not None:
+            raise fehler
+        angaben["stdout"].write(ausgabe)
+        return subprocess.CompletedProcess(args, code)
+
+    monkeypatch.setattr(sichtpruefung.subprocess, "run", run)
+    return aufrufe
+
+
+def test_schriftfinder_sucht_alle_bilder_in_einem_prozess(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    aufrufe = finder_attrappe(monkeypatch, b"Hinweis einer Bibliothek\r\n[0, 3]\r\n")
+    dateien = [tmp_path / "ä b.jpg", tmp_path / "c.jpg"]
+    assert Augen.echt().stellen(dateien) == [0, 3]
+    [(args, angaben)] = aufrufe
+    assert args[:2] == [sys.executable, "-P"] and Path(args[2]).name == "schrift_finden.py" and Path(args[2]).is_file()
+    assert args[3:] == [str(datei.resolve()) for datei in dateien] and angaben["timeout"] == 180
+
+
+@pytest.mark.parametrize(("ausgabe", "code"), [
+    (b"", 0), (b"[1]\n", 1), (b"Fehler\n", 0), (b"{}\n", 0), (b"[null]\n", 0), (b"[]\n", 0), (b"[0, 0]\n", 0)])
+def test_kaputte_antwort_des_schriftfinders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ausgabe: bytes,
+                                            code: int) -> None:
+    finder_attrappe(monkeypatch, ausgabe, code)
+    with pytest.raises(PruefungFehlt, match="Schriftfinder"):
+        bild_maengel(ablegen(tmp_path / "a.jpg"), MOTIV, [], augen(stellen=Augen.echt().stellen))
+
+
+@pytest.mark.parametrize("fehler", [subprocess.TimeoutExpired("x", 180), OSError("C:/geheim")])
+def test_bereit_ohne_schriftfinder(monkeypatch: pytest.MonkeyPatch, fehler: Exception) -> None:
+    finder_attrappe(monkeypatch, b"", fehler=fehler)
+    satz = bereit(augen(stellen=Augen.echt().stellen))
+    assert satz is not None and "Schriftfinder" in satz and "geheim" not in satz
+    assert "EASYOCR_MODULE_PATH" in sichtpruefung.ABHILFE[satz]
+
+
+def test_schriftfinder_findet_kleine_schrift(tmp_path: Path) -> None:
+    """Der echte Schriftfinder, wo er eingerichtet ist."""
+    leer, voll = ablegen(tmp_path / "leer.jpg"), Image.new("RGB", (1920, 1080), "white")
+    for zeile in range(4):
+        ImageDraw.Draw(voll).text((300, 400 + 60 * zeile), "Quartalsbericht", fill="black",
+                                  font=ImageFont.load_default(26))
+    voll.save(tmp_path / "voll.jpg")
+    try:
+        stellen = Augen.echt().stellen([leer, tmp_path / "voll.jpg"])
+    except PruefungFehlt as grund:
+        pytest.skip(str(grund))
+    assert stellen[0] < sichtpruefung.STELLEN_MIN <= stellen[1]
 
 
 # --- Texterkennung -------------------------------------------------------------------------------
