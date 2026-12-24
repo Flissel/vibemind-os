@@ -332,6 +332,10 @@ geklappt hat.
 
 - **Not-Aus:** die Datei `STOP` im Aufgaben-Ordner ([Befehle](../sprache/README.md#not-aus)). Der Starter sieht auch dann
   danach, wenn das Gehirn ausfällt.
+- **Echte Klicks ausschalten** (`VIBEMIND_DESKTOP_AUSFUEHREN` am Werkzeug-Dienst) hält einen echten Auftrag an, aber erst,
+  wenn der Werkzeug-Dienst **neu gestartet** ist, denn er liest den Schalter nur beim Start. Danach merkt es das Gehirn in
+  etwa 5 Sekunden, antwortet der Dienst nur langsam, auch später. Wenn es eilt, einen der beiden Wege darüber nehmen. Wer echte
+  Klicks einschaltet, ändert an einem laufenden Trockenlauf nichts.
 - **Den Starter beenden** (Strg+C): Er hält den Auftrag an. Das Programm kann dabei noch bis zu 4 Sekunden weiterlaufen.
   Wird der Starter abgeschossen, endet das Programm sofort mit ihm.
 - **Zweimal Esc** sehen Freefall und der Sprachdienst. Der Sprachdienst hält damit nur an, was er selbst übergeben hat, und
@@ -378,6 +382,7 @@ Freefall entstehen kann; andere Gründe betreffen jede Desktop-Aufgabe.
 | `zeitgrenze` | Der Auftrag dauerte zu lange, möglich sind höchstens etwa 7 Minuten; in kleinere Aufträge teilen |
 | `not_aus` | Die Datei `STOP` liegt im Aufgaben-Ordner; [so wird der Not-Aus aufgehoben](../sprache/README.md#not-aus) |
 | `gestoppt`, `von_aussen_beendet` | Jemand hat den Auftrag angehalten; nichts zu tun |
+| `klicks_ausgeschaltet` | Jemand hat echte Klicks ausgeschaltet, während der Auftrag lief. Am Bildschirm nachsehen, wie weit er kam |
 | `aufgabenbuch_nicht_lesbar` | Der Werkzeug-Dienst antwortet nicht; läuft er? |
 | `freigabe_ausstehend` | Der Auftrag wartet in OpenFang auf eine Freigabe |
 | `schleife_abgebrochen` | Ein unerwarteter Fehler im Gehirn; in dessen Log nachsehen |

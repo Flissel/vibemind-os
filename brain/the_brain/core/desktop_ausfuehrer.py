@@ -33,7 +33,8 @@ Hinter ``ZweiterAusfuehrer`` steht bei zulässiger Adresse der Starter am PC (``
   Hand beendet hat. Sonst bleibt der Platz belegt.
 - Esc und Tasten, die ein fremdes Programm sendet, sieht auch der Tastenfaden des Sprachdienstes: Zwei Esc in 0,6 s
   zählen dort als Stopp.
-- Ob Trockenlauf ist, wird nur beim Start gelesen. Wer ihn unterwegs einschaltet, hält das Programm damit nicht an.
+- Ob Trockenlauf ist, steht mit dem Start fest. Wer echte Klicks unterwegs ausschaltet, hält einen echten Lauf an, sobald
+  der Werkzeug-Dienst "aus" meldet, also nach dessen Neustart. Wer sie einschaltet, ändert an einem Trockenlauf nichts.
 - Startet das Gehirn neu, weiß es nichts mehr von einer Fahrt. Der Starter beendet sie, wenn ihn niemand mehr nach
   dem Stand fragt; bis dahin sagt ``bereit``, dass er beschäftigt ist.
 """
@@ -63,7 +64,7 @@ SCHLEIFE, ZWEITER = "schleife", "zweiter"
 AUSFUEHRER = (SCHLEIFE, ZWEITER)
 
 TAKT_S = 0.5               # so oft sieht der Wächter nach
-BUCH_TAKT_S = 5.0          # so oft fragt er den Werkzeug-Dienst, wenn er das Buch nicht selbst lesen kann
+BUCH_TAKT_S = 5.0          # so oft fragt er den Werkzeug-Dienst nach Buch und Schalter
 BUCH_ZEIT_S = 5.0          # so lange wartet er dabei auf die Antwort
 HALT_WARTET_S = 5.0        # so lange darf das Programm nach dem Anhalten noch brauchen
 NACHWACHT_S = 2.0          # so oft versucht es die Nachwache danach noch einmal
@@ -405,16 +406,44 @@ def _ende_im_buch(stand: Any) -> Optional[_Ende]:
 
 
 class _Waechter:
-    """Sagt, ob eine Fahrt enden muss: Halt, Not-Aus, geschlossenes Buch oder Zeitgrenze."""
+    """Sagt, ob eine Fahrt enden muss: Halt, Not-Aus, geschlossenes Buch, ausgeschaltete Klicks oder Zeitgrenze."""
 
     def __init__(self, fahrt: _Fahrt, werkzeug: Callable[[str, dict], Any], uhr: Callable[[], float]) -> None:
         self._fahrt, self._werkzeug, self._uhr = fahrt, werkzeug, uhr
         self._beginn, self._naechste_frage, self._ohne_stand = uhr(), 0.0, 0
+        self.echt = False                         # im Buch steht klar, dass wirklich geklickt wird
+        self._klicks_aus, self._frager = False, None
+
+    def klicks_aus(self, stand: Any) -> Optional[_Ende]:
+        """Nur ein klares Nein des Werkzeug-Dienstes zählt. Ein älterer nennt den Schalter nicht."""
+        if self.echt and isinstance(stand, Mapping) and stand.get("ausfuehren") is False:
+            self._klicks_aus = True
+        if not self._klicks_aus:
+            return None
+        grund = "klicks_ausgeschaltet"
+        return "abgebrochen", grund, grund_satz(grund), False
+
+    def _nach_dem_schalter_fragen(self) -> None:
+        """Im eigenen Faden, nie zwei zugleich: Im Buch steht der Schalter nicht, und der Dienst kann hängen."""
+        if not self.echt or _lebt(self._frager) or time.monotonic() < self._naechste_frage:
+            return
+
+        def fragen() -> None:
+            try:
+                self.klicks_aus(self._werkzeug("desktop_task_status", {"task_id": self._fahrt.task_id}))
+            except Exception:  # noqa: BLE001 - keine Auskunft ist kein Nein, die nächste Frage kommt
+                pass
+
+        self._naechste_frage = time.monotonic() + BUCH_TAKT_S
+        self._frager = threading.Thread(target=fragen, name=f"desktop-schalter-{self._fahrt.task_id}", daemon=True)
+        self._frager.start()
 
     def ende(self) -> Optional[_Ende]:
         if self._fahrt.halt.is_set():
             return _GESTOPPT
         stand: Any = _buch_aus_datei(self._fahrt.task_id)
+        if stand is not None:
+            self._nach_dem_schalter_fragen()
         if stand is not None or time.monotonic() >= self._naechste_frage:
             if stand is None:
                 # Mit Frist: Ein Dienst, der hängt, darf weder Halt noch Zeitgrenze aufhalten.
@@ -423,7 +452,7 @@ class _Waechter:
                     BUCH_ZEIT_S, vorgabe=None, name="desktop_buch", immer=True)
                 self._naechste_frage = time.monotonic() + (BUCH_TAKT_S if isinstance(stand, Mapping) else 0.0)
             self._ohne_stand = 0 if isinstance(stand, Mapping) else self._ohne_stand + 1
-            ende = _ende_im_buch(stand)
+            ende = _ende_im_buch(stand) or self.klicks_aus(stand)
             # Unterwegs beendet ein einzelner Fehlversuch nichts: Der nächste Takt fragt gleich noch einmal.
             if ende is not None and not (self._ohne_stand == 1 and self._fahrt.faden is not None):
                 return ende
@@ -466,6 +495,10 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
             if ende is not None:
                 return abschluss(*ende)
             trocken = stand["trocken"] if isinstance(stand.get("trocken"), bool) else None
+            waechter.echt = trocken is False
+            ende = waechter.klicks_aus(stand)
+            if ende is not None:
+                return abschluss(*ende)
             if trocken is not False and ausfuehrer.kann_trocken is not True:
                 return abschluss("fehlgeschlagen", "trockenlauf_nicht_moeglich",
                                  grund_satz("trockenlauf_nicht_moeglich"))

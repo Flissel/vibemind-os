@@ -64,6 +64,7 @@ OHNE_WERT = {
     "start_fehler": "Start gescheitert",
     "dienst_nicht_erreichbar": "Desktop-Dienst nicht erreichbar",
     "ausfuehrer_unbekannt": "Ausführer unbekannt",
+    "klicks_ausgeschaltet": "echte Klicks unterwegs ausgeschaltet",
     "zweiter_nicht_eingerichtet": "Ausführer nicht eingerichtet",
     "zweiter_adresse_unzulaessig": "Adresse des Ausführers nicht zulässig",
     "zweiter_nicht_erreichbar": "Ausführer nicht erreichbar",

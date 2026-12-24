@@ -276,6 +276,16 @@ class DesktopMcpServerTests(unittest.TestCase):
         buch = json.loads(Path(self.ordner.name, f"{kennung}.json").read_text(encoding="utf-8"))
         self.assertNotIn("not_aus", buch)
 
+    def test_the_task_status_reports_todays_switch_not_the_one_at_the_start(self) -> None:
+        os.environ["VIBEMIND_DESKTOP_AUSFUEHREN"] = "1"
+        kennung = self.start()
+        for wert, erwartet in (("1", True), ("0", False), ("", False)):
+            os.environ["VIBEMIND_DESKTOP_AUSFUEHREN"] = wert
+            stand = self.server.call_tool("desktop_task_status", {"task_id": kennung})
+            self.assertEqual((stand["ausfuehren"], stand["trocken"]), (erwartet, False))
+        buch = json.loads(Path(self.ordner.name, f"{kennung}.json").read_text(encoding="utf-8"))
+        self.assertNotIn("ausfuehren", buch)
+
     # ── Ausgang eines Tipp-Schritts (Lauf 51) ────────────────────────────────────────────────────
 
     def _tippen_mit(self, antwort):

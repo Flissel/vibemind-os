@@ -76,6 +76,7 @@ _GRUND = {
     "zweiter_nicht_erreichbar": "Der zweite Ausführer läuft nicht.",
     "zweiter_anbindung_fehlt": "Der zweite Ausführer läuft, ist aber noch nicht angebunden.",
     "trockenlauf_nicht_moeglich": "Der zweite Ausführer kann keinen Trockenlauf; echte Klicks sind aus.",
+    "klicks_ausgeschaltet": "Echte Klicks wurden ausgeschaltet, darum wurde der Auftrag angehalten.",
     "zweiter_gescheitert": "Der zweite Ausführer hat die Aufgabe nicht geschafft.",
     "keine_ziel_app": "Der Auftrag nennt keine App, die der zweite Ausführer bedienen darf.",
     "braucht_bestaetigung": "Ein Schritt hätte eine Bestätigung gebraucht und wurde deshalb nicht ausgeführt.",

@@ -481,6 +481,103 @@ def test_stopp_und_not_aus_und_zeitgrenze_rufen_stoppen(
     assert attrappe.gestoppt >= 1 and attrappe.zurueck.is_set()
 
 
+KLICKS = "VIBEMIND_DESKTOP_AUSFUEHREN"                     # liest der Werkzeug-Dienst, hier im selben Prozess
+
+
+@pytest.mark.parametrize("ueber_datei", [True, False], ids=["datei", "dienst"])
+def test_wer_echte_klicks_ausschaltet_haelt_den_laufenden_auftrag_an(echt, bauen, monkeypatch, ueber_datei):  # noqa: F811
+    if not ueber_datei:
+        monkeypatch.setattr(modul, "ordner", lambda: None)
+    attrappe = bauen("wartet")
+
+    def ausschalten():
+        attrappe.begonnen.wait(5)
+        monkeypatch.setenv(KLICKS, "0")
+
+    faden = im_faden(ausschalten)
+    ergebnis, buch = fahren(echt, attrappe)
+    faden.join(5)
+    assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == ("abgebrochen", "klicks_ausgeschaltet", "abgebrochen")
+    assert ergebnis["trocken"] is False and attrappe.gestoppt >= 1 and attrappe.zurueck.is_set()
+    assert buch["ergebnis"] == "Echte Klicks wurden ausgeschaltet, darum wurde der Auftrag angehalten."
+
+
+@pytest.mark.parametrize("wann", ["vor der Fahrt", "bei der Vorprüfung"])
+def test_sind_echte_klicks_vor_dem_start_schon_aus_beginnt_nichts(echt, bauen, monkeypatch, wann):  # noqa: F811
+    monkeypatch.setattr(modul, "ordner", lambda: None)
+    attrappe, kennung = bauen(), echt.start()              # im Buch steht: echte Klicks
+    if wann == "vor der Fahrt":
+        monkeypatch.setenv(KLICKS, "0")
+    else:
+        attrappe.beim_bereit = lambda: monkeypatch.setenv(KLICKS, "0")
+    ergebnis = fremd_fahren(attrappe)(kennung, AUFTRAG, werkzeug=echt.werkzeug)
+    assert (ergebnis["grund"], attrappe.auftraege) == ("klicks_ausgeschaltet", [])
+
+
+@pytest.mark.parametrize("angabe", ["fehlt", None, 0, "", "nein", True])
+@pytest.mark.parametrize("ueber_datei", [True, False], ids=["datei", "dienst"])
+def test_nur_ein_klares_aus_haelt_an(echt, bauen, monkeypatch, angabe, ueber_datei):  # noqa: F811
+    """Ein älterer Werkzeug-Dienst nennt den Schalter nicht: Dann bleibt alles wie bisher."""
+    if not ueber_datei:
+        monkeypatch.setattr(modul, "ordner", lambda: None)
+    attrappe, fragen = bauen("taub"), []
+
+    def werkzeug(name, argumente):
+        antwort = echt.werkzeug(name, argumente)
+        if name == "desktop_task_status":
+            antwort = {k: v for k, v in antwort.items() if k != "ausfuehren"}
+            if angabe != "fehlt":
+                antwort["ausfuehren"] = angabe
+            if attrappe.begonnen.is_set():
+                fragen.append(1)
+                if len(fragen) == 4:
+                    attrappe.loslassen.set()
+        return antwort
+
+    ergebnis, _ = fahren(echt, attrappe, werkzeug=werkzeug)
+    assert ergebnis["zustand"] == "fertig" and len(fragen) >= 4 and attrappe.gestoppt == 0
+
+
+@pytest.mark.parametrize("schalter", ["0", "1"])
+def test_der_schalter_aendert_an_einem_trockenlauf_nichts(trocken, bauen, monkeypatch, schalter):  # noqa: F811
+    attrappe = bauen("taub")
+    attrappe.kann_trocken = True
+
+    def spaeter():
+        attrappe.begonnen.wait(5)
+        monkeypatch.setenv(KLICKS, schalter)
+        time.sleep(0.2)
+        attrappe.loslassen.set()
+
+    faden = im_faden(spaeter)
+    ergebnis, _ = fahren(trocken, attrappe)
+    faden.join(5)
+    assert (ergebnis["zustand"], ergebnis["trocken"], attrappe.gestoppt) == ("fertig", True, 0)
+
+
+def test_haengt_die_frage_nach_dem_schalter_wirkt_ein_stopp_trotzdem_sofort(echt, bauen, monkeypatch):  # noqa: F811
+    attrappe, frei, fragen = bauen("wartet"), threading.Event(), []
+
+    def werkzeug(name, argumente):
+        if name == "desktop_task_status" and attrappe.begonnen.is_set():
+            fragen.append(1)
+            frei.wait(10)
+        return echt.werkzeug(name, argumente)
+
+    def anhalten_():
+        warte_bis(lambda: fragen)
+        time.sleep(0.2)                                    # viele Takte: Es bleibt bei der einen Frage
+        halt_setzen(kennung_im_ordner(echt))
+
+    faden, beginn = im_faden(anhalten_), time.monotonic()
+    try:
+        ergebnis, _ = fahren(echt, attrappe, werkzeug=werkzeug)
+        assert ergebnis["grund"] == "gestoppt" and time.monotonic() - beginn < 3 and len(fragen) == 1
+    finally:
+        frei.set()
+        faden.join(5)
+
+
 def test_wird_das_buch_unterwegs_unlesbar_wird_angehalten(echt, bauen, monkeypatch):  # noqa: F811
     monkeypatch.setattr(modul, "ordner", lambda: None)
     attrappe = bauen("wartet")
@@ -1034,6 +1131,7 @@ def test_jeder_grund_hat_einen_satz():
     ("zweiter_nicht_erreichbar", "Der zweite Ausführer läuft nicht."),
     ("zweiter_anbindung_fehlt", "Der zweite Ausführer läuft, ist aber noch nicht angebunden."),
     ("trockenlauf_nicht_moeglich", "Der zweite Ausführer kann keinen Trockenlauf; echte Klicks sind aus."),
+    ("klicks_ausgeschaltet", "Echte Klicks wurden ausgeschaltet, darum wurde der Auftrag angehalten."),
 ])
 def test_die_saetze_sind_woertlich_vereinbart(code, satz):
     assert grund_satz(code) == satz
