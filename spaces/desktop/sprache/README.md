@@ -636,7 +636,9 @@ geprüft sind:
 
 ### Schnelle Spur ausrollen
 
-Betroffen sind die Dateien unter `spaces/desktop/sprache/` und `spaces/desktop/aufgaben.py`. Das Gehirn bleibt, wie es ist.
+Betroffen sind die Dateien unter `spaces/desktop/sprache/`, `spaces/desktop/aufgaben.py` und `spaces/desktop/app_start.py`.
+`app_start.py` ist nötig, wenn dort noch die Fassung liegt, die `blick` nur flach lädt (`import blick` ohne Bedingung): Mit ihr
+startet der Sprachdienst nicht. Das Gehirn bleibt, wie es ist.
 
 1. Warten, bis keine Desktop-Aufgabe läuft, und den Sprachdienst mit Strg+C beenden.
 2. Die Dateien in den Ordner bringen, aus dem beide Dienste laufen.
