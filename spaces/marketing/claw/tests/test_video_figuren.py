@@ -711,6 +711,60 @@ def test_aufraeumen_nur_rest_einer_widerrufenen_person(ablage):
     assert not (ablage / "redner").exists()
 
 
+def person_rest(figur, *namen):
+    """Temporaerer Ordner von person_dateien (Praefix .person-) mit den genannten Dateien, frisch."""
+    rest = figur / ".person-abc123.teil"
+    rest.mkdir(parents=True)
+    for name in namen:
+        (rest / name).write_bytes(b"x")
+    return rest
+
+
+def test_aufraeumen_person_rest_nur_halber_clip(ablage):
+    rest = person_rest(ablage / "redner", ".clip-x.teil")      # abgebrochen, bevor clip.mp4 lag
+    assert video_figuren.personen_aufraeumen(frozenset(), ablage) == 0
+    assert not rest.exists() and not (ablage / "redner").exists()
+
+
+def test_aufraeumen_person_rest_ohne_clip_mit_satz(ablage):
+    rest = person_rest(ablage / "redner", "bereit.mp4", "zu.png", "halb.png", "offen.png")
+    assert video_figuren.personen_aufraeumen(frozenset(), ablage) == 0
+    assert not rest.exists() and not (ablage / "redner").exists()
+
+
+def test_aufraeumen_person_rest_halb_entfernt_wird_wieder_versucht(ablage, monkeypatch):
+    rest = person_rest(ablage / "redner", "clip.mp4", "bereit.mp4", "zu.png", "halb.png", "offen.png")
+    echt_remove = os.remove
+
+    def remove(pfad, *a, **k):
+        if os.path.basename(pfad) == "halb.png":          # gleich in welcher Reihenfolge: clip.mp4 ist schon weg
+            clip = os.path.join(os.path.dirname(pfad), "clip.mp4")
+            if os.path.exists(clip):
+                echt_remove(clip)
+            raise PermissionError("gesperrt")
+        return echt_remove(pfad, *a, **k)
+
+    monkeypatch.setattr(os, "remove", remove)
+    assert video_figuren.personen_aufraeumen(frozenset(), ablage) == 0
+    monkeypatch.undo()
+    assert rest.is_dir() and "halb.png" in [p.name for p in rest.iterdir()]
+    assert not (rest / "clip.mp4").exists()                       # kein clip.mp4 mehr: erkannt am Namen
+    assert video_figuren.personen_aufraeumen(frozenset(), ablage) == 0
+    assert not (ablage / "redner").exists()
+
+
+def test_person_dateien_temporaerer_ordner_traegt_praefix(ablage):
+    namen = []
+
+    def vorbereiten(quelle, ordner, ausschnitt):
+        namen.append(ordner.name)
+        return _vorbereiten(quelle, ordner, ausschnitt)
+
+    video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: CLIP, vorbereiten)
+    assert len(namen) == 1 and video_figuren.PERSON_REST_MUSTER.fullmatch(namen[0])
+    assert namen[0].startswith(video_figuren.PERSON_REST_PRAEFIX)
+
+
 @pytest.mark.parametrize("alt", [False, True], ids=["frisch", "alt"])
 def test_aufraeumen_rest_unter_gueltiger_person(ablage, alt):
     ordner = person_ordner(ablage, "sprecherin", FASSUNG)

@@ -68,6 +68,8 @@ AUSSCHNITT_MUSTER = re.compile(r"[a-z]{1,20}")       # anfang, mitte, ende
 LOESCH_PRAEFIX = ".weg-"                             # Fassungs-Ordner einer Person auf dem Weg hinaus
 LOESCH_MUSTER = re.compile(r"\.weg-[0-9a-f]{64}")
 REST_MUSTER = re.compile(r"\..+\.teil")              # temporaere Ordner und Dateien (mkdtemp, _atomar)
+PERSON_REST_PRAEFIX = ".person-"                     # temporaerer Ordner von person_dateien; Bildfiguren haben keinen
+PERSON_REST_MUSTER = re.compile(r"\.person-.+\.teil")
 VORBEREITUNG_SEKUNDEN_MAX = 960                      # laenger laeuft keine Vorbereitung; aelterer Rest blieb liegen
 _LESE_BLOCK = 1024 * 1024
 _AUSSCHNITT_BYTES_MAX = 64
@@ -451,7 +453,7 @@ def person_dateien(kennung: str, fassung: str, ausschnitt: str, holen_clip, vorb
                 log.warning("Figuren: Ordner der Fassung ist eine Verknuepfung oder liegt woanders")
                 return {}
             _vorbereitung_verwerfen(ordner)          # ab hier zaehlt der alte Satz nicht mehr
-        zwischen = Path(tempfile.mkdtemp(dir=figur, prefix=".", suffix=".teil"))
+        zwischen = Path(tempfile.mkdtemp(dir=figur, prefix=PERSON_REST_PRAEFIX, suffix=".teil"))
         try:
             if roh is None:
                 shutil.copyfile(ordner / CLIP, zwischen / CLIP)
@@ -493,14 +495,18 @@ def _liste_ok(gueltig) -> bool:
 
 def _figur_aufraeumen(kennung: str, figur: Path, gueltig: frozenset, jetzt: float) -> tuple[int, int]:
     """Raeumt den Ordner einer Kennung, wenn er einer Person gehoert: (entfernte Fassungs-Ordner, stehen gebliebene
-    Eintraege). Einer Person gehoert er, wenn darin ein Fassungs-Ordner mit clip.mp4, ein .weg-Ordner oder ein
-    temporaerer Ordner mit clip.mp4 liegt; sonst (Bildfigur) wird nichts angefasst."""
+    Eintraege). Einer Person gehoert er, wenn darin ein Fassungs-Ordner mit clip.mp4, ein .weg-Ordner, ein
+    temporaerer Ordner von person_dateien (.person-*.teil, mit oder ohne Inhalt; der Name bleibt, auch wenn sein
+    Entfernen halb scheitert) oder ein anderer temporaerer Ordner mit clip.mp4 liegt; sonst (Bildfigur) wird nichts
+    angefasst."""
     eintraege = [(e.name, figur / e.name) for e in list(os.scandir(figur))]
     loesch = [p for n, p in eintraege if LOESCH_MUSTER.fullmatch(n) and _ordner_ok(p, figur)]
     personen = [p for n, p in eintraege
                 if FASSUNG_MUSTER.fullmatch(n) and _ordner_ok(p, figur) and _echte_datei(p / CLIP, p)]
     reste = [p for n, p in eintraege if REST_MUSTER.fullmatch(n) and not verknuepfung(p)]
-    if not loesch and not personen and not any(_ordner_ok(p, figur) and _echte_datei(p / CLIP, p) for p in reste):
+    person_reste = [p for p in reste if _ordner_ok(p, figur)
+                    and (PERSON_REST_MUSTER.fullmatch(p.name) or _echte_datei(p / CLIP, p))]
+    if not loesch and not personen and not person_reste:
         return 0, 0
     noch_gueltig = any(k == kennung for k, _ in gueltig)
     entfernt = bleibt = 0
