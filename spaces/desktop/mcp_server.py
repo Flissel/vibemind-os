@@ -306,12 +306,15 @@ def _http(method: str, pfad: str, body: Mapping[str, Any] | None = None, *, time
         raise AusgangUngewiss(f"dienst_fehler: unlesbare Antwort bei {pfad}") from None
 
 
-def _handeln(pfad: str, angaben: Mapping[str, Any]) -> Mapping[str, Any]:
+def _handeln(pfad: str, angaben: Mapping[str, Any], eingang: float) -> Mapping[str, Any]:
     """Klick, Text, Tasten oder Mausrad an den Desktop-Dienst, genau einmal. Die Antwort sagt ja oder nein.
 
-    Sagt sie weder das eine noch das andere, ist der Ausgang so ungewiss wie ganz ohne Antwort.
+    Sagt sie weder das eine noch das andere, ist der Ausgang so ungewiss wie ganz ohne Antwort. Gewartet wird
+    hoechstens bis ``HANDELN_FRIST_S`` nach ``eingang``. War die letzte Pruefung so langsam, dass davon nichts
+    uebrig ist, bleibt eine Sekunde: Null hiesse fuer den Socket "nicht warten", weniger waere ein Fehler.
     """
-    antwort = _http("POST", pfad, angaben, timeout=SCHRITT_TIMEOUT)
+    rest = eingang + HANDELN_FRIST_S - _uhr()
+    antwort = _http("POST", pfad, angaben, timeout=min(SCHRITT_TIMEOUT, max(1, rest)))
     if not isinstance(antwort, Mapping) or not isinstance(antwort.get("success"), bool):
         raise AusgangUngewiss(f"dienst_fehler: Antwort ohne Ergebnis bei {pfad}")
     return antwort
@@ -938,7 +941,7 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
         else:
             echt = True  # ab hier kann der Dienst geklickt haben
             try:
-                ok = _handeln("/api/mcp/click", punkt)["success"]
+                ok = _handeln("/api/mcp/click", punkt, eingang)["success"]
                 meldung = "ausgeführt" if ok else "dienst_fehler: der Desktop-Dienst meldet keinen Erfolg"
                 grund = None if ok else "dienst_fehler"
             except AusgangUngewiss as exc:
@@ -1186,6 +1189,9 @@ def _vordergrund_pruefen(aktiv: Mapping[str, Any], art: str) -> Optional[str]:
 # als gescheitert: Am 23.12.2026 brauchte das Anlegen der Aufgabendatei bei ueberlasteter Platte fast drei Minuten.
 # Dann darf weder eine Aufgabe offen bleiben noch ein Klick nachkommen.
 ANTWORT_FRIST_S = 45
+# Bis hier, ebenfalls ab dem Eingang, wartet der Dienst auf den Ausgang eines gesendeten Schritts. Danach bleiben noch
+# das Nachtragen im Buch (bis zu fuenf Versuche) und die Antwort, bevor das Gehirn aufgibt.
+HANDELN_FRIST_S = 55
 START_ZU_SPAET = "Zu spät angelegt: Auf diesen Start wartet niemand mehr."
 _uhr = time.monotonic
 
@@ -1337,7 +1343,7 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             meldung = "trocken: gebucht, nicht ausgeführt"
         else:
             echt = True  # ab hier kann der Dienst gehandelt haben, auch wenn die Antwort ausbleibt
-            antwort = _handeln(pfad, an_dienst)
+            antwort = _handeln(pfad, an_dienst, eingang)
             ok = antwort["success"]
             if not ok:
                 meldung = "der Desktop-Dienst meldet keinen Erfolg"
