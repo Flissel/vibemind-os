@@ -193,7 +193,7 @@ def frisch(spuren: Any, zeilen: Any) -> List[Dict[str, Any]]:
 
 # ── Aus dem Aufgabenbuch des Desktops (spaces/desktop/aufgaben.py) ────────────────────────
 
-def aus_desktop(aufgabe: Any, *, mit_meldung: bool = False) -> Dict[str, Any]:
+def aus_desktop(aufgabe: Any, *, mit_meldung: bool = False, ausfuehrer: Any = None) -> Dict[str, Any]:
     """Die Spur einer Desktop-Aufgabe aus ihrem Eintrag im Aufgabenbuch.
 
     Gelesen werden nur Kennung, Zustand, Zeiten, Ergebnis und je Schritt Nummer, Zeit, Art,
@@ -201,7 +201,9 @@ def aus_desktop(aufgabe: Any, *, mit_meldung: bool = False) -> Dict[str, Any]:
     Schritte (was getippt oder wohin geklickt wurde). Die ``meldung`` eines Schritts kann
     Programmnamen und Fenstertitel enthalten; sie kommt nur mit ``mit_meldung=True`` mit
     (der Plan-Ausfuehrer setzt es, solange ``BEREICHS_SPUR_DESKTOP_MELDUNG`` nicht ausschaltet;
-    Entscheidung des Betreibers, 01.12.2026). Ohne ``schritte`` im Eintrag: nicht gemeldet."""
+    Entscheidung des Betreibers, 01.12.2026). Ohne ``schritte`` im Eintrag: nicht gemeldet.
+    ``ausfuehrer`` kommt aus dem Abschluss: "zweiter" nennt den zweiten Ausfuehrer, alles andere
+    die Schleife."""
     a = aufgabe if isinstance(aufgabe, dict) else {}
     zustand = a.get("zustand")
     stand = ("laeuft" if zustand == "laeuft" else "fertig" if zustand == "fertig"
@@ -212,7 +214,8 @@ def aus_desktop(aufgabe: Any, *, mit_meldung: bool = False) -> Dict[str, Any]:
         schritte = [schritt(s.get("nr"), s.get("art"), zeit=s.get("zeit"), ok=s.get("ok"),
                             dauer_ms=s.get("dauer_ms"), meldung=s.get("meldung") if mit_meldung else None)
                     for s in roh if isinstance(s, dict)]
-    return spur(auftrag_id=a.get("id"), bereich="desktop", agent="desktop-schleife", stand=stand,
+    agent = "desktop-zweiter" if ausfuehrer == "zweiter" else "desktop-schleife"
+    return spur(auftrag_id=a.get("id"), bereich="desktop", agent=agent, stand=stand,
                 quelle="desktop_aufgabenbuch", begonnen=a.get("begonnen"), beendet=a.get("beendet"),
                 ergebnis=a.get("ergebnis"), schritte=schritte)
 

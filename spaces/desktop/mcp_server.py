@@ -1317,7 +1317,10 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
             if arguments.get("task_id"):
                 # not_aus steht dabei, damit die Schleife den Not-Aus VOR einem Modellaufruf sieht
                 # (Lauf 51: nach STOP lief noch eine Runde an). Nur gemeldet, nicht ins Buch geschrieben.
-                return {**aufgaben.lesen(arguments["task_id"]), "not_aus": aufgaben.not_aus()}
+                # ausfuehren ist der Schalter von heute (im Buch steht nur ``trocken`` vom Start): Daran sieht der
+                # zweite Ausführer, dass jemand echte Klicks ausgeschaltet hat. Auch das steht nur hier.
+                return {**aufgaben.lesen(arguments["task_id"]), "not_aus": aufgaben.not_aus(),
+                        "ausfuehren": _ausfuehren_erlaubt(os.environ)}
             return aufgaben.letzte() or {"aufgabe": None}
     except aufgaben.AufgabenFehler as exc:
         raise ToolError(str(exc)) from None

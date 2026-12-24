@@ -989,7 +989,7 @@ class PlanExecutor:
             schalter = os.environ.get("BEREICHS_SPUR_DESKTOP_MELDUNG", "").strip().lower()
             mit_meldung = schalter in ("", "1", "true", "ja", "an", "on", "yes")
             _bs.melden(getattr(self, "_decision_graph", None), trace_id,
-                       _bs.aus_desktop(dict(buch), mit_meldung=mit_meldung))
+                       _bs.aus_desktop(dict(buch), mit_meldung=mit_meldung, ausfuehrer=abschluss.get("ausfuehrer")))
         except Exception as e:  # noqa: BLE001
             logger.debug(f"[plan-executor] Desktop-Spur nicht gemeldet: {type(e).__name__}")
 

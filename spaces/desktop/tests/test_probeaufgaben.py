@@ -304,6 +304,23 @@ def test_ueber_jeden_grund_des_gehirns_ist_entschieden():
     assert niederlagen <= bekannt and not niederlagen & ohne_wert
 
 
+@pytest.mark.parametrize("grund", [
+    "ziel_app_startet_nicht", "ziel_app_nicht_offen", "fenster_gesperrt", "zweiter_beschaeftigt",
+    "zweiter_unvollstaendig", "zweiter_port_belegt", "zweiter_abo_nicht_erreichbar", "zweiter_schluessel",
+    "zweiter_aufruf_falsch", "zweiter_anderer_laeuft", "zweiter_abgebrochen"])
+def test_was_den_zweiten_gar_nicht_fahren_liess_ist_ohne_wert(grund):
+    messung = los(Klient([stand("fehlgeschlagen", grund=grund)]), "j", ausfuehrer="zweiter")
+    assert (messung.geschafft, messung.zustand, messung.eingriffe) == (False, grund, None)
+    assert vergleich([A], [gemessen(A, "schleife"), messung])["urteil"] == "offen"
+
+
+@pytest.mark.parametrize("grund", ["keine_ziel_app", "braucht_bestaetigung", "zweiter_gescheitert"])
+def test_eine_echte_niederlage_des_zweiten_zaehlt(grund):
+    messung = los(Klient([stand("fehlgeschlagen", grund=grund)]), "j", "n", "0", ausfuehrer="zweiter")
+    assert (messung.geschafft, messung.zustand, messung.eingriffe) == (False, "fehlgeschlagen", 0)
+    assert vergleich([A], [gemessen(A, "schleife"), messung])["urteil"] == "nicht_besser"
+
+
 def test_fuhr_ein_anderer_ausfuehrer_zaehlt_es_nicht():
     messung = los(Klient([stand()], fremd=True), "j", ausfuehrer="zweiter")
     assert (messung.geschafft, messung.zustand) == (False, "anderer_ausfuehrer")

@@ -61,7 +61,7 @@ def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
         taste=taste,
         taste_code=TASTEN[taste],
         bedenkzeit_s=_bedenkzeit(wert("BEDENKZEIT", "1.5")),
-        schluessel=_schluessel(wert("SCHLUESSEL"), wert("SCHLUESSEL_FILE")),
+        schluessel=schluessel_lesen(wert("SCHLUESSEL"), wert("SCHLUESSEL_FILE")),
         sprache=_sprache(wert("SPRACHE", "de")),
     )
 
@@ -108,7 +108,7 @@ def _bedenkzeit(text: str) -> float:
     return sekunden
 
 
-def _schluessel(schluessel: str, datei: str) -> str:
+def schluessel_lesen(schluessel: str, datei: str) -> str:
     """Die Datei geht vor. Ist sie nicht lesbar, gibt es keinen Schlüssel: nie still auf die Umgebung
     ausweichen, sonst wirkte ein vergessener alter Wert weiter (wie ``geheimnis`` im Brain)."""
     quelle = "VIBEMIND_SPRACHE_SCHLUESSEL"

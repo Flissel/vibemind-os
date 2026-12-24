@@ -19,7 +19,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
-import blick
+if __package__:  # Teil des Pakets (Starter); der Werkzeug-Dienst laedt die Datei flach neben sich
+    from . import blick
+else:
+    import blick
 
 # Schluessel -> Anzeigename, Programmdatei (wie blick.programm_aus_pid: klein, ohne ".exe"),
 # Fensterklasse (nur wenn das Programm auch Fenster hat, die keine App-Fenster sind).

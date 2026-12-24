@@ -412,6 +412,48 @@ def test_stopp_haelt_auch_an_wessen_aufgabe_zu_ist_und_die_maus_trotzdem_hat(wel
     assert welt.angehalten == ["dt-getippt", "dt-haengt"]
 
 
+# --- Stopp: ein Lauf, von dem dieses Gehirn nichts weiß ---------------------------------------
+
+
+def mit_rest(welt, antwort, rufe=None):
+    def rest_anhalten():
+        if rufe is not None:
+            rufe.append(1)
+        return antwort
+
+    return Leitstelle(starten=welt.starten, anhalten=welt.anhalten, laufende=lambda: welt.laufend,
+                      rest_anhalten=rest_anhalten, mit_faden=False)
+
+
+def test_ein_bestaetigt_angehaltener_rest_heisst_angehalten(welt):
+    """Der Sprachdienst liest an ``angehalten``, ob der Stopp etwas bewirkt hat."""
+    antwort = mit_rest(welt, True).stopp()
+    assert antwort == {"ok": True, "angehalten": "zweiter", "verworfen": 0,
+                       "text": "Angehalten, es folgt kein weiterer Schritt."}
+    welt.laufend = "dt-getippt"
+    assert mit_rest(welt, True).stopp()["angehalten"] == "dt-getippt"
+
+
+@pytest.mark.parametrize("laufend", [None, "dt-getippt"])
+def test_ein_unbestaetigter_rest_ist_kein_ok(welt, laufend):
+    """Ohne ``grund``: Dann setzt der Aufrufer den Not-Aus, und den sieht auch der Starter."""
+    welt.laufend = laufend
+    antwort = mit_rest(welt, False).stopp()
+    assert (antwort["ok"], antwort["angehalten"], "grund" in antwort) == (False, None, False)
+    assert "zweiten Ausführers" in antwort["text"] and "nicht bestätigt" in antwort["text"]
+
+
+def test_scheitert_schon_das_eigene_anhalten_wartet_niemand_auf_den_starter(welt):
+    welt.laufend, welt.anhalten_antwort, rufe = "dt-A", False, []
+    assert mit_rest(welt, True, rufe).stopp()["ok"] is False and rufe == []
+
+
+def test_ohne_rest_bleibt_bei_mehreren_prozessen_offen_ob_etwas_laeuft(welt, monkeypatch):
+    monkeypatch.setenv(PROZESSE, "2")
+    for antwort in (None, True):
+        assert mit_rest(welt, antwort).stopp()["ok"] is False
+
+
 def test_stopp_waehrend_des_starts_haelt_sofort_nach_dem_start_an(ls, welt):
     a, b = auftrag(ls, "A"), auftrag(ls, "B")
     antworten = []

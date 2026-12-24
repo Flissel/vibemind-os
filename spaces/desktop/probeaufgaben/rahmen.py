@@ -47,7 +47,7 @@ NICHT_ERREICHBAR, UNGEWISS, REAGIERT_NICHT = "nicht_erreichbar", "ungewiss", "re
 NIEDERLAGEN = (
     "agent_bricht_ab", "vorschlaege_abgelehnt", "agent_hat_werkzeug_benutzt", "rundengrenze", "aufrufgrenze",
     "zeitgrenze", "abgelaufen", "falsches_fenster", "auswahl_nicht_bestaetigt", "tippen_ohne_wirkung", "kein_textziel",
-    "punkt_verdeckt", "punkt_nicht_pruefbar", "zweiter_gescheitert",
+    "punkt_verdeckt", "punkt_nicht_pruefbar", "zweiter_gescheitert", "keine_ziel_app", "braucht_bestaetigung",
 )
 # Alles andere sagt nichts darüber, wie gut ein Ausführer ist. Auch was im Zweifel an der Technik lag, steht hier.
 OHNE_WERT = {
@@ -65,10 +65,21 @@ OHNE_WERT = {
     "start_zu_spaet": "Start nicht bestätigt",
     "dienst_nicht_erreichbar": "Desktop-Dienst nicht erreichbar",
     "ausfuehrer_unbekannt": "Ausführer unbekannt",
+    "klicks_ausgeschaltet": "echte Klicks unterwegs ausgeschaltet",
     "zweiter_nicht_eingerichtet": "Ausführer nicht eingerichtet",
     "zweiter_adresse_unzulaessig": "Adresse des Ausführers nicht zulässig",
     "zweiter_nicht_erreichbar": "Ausführer nicht erreichbar",
     "zweiter_anbindung_fehlt": "Ausführer nicht angebunden",
+    "zweiter_beschaeftigt": "Ausführer noch mit dem letzten Lauf beschäftigt",
+    "zweiter_unvollstaendig": "Ausführer nicht vollständig installiert",
+    "zweiter_port_belegt": "Port des Ausführers belegt",
+    "zweiter_abo_nicht_erreichbar": "Abo-Zugang des Ausführers nicht erreichbar",
+    "zweiter_schluessel": "Schlüssel vom Ausführer nicht angenommen",
+    "zweiter_aufruf_falsch": "Ausführer falsch aufgerufen",
+    "zweiter_anderer_laeuft": "fremdes Programm lief schon",
+    "zweiter_abgebrochen": "Ausführer unerwartet abgebrochen",
+    "ziel_app_startet_nicht": "gemeinte App ließ sich nicht öffnen",
+    "ziel_app_nicht_offen": "gemeinte App nicht offen",
     "trockenlauf_nicht_moeglich": "Trockenlauf nicht möglich",
     "maus_nicht_frei": "Maus nicht frei",
     # angehalten
