@@ -1,7 +1,8 @@
 """Der wirkliche Starter als eigener Prozess, nur seine Ränder sind Attrappen (test_desktop_freefall_kette.py).
 
-Aufruf aus der Wurzel des Repos: ``python starter_fuer_die_kette.py <ordner>``. Es läuft ``dienst.main`` mit den
-Einstellungen aus der Umgebung, dahinter der wirkliche Lauf und das wirkliche ``Programm`` samt Job. Ersetzt sind:
+Aufruf aus der Wurzel des Repos: ``python starter_fuer_die_kette.py <ordner> [<sekunden>]``. Es läuft
+``dienst.main`` mit den Einstellungen aus der Umgebung, dahinter der wirkliche Lauf und das wirkliche ``Programm`` samt
+Job. Ersetzt sind:
 
 - das fremde Programm: ``stellvertreter_freefall.py`` mit ``angabe.json``; jeder Start steht in ``starts.jsonl``
 - die Fensterliste: ``fenster.json``
@@ -13,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import threading
 from functools import partial
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from spaces.desktop.starter.lauf import Starter  # noqa: E402
 from spaces.desktop.starter.prozess import Programm  # noqa: E402
 
 STELLVERTRETER = ROOT / "spaces/desktop/tests/stellvertreter_freefall.py"
+HOECHSTENS_S = 120.0             # Sicherheitsnetz: Kein Starter überlebt einen abgestürzten Test lange
 
 
 def verboten(*_, **__) -> None:
@@ -32,7 +35,7 @@ def verboten(*_, **__) -> None:
     os._exit(99)
 
 
-def main(ort: Path) -> int:
+def main(ort: Path, hoechstens_s: float = HOECHSTENS_S) -> int:
     def merken(datei: str, wert) -> None:
         with (ort / datei).open("a", encoding="utf-8") as f:
             f.write(json.dumps(wert) + "\n")
@@ -53,8 +56,11 @@ def main(ort: Path) -> int:
     zielapp.programmdatei = lambda name: Path(f"C:/erfunden/{name}.exe")
     dienst.Starter = partial(Starter, programm=programm, abo_da=lambda _: True,
                              vorbereiten=partial(zielapp.vorbereiten, liste=liste, starten=starten))
+    netz = threading.Timer(hoechstens_s, os._exit, [98])      # hart: Sein Programm endet mit dem Job
+    netz.daemon = True
+    netz.start()
     return dienst.main([])
 
 
 if __name__ == "__main__":
-    sys.exit(main(Path(sys.argv[1])))
+    sys.exit(main(Path(sys.argv[1]), *map(float, sys.argv[2:3])))

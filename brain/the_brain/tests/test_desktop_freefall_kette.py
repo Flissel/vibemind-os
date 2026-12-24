@@ -85,7 +85,7 @@ class Werkstatt:
         self.protokolle.append(self.ordner / f"protokoll{len(self.protokolle)}.json")
         (self.ordner / "angabe.json").write_text(json.dumps({"protokoll": str(self.protokolle[-1]), **angabe}), "utf-8")
 
-    def starten(self, schluessel: str = SPRACHE) -> subprocess.Popen:
+    def starten(self, schluessel: str = SPRACHE, *mehr: str) -> subprocess.Popen:
         werte = {k: v for k, v in os.environ.items() if not k.startswith("VIBEMIND_")} | {
             "__PYVENV_LAUNCHER__": sys.executable,         # so findet das eigentliche Python die Pakete der venv
             "VIBEMIND_DESKTOP_AUFGABEN_DIR": os.environ["VIBEMIND_DESKTOP_AUFGABEN_DIR"],
@@ -98,8 +98,8 @@ class Werkstatt:
         vorher = self.log().count("Starter läuft auf")
         with (self.ordner / "starter.log").open("ab") as log:
             # Nicht die python.exe der venv: Die startet das eigentliche Python erst als Kindprozess.
-            prozess = subprocess.Popen([sys._base_executable, "-X", "utf8", str(STARTER), str(self.ordner)], cwd=ROOT,
-                                       env=werte, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            prozess = subprocess.Popen([sys._base_executable, "-X", "utf8", str(STARTER), str(self.ordner), *mehr],
+                                       cwd=ROOT, env=werte, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         self.prozesse.append(prozess)
         warte_bis(lambda: self.log().count("Starter läuft auf") > vorher or prozess.poll() is not None)
         assert prozess.poll() is None, self.log()
@@ -285,3 +285,8 @@ def test_ein_falscher_schluessel_faehrt_nichts_und_steht_im_bericht(brain, echt,
     assert (stand["zustand"], stand["grund"]) == ("fehlgeschlagen", "zweiter_schluessel")
     assert grund_satz("zweiter_schluessel") in stand["bericht"]
     assert werkstatt.zeilen("starts.jsonl") == [] and not haengt()
+
+
+def test_der_starter_dieser_tests_endet_von_selbst(werkstatt):
+    """Wird pytest hart beendet, räumt ``abraeumen`` nicht mehr auf."""
+    assert werkstatt.starten(SPRACHE, "3").wait(GEDULD_S) == 98
