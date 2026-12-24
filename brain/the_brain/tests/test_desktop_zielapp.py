@@ -31,9 +31,47 @@ TEXT, TABELLE, EDITOR = "textverarbeitung", "tabellenkalkulation", "editor"
     ("Tippe im Text-Editor eine Zeile", EDITOR),
     ("Nimm den Texteditor", EDITOR),
     ("Nimm den Windows-Editor", EDITOR),
+    ("Schreibe im Editor Hallo Welt", EDITOR),
+    ("Öffne Word und schreibe Hallo", TEXT),
+    ("Trage in Excel 5 ein", TABELLE),
+    ("Schreibe in Word: Hallo", TEXT),
+    ("In Excel eine neue Tabelle anlegen", TABELLE),
+    ("Kannst du bitte Word öffnen und Hallo schreiben?", TEXT),
+    ("Hol Word nach vorn", TEXT),
+    ("Öffne das Programm Word", TEXT),
+    ("Wechsle bitte zu Excel und tippe 5", TABELLE),
+    ("Schreibe Hallo in das Word Dokument", TEXT),
+    ("Schreibe einen Brief in Word", TEXT),
+    ("Trage 5,5 in die Excel-Tabelle ein", TABELLE),
+    ("Trage 12:30 in Excel ein", TABELLE),
+    ("Lösche die erste Zeile in Excel", TABELLE),
+    ("Schreibe „Die Zahlen stehen in Excel“ in den Editor", EDITOR),       # Zitiertes ist nur Text
+    ("Write hello in Notepad", EDITOR),
+    ("Open Notepad and type the word hello", EDITOR),
 ])
 def test_eine_app(auftrag, app):
     assert ziel_app(auftrag) == app
+
+
+@pytest.mark.parametrize("auftrag", [
+    "Schreibe Hallo, die Zahlen stehen in Excel",
+    "Antworte im Browser: Ich schicke dir die Word-Datei morgen",
+    "type the word hello", "Type my last word hello", "Type in the word hello", "Open the word and type hello",
+    "Schreibe die Zahlen stehen in Excel", "Schreibe Hallo. Die Zahlen stehen in Excel.",
+    "Schreibe im Chat die Excel-Datei ist fertig", "Schreibe im Chat ich bin gerade in Excel",
+    "Schreibe an Erika die Zahlen stehen in der Excel-Tabelle", "Schreibe Zahlen in Excel sind falsch",
+    "Schreibe bitte öffne Excel", "Sag Erika, öffne Word", "Sende die Word-Datei an Erika",
+    "Suche im Browser nach Kurs in Excel", "Suche nach Tipps zu Zahlen in Excel", "Schreibe dem Editor eine Mail",
+    "Öffne Teams und schreibe ich bin in Excel", "Öffne Teams schreibe ich bin in Excel",
+    "Öffne den Browser und lade die Word-Datei herunter", "Klicke im Browser auf die Word-Datei",
+    "Schreibe „Die Zahlen stehen in Excel“", "Öffne die Datei „Umsatz in Excel“",
+    "Excel stürzt ab, schreib das Erika", "Die Word-Datei ist weg", "In Excel stehen die Zahlen, sag das Erika",
+    "Schreibe bin in Excel", "Kopiere den Satz ich bin in Excel", "Ersetze Hallo durch die Zahlen in Excel",
+    "Öffne info@word",
+])
+def test_eine_nur_erwaehnte_app_ist_keine(auftrag):
+    """Gemeint ist nur die App in der Anweisung, nicht die in dem, was geschrieben oder gesucht werden soll."""
+    assert ziel_app(auftrag) is None
 
 
 @pytest.mark.parametrize(("app", "wort"), [(app, wort) for app, woerter in WOERTER.items() for wort in woerter])
@@ -51,6 +89,7 @@ def test_mehrere_woerter_derselben_app_sind_eine():
 @pytest.mark.parametrize("auftrag", [
     "Kopiere die Tabelle aus Excel nach Word", "Schreibe das Word-Dokument in den Editor", "Word/Excel",
     "Word- und Excel-Datei öffnen", "Übertrage die Word-Tabelle nach Excel",        # nie eine von beiden raten
+    "Öffne den Editor und schreibe Excel ist toll", "Schreibe in Word die Zahlen aus Excel",
 ])
 def test_zwei_apps_sind_keine(auftrag):
     assert ziel_app(auftrag) is None
