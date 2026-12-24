@@ -212,8 +212,9 @@ liegt, führt der Werkzeug-Dienst keinen Schritt aus, auch keinen getippten.
 
 Ein [zweiter Ausführer](#zweiter-ausführer) klickt selbst, am Werkzeug-Dienst vorbei. Reagiert er auf den Stopp nicht, steht
 im Fenster: „Not-Aus gesetzt, aber das fremde Programm reagiert nicht. Bitte selbst eingreifen.“ Dann seinen
-[Starter neu starten](../starter/README.md#wenn-der-desktop-belegt-bleibt): Das Programm endet mit ihm, und das Gehirn nimmt
-wieder Aufträge an. Es versucht das Anhalten auch von selbst weiter, und zweimal Esc wirkt, bis es bestätigt ist.
+[Starter neu starten](../starter/README.md#wenn-der-desktop-belegt-bleibt): Das Programm endet mit ihm. Das Gehirn
+versucht das Anhalten auch von selbst weiter, und zweimal Esc wirkt, bis es bestätigt ist. Neue Aufträge laufen erst wieder,
+wenn auch die Datei `STOP` weg ist.
 
 Den Ordner bestimmen:
 
