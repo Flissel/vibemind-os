@@ -137,6 +137,17 @@ HELL_CSS = (f".logo, .erklaer .kopfzeile .logo {{ background: {PLAKETTE}; paddin
 _PUNKT_FELDER = {"punkte", "erklaerung", "zitat"}        # Obergrenze PUNKT_MAX; alle anderen Textfelder ZEILE_MAX
 _BILD_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.(png|jpg|jpeg|webp)")   # Bild der Bildschirm-Folie neben der HTML-Datei
 _CLIP_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.mp4")                   # Clip der Clip-Szene neben der HTML-Datei
+# Figur einer Person (24.12.2026, Avatar mit Lippen-Bewegung): der Lippen-Clip eines Fensters der grossen Figur
+# (figur_fenster) liegt als schlichter Dateiname nach LIPPEN_NAME neben der HTML-Datei, erklaer["figur_clip"] fuer
+# die Figur des Rahmens, Schritt.felder["figur_clip"] fuer einen Schritt der Vorlage avatar. Er laeuft stumm ueber den
+# Mundbildern, im Rahmen auf Spur FIGUR_CLIP_SPUR; im avatar-Schritt auf FIGUR_CLIP_SPUR + 1 + Schritt.spur, denn er
+# liegt zeitlich im Clip des Rahmens (und im Takt neben dem Schritt davor), und ueberlappende Clips teilen nie eine
+# Spur. Jede Szene mit einer Person zeigt erklaer["kennzeichen"] (1 bis KENNZEICHEN_MAX Zeichen) unten rechts. Die
+# Regeln dafuer stehen am Ende von erklaer.css und hoch.css ab _PERSON_MARKE und kommen nur mit einer Person dazu.
+LIPPEN_NAME = re.compile(r"lippen-\d{1,2}\.mp4")
+FIGUR_CLIP_SPUR = 6
+KENNZEICHEN_MAX = 40
+_PERSON_MARKE = "/* @person:"
 # Bilder, die aufploppen (15.12.2026): freiwilliges Feld `bilder` eines Schritts (nicht in FELDER, wie `mehr`), eine
 # Liste von 1 bis BILDER_MAX schlichten Dateinamen (_BILD_NAME), die neben der HTML-Datei liegen. Nur auf den
 # BILDER_VORLAGEN erlaubt und nur im Erklaervideo gezeigt; ohne Rahmen wird das Feld uebergangen.
@@ -618,7 +629,15 @@ def _schriften_css(marke: dict) -> tuple[str, str]:
 
 @lru_cache(maxsize=None)
 def _baustein(name: str) -> str:
-    return (_ORDNER / name).read_text(encoding="utf-8")
+    """Datei aus vorlagen/, ohne den Teil ab _PERSON_MARKE (so bleibt jede Szene ohne Person byte-gleich)."""
+    return (_ORDNER / name).read_text(encoding="utf-8").partition(_PERSON_MARKE)[0]
+
+
+@lru_cache(maxsize=None)
+def _person_stil(name: str) -> str:
+    """Nur der Teil ab _PERSON_MARKE (Regeln fuer die Figur einer Person); _baustein + dieser Teil = die ganze Datei."""
+    _, marke, rest = (_ORDNER / name).read_text(encoding="utf-8").partition(_PERSON_MARKE)
+    return marke + rest
 
 
 def _fuellen(vorlage: str, werte: dict[str, str]) -> str:
@@ -1019,11 +1038,30 @@ def figur_bewegung_css(momente: list[tuple[float, float]], dauer_s: float) -> st
             f".erklaer .figur {{ animation: tux {dauer_s:.3f}s linear both; transform-origin: 50% 90%; }}")
 
 
-def _figur(klasse: str) -> str:
+def _figur(klasse: str, clip: tuple[str, float, float] | None = None, spur: int = FIGUR_CLIP_SPUR) -> str:
     """Figur im Kreis: drei Mundbilder (neben der HTML-Datei) in einer wippenden Ebene; video_mund.keyframes bewegt
-    den Mund jeder Figur ueber .figur .m0/.m1/.m2."""
+    den Mund jeder Figur ueber .figur .m0/.m1/.m2. Mit `clip` (name, start_s, dauer_s; aus _lippen_clip) liegt der
+    Lippen-Clip als stummes <video> nach den drei Bildern darueber, in Szenenzeit auf Spur `spur`."""
+    video = ""
+    if clip is not None:
+        name, start_s, dauer_s = clip
+        video = (f'<video class="figurclip" muted playsinline src="{_e(name)}" data-start="{start_s:.3f}" '
+                 f'data-duration="{dauer_s:.3f}" data-track-index="{spur}"></video>')
     return (f'<div class="{klasse}"><div class="wippe"><img class="m0" src="figur_zu.png" alt="">'
-            '<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt=""></div></div>')
+            '<img class="m1" src="figur_halb.png" alt=""><img class="m2" src="figur_offen.png" alt="">'
+            f'{video}</div></div>')
+
+
+def _lippen_clip(name: object, start_s: float, dauer_s: float) -> tuple[str, float, float] | None:
+    """(name, start_s, dauer_s) fuer _figur, wenn `name` ein schlichter Dateiname nach LIPPEN_NAME ist; sonst None."""
+    return (name, start_s, dauer_s) if isinstance(name, str) and LIPPEN_NAME.fullmatch(name) else None
+
+
+def _kennzeichen(erklaer: dict) -> str:
+    """Sichtbares Kennzeichen einer Person (erklaer["kennzeichen"]): nicht leer, hoechstens KENNZEICHEN_MAX Zeichen;
+    sonst ""."""
+    wert = erklaer.get("kennzeichen")
+    return wert if isinstance(wert, str) and wert.strip() and len(wert) <= KENNZEICHEN_MAX else ""
 
 
 def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = False, takt: bool = False) -> str:
@@ -1151,10 +1189,13 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
     if v == "avatar":
         # mit Figur steht sie gross im Schritt (quer links der Mitte, das Schlagwort rechts daneben; hochkant mittig,
         # das Schlagwort darueber); ohne Figur ist der Schritt ein Titel mit dem Schlagwort und ohne Schlagwort leer
-        # bis auf den Grund. Look und Skala des Schlagworts wie bei der Bildszene, nur in der Textfarbe.
+        # bis auf den Grund. Look und Skala des Schlagworts wie bei der Bildszene, nur in der Textfarbe. Ein
+        # Lippen-Clip (`figur_clip`) laeuft mit Start und Dauer des Schritts in dessen Figur (eigene Spur, s. oben).
+        clip = _lippen_clip(f.get("figur_clip"), p.start_s, p.dauer_s) if figur else None
+        figur_html = _figur("figur mitte", clip, FIGUR_CLIP_SPUR + 1 + p.spur) if figur else ""
         if takt:                  # nur die Figur, fest gross; Schlagwort und Untertitel in video_untertitel.ebene
             return _fuellen(_baustein("avatar.html"), {
-                "klasse": "mit-figur" if figur else "ohne-figur", "figur": _figur("figur mitte") if figur else "",
+                "klasse": "mit-figur" if figur else "ohne-figur", "figur": figur_html,
                 "stil": f' style="--figur:{AVATAR_TAKT_FIGUR}px"' if figur else "", "text": ""})
         wort = f.get("schlagwort") if isinstance(f.get("schlagwort"), str) and f.get("schlagwort").strip() else ""
         unter = f.get("unterzeile") if isinstance(f.get("unterzeile"), str) and f.get("unterzeile").strip() else ""
@@ -1172,7 +1213,7 @@ def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = Fa
                 zeile = f'<p class="unterzeile rein" style="--d:.45s">{_e(unter)}</p>'
             text = f'<div class="avatartext">{kopf}{zeile}</div>'
         return _fuellen(_baustein("avatar.html"), {
-            "klasse": "mit-figur" if figur else "ohne-figur", "figur": _figur("figur mitte") if figur else "",
+            "klasse": "mit-figur" if figur else "ohne-figur", "figur": figur_html,
             "stil": f' style="--figur:{groesse}px"' if groesse else "", "text": text})
     pk = list(f.get("punkte") or [])
     aktiv = f.get("aktiv") if isinstance(f.get("aktiv"), int) else 1
@@ -1207,6 +1248,41 @@ def figur_dateien(figur: object, ablage: Path | None = None, fassung: str | None
     return quellen if all(q.is_file() for q in quellen.values()) else {}
 
 
+def figur_von(erklaer: dict | None) -> dict[str, Path]:
+    """Mundbilder der Figur eines Erklaer-Rahmens (figur_dateien): sind figur_ablage und figur_fassung beide
+    Zeichenketten (Figur der Ablage oder Person, workers/lippen.figur_felder), allein aus dem Zwischenspeicher, sonst
+    allein aus dem Repository. {} ohne `erklaer`."""
+    if not isinstance(erklaer, dict):
+        return {}
+    ablage, fassung = erklaer.get("figur_ablage"), erklaer.get("figur_fassung")
+    if isinstance(ablage, str) and isinstance(fassung, str):
+        return figur_dateien(erklaer.get("figur"), Path(ablage), fassung)
+    return figur_dateien(erklaer.get("figur"))
+
+
+def _rahmen_figur_gross(plan: list[Schritt], erklaer: dict | None) -> bool:
+    """Zeichnet komposition die Figur des Rahmens gross? Nur mit `erklaer`, `figur_gross` und Mundbildern der Figur
+    (figur_von), und nie mit einem Schritt der Vorlage ausgaenge (neben den drei Karten bleibt die Figur klein).
+    Einzige Stelle dieser Entscheidung: komposition und figur_fenster rufen beide diese Funktion."""
+    return (isinstance(erklaer, dict) and bool(erklaer.get("figur_gross"))
+            and not any(p.vorlage == "ausgaenge" for p in plan) and bool(figur_von(erklaer)))
+
+
+def figur_fenster(plan: list[Schritt], dauer_s: float, erklaer: dict | None) -> list[tuple[int | None, float, float]]:
+    """Strecken, in denen komposition die Figur gross zeichnet, als (Index des Schritts ab 1 oder None fuer den
+    Rahmen, start_s, dauer_s): (None, 0.0, dauer_s), wenn die Figur des Rahmens gross ist (_rahmen_figur_gross), und
+    je Schritt der Vorlage avatar ein Eintrag mit dessen Zeiten (mit und ohne Takt). Ohne `erklaer` oder ohne
+    Mundbilder der Figur: []. Fuer jedes Fenster entsteht ein Lippen-Clip; mehr Fenster kosten einen Lauf umsonst,
+    weniger zeigen ein starres Gesicht."""
+    if not isinstance(erklaer, dict) or not figur_von(erklaer):
+        return []
+    fenster: list[tuple[int | None, float, float]] = []
+    if _rahmen_figur_gross(plan, erklaer):
+        fenster.append((None, 0.0, float(dauer_s)))
+    fenster += [(i, p.start_s, p.dauer_s) for i, p in enumerate(plan, 1) if p.vorlage == "avatar"]
+    return fenster
+
+
 def thema_kurz(text: object, grenze: int = THEMA_MAX) -> str:
     """Thema fuer die Anzeige "Titel · Stufe n/m": kurzer Text bleibt (nur strip); langer endet am letzten
     Leerraum bei oder vor `grenze`, ohne Satzzeichen davor, mit "…" (hoechstens grenze + 1 Zeichen). Nur ein
@@ -1219,9 +1295,12 @@ def thema_kurz(text: object, grenze: int = THEMA_MAX) -> str:
     return (kopf or s[:grenze - 1]) + "…"
 
 
-def _erklaer_rahmen(erklaer: dict, logo: str, *, beschriftung: bool = True) -> str:
+def _erklaer_rahmen(erklaer: dict, logo: str, *, beschriftung: bool = True,
+                    clip: tuple[str, float, float] | None = None) -> str:
     """Kopfzeile, Schild der Stufe, Stufenanzeige, Leuchtlinie und Figur des Erklaervideos (alles durch html.escape).
-    Ohne `beschriftung` fehlen Name und Schild der Figur ganz (Hochformat, Wunsch des Betreibers vom 22.12.2026)."""
+    Ohne `beschriftung` fehlen Name und Schild der Figur ganz (Hochformat, Wunsch des Betreibers vom 22.12.2026).
+    `clip` (aus _lippen_clip) laeuft nur in der grossen Figur. Ein gueltiges Kennzeichen einer Person steht als
+    letztes Element, unabhaengig von `beschriftung` und von der Figur."""
     teile = [f'<div class="kopfzeile"><span class="firma">{_e(erklaer.get("firma"))}</span>'
              + (f'<img class="logo" src="{_e(logo)}" alt="">' if logo else "") + "</div>"]
     if erklaer.get("stufe"):
@@ -1232,15 +1311,18 @@ def _erklaer_rahmen(erklaer: dict, logo: str, *, beschriftung: bool = True) -> s
         teile.append(f'<div class="stufen"><span>{_e(thema_kurz(erklaer.get("titel")))} · Stufe {nr}/{anzahl}</span>'
                      f'{kaestchen}</div>')
     teile.append('<div class="leuchtlinie"></div>')
-    if figur_dateien(erklaer.get("figur")):
+    if figur_von(erklaer):
         gross = " gross" if erklaer.get("figur_gross") else ""
-        teile.append(_figur(f"figur{gross}"))
+        teile.append(_figur(f"figur{gross}", clip if gross else None))
         name = erklaer.get("figur_name")
         if name and beschriftung:
             # Schild je Figur (117); ohne Feld die Vorgabe wie bisher, leer oder nur Leerraum: kein Zusatz
             schild = erklaer.get("schild", "KI-Figur")
             zusatz = f" · <b>{_e(schild)}</b>" if str(schild or "").strip() else ""
             teile.append(f'<div class="figurname{gross}">{_e(name)}{zusatz}</div>')
+    zeichen = _kennzeichen(erklaer)
+    if zeichen:
+        teile.append(f'<div class="kennzeichen">{_e(zeichen)}</div>')
     return "\n".join(teile)
 
 
@@ -1309,7 +1391,13 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     (Untertitel Wort fuer Wort, Einblendungen der Schlagworte) mit takt.css nach hoch.css. Folien sehen aus wie sonst.
     Der Figur-Schritt zeigt im Takt nur die Figur; Schlagwort und Untertitel stehen in der Ebene, der Untertitel unter
     der Figur, ohne Figur (kein `erklaer` oder keine Mundbilder) in der Mitte des leeren Schritts.
-    Ohne Takt ist das HTML byte-gleich zu dem ohne `saetze`."""
+    Ohne Takt ist das HTML byte-gleich zu dem ohne `saetze`.
+
+    Die Mundbilder kommen aus figur_von(erklaer) (mit figur_ablage und figur_fassung aus dem Zwischenspeicher). Eine
+    Figur einer Person bringt `kennzeichen` (steht sichtbar unten rechts, in beiden Formaten, auch ohne Clip) und
+    Lippen-Clips mit (LIPPEN_NAME, neben der HTML-Datei): erklaer["figur_clip"] laeuft ueber die ganze Szene in der
+    grossen Figur des Rahmens, Schritt.felder["figur_clip"] mit den Zeiten des Schritts in der Figur eines
+    avatar-Schritts; figur_fenster nennt genau diese Strecken. Ohne beide Felder ist das HTML byte-gleich zu vorher."""
     marke = marke if isinstance(marke, dict) else {}
     plan = list(plan)
     if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
@@ -1332,18 +1420,25 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
                      f"--linie: rgba(255,255,255,.12); --linie-stark: rgba(255,255,255,.34); {schrift_variablen}")
 
     erklaer = erklaer if isinstance(erklaer, dict) else None
-    gross = False
+    # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg. Ob sie
+    # gross ist, entscheidet allein _rahmen_figur_gross (dieselbe Entscheidung wie in figur_fenster); der Rahmen
+    # zeichnet sie danach (neben den drei Karten der Ausgaenge etwa bleibt sie klein)
+    gross = _rahmen_figur_gross(plan, erklaer)
     if erklaer is not None:
-        if any(p.vorlage == "ausgaenge" for p in plan):   # neben den drei Karten bleibt die Figur klein
-            erklaer = {**erklaer, "figur_gross": False}
-        # die grosse Figur ragt in jedem Layout in den Inhalt: mit figur-gross ruecken die Layouts von ihr weg
-        gross = bool(erklaer.get("figur_gross") and figur_dateien(erklaer.get("figur")))
+        erklaer = {**erklaer, "figur_gross": gross}
     # Platz fuer die Dichte (_HOEHE); hochkant eigene: ohne Rahmen, im Rahmen mit kleiner und mit grosser Figur
     if hoch:
         modus = "hoch" if erklaer is None else "hoch_gross" if gross else "hoch_erklaer"
     else:
         modus = "ohne" if erklaer is None else "gross" if gross else "erklaer"
-    mit_figur = erklaer is not None and bool(figur_dateien(erklaer.get("figur")))     # fuer die Avatar-Szene
+    mit_figur = bool(figur_von(erklaer))                                              # fuer die Avatar-Szene
+    # Figur einer Person: Lippen-Clip des Rahmens nur in der grossen Figur (nur dort gibt es ein Fenster); die Regeln
+    # der Person (Teil ab _PERSON_MARKE) nur mit Kennzeichen oder einem gezeigten Lippen-Clip
+    rahmen_clip = _lippen_clip(erklaer.get("figur_clip"), 0.0, dauer_s) if gross else None
+    person = erklaer is not None and bool(
+        _kennzeichen(erklaer) or rahmen_clip
+        or (mit_figur and any(p.vorlage == "avatar" and _lippen_clip(p.felder.get("figur_clip"), 0.0, 0.0)
+                              for p in plan)))
 
     eck = logo_name(marke)       # Logo in der Ecke der Schritte, die das ganze Bild fuellen
     teile = []
@@ -1397,7 +1492,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     logo = eck
     klasse = ""
     if erklaer is not None:
-        teile.append(_erklaer_rahmen(erklaer, logo, beschriftung=not _hochkant(modus)))
+        teile.append(_erklaer_rahmen(erklaer, logo, beschriftung=not _hochkant(modus), clip=rahmen_clip))
         logo = ""                 # das Logo steht in der Kopfzeile
         klasse = " erklaer figur-gross" if gross else " erklaer"
         # Layout an der Wurzel (nur im Erklaervideo): das Schild der Stufe liegt ausserhalb der Schritte und rueckt
@@ -1418,8 +1513,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         teile.append(f'<div class="untertitel" style="z-index:{TAKT_Z_SCHRITT + len(plan) + 1}">{ebene_html}</div>')
         takt_css = "\n".join(["", _baustein("takt.css"), balken, *blenden] + ([ebene_css] if ebene_css else []))
     # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
-    bewegung = (figur_bewegung_css(figur_momente(plan), dauer_s)
-                if erklaer is not None and figur_dateien(erklaer.get("figur")) else "")
+    bewegung = figur_bewegung_css(figur_momente(plan), dauer_s) if mit_figur else ""
     blende = ""
     if szene.get("uebergang") == "blende" and not takt:      # im Takt uebergangen (Szenenblende entsteht aussen)
         blende = (f'<div class="blende ein"></div>'
@@ -1430,7 +1524,9 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     return _fuellen(_baustein("rahmen.html"), {
         "schriften": schriften, "variablen": variablen, "klasse": klasse, "breite": str(breite), "hoehe": str(hoehe),
         "stil": _baustein("stil.css") + "\n" + _baustein("erklaer.css")
+                + (_person_stil("erklaer.css") if person else "")
                 + ("\n" + _baustein("vollbild.css") if vollbild else "") + ("\n" + _baustein("hoch.css") if hoch else "")
+                + (_person_stil("hoch.css") if hoch and person else "")
                 + takt_css
                 + ("\n" + mund_css if erklaer is not None and mund_css else "")
                 + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),

@@ -106,3 +106,7 @@
 .hoch .t-avatar .figur.mitte { width: var(--figur, 760px); height: var(--figur, 760px); }
 .hoch .t-avatar .unterzeile.gekappt { display: -webkit-box; -webkit-box-orient: vertical;
   -webkit-line-clamp: var(--zeilen); overflow: hidden; }
+/* @person: Kennzeichen einer Person hochkant (24.12.2026; nur mit Person angehaengt, siehe erklaer.css). Unten
+   rechts, rechte Kante x 940 wie die sichere Zone, y 1552-1600: unter den Bloecken der Untertitel (zwei Zeilen um
+   video_untertitel.MITTE_Y bis y 1436, um MITTE_Y_FIGUR bis y 1515) und ueber dem Fortschrittsbalken (ab y 1914). */
+.hoch .kennzeichen { right: 140px; bottom: 320px; padding: 5px 16px; font-size: 30px; line-height: 36px; }
