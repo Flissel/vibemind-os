@@ -141,6 +141,70 @@ class FensterlisteTests(Aufbau):
         self.assertEqual(self.server.app_start.fenster_von("editor"), (9, 0))
 
 
+class FindTests(Aufbau):
+    """Punkt 1: Die Suche liest denselben Bildschirm wie der Text und unterliegt derselben Sperre."""
+
+    ZU = {"success": False, "gesperrt": True}
+
+    def suche(self) -> dict:
+        return self.ruf("desktop_find", text="Speichern")
+
+    def test_ein_gesperrtes_oder_unlesbares_fenster_daneben_haelt_die_suche_auf(self) -> None:
+        for lage in ([EDITOR, BANK], *FensterlisteTests.LAGEN.values()):
+            with self.subTest(lage=lage):
+                self.sichtbar = lage
+                self.assertEqual(self.suche(), self.ZU)
+                self.assertEqual(self.gefragt, [])
+                self.assertFalse(self.schritt_geht())
+
+    def test_ein_gesperrtes_aktives_fenster_haelt_die_suche_auf(self) -> None:
+        self.vorn = dict(BANK)
+        self.assertEqual(self.suche(), self.ZU)
+        self.assertEqual(self.gefragt, [])
+        self.vorn = dict(EDITOR)   # unverfänglich, aber mit Kennwortfeld
+        self.elemente = [{"name": "", "control_type": "EditControl", "is_password": True}]
+        self.assertEqual(self.suche(), self.ZU)
+        self.assertEqual(self.gefragt, [ELEMENTE])
+        self.elemente = []
+        self.assertFalse(self.schritt_geht())
+
+    def test_sind_die_elemente_nicht_pruefbar_wird_nicht_gesucht(self) -> None:
+        with mock.patch.object(self.server, "_fenster_pruefen", side_effect=self.server.ToolError("dienst_fehler: x")), \
+                self.assertRaisesRegex(self.server.ToolError, "^dienst_fehler"):
+            self.suche()
+        self.assertEqual(self.gefragt, [])
+        self.assertFalse(self.schritt_geht())
+
+    def test_ein_fund_zaehlt_als_hinsehen(self) -> None:
+        self.assertEqual(self.suche(), {"success": True, "matched_text": "Speichern"})
+        self.assertEqual(self.gefragt, [ELEMENTE, "/api/mcp/find-element"])
+        self.assertTrue(self.schritt_geht())
+
+    def test_kein_fund_zaehlt_nicht_als_hinsehen(self) -> None:
+        for fund in ({"success": False, "error": "nicht gefunden"}, {}, {"success": "true"}, {"success": 1}):
+            with self.subTest(fund=fund):
+                self.fund = fund
+                self.assertEqual(self.suche(), fund)
+                self.assertFalse(self.schritt_geht())
+
+    def test_ein_kein_fund_nimmt_ein_frueheres_hinsehen_nicht_zurueck(self) -> None:
+        self.ruf("desktop_elements")
+        self.fund = {"success": False}
+        self.suche()
+        self.assertTrue(self.schritt_geht())
+
+    def test_ungueltige_angaben_fragen_gar_nichts(self) -> None:
+        for angaben in ({}, {"text": ""}, {"text": "x", "monitor": 1}):
+            with self.assertRaisesRegex(self.server.ToolError, "^eingabe_ungueltig"):
+                self.ruf("desktop_find", **angaben)
+            self.assertEqual(self.gefragt, [])
+
+    def test_die_beschreibung_nennt_sperre_und_hinsehen(self) -> None:
+        text = next(t for t in self.server.TOOLS if t["name"] == "desktop_find")["description"]
+        self.assertIn("gesperrt", text)
+        self.assertIn("counts as a look", text)
+
+
 @unittest.skipUnless(sys.platform == "win32", "nur Windows")
 class NachgebautesWindowsTests(unittest.TestCase):
     """blick.sichtbare_fenster gegen nachgebaute Funktionen von Windows."""

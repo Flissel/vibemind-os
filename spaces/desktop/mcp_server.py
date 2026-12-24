@@ -154,7 +154,10 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "desktop_find",
-        "description": "Read-only: find a visible element by its text; returns click coordinates when found.",
+        "description": (
+            "Read-only: find a visible element by its text; returns click coordinates when found. Returns only "
+            "gesperrt=true under the same conditions as desktop_screen_read; only a find counts as a look."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 200}},
@@ -401,9 +404,10 @@ def _fenster_pruefen() -> tuple[Optional[dict[str, Any]], Optional[dict[str, str
     return {"titel": titel, "programm": programm, "alle": alle, "hwnd": hwnd}, None
 
 
-def _screen_read() -> dict[str, Any]:
-    """Text des Bildschirms. Der Dienst liest ihn aus ALLEN sichtbaren Fenstern. Deshalb geht gar
-    kein Text hinaus (und der Lese-Dienst wird nicht gefragt), wenn
+def _bildschirm_gesperrt() -> bool:
+    """Darf gerade nichts hinaus, was den ganzen Bildschirm zeigt (Text, Foto, Suche)?
+
+    Diese Dienste lesen ALLE sichtbaren Fenster. Darum wird vorher geprueft, und sie werden gar nicht gefragt, wenn
 
     - ein sichtbares Fenster nach Programm oder Titel auf der Sperrliste steht (Kennwortmanager,
       Bank, privates Fenster, Anmeldung),
@@ -412,13 +416,18 @@ def _screen_read() -> dict[str, Any]:
       ``desktop_elements``), auch wenn Programm und Titel unverfaenglich sind.
 
     Lassen sich die Elemente des aktiven Fensters nicht pruefen, ist das ein Fehler (ToolError):
-    ebenfalls kein Text, und der Blick zaehlt nicht als Hinsehen.
+    ebenfalls nichts, und der Blick zaehlt nicht als Hinsehen.
 
     Grenze: Die Elemente anderer sichtbarer Fenster kann der Dienst nicht liefern; dort prueft nur
     Programm und Titel.
     """
     _, eines_gesperrt = _sichtbare_fenster()
-    if eines_gesperrt or _aktives_fenster() is None:
+    return eines_gesperrt or _aktives_fenster() is None
+
+
+def _screen_read() -> dict[str, Any]:
+    """Text des Bildschirms; keiner, solange ``_bildschirm_gesperrt``."""
+    if _bildschirm_gesperrt():
         return {"text": "", "gekuerzt": False, "gesperrt": True, "monitore": []}
     antwort = _http("GET", "/api/mcp/read-screen", timeout=LESE_TIMEOUT)
     text = str(antwort.get("text") or "")
@@ -804,10 +813,12 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _find(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Sucht einen Text auf dem Bildschirm; nicht, solange ``_bildschirm_gesperrt``: Schon ein Fund verriete etwas."""
     _nur(arguments, {"text"})
-    antwort = _http(
-        "POST", "/api/mcp/find-element", {"text": _text(arguments, "text", hoechstens=200)}, timeout=SCHRITT_TIMEOUT
-    )
+    gesucht = _text(arguments, "text", hoechstens=200)
+    if _bildschirm_gesperrt():
+        return {"success": False, "gesperrt": True}
+    antwort = _http("POST", "/api/mcp/find-element", {"text": gesucht}, timeout=SCHRITT_TIMEOUT)
     if not isinstance(antwort, Mapping):
         raise ToolError("dienst_fehler: unlesbare Antwort bei /api/mcp/find-element")
     felder = ("success", "source", "element_location", "element", "matched_text", "confidence", "note", "error")
@@ -817,12 +828,9 @@ def _find(arguments: Mapping[str, Any]) -> dict[str, Any]:
 def _screenshot(arguments: Mapping[str, Any]) -> dict[str, Any]:
     _nur(arguments, {"monitor"})
     monitor = _ganzzahl({"monitor": arguments.get("monitor", 1)}, "monitor", lo=1, hi=8)
-    # Gleiche Regel wie beim Bildschirmtext: Ein Bild zeigt ALLE sichtbaren Fenster. Kein Bild, wenn
-    # eines nach Programm oder Titel gesperrt oder nicht lesbar ist oder das aktive Fenster die Element-Pruefung nicht
-    # besteht. Lassen sich die Elemente nicht pruefen, wirft _aktives_fenster: ebenfalls kein Bild.
-    # Der Bild-Dienst wird dann gar nicht gefragt, und es entsteht keine Datei.
-    _, eines_gesperrt = _sichtbare_fenster()
-    if eines_gesperrt or _aktives_fenster() is None:
+    # Gleiche Regel wie beim Bildschirmtext. Lassen sich die Elemente nicht pruefen, wirft die Pruefung:
+    # ebenfalls kein Bild. Der Bild-Dienst wird dann gar nicht gefragt, und es entsteht keine Datei.
+    if _bildschirm_gesperrt():
         raise ToolError("gesperrt: kein Bildschirmfoto, solange ein gesperrtes Fenster "
                         "(Kennwort, Bank, Anmeldung oder privat) sichtbar oder die Fensterliste nicht lesbar ist")
     antwort = _http("GET", f"/api/desktop/screenshot?monitor={monitor}", timeout=LESE_TIMEOUT)
@@ -1197,12 +1205,15 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         if name in BLICK_WERKZEUGE:
             if name == "desktop_find":
                 ergebnis = _find(arguments)
+                gesehen = ergebnis.get("success") is True
             else:
                 _nur(arguments, set())
                 ergebnis = _screen_read() if name == "desktop_screen_read" else _elements()
+                gesehen = ergebnis.get("gesperrt") is not True
             # Nur ein gelungener Blick zählt. Ein gesperrtes Lesen hat nichts gesehen: Danach darf
-            # kein Schritt folgen, als wäre der Bildschirm geprüft worden.
-            if ergebnis.get("gesperrt") is not True:
+            # kein Schritt folgen, als wäre der Bildschirm geprüft worden. Eine Suche hat nur etwas
+            # gesehen, wenn sie etwas gefunden hat.
+            if gesehen:
                 aufgaben.hingesehen()
             return ergebnis
         if name == "desktop_screenshot":
