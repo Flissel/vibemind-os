@@ -7,7 +7,6 @@ import re
 import pytest
 
 from spaces.marketing.claw import video_slides
-from spaces.marketing.claw import video_untertitel as vu
 from spaces.marketing.claw.tests.slide_hilfen import S
 from spaces.marketing.workers.video_stimme import Satz
 from spaces.marketing.workers.video_worte import Wort
@@ -139,28 +138,48 @@ def test_figur_fenster():
     assert video_slides.figur_fenster(gemischt, 8.0, {**ERKLAER, "figur": "keine_figur_da"}) == []
 
 
-LAGEN = {
-    "gross": (lambda: _plan(S("titel", 0), S("stichpunkte", 1)), dict(ERKLAER)),
-    "klein": (lambda: _plan(S("titel", 0), S("stichpunkte", 1)), {**ERKLAER, "figur_gross": False}),
-    "gross_mit_ausgaengen": (lambda: _plan(S("titel", 0), S("ausgaenge", 1)), dict(ERKLAER)),
-    "gross_mit_avatar": (lambda: _plan(S("titel", 0), {"vorlage": "avatar", "ab_satz": 1}), dict(ERKLAER)),
+CLIP = {"bildart": "clip"}
+LAGEN = {   # Lage: (Plan, Erklaer-Rahmen, weitere Felder der Szene)
+    "gross": (lambda: _plan(S("titel", 0), S("stichpunkte", 1)), dict(ERKLAER), {}),
+    "klein": (lambda: _plan(S("titel", 0), S("stichpunkte", 1)), {**ERKLAER, "figur_gross": False}, {}),
+    "gross_mit_ausgaengen": (lambda: _plan(S("titel", 0), S("ausgaenge", 1)), dict(ERKLAER), {}),
+    "gross_mit_avatar": (lambda: _plan(S("titel", 0), {"vorlage": "avatar", "ab_satz": 1}), dict(ERKLAER), {}),
     "klein_mit_avatar": (lambda: _plan(S("titel", 0), {"vorlage": "avatar", "ab_satz": 1}),
-                         {**ERKLAER, "figur_gross": False}),
-    "ohne_rahmen": (lambda: _plan(S("titel", 0), S("stichpunkte", 1)), None),
-    "ohne_bilder": (lambda: _plan(S("titel", 0), S("stichpunkte", 1)), {**ERKLAER, "figur": "keine_figur_da"}),
+                         {**ERKLAER, "figur_gross": False}, {}),
+    "ohne_rahmen": (lambda: _plan(S("titel", 0), S("stichpunkte", 1)), None, {}),
+    "ohne_bilder": (lambda: _plan(S("titel", 0), S("stichpunkte", 1)), {**ERKLAER, "figur": "keine_figur_da"}, {}),
+    # Clip-Szene: komposition macht den ersten Schritt zum Titel, figur_fenster mit `szene` ebenso
+    "clip_ausgaenge_zuerst": (lambda: _plan(S("ausgaenge", 0), S("stichpunkte", 1)), dict(ERKLAER), CLIP),
+    "clip_avatar_zuerst": (lambda: _plan({"vorlage": "avatar", "ab_satz": 0}, S("stichpunkte", 1)),
+                           dict(ERKLAER), CLIP),
 }
 
 
 @pytest.mark.parametrize("lage", sorted(LAGEN))
 @pytest.mark.parametrize("format_", ["quer", "hoch"])
 def test_fenster_und_komposition_einig(lage, format_, marke):
-    baue, erklaer = LAGEN[lage]
+    baue, erklaer, extra = LAGEN[lage]
     plan = baue()
-    html = video_slides.komposition({"format": format_}, plan, marke, "ton.wav", 8.0, erklaer=erklaer)
-    rahmen = (None, 0.0, 8.0) in video_slides.figur_fenster(plan, 8.0, erklaer)
+    szene = {"format": format_, **extra}
+    html = video_slides.komposition(szene, plan, marke, "ton.wav", 8.0, erklaer=erklaer)
+    fenster = video_slides.figur_fenster(plan, 8.0, erklaer, szene)
+    rahmen = (None, 0.0, 8.0) in fenster
     gross = "figur-gross" in _wurzel_klassen(html)
     assert gross == rahmen
     assert ('<div class="figur gross">' in html) == rahmen
+    # je Fenster eines Schritts genau eine gezeichnete Figur in einem avatar-Schritt mit diesem Index
+    schritte = [i for i, _, _ in fenster if i is not None]
+    avatare = {int(i) for i in re.findall(r'id="schritt(\d+)" class="[^"]*\bt-avatar\b', html)}
+    assert html.count('<div class="figur mitte">') == len(schritte) and set(schritte) <= avatare
+
+
+def test_figur_fenster_ohne_szene_wie_bisher():
+    plan = _plan({"vorlage": "avatar", "ab_satz": 0}, S("ausgaenge", 1))
+    assert video_slides.figur_fenster(plan, 8.0, dict(ERKLAER)) == [(1, plan[0].start_s, plan[0].dauer_s)]
+    assert video_slides.figur_fenster(plan, 8.0, dict(ERKLAER), {"bildart": "slide"}) == [
+        (1, plan[0].start_s, plan[0].dauer_s)]
+    assert video_slides.figur_fenster(plan, 8.0, dict(ERKLAER), dict(CLIP)) == []     # Titel statt Figur
+    assert [p.vorlage for p in plan] == ["avatar", "ausgaenge"]                      # der Plan bleibt unberuehrt
 
 
 # --- figur_von --------------------------------------------------------------------------------------------------------
@@ -209,19 +228,69 @@ def _px(regel: str, name: str) -> list[int]:
     return [int(x) for x in re.findall(r"(\d+)px", re.search(name + r": ([^;]+);", regel).group(1))]
 
 
-def test_kennzeichen_hochkant_ausserhalb_untertitel_und_fortschritt():
+def _kasten_hoch() -> tuple[int, int, int, int]:
+    """(links, oben, rechts, unten) des Kennzeichens hochkant in px, aus der Regel .hoch .kennzeichen (Rand 1 px;
+    box-sizing border-box, max-width also mit Innenabstand)."""
+    regel = _regel(video_slides._person_stil("hoch.css"), ".hoch .kennzeichen")
+    rechts = 1080 - _px(regel, "right")[0]
+    oben = _px(regel, "top")[0]
+    unten = oben + _px(regel, "line-height")[0] + 2 * _px(regel, "padding")[0] + 2
+    return rechts - _px(regel, "max-width")[0], oben, rechts, unten
+
+
+def test_kennzeichen_hochkant_in_der_sicheren_zone_oben_rechts():
     hoch = (video_slides._ORDNER / "hoch.css").read_text(encoding="utf-8")
-    regel = _regel(hoch, ".hoch .kennzeichen")
-    groesse, zeile, unten = _px(regel, "font-size")[0], _px(regel, "line-height")[0], _px(regel, "bottom")[0]
-    innen = _px(regel, "padding")[0]
-    assert groesse >= 22
-    unterkante = 1920 - unten
-    oberkante = unterkante - zeile - 2 * innen - 2                     # mit Rand 1 px
-    # Bloecke der Untertitel: zwei Zeilen um MITTE_Y (Folie) und MITTE_Y_FIGUR (Figur-Schritt), mit Kontur
-    folie = vu.MITTE_Y + vu.GROESSE_MAX_PX * 1.02 + vu.RAND_PX
-    figur = vu.MITTE_Y_FIGUR + vu.GROESSE_FIGUR_MAX_PX * 1.02 + vu.RAND_PX
-    assert oberkante > max(folie, figur)
-    assert unterkante < 1920 - 6                                       # ueber dem Fortschrittsbalken (6 px)
+    zone = re.search(r"oben (\d+), unten (\d+), links (\d+),\s+rechts (\d+) px bleiben frei", hoch)
+    oben_frei, unten_frei, links_frei, rechts_frei = (int(x) for x in zone.groups())
+    links, oben, rechts, unten = _kasten_hoch()
+    assert links >= links_frei and rechts == 1080 - rechts_frei                # rechtsbuendig an der Zone
+    assert oben >= oben_frei and unten <= 1920 - unten_frei
+    # in der Zeile des Schilds der Stufe (y 252 bis 300, ohne dessen Ring)
+    schild = _regel(video_slides._baustein("hoch.css"), ".hoch .schild")
+    schild_oben = _px(schild, "top")[0]
+    assert (oben, unten) == (schild_oben, schild_oben + _px(schild, "line-height")[0] + 2 * _px(schild, "padding")[0])
+    regel = _regel(video_slides._person_stil("hoch.css"), ".hoch .kennzeichen")
+    assert _px(regel, "font-size")[0] >= 22
+    assert re.search(r"background: #[0-9A-Fa-f]{6};", regel)                  # deckend
+    assert "bottom: auto" in regel
+
+
+def test_schild_und_kennzeichen_passen_in_die_zeile():
+    heute = _regel(video_slides._baustein("hoch.css"), ".hoch .schild")
+    gekappt = _regel(video_slides._person_stil("hoch.css"), ".hoch .schild")
+    links_schild, ring = _px(heute, "left")[0], 4                             # Ring aus erklaer.css (box-shadow)
+    assert _px(gekappt, "max-width")[0] < _px(heute, "max-width")[0] == 870
+    links, _, rechts, _ = _kasten_hoch()
+    assert links_schild + _px(gekappt, "max-width")[0] + ring < links         # das Schild endet vor dem Kennzeichen
+    assert rechts - links_schild <= 870                                       # beides in der Zeile x 70-940
+
+
+def test_kennzeichen_ueber_allen_ebenen_auch_im_vollbild_clip(marke):
+    plan = _plan({"vorlage": "clipszene", "ab_satz": 0, "datei": "a.mp4"},
+                 {"vorlage": "bildszene", "ab_satz": 1, "datei": "b.png"}, takt=True)
+    plan[0].felder = {**plan[0].felder, "clip_name": "clip-1.mp4"}
+    erklaer = {**ERKLAER, "kennzeichen": "KI-generiert", "stufe": "Eine Stufe"}
+    html = video_slides.komposition({"format": "hoch"}, plan, marke, "ton.wav", 4.0, erklaer=erklaer,
+                                    saetze=TAKT_SAETZE)
+    assert 'class="vollclip"' in html and 'class="untertitel"' in html                # Vollbild-Clip im Takt
+    assert html.count('<div class="kennzeichen">KI-generiert</div>') == 1
+    regel = _regel(video_slides._person_stil("hoch.css"), ".hoch .kennzeichen")
+    z = int(re.search(r"z-index: (\d+);", regel).group(1))
+    andere = [int(x) for x in re.findall(r"z-index: ?(\d+)", html)]
+    andere.remove(z)
+    assert z > max(andere)
+    # bei jeder Zahl von Schritten: hoechster Wert, den CSS zulaesst, ueber der Ebene bei SCHRITTE_MAX_HOCH
+    assert z == 2 ** 31 - 1 > video_slides.TAKT_Z_SCHRITT + video_slides.SCHRITTE_MAX_HOCH + 1
+
+
+def test_vollbild_clip_szene_mit_person_ohne_takt(marke):
+    plan = _plan({"vorlage": "clipszene", "ab_satz": 0, "datei": "a.mp4"}, S("titel", 1))
+    plan[0].felder = {**plan[0].felder, "clip_name": "clip-1.mp4"}
+    for format_ in ("quer", "hoch"):
+        html = video_slides.komposition({"format": format_}, plan, marke, "ton.wav", 8.0,
+                                        erklaer={**ERKLAER, "kennzeichen": "KI-generiert"})
+        assert 'class="vollclip"' in html
+        assert html.count('<div class="kennzeichen">KI-generiert</div>') == 1
 
 
 def test_stil_der_person_nur_mit_person(szene, plan, marke):

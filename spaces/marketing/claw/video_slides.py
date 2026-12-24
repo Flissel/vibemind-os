@@ -1268,14 +1268,28 @@ def _rahmen_figur_gross(plan: list[Schritt], erklaer: dict | None) -> bool:
             and not any(p.vorlage == "ausgaenge" for p in plan) and bool(figur_von(erklaer)))
 
 
-def figur_fenster(plan: list[Schritt], dauer_s: float, erklaer: dict | None) -> list[tuple[int | None, float, float]]:
+def _plan_der_szene(szene: dict | None, plan: list[Schritt]) -> list[Schritt]:
+    """Plan, wie komposition ihn zeichnet: der erste Schritt einer `clip`-Szene wird ein Titel (_als_titel). Einzige
+    Stelle dieser Anpassung: komposition und figur_fenster (mit `szene`) rufen beide diese Funktion."""
+    plan = list(plan)
+    if isinstance(szene, dict) and szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
+        plan[0] = Schritt("titel", _als_titel(plan[0].felder), plan[0].start_s, plan[0].dauer_s, [])
+    return plan
+
+
+def figur_fenster(plan: list[Schritt], dauer_s: float, erklaer: dict | None,
+                  szene: dict | None = None) -> list[tuple[int | None, float, float]]:
     """Strecken, in denen komposition die Figur gross zeichnet, als (Index des Schritts ab 1 oder None fuer den
     Rahmen, start_s, dauer_s): (None, 0.0, dauer_s), wenn die Figur des Rahmens gross ist (_rahmen_figur_gross), und
     je Schritt der Vorlage avatar ein Eintrag mit dessen Zeiten (mit und ohne Takt). Ohne `erklaer` oder ohne
     Mundbilder der Figur: []. Fuer jedes Fenster entsteht ein Lippen-Clip; mehr Fenster kosten einen Lauf umsonst,
-    weniger zeigen ein starres Gesicht."""
+    weniger zeigen ein starres Gesicht. Aufrufer geben die Szene (`szene`, wie an komposition) immer mit, wenn sie
+    eine haben: dann gilt der Plan, wie komposition ihn zeichnet (_plan_der_szene, etwa der Titel als erster Schritt
+    einer `clip`-Szene); ohne `szene` gilt `plan` unveraendert."""
     if not isinstance(erklaer, dict) or not figur_von(erklaer):
         return []
+    if szene is not None:
+        plan = _plan_der_szene(szene, plan)
     fenster: list[tuple[int | None, float, float]] = []
     if _rahmen_figur_gross(plan, erklaer):
         fenster.append((None, 0.0, float(dauer_s)))
@@ -1399,9 +1413,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     grossen Figur des Rahmens, Schritt.felder["figur_clip"] mit den Zeiten des Schritts in der Figur eines
     avatar-Schritts; figur_fenster nennt genau diese Strecken. Ohne beide Felder ist das HTML byte-gleich zu vorher."""
     marke = marke if isinstance(marke, dict) else {}
-    plan = list(plan)
-    if szene.get("bildart") == "clip" and plan and plan[0].vorlage != "titel":
-        plan[0] = Schritt("titel", _als_titel(plan[0].felder), plan[0].start_s, plan[0].dauer_s, [])
+    plan = _plan_der_szene(szene, plan)
     hoch = format_von(szene) == "hoch"
     takt = im_takt(szene, saetze)
     variante = 0 if hoch else layout_variante(szene)       # hochkant ist kein Platz fuer Akzentflaeche oder Rahmen
