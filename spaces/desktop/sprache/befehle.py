@@ -72,9 +72,10 @@ _GRUSS = re.compile(r"(?:(?:ok|okay|ja|hallo|hey|hi|moin|servus|also|so|gut|supe
 _AUSSAGE = frozenset((
     "es ich wir das der die er sie man dies diese dieser dieses mein meine unser unsere hier heute gestern "
     "it i we the this that these he she they my our there today yesterday").split())
-# Ohne so ein Verb ist es keine Aussage: „Die Musik leiser“, „Ich verbiete das“.
+# Ohne so ein Verb ist es keine Aussage: „Die Musik leiser“, „Ich verbiete das“. „am“ und „was“ fehlen, denn sie sind
+# auch deutsche Wörter: „Das Licht am Fenster aus“.
 _AUSSAGEVERB = frozenset((
-    "ist sind bin war waren hat habe haben wird regnet schneit is are am was were has have it's that's i'm").split())
+    "ist sind bin war waren hat habe haben wird regnet schneit is are were has have it's that's i'm").split())
 # So endet auch mit Aussageverb, was abbricht („Das Bild ist groß und“) oder ein Auftrag ist („Das ist zu kürzen“).
 _ENDET_OFFEN = re.compile(r"und|oder|aber|dass|and|or|but|that|\w+(?:en|eln|ern)")
 

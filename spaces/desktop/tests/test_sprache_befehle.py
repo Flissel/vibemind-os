@@ -89,8 +89,9 @@ def test_was_das_gehirn_nicht_als_namen_kennt_ist_auch_hier_keiner(satz):
     "Das Wetter ist schön. Öffne Word.", "Es regnet. Öffne Word.", "Ok. Öffne Word.", "Der Brief ist fertig. Öffne Word.",
     "It's late. Open Word.", "It’s late. Open Word.", "I'm back. Open Word.", "Die Tür ist zu. Öffne Word.",
     "Hallo. Öffne Word.", "Guten Morgen! Öffne Word.", "Okay, das ist gut. Öffne Word.", "Ja. Öffne Word.",
-    "Ich bin wieder da. Öffne Word.", "It is raining. Open Word.", "The weather is nice. Open Word.",
-    "Vielen Dank. Öffne Word.", "Es regnet heute… Öffne Word", "Öffne Word ! ", "Öffne Word . . .",
+    "Ich bin wieder da. Öffne Word.", "It is late. Open Word.", "It is raining. Open Word.",
+    "The weather is nice. Open Word.", "Vielen Dank. Öffne Word.", "Es regnet heute… Öffne Word",
+    "Öffne Word ! ", "Öffne Word . . .",
 ])
 def test_es_zaehlt_der_letzte_satz_ohne_floskeln(text):
     assert verstehe(text) == oeffnen("word")
@@ -137,6 +138,9 @@ def test_eine_verneinung_davor_macht_es_unklar(text):
     # beginnt wie eine Aussage, sagt aber nichts aus
     "Die Musik leiser.", "Das Fenster nach links.", "Heute um acht Uhr.", "Ich hätte gern eine Tabelle.",
     "I'd like a table.", "I’d like a table.", "Ich verbiete das.", "Der Ton leiser.",
+    # „am“ und „was“ sind hier keine englischen Verben
+    "Das Licht am Fenster aus.", "Die Musik am Rechner aus.", "Der Ton am Fernseher leiser.",
+    "Ich hätte gern was anderes.",
     # mit Aussageverb und trotzdem ein Auftrag oder abgebrochen
     "Das ist noch zu kürzen.", "Das Bild ist groß und.", "Kauf Milch, die ist alle.",
 ])
