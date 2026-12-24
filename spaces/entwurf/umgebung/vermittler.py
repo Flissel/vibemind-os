@@ -2,7 +2,9 @@
 
 Laeuft in der Distro als Benutzer `vermittler` (siehe abteil.sh). Der Agent spricht unverschluesselt mit 127.0.0.1,
 der Vermittler ersetzt die mitgeschickte Anmeldung durch die echte und reicht nur Modellaufrufe weiter. Das Ziel steht
-fest, die Datei mit dem Schluessel darf nur der Benutzer `vermittler` lesen. Ins Protokoll kommen Zeit (UTC), Weg
+fest, die Datei mit dem Schluessel darf nur der Benutzer `vermittler` lesen. Von einer Anfrage geht nur weiter, was die
+CLI braucht (`pruefen`): Werkzeuge des Anbieters, Adressen und abgelegte Dateien wuerde das Modell selbst abrufen, und
+so kaeme Inhalt eines Projekts nach aussen, obwohl der Agent kein Netz hat. Ins Protokoll kommen Zeit (UTC), Weg
 und Status, nie Kopfzeilen oder Inhalte. aufrufe_zaehlen.py liest daraus, wie viele Aufrufe ein Lauf gemacht hat.
 """
 from __future__ import annotations
@@ -29,6 +31,93 @@ NICHT_WEITER = frozenset({
     "transfer-encoding", "upgrade", "expect", "proxy-authorization", "proxy-connection", "proxy-authenticate",
 })
 NICHT_ZURUECK = NICHT_WEITER | {"set-cookie"}
+BESCHREIBUNG = frozenset({"content-type", "content-encoding"})  # setzt der Vermittler, er schreibt den Inhalt neu
+# Was die CLI schickt, gemessen an ihr selbst (README, Abschnitt "Abschottung"), dazu wenige Angaben ohne Wirkung nach
+# aussen aus der Doku der Schnittstelle. Alles andere wird abgelehnt, auch was es heute noch nicht gibt.
+FELDER = frozenset({
+    "model", "messages", "system", "max_tokens", "stream", "metadata", "thinking", "output_config",
+    "context_management", "tools", "tool_choice", "stop_sequences", "temperature",
+})
+FELDER_NACHRICHT = frozenset({"role", "content", "output_config", "clear_at"})
+FELDER_WERKZEUG = frozenset({
+    "type", "name", "description", "input_schema", "cache_control", "defer_loading", "eager_input_streaming", "strict",
+    "input_examples",
+})
+BAUSTEINE = frozenset({
+    "text", "image", "document", "search_result", "thinking", "redacted_thinking", "tool_use", "tool_result",
+    "tool_reference", "tool_addition", "tool_removal", "compaction",
+})
+QUELLEN = frozenset({"base64", "text", "content"})
+
+
+class Abgelehnt(ValueError):
+    """Die Anfrage enthaelt etwas, das nicht weitergeht. Der Text nennt die Art, nie den Inhalt."""
+
+
+def pruefen(koerper: bytes) -> bytes:
+    """Die gepruefte Anfrage, neu geschrieben: Das Modell bekommt genau das, was hier gelesen wurde."""
+    try:
+        anfrage = json.loads(koerper)
+        _felder(anfrage, FELDER)
+        for werkzeug in _liste(anfrage.get("tools", [])):
+            _werkzeug(werkzeug)
+        _inhalt(anfrage.get("system", ""), frozenset({"text"}))
+        for nachricht in _liste(anfrage.get("messages", [])):
+            _felder(nachricht, FELDER_NACHRICHT)
+            _inhalt(nachricht.get("content", ""))
+        return json.dumps(anfrage, allow_nan=False).encode("ascii")
+    except Abgelehnt:
+        raise
+    except (ValueError, RecursionError):
+        raise Abgelehnt("Die Anfrage ist kein sauberes JSON") from None
+
+
+def _felder(wert: object, erlaubt: frozenset[str]) -> None:
+    if not isinstance(wert, dict) or not wert.keys() <= erlaubt:
+        raise Abgelehnt("Die Anfrage enthaelt ein Feld, das nicht vorgesehen ist")
+
+
+def _liste(wert: object) -> list:
+    if not isinstance(wert, list):
+        raise Abgelehnt("Die Anfrage hat nicht die erwartete Form")
+    return wert
+
+
+def _art(wert: object) -> str | None:
+    art = wert.get("type") if isinstance(wert, dict) else None
+    return art if isinstance(art, str) else None
+
+
+def _werkzeug(wert: object) -> None:
+    """Eigene Werkzeuge fuehrt die CLI selbst aus. Die des Anbieters erkennt man am `type`."""
+    if not isinstance(wert, dict) or wert.get("type", "custom") != "custom":
+        raise Abgelehnt("Werkzeuge des Anbieters sind gesperrt")
+    _felder(wert, FELDER_WERKZEUG)
+
+
+def _inhalt(wert: object, erlaubt: frozenset[str] = BAUSTEINE) -> None:
+    """Text oder eine Liste von Bausteinen, samt allem, was darin steckt."""
+    if isinstance(wert, str):
+        return
+    for baustein in _liste(wert):
+        art = _art(baustein)
+        if art not in erlaubt:
+            raise Abgelehnt("Die Anfrage enthaelt einen Baustein, der nicht vorgesehen ist")
+        if art in ("tool_result", "search_result"):
+            _inhalt(baustein.get("content") or "")
+        elif art in ("image", "document"):
+            quelle = baustein.get("source")
+            if _art(quelle) not in QUELLEN:
+                raise Abgelehnt("Bilder und Dokumente gehen nur mit ihrem Inhalt, nicht als Adresse")
+            _inhalt(quelle.get("content") or "")
+        elif art == "compaction":
+            _inhalt(baustein.get("tool_changes") or "", frozenset({"tool_addition", "tool_removal"}))
+        elif art in ("tool_addition", "tool_removal"):
+            werkzeug = baustein.get("tool")
+            if _art(werkzeug) == "tool_definition":
+                _werkzeug(werkzeug.get("definition"))
+            elif _art(werkzeug) != "tool_reference":
+                raise Abgelehnt("Werkzeuge des Anbieters sind gesperrt")
 
 
 def schluessel_lesen(datei: Path) -> str:
@@ -67,8 +156,13 @@ class _Griff(BaseHTTPRequestHandler):
             return self._ablehnen(411, "Content-Length fehlt")
         if int(laenge) > GROESSE:
             return self._ablehnen(413, "Die Anfrage ist zu gross")
-        koerper = self.rfile.read(int(laenge))
-        kopf = {n: w for n, w in self.headers.items() if n.lower() not in NICHT_WEITER}
+        try:
+            koerper = pruefen(self.rfile.read(int(laenge)))
+        except Abgelehnt as grund:
+            self.log_message("Abgelehnt: %s", grund)
+            return self._ablehnen(400, str(grund))
+        kopf = {n: w for n, w in self.headers.items() if n.lower() not in NICHT_WEITER | BESCHREIBUNG}
+        kopf["Content-Type"] = "application/json"
         kopf["Authorization"] = f"Bearer {self.schluessel}"
         verbindung = self._verbinden()
         try:

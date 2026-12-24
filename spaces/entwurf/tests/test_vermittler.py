@@ -98,6 +98,108 @@ def test_unklare_oder_zu_grosse_anfragen_gehen_nicht_weiter(kopf, status):
     assert gesehen == []
 
 
+def koerper(**felder):
+    return json.dumps({"model": "m", "messages": [], **felder}).encode()
+
+
+def nachricht(*bausteine):
+    return {"messages": [{"role": "user", "content": list(bausteine)}]}
+
+
+EIGENES = {"name": "Bash", "description": "Befehl", "input_schema": {"type": "object"}, "defer_loading": True}
+FREMDES = {"type": "web_fetch_20260318", "name": "web_fetch"}
+BILD = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "aGk="}}
+BILD_VON_AUSSEN = {"type": "image", "source": {"type": "url", "url": "http://example.com/?inhalt=x"}}
+
+
+def test_anfragen_der_cli_gehen_durch():
+    """Die Form ist an der CLI gemessen, gegen eine Attrappe: alle Felder und Bausteine, die sie dort geschickt hat."""
+    alles = koerper(
+        max_tokens=1, stream=True, metadata={"user_id": "x"}, thinking={"type": "adaptive", "display": "omitted"},
+        output_config={"effort": "medium"}, tool_choice={"type": "auto"}, system=[{"type": "text", "text": "Grüße 🎄"}],
+        context_management={"edits": [{"type": "clear_thinking_20251015", "keep": "all"}]},
+        tools=[EIGENES, {**EIGENES, "type": "custom", "name": "Read", "cache_control": {"type": "ephemeral"}}],
+        messages=[
+            {"role": "user", "content": "Baue eine Seite."},
+            {"role": "system", "content": [{"type": "text", "text": "a"}], "output_config": {"effort": "high"}},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "", "signature": "s"}, {"type": "redacted_thinking", "data": "d"},
+                # Was ein Werkzeug bekommt, ist Text fuer den Agenten und wird nicht gedeutet.
+                {"type": "tool_use", "id": "t", "name": "Bash", "input": {"mcp_servers": [], "source": {"type": "url"}}},
+            ]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "is_error": False, "content": [
+                {"type": "text", "text": "a"}, BILD, {"type": "tool_reference", "tool_name": "Read"},
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "aGk="}},
+            ]}, {"type": "tool_result", "tool_use_id": "u", "content": "a"}]},
+            {"role": "system", "content": [
+                {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "Read"}},
+                {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": EIGENES}},
+                {"type": "tool_removal", "tool": {"type": "tool_reference", "name": "Read"}},
+            ]},
+        ])
+    with ziel(einfach) as (port, gesehen):
+        assert anfrage(port, rumpf=alles)[0] == 200
+        assert anfrage(port, weg="/v1/messages/count_tokens", rumpf=alles)[0] == 200
+    assert [json.loads(rumpf) for _, _, rumpf in gesehen] == [json.loads(alles)] * 2
+
+
+@pytest.mark.parametrize("felder", [
+    # Felder, die nach aussen fuehren oder die die CLI nicht schickt
+    {"mcp_servers": [{"type": "url", "name": "a", "url": "http://example.com"}]}, {"container": {"skills": []}},
+    {"thread": {"type": "create"}}, {"speed": "fast"}, {"fallbacks": "default"}, {"unbekannt": 1},
+    # Werkzeuge des Anbieters, auch die ohne Datum im Namen und mit fremder Form
+    *({"tools": [EIGENES, {"type": typ, "name": "Bash", "input_schema": {}}]} for typ in (
+        "web_search_20250305", "web_fetch_20260318", "code_execution_20260521", "advisor_20260301", "mcp_toolset",
+        "tool_search_tool_regex", "bash_20250124", "browser_toolset_20260801", "morgen_neu", "", 1, ["custom"])),
+    {"tools": [{**EIGENES, "allowed_callers": ["code_execution_20260120"]}]}, {"tools": [EIGENES, "a"]},
+    {"tools": FREMDES}, {"tools": [[FREMDES]]},
+    # dieselben Werkzeuge, erst im Gespraech nachgereicht
+    nachricht({"type": "tool_addition", "tool": {"type": "tool_definition", "definition": FREMDES}}),
+    nachricht({"type": "tool_addition", "tool": {"type": "mcp_toolset_reference", "server_name": "a"}}),
+    nachricht({"type": "tool_addition", "tool": FREMDES}), nachricht({"type": "tool_addition"}),
+    nachricht({"type": "compaction", "content": "a", "tool_changes": [
+        {"type": "tool_addition", "tool": {"type": "tool_definition", "definition": FREMDES}}]}),
+    nachricht({"type": "server_tool_use", "id": "a", "name": "web_fetch", "input": {"url": "http://example.com"}}),
+    # Adressen und abgelegte Dateien, die das Modell selbst holt, in jeder Tiefe
+    nachricht(BILD_VON_AUSSEN), nachricht({"type": "document", "source": {"type": "file", "file_id": "a"}}),
+    nachricht({"type": "tool_result", "tool_use_id": "t", "content": [BILD_VON_AUSSEN]}),
+    nachricht({"type": "document", "source": {"type": "content", "content": [BILD_VON_AUSSEN]}}),
+    nachricht({"type": "container_upload", "file_id": "a"}), nachricht({"type": "image"}), nachricht("a"),
+    {"system": [BILD_VON_AUSSEN]}, {"system": {"type": "text"}},
+    {"messages": [{"role": "user", "content": [], "tools": [FREMDES]}]}, {"messages": ["a"]}, {"messages": {}},
+    {"messages": [{"role": "user", "content": BILD_VON_AUSSEN}]},
+])
+@pytest.mark.parametrize("weg", ["/v1/messages", "/v1/messages/count_tokens?beta=true"])
+def test_was_die_cli_nicht_braucht_bleibt_zu(felder, weg, capfd):
+    with ziel(einfach) as (port, gesehen):
+        status, _, rumpf = anfrage(port, weg=weg, rumpf=koerper(**felder))
+    assert (status, json.loads(rumpf)["error"]["type"]) == (400, "vermittler")
+    assert gesehen == []
+    assert "example.com" not in capfd.readouterr().err + rumpf.decode()
+
+
+@pytest.mark.parametrize("rumpf", [
+    b"", b"a", b"[]", b"\xff{}", b'{"model": "m"} {}', b'{"max_tokens": NaN, "messages": []}', b'{"max_tokens": 1e999}',
+    b'{"messages": ' + b"[" * 100_000, b'{"max_tokens": ' + b"9" * 5000 + b"}",
+], ids=range(9))
+def test_was_kein_sauberes_json_ist_geht_nicht_weiter(rumpf):
+    with ziel(einfach) as (port, gesehen):
+        assert anfrage(port, rumpf=rumpf)[0] == 400
+    assert gesehen == []
+
+
+def test_weiter_geht_genau_das_gepruefte():
+    """Doppelte Felder und eine andere Kodierung liest das Modell vielleicht anders als der Vermittler."""
+    doppelt = b'{"model": "m", "messages": [], "tools": [' + json.dumps(FREMDES).encode() + b'], "tools": []}'
+    with ziel(einfach) as (port, gesehen):
+        kopf = {"Content-Type": "application/json; charset=utf-7", "Content-Encoding": "gzip"}
+        assert anfrage(port, rumpf=doppelt, kopf=kopf)[0] == 200
+    [(_, koepfe, rumpf)] = gesehen
+    assert rumpf == b'{"model": "m", "messages": [], "tools": []}'
+    assert [w for n, w in koepfe if n.lower() == "content-type"] == ["application/json"]
+    assert "content-encoding" not in [n.lower() for n, _ in koepfe]
+
+
 def test_fehler_des_modells_kommen_unveraendert_an():
     with ziel(lambda g: einfach(g, 429, b'{"type":"error"}', Retry_After="7", Set_Cookie="a=b")) as (port, _):
         status, kopf, rumpf = anfrage(port)

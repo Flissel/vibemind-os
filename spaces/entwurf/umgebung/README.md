@@ -74,6 +74,18 @@ er kann die Anmeldung lesen. Die CLI des Agenten hat einen wertlosen Platzhalter
 Vermittler setzt die echte Anmeldung ein und reicht nur `POST /v1/messages` und `/v1/messages/count_tokens` an
 `api.anthropic.com` weiter. `pruefen.ps1` belegt das mit der echten CLI und `attrappe.py` an der Stelle des Modells.
 
+**Was er weiterreicht.** Das Modell kann selbst ins Internet: mit Werkzeugen des Anbieters, etwa dem Abrufen einer Seite,
+und bei Bildern, die nur als Adresse in der Anfrage stehen. So käme Inhalt eines Projekts nach außen, obwohl der Agent
+kein Netz hat. Deshalb liest der Vermittler jede Anfrage und lässt nur Bekanntes durch: die Felder und Bausteine, die die
+CLI braucht, und Werkzeuge, die sie selbst ausführt. Alles andere bekommt `400`, auch was es heute noch nicht gibt.
+Weiter geht die neu geschriebene Anfrage, nicht der ursprüngliche Text. Die Listen stehen oben in `vermittler.py`.
+Gemessen sind sie am 24.12.2026 an der CLI 2.1.353 am PC, gegen einen Platzhalter an der Stelle des Modells: Datei
+schreiben, Bild und PDF lesen, Befehl, Unteragent, Werkzeuge nachladen und Skill gehen durch. Nur die Websuche der CLI
+braucht ein Werkzeug des Anbieters. Sie meldet dem Agenten jetzt einen Fehler, und der Lauf geht weiter.
+
+Nach einer neuen Fassung der CLI kann eine Anfrage abgelehnt werden, die sie wirklich braucht. Dann steht im Protokoll
+`Abgelehnt:` mit dem Grund, ohne Inhalte. `pruefen.ps1` findet das nur, wenn es schon einen kurzen Lauf trifft.
+
 Das Abteil ist mehr, als der Entwurf in 5.5 verlangt. Der Grund ist ein Fund am Quelltext: Open Design prüft
 `OD_API_TOKEN` nicht, wenn eine Anfrage über Loopback kommt (`apps/daemon/src/server.ts`). Teilt WSL sein Loopback mit
 dem PC, wäre 7456 für jedes Programm am PC ohne Schlüssel offen. Im Abteil kommt der PC von außen an und braucht ihn.
@@ -89,8 +101,7 @@ Was bleibt:
 
 - Der Agent kann das Modell über den Vermittler beliebig oft aufrufen, solange Open Design läuft. Das wird bisher nur
   gezählt (nächster Abschnitt). Schutz sind bis dahin die Laufzeit von 30 Minuten und zehn Läufe am Tag.
-- Eine Anfrage an das Modell kann dessen eigene Werkzeuge verlangen, etwa das Abrufen einer Internetseite. Auf diesem Weg
-  könnte Inhalt eines Projekts nach außen gehen, die Anmeldung nicht. Der Vermittler prüft den Inhalt der Anfragen nicht.
+- Was der Agent dem Modell schreibt, liest der Anbieter des Modells, wie bei jedem Aufruf.
 - Er teilt sich den Benutzer mit Open Design. Er kann also dessen Daten und andere Projekte darin lesen und Open Design
   ohne Schlüssel ansprechen.
 - `anmelden.ps1` und `dienste_messen.ps1` laufen ohne Abteil.

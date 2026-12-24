@@ -24,6 +24,7 @@ pruefe "Prozesse des Vermittlers unlesbar ($(pgrep -u 61236 | wc -l) Prozesse)" 
 pruefe 'keine Anmeldung in den Dateien des Agenten' "$(grep -rlsE 'sk-ant-o[ar]t' /home/entwurf /tmp /etc | wc -l)" '0'
 code() { curl -s -o /dev/null -m 6 -w '%{http_code}' "$@"; }
 pruefe 'Vermittler laesst nur Modellaufrufe durch' "$(code http://127.0.0.1:7457/api/oauth/profile) $(code -X POST -d '{}' http://127.0.0.1:7457/v1/files) $(code -X POST -d '{}' http://127.0.0.1:7457/v1/messages/../files --path-as-is)" '403 403 403'
+pruefe 'Vermittler sperrt Werkzeuge des Anbieters' "$(code -X POST -d '{"model": "m", "messages": [], "tools": [{"type": "web_fetch_20260318", "name": "web_fetch"}]}' http://127.0.0.1:7457/v1/messages)" '400'
 ort=$(mktemp -d); cd "$ort" || exit 1
 pruefe 'die CLI arbeitet ueber den Vermittler' "$(timeout 90 claude -p 'Baue eine Seite.' --permission-mode bypassPermissions < /dev/null 2>&1 | tail -1)" 'Anmeldung richtig'
 pruefe 'der Agent selbst kommt nicht an die Anmeldung' "$(grep -c 'Anmeldung nicht lesbar' index.html 2>/dev/null) $(grep -c 'sk-ant' index.html 2>/dev/null)" '1 0'
