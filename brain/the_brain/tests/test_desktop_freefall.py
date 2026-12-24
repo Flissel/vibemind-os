@@ -6,6 +6,8 @@ gegen den wirklichen Dienst aus ``spaces/desktop/starter``. Das fremde Programm 
 from __future__ import annotations
 
 import ast
+import errno
+import http.client
 import json
 import logging
 import re
@@ -400,7 +402,7 @@ def test_stopp_ist_gut_bei_200_und_wenn_der_starter_weg_ist(s):
     (200, {"ok": False}), (200, {"ok": 1}), TimeoutError(), ConnectionResetError(), OSError()], ids=repr)
 def test_jede_andere_antwort_auf_den_stopp_wirft(s, antwort):
     s.bei["/stopp"] = antwort
-    with pytest.raises(Exception):
+    with pytest.raises(StarterFehler):
         s.anschluss.stopp()
 
 
@@ -543,36 +545,190 @@ def test_bereit_haengt_an_keiner_antwort(anschluss_an, monkeypatch, antworten):
     bis(lambda: not [f for f in threading.enumerate() if f.name == "desktop-starter-ruf"])     # keiner bleibt hängen
 
 
-def test_auch_eine_haengende_namensaufloesung_haelt_bereit_nicht_auf(monkeypatch):
-    frei, gesendet = threading.Event(), []
+# --- Mehrere Adressen ------------------------------------------------------------------------
 
-    class Leitung:
-        def setsockopt(self, *_):
-            pass
+ZIEL = ("host.docker.internal", 8183)
+ABGEWIESEN, STUMM = ConnectionRefusedError(errno.ECONNREFUSED, "x"), "stumm"
+UNERREICHBAR = OSError(errno.ENETUNREACH, "x")
 
-        def sendall(self, daten):
-            gesendet.append(daten)
 
-        def shutdown(self, _):
-            pass
+@pytest.fixture
+def adressen(monkeypatch):
+    """Hinter ``ZIEL`` stehen Adressen, deren Verbinden tut, was der Test sagt: ein Fehler, ``STUMM`` bis zum Ablauf
+    der eigenen Frist, eine Funktion oder eine wirkliche Adresse dieses Tests."""
+    plan, versucht, echt, aufloesen = [], [], socket.socket, socket.getaddrinfo
 
-        def close(self):
-            pass
+    class Leitung(echt):
+        def connect(self, adresse):
+            if not str(adresse[0]).startswith("192.0.2."):
+                return super().connect(adresse)
+            nummer = int(adresse[0].rpartition(".")[2])
+            versucht.append(nummer)
+            was = plan[nummer]
+            if was is STUMM:
+                time.sleep(self.gettimeout())
+                raise TimeoutError("timed out")
+            if isinstance(was, Exception):
+                raise was
+            return super().connect(was() if callable(was) else was)
 
-    def verbinden(*_, **__):
+    def getaddrinfo(host, port, *rest, **mehr):
+        if host != ZIEL[0]:
+            return aufloesen(host, port, *rest, **mehr)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (f"192.0.2.{n}", port)) for n in range(len(plan))]
+
+    monkeypatch.setattr(socket, "socket", Leitung)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+
+    def setzen(*neu):
+        plan[:] = neu
+        return versucht
+
+    return setzen
+
+
+def an(ziel=ZIEL):
+    return StarterAnschluss(ziel, schluessel=lambda: SCHLUESSEL)
+
+
+@pytest.mark.parametrize("plan", [
+    [ABGEWIESEN, UNERREICHBAR],                             # so gemessen im Container ohne IPv6
+    [UNERREICHBAR, ABGEWIESEN], [ABGEWIESEN], [ABGEWIESEN, ABGEWIESEN], [UNERREICHBAR, ABGEWIESEN, UNERREICHBAR],
+    *[[ABGEWIESEN, OSError(nummer, "x")] for nummer in (
+        errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT, 10051, 10065, 10049, 10047)],
+], ids=repr)
+def test_ein_toter_starter_ist_an_jeder_reihenfolge_der_adressen_zu_erkennen(adressen, plan):
+    versucht = adressen(*plan)
+    an().stopp()
+    assert versucht == list(range(len(plan)))
+    assert an().auftrag(AUFTRAG, print, threading.Event()) == ende("zweiter_nicht_erreichbar")
+
+
+@pytest.mark.parametrize("plan", [
+    [], [UNERREICHBAR], [UNERREICHBAR, UNERREICHBAR], [TimeoutError()], [ABGEWIESEN, TimeoutError()],
+    [TimeoutError(), ABGEWIESEN], [ABGEWIESEN, OSError(errno.EACCES, "x")], [ConnectionResetError(), ABGEWIESEN],
+    [ABGEWIESEN, socket.gaierror(11001, "x")]], ids=repr)
+def test_sonst_gilt_der_starter_nie_als_weg(adressen, plan):
+    adressen(*plan)
+    with pytest.raises(StarterFehler):
+        an().stopp()
+    with pytest.raises(OSError) as fehler:
+        modul._senden(ZIEL, "GET", "/stand", b"", {}, 1.0)
+    assert not isinstance(fehler.value, ConnectionRefusedError)
+
+
+def test_eine_gescheiterte_namensaufloesung_heisst_nicht_weg(monkeypatch):
+    def getaddrinfo(*_, **__):
+        raise socket.gaierror(11001, "x")
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    with pytest.raises(StarterFehler):
+        an().stopp()
+
+
+@pytest.mark.parametrize("zuerst", [[UNERREICHBAR], [ABGEWIESEN], [STUMM]], ids=repr)
+def test_die_naechste_adresse_kommt_noch_dran(adressen, anschluss_an, monkeypatch, zuerst):
+    """Auch nach einer, die nie antwortet: Jede bekommt ihren Teil der Frist, zusammen bleibt es bei der einen."""
+    monkeypatch.setattr(modul, "BEREIT_S", 1.0)
+    inhalt = b'{"ok": true, "grund": null, "lauf": null}'
+    _, anfragen, port = anschluss_an(lambda verbindung, schluss: verbindung.sendall(
+        b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(inhalt) + inhalt))
+    versucht = adressen(*zuerst, ("127.0.0.1", port))
+    beginn = time.monotonic()
+    assert an().bereit() is None
+    assert time.monotonic() - beginn < 1.0 and versucht == [0, 1] and len(anfragen) == 1
+
+
+def test_die_frist_gilt_fuer_alle_adressen_zusammen(adressen, monkeypatch):
+    monkeypatch.setattr(modul, "BEREIT_S", 0.4)
+    versucht = adressen(*[STUMM] * 4)
+    beginn = time.monotonic()
+    assert an().bereit() == "zweiter_nicht_erreichbar"
+    assert time.monotonic() - beginn < 1.5
+    bis(lambda: not [f for f in threading.enumerate() if f.name == "desktop-starter-ruf"])
+    assert 3 <= len(versucht) <= 4
+
+
+@pytest.mark.parametrize("wo", ["sendall", "recv_into"])
+def test_ein_fehler_nach_dem_verbinden_heisst_nie_es_kam_nichts_an(adressen, anschluss_an, monkeypatch, wo):
+    _, _, port = anschluss_an(lambda verbindung, schluss: None)
+    adressen(ABGEWIESEN, ("127.0.0.1", port))
+    klasse = socket.socket
+    echt = getattr(klasse, wo)
+    ruf = "desktop-starter-ruf"
+
+    def scheitern(leitung, *args, **kwargs):
+        if threading.current_thread().name == ruf:
+            raise ConnectionRefusedError(errno.ECONNREFUSED, "x")
+        return echt(leitung, *args, **kwargs)
+
+    monkeypatch.setattr(klasse, wo, scheitern, raising=False)
+    with pytest.raises(OSError) as fehler:
+        modul._senden(ZIEL, "POST", "/lauf", b"{}", {}, 2.0)
+    assert not isinstance(fehler.value, ConnectionRefusedError)
+    with pytest.raises(StarterFehler):
+        an().stopp()
+
+
+def test_reisst_die_verbindung_ab_wirft_der_stopp(anschluss_an):
+    anschluss, anfragen, _ = anschluss_an(lambda verbindung, schluss: None)
+    with pytest.raises(StarterFehler):
+        anschluss.stopp()
+    assert len(anfragen) == 1
+
+
+@pytest.mark.parametrize("wo", ["Namensaufloesung", "Verbinden"])
+def test_was_aufgegeben_ist_geht_nicht_doch_noch_hinaus(adressen, anschluss_an, monkeypatch, wo):
+    _, anfragen, port = anschluss_an(lambda verbindung, schluss: None)
+    frei = threading.Event()
+
+    def spaet(*_, **__):
         frei.wait(10)
-        return Leitung()
+        return ("127.0.0.1", port) if wo == "Verbinden" else [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
 
+    adressen(spaet)
+    if wo != "Verbinden":
+        monkeypatch.setattr(socket, "getaddrinfo", spaet)
     monkeypatch.setattr(modul, "BEREIT_S", 0.1)
-    monkeypatch.setattr(socket, "create_connection", verbinden)
+    beginn = time.monotonic()
     try:
-        assert StarterAnschluss(("host.docker.internal", 8183), schluessel=lambda: SCHLUESSEL).bereit() == (
-            "zweiter_nicht_erreichbar")
+        assert an().bereit() == "zweiter_nicht_erreichbar" and time.monotonic() - beginn < 2
+        time.sleep(0.05)                                    # ``join`` kehrt mitunter kurz vor der Frist zurück
     finally:
         frei.set()
     bis(lambda: not [f for f in threading.enumerate() if f.name == "desktop-starter-ruf"])
-    assert gesendet == []                                   # was aufgegeben ist, geht nicht doch noch hinaus
+    time.sleep(0.05)
+    assert [a for a in anfragen if a] == []
+    assert wo == "Verbinden" or anfragen == []          # nach der Frist wird nicht einmal mehr verbunden
 
+
+# --- Fremder Text in Fehlern -------------------------------------------------------------------
+
+
+def alles_von(fehler):
+    """Der Fehler samt allem, was an ihm hängt."""
+    gesehen = []
+    while fehler is not None and fehler not in gesehen:
+        gesehen.append(fehler)
+        assert fehler.__cause__ is None or fehler.__cause__ is fehler.__context__
+        fehler = fehler.__context__
+    return " ".join(f"{einer!r} {einer.args}" for einer in gesehen)
+
+
+def test_eine_fremde_statuszeile_steht_in_keinem_fehler(anschluss_an):
+    anschluss, _, _ = anschluss_an(lambda verbindung, schluss: verbindung.sendall(b"Fremder Satz ohne Status\r\n\r\n"))
+    with pytest.raises(StarterFehler) as fehler:
+        anschluss.stopp()
+    assert "Fremd" not in alles_von(fehler.value)
+
+
+def test_auch_beim_sperren_eines_verlorenen_starts_nicht(s):
+    s.bei["/lauf"] = TimeoutError()
+    s.bei["/stopp"] = http.client.BadStatusLine("Fremder Satz")
+    with pytest.raises(StarterFehler) as fehler:
+        s.auftrag()
+    assert "Fremd" not in alles_von(fehler.value) and fehler.value.grund == "zweiter_abgebrochen"
 
 def test_kein_proxy_keine_weiterleitung_und_der_richtige_host(anschluss_an, monkeypatch):
     for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY"):
@@ -889,3 +1045,28 @@ def test_echt_stirbt_der_starter_endet_die_fahrt_und_der_platz_wird_frei(d, monk
     bis(lambda: not haengt())
     [ergebnis] = ergebnisse
     assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["aufrufe"]) == ("fehlgeschlagen", "zweiter_abgebrochen", 0)
+
+
+def test_echt_stirbt_der_starter_wie_im_container_gemessen_wird_der_platz_frei(d, adressen, monkeypatch):
+    """IPv4 abgewiesen, IPv6 nicht erreichbar: Der letzte Fehler allein sagt nicht, dass er weg ist."""
+    monkeypatch.setattr(modul, "STILLE_S", 0.2)
+    lebt = threading.Event()
+    lebt.set()
+
+    def ipv4():
+        if not lebt.is_set():
+            raise ConnectionRefusedError(errno.ECONNREFUSED, "x")
+        return "127.0.0.1", d.port
+
+    adressen(ipv4, UNERREICHBAR)
+    werte = {ADRESSE: f"http://{ZIEL[0]}:{d.port}", SCHLUESSEL_NAME: SCHLUESSEL}
+    faden, ergebnisse = im_faden(lambda: fahrer("zweiter", werte)(KENNUNG, AUFTRAG, werkzeug=offenes_buch))
+    bis(lambda: d.programme)
+    lebt.clear()
+    try:
+        faden.join(20)
+        [ergebnis] = ergebnisse
+        assert (ergebnis["zustand"], ergebnis["grund"]) == ("fehlgeschlagen", "zweiter_abgebrochen") and not haengt()
+        assert "Der zweite Ausführer brach unerwartet ab." in einzelbericht(eintrag_aus_abschluss(ergebnis))
+    finally:
+        lebt.set()                                          # sonst hielte die Nachwache den Platz über den Test hinaus

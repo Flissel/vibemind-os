@@ -256,3 +256,13 @@ def test_beim_zweiten_genuegt_irgendein_gesperrtes_fenster_der_app():
     assert alt in einzelbericht(gesperrt) and alt in sammelbericht([gesperrt])
     zweiter = {**gesperrt, "ausfuehrer": "zweiter"}
     assert neu in einzelbericht(zweiter) and neu in sammelbericht([zweiter]) and alt not in einzelbericht(zweiter)
+
+
+@pytest.mark.parametrize("grund", ["reagiert_nicht", "maus_nicht_frei"])
+def test_haelt_der_zweite_nicht_an_sagt_der_satz_was_hilft(grund):
+    hilfe = " Bleibt es dabei, hilft ein Neustart des Starters."
+    assert grund_satz(grund, "zweiter") == grund_satz(grund) + hilfe
+    assert "Starter" not in grund_satz(grund) + grund_satz(grund, "schleife")
+    haengt = eintrag(zustand="fehlgeschlagen", grund=grund, ausfuehrer="zweiter")
+    assert hilfe.strip() in einzelbericht(haengt)
+    assert hilfe.strip() not in einzelbericht({**haengt, "ausfuehrer": None})

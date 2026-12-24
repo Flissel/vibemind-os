@@ -453,7 +453,7 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
             if not besetzt:
                 _FAHRT = fahrt
         if besetzt:
-            return abschluss("fehlgeschlagen", "maus_nicht_frei", grund_satz("maus_nicht_frei"))
+            return abschluss("fehlgeschlagen", "maus_nicht_frei", grund_satz("maus_nicht_frei", ausfuehrer.name))
         try:
             waechter = _Waechter(fahrt, werkzeug, uhr)
             try:
@@ -488,7 +488,7 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
             fertig = ende is None and antwort.get("zustand") == "fertig"
             if not fertig and not _anhalten(fahrt):
                 logger.warning("[desktop] %s: zweiter Ausführer reagiert nicht", task_id)
-                return abschluss("fehlgeschlagen", "reagiert_nicht", grund_satz("reagiert_nicht"))
+                return abschluss("fehlgeschlagen", "reagiert_nicht", grund_satz("reagiert_nicht", ausfuehrer.name))
             if ende is not None:
                 return abschluss(*ende)
             text = _sauber(antwort.get("ergebnis"), MAX_ERGEBNIS_ZEICHEN)

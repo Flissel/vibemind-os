@@ -20,6 +20,7 @@ TEXT, TABELLE, EDITOR = "textverarbeitung", "tabellenkalkulation", "editor"
     ("Schreibe in Word einen Brief", TEXT),
     ("öffne WINWORD.", TEXT),
     ("Lege ein neues Word-Dokument an!", TEXT),
+    ("Speichere die Word-Datei", TEXT),
     ("Setze in der Textverarbeitung die Überschrift fett", TEXT),
     ("Trage in Excel die Summe ein", TABELLE),
     ("Neue Excel-Tabelle: drei Spalten", TABELLE),
@@ -73,7 +74,7 @@ def test_ein_anderer_bindestrich_aendert_nichts():
 
 def test_die_woerter_sind_vereinbart():
     assert WOERTER == {
-        TEXT: ("word", "winword", "textverarbeitung", "word-dokument"),
+        TEXT: ("word", "winword", "textverarbeitung", "word-dokument", "word-datei"),
         TABELLE: ("excel", "tabellenkalkulation", "excel-tabelle", "excel-datei"),
         EDITOR: ("editor", "texteditor", "text-editor", "notepad", "windows-editor"),
     }

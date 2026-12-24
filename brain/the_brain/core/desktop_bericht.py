@@ -93,8 +93,12 @@ _GRUND = {
     "maus_nicht_frei": "Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.",
 }
 
-# Fährt ein fremdes Programm, genügt irgendein gesperrtes Fenster der App.
-_GRUND_FREMD = {"fenster_gesperrt": "Ein Fenster der App steht auf der Sperrliste."}
+# Fährt ein fremdes Programm, genügt irgendein gesperrtes Fenster der App. Hält es nicht an, endet es mit dem Starter.
+_GRUND_FREMD = {
+    "fenster_gesperrt": "Ein Fenster der App steht auf der Sperrliste.",
+    **{grund: f"{_GRUND[grund]} Bleibt es dabei, hilft ein Neustart des Starters."
+       for grund in ("reagiert_nicht", "maus_nicht_frei")},
+}
 
 
 def grund_satz(grund: Optional[str], ausfuehrer: Optional[str] = None) -> str:

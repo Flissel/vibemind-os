@@ -700,8 +700,10 @@ def test_wirft_er_und_scheitert_das_anhalten_bleibt_der_platz_belegt(echt, bauen
         ergebnis, buch = fahren(echt, attrappe)
         assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == (
             "fehlgeschlagen", "reagiert_nicht", "fehlgeschlagen")
+        assert buch["ergebnis"] == grund_satz("reagiert_nicht", ZWEITER)
         assert haengt() and modul.reagiert_nicht() and modul.steht(ergebnis["task_id"]) is False
-        assert fahren(echt, bauen())[0]["grund"] == "maus_nicht_frei"
+        ergebnis, buch = fahren(echt, bauen())
+        assert (ergebnis["grund"], buch["ergebnis"]) == ("maus_nicht_frei", grund_satz("maus_nicht_frei", ZWEITER))
         warte_bis(lambda: len(rufe) >= 5)
         assert haengt() and caplog.text.count("stoppen: OSError") == 1 and "geheim" not in caplog.text
     finally:

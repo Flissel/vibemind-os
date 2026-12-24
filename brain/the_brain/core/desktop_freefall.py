@@ -17,10 +17,15 @@ gesperrt: Danach beginnt auch ein verspäteter Start nichts mehr. In jedem ander
 (``desktop_ausfuehrer``) ruft ``stopp``, bis das ohne Fehler zurückkehrt. Bleibt auch das aus, beendet der Starter den
 Lauf selbst, wenn ihn eine Weile niemand nach dem Stand fragt.
 
+**Weg ist der Starter nur, wenn er abweist.** Dann nimmt niemand mehr Rufe an, und sein Programm ist mit ihm zu Ende.
+Ein Name kann mehrere Adressen haben: Im Container führt zur zweiten oft kein Weg, das spricht nicht dagegen. Jeder
+andere Fehler, auch jeder nach dem Verbinden, lässt offen, ob noch etwas läuft.
+
 Fremder Text und der Auftrag stehen in keinem Log und in keinem Fehler.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import http.client
@@ -49,6 +54,10 @@ HOECHSTENS_BYTES = 64 * 1024
 # So sagt der Starter, dass schon der Aufruf nicht stimmte. Alle fünf fallen, bevor ein Lauf beginnen kann.
 _FALSCH_GERUFEN = frozenset({"nur_lokal", "unbekannt", "falsche_methode", "zu_gross", "zweiter_aufruf_falsch"})
 
+# Zu dieser Adresse führt kein Weg. Die Zahlen sind dieselben Fehler unter Windows.
+_KEIN_WEG = frozenset({errno.ENETUNREACH, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT,
+                       10051, 10065, 10049, 10047})
+
 # (methode, weg, koerper, koepfe, zeit_s) -> (status, inhalt). ``ConnectionRefusedError`` heißt: Es kam nichts an.
 Senden = Callable[[str, str, bytes, "dict[str, str]", float], "tuple[int, bytes]"]
 
@@ -65,6 +74,33 @@ def zeichen(schluessel: str, methode: str, weg: str, koerper: bytes, zeit: int) 
     return f"{zeit}." + hmac.new(schluessel.encode("utf-8"), stoff.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
+def _verbinden(ziel: tuple[str, int], bis: float) -> socket.socket:
+    """Wie ``socket.create_connection``, das aber nur den Fehler der letzten Adresse nennt.
+
+    ``ConnectionRefusedError`` nur, wenn eine Adresse abwies und zu jeder anderen, die nicht abwies, kein Weg führt.
+    Jede Adresse bekommt ihren Teil der Zeit bis ``bis``, damit eine stumme die nächste nicht aushungert.
+    """
+    adressen, fehler = socket.getaddrinfo(*ziel, type=socket.SOCK_STREAM), []
+    for nummer, (familie, art, protokoll, _, adresse) in enumerate(adressen):
+        rest = bis - time.monotonic()
+        if rest <= 0:
+            raise TimeoutError
+        leitung = None
+        try:
+            leitung = socket.socket(familie, art, protokoll)
+            leitung.settimeout(rest / (len(adressen) - nummer))
+            leitung.connect(adresse)
+            return leitung
+        except OSError as einer:
+            fehler.append(einer)
+            if leitung is not None:
+                leitung.close()
+    abgewiesen = [einer for einer in fehler if isinstance(einer, ConnectionRefusedError)]
+    if abgewiesen and all(einer in abgewiesen or einer.errno in _KEIN_WEG for einer in fehler):
+        raise ConnectionRefusedError
+    raise OSError("keine Verbindung")
+
+
 def _senden(ziel: tuple[str, int], methode: str, weg: str, koerper: bytes, koepfe: dict[str, str],
             zeit_s: float) -> tuple[int, bytes]:
     """Eine Anfrage ohne Proxy und ohne Weiterleitung (``http.client`` kennt beides nicht).
@@ -72,19 +108,24 @@ def _senden(ziel: tuple[str, int], methode: str, weg: str, koerper: bytes, koepf
     Im eigenen Faden: ``timeout`` gilt dort je Lesen und für die Namensauflösung gar nicht, ``zeit_s`` für alles.
     """
     aufgegeben, leitungen, ergebnis = threading.Event(), [], []
+    bis = time.monotonic() + zeit_s
 
     def rufen() -> None:
-        verbindung = http.client.HTTPConnection(*ziel, timeout=zeit_s)
+        verbindung = http.client.HTTPConnection(*ziel)
+        verbindung.auto_open = 0                      # verbunden wird nur hier, und nur einmal
         try:
-            verbindung.connect()
+            verbindung.sock = _verbinden(ziel, bis)
             leitungen.append(verbindung.sock)
+            verbindung.sock.settimeout(zeit_s)
+            verbindung.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)     # wie ``connect`` es täte
             if aufgegeben.is_set():
                 return                            # nichts Verspätetes mehr hinausschicken
             verbindung.request(methode, weg, body=koerper or None, headers=koepfe)
             antwort = verbindung.getresponse()
             ergebnis.append((antwort.status, antwort.read(HOECHSTENS_BYTES + 1)))
         except Exception as fehler:  # noqa: BLE001 - wirft der Aufrufer weiter
-            ergebnis.append(fehler)
+            spaet = leitungen and isinstance(fehler, ConnectionRefusedError)
+            ergebnis.append(ConnectionAbortedError() if spaet else fehler)      # verbunden: Es kann etwas ankommen
         finally:
             verbindung.close()
 
@@ -168,11 +209,13 @@ class StarterAnschluss:
         self._stopp_gewollt = True
         try:
             status, antwort = self._rufe("POST", "/stopp", {"id": self._kennung})
+            steht = status == 200 and antwort.get("ok") is True
         except ConnectionRefusedError:
-            pass                                  # Der Starter ist weg und mit ihm alles, was er gestartet hat.
-        else:
-            if status != 200 or antwort.get("ok") is not True:
-                raise StarterFehler("Der Starter hat das Anhalten nicht bestätigt.")
+            steht = True                          # Der Starter ist weg und mit ihm alles, was er gestartet hat.
+        except Exception:  # noqa: BLE001 - was auch immer es ist: Bestätigt ist nichts
+            steht = False
+        if not steht:                             # erst hier, sonst hinge der fremde Fehler samt Text daran
+            raise StarterFehler("Der Starter hat das Anhalten nicht bestätigt.")
         self._steht.set()
 
     def _begleiten(self, begonnen: bool, beginn: float, melden: Callable[[str], None]) -> dict[str, Any]:
@@ -187,7 +230,7 @@ class StarterAnschluss:
                     raise StarterFehler("Der Starter antwortet nicht.")
             elif lauf is None or lauf["id"] != self._kennung:
                 if not begonnen:
-                    self._sperren()
+                    self.stopp()                  # sperrt die Kennung; der verlorene Start kann noch kommen
                 return _ende("zweiter_abgebrochen")
             elif lauf["zustand"] == "beendet":
                 return _ergebnis(lauf.get("ergebnis"))
@@ -200,12 +243,6 @@ class StarterAnschluss:
                     melden(f"läuft seit {seit} s")
                     naechste = seit - seit % MELDEN_S + MELDEN_S
             self._schlafen(TAKT_S)
-
-    def _sperren(self) -> None:
-        try:
-            self.stopp()
-        except Exception as fehler:  # noqa: BLE001 - jeder Fehler heißt: Der Start kann noch kommen
-            raise StarterFehler("Der verlorene Start ließ sich nicht sperren.") from fehler
 
     def _stand(self) -> tuple[bool, Optional[Mapping[str, Any]]]:
         """Ob der Starter brauchbar geantwortet hat, und sein letzter Lauf."""

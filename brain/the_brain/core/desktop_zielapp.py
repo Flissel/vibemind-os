@@ -9,7 +9,7 @@ import re
 import unicodedata
 
 WOERTER: dict[str, tuple[str, ...]] = {
-    "textverarbeitung": ("word", "winword", "textverarbeitung", "word-dokument"),
+    "textverarbeitung": ("word", "winword", "textverarbeitung", "word-dokument", "word-datei"),
     "tabellenkalkulation": ("excel", "tabellenkalkulation", "excel-tabelle", "excel-datei"),
     "editor": ("editor", "texteditor", "text-editor", "notepad", "windows-editor"),
 }
