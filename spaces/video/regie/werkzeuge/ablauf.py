@@ -38,7 +38,7 @@ from spaces.video.regie.probe.lauf import Abrufen, Starten, _budget_laden
 from spaces.video.regie.skills.ablage import ABLAGE_VAR, ablage
 from spaces.video.regie.skills.grenzen import SZENEN_MAX, SZENEN_MIN
 
-from . import bericht, medien, trocken, vertonen, werkbuch
+from . import bericht, medien, sichtpruefung, trocken, vertonen, werkbuch
 from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, medien_holen,
                     video_zusammenfuegen, warten, werkbank_frei)
 from .bauteile import Bauteile
@@ -57,6 +57,11 @@ SATZ_DECKEL = ("Der Deckel dieses Laufs ist erreicht. Mehr Aufrufe gibt es nur m
 SATZ_OHNE_FORTSCHRITT = "Die Sitzung endete ohne Fortschritt."
 SATZ_NUR_BAUEN = "Für diesen Schritt müsste ein Modell antworten, mit --nur-bauen gibt es keins."
 SATZ_SITZUNGEN = f"Nach {SITZUNGEN_MAX} Sitzungen ist Schluss für diesen Start. Der Lauf lässt sich fortsetzen."
+
+SATZ_KEINE_BILDER = ("Die Bilderzeugung am PC läuft nicht, und bezahlen kann der Lauf nichts. Statt der "
+                     "fehlenden Bilder stünden nur Folien im Video. Starte die Bilderzeugung am PC und dann noch "
+                     "einmal: {befehl}. Oder leg den Lauf neu an, mit --credits N für bezahlte Bilder oder mit "
+                     "--nur-folien ohne Bilder.")
 
 # Ohne diese Angaben laeuft ein Video anders, als der Betreiber es kennt: ohne Video-Skill, ohne die Bilder, Codes und
 # Wissensquellen der Marke, ohne Musik oder mit einer anderen Stimme. Der Arbeiter der Werkbank bekommt sie von seinem
@@ -261,7 +266,8 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
     if lauf.daten.stimme == "setup":
         melden(f"Mit Stimme: {SZENEN_MIN} bis {SZENEN_MAX} Szenen werden gesprochen, nachgebesserte noch einmal. Über "
                f"ElevenLabs kostet das. Die Tagesgrenze liegt bei {video_stimme.tagesgrenze()} Szenen.")
-    melden(f"Es läuft noch nichts. Weiter mit: starten {lauf.kennung}")
+    schalter = " --mit-kosten" if lauf.daten.credits or lauf.daten.stimme == "setup" else ""
+    melden(f"Es läuft noch nichts. Weiter mit: starten {lauf.kennung}{schalter}")
     return 0
 
 
@@ -300,9 +306,12 @@ def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
 
 
 def _credits_nennen(lauf: Lauf, mit_kosten: bool, melden: Melden) -> None:
-    """``LaufFehler``, wenn dieser Start etwas bestellen koennte und der Schalter fehlt."""
+    """``LaufFehler``, wenn dieser Start etwas bestellen koennte und der Schalter fehlt, oder wenn er bezahlen soll und
+    nicht darf: Der Lauf wuerde sonst ohne die bezahlten Bilder fertig."""
     sperre = medien.sperrsatz(lauf)
     if sperre:
+        if mit_kosten and medien.zu_beschaffen(lauf):
+            raise LaufFehler(sperre)
         melden(sperre)
     elif medien.kann_kosten(lauf):
         grenze = (f"Bilder und Clips dürfen in diesem Film mit allen seinen Vertonungen bis zu {lauf.daten.credits} "
@@ -310,6 +319,26 @@ def _credits_nennen(lauf: Lauf, mit_kosten: bool, melden: Melden) -> None:
         if not mit_kosten:
             raise LaufFehler(f"{grenze}. Weiter geht es nur mit --mit-kosten.")
         melden(f"{grenze}, ausgegeben sind {medien.film_ausgegeben(lauf):g}.")
+
+
+def _bilder_moeglich(lauf: Lauf, befehl: str, t: Bauteile) -> None:
+    """``LaufFehler``, wenn aus einem Lauf mit Mischung schon absehbar ein reiner Folienfilm wuerde. Steht die erste
+    Szene, haelt das den Lauf nicht mehr auf: Dann bleibt es bei der Folie und einem Satz im Bericht."""
+    bezahlt = medien.kann_kosten(lauf)          # ohne den Schalter kam der Start nicht bis hierher
+    fehlt, neues_bild = medien.vor_dem_bau(lauf, bezahlt=bezahlt)
+    noch_einmal = _befehl(lauf, befehl)
+    if fehlt and (satz := sichtpruefung.bereit(t.quellen.augen)) is not None:
+        raise LaufFehler(f"{satz} {sichtpruefung.ABHILFE.get(satz, '')} Ohne diese Prüfung kommt kein Bild ins Video. "
+                         f"Danach noch einmal: {noch_einmal}. Oder leg den Lauf mit --nur-folien neu an.")
+    if neues_bild and not bezahlt and not _pc_erzeugt_bilder(t):
+        raise LaufFehler(SATZ_KEINE_BILDER.format(befehl=noch_einmal))
+
+
+def _pc_erzeugt_bilder(t: Bauteile) -> bool:
+    try:
+        return bool(t.quellen.lokal_laeuft())
+    except Exception:  # noqa: BLE001 - wer nicht antwortet, erzeugt auch nichts
+        return False
 
 
 def _umgebung_nennen(lauf: Lauf, melden: Melden) -> None:
@@ -401,8 +430,15 @@ def _braucht_schalter(lauf: Lauf) -> bool:
         return False
 
 
+def _befehl(lauf: Lauf, name: str) -> str:
+    """Zum Abtippen, mit den Schaltern, ohne die es nicht weitergeht."""
+    vertont = lauf.stand().get(vertonen.VERTONT_VON) is not None
+    return (f"{name} {lauf.kennung}" + (" --nur-bauen" if vertont else "")
+            + (" --mit-kosten" if _braucht_schalter(lauf) else ""))
+
+
 def _fortsetzen(lauf: Lauf) -> str:
-    return f"fortsetzen {lauf.kennung}" + (" --mit-kosten" if _braucht_schalter(lauf) else "")
+    return _befehl(lauf, "fortsetzen")
 
 
 def _halt_saetze(lauf: Lauf, halt: dict[str, Any]) -> list[str]:
@@ -437,6 +473,8 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
                                  "--mit-kosten.")
         if not args.trocken and lauf.daten.mischung and lauf.daten.credits:
             _credits_nennen(lauf, args.mit_kosten, melden)
+        if not args.trocken and lauf.daten.mischung:
+            _bilder_moeglich(lauf, args.befehl, t)
         if args.trocken:
             melden("Trockenlauf: Es antwortet kein Modell, die Texte sind Muster.")
         sitzung: SitzungStarten = _keine_sitzung if args.nur_bauen else trocken.sitzung

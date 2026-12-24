@@ -202,7 +202,7 @@ def test_json_dateien(lauf: Lauf) -> None:
             lauf.schreiben_json(name, daten)
     for inhalt in ("{", "[]", '{"a": NaN}'):
         (lauf.ordner / "kaputt.json").write_text(inhalt, encoding="utf-8")
-        with pytest.raises(LaufFehler):
+        with pytest.raises(LaufFehler, match="kaputt.json ist nicht lesbar.*Sicherung"):
             lauf.lesen_json("kaputt.json")
 
 
@@ -291,7 +291,7 @@ def test_kaputter_stand_haelt(lauf: Lauf, inhalt: str) -> None:
     gerufen: list[dict] = []
     for versuch in (lauf.stand, lauf.schritt, lambda: lauf.aendern(gerufen.append),
                     lambda: lauf.halten("bau", "Satz.")):
-        with pytest.raises(LaufFehler):
+        with pytest.raises(LaufFehler, match="nicht lesbar.*Sicherung"):
             versuch()
     assert gerufen == []
     assert datei.read_text(encoding="utf-8") == inhalt

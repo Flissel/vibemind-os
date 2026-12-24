@@ -23,7 +23,7 @@ from spaces.marketing.workers.video_stimme import Gesprochen, Tageszaehler
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Auftragsdaten, Lauf
 from spaces.video.regie.werkzeuge.medien import Quellen
-from spaces.video.regie.werkzeuge.sichtpruefung import Augen
+from spaces.video.regie.werkzeuge.sichtpruefung import Augen, PruefungFehlt
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorbereiten, vorgaben
 
@@ -204,6 +204,7 @@ class QuellenAttrappe:
     lokal_an: bool = True
     preise: dict[str, float] = dataclasses.field(default_factory=lambda: {"bild": 2.0, "clip": 8.75})
     clip_zustand: str = "fertig"
+    pruefung_fehlt: str | None = None
     aufrufe: list[str] = dataclasses.field(default_factory=list)
     uhr: datetime = datetime(2026, 12, 23, 18, 0, tzinfo=UTC)
     bilder: int = 0
@@ -211,7 +212,7 @@ class QuellenAttrappe:
 
     def quellen(self) -> Quellen:
         return Quellen(
-            augen=Augen(schrift=lambda bilder: [""] * len(bilder), motiv=lambda *_: 0.3,
+            augen=Augen(schrift=self._schrift, motiv=lambda *_: 0.3,
                         clip=lambda _: {"breite": 1920, "hoehe": 1080, "dauer_s": 5.0},
                         clipbild=lambda _, sekunde, ziel: ziel.write_bytes(self._bild(round(sekunde * 100)))),
             bild_preis=lambda _: self._preis("bild"), bild_bestellen=lambda _: (self._nummer("bild"), None),
@@ -223,6 +224,11 @@ class QuellenAttrappe:
 
     def bezahltes(self) -> list[str]:
         return [name for name in self.aufrufe if name.startswith(("bild_", "clip_"))]
+
+    def _schrift(self, bilder: list[Path]) -> list[str]:
+        if self.pruefung_fehlt is not None:
+            raise PruefungFehlt(self.pruefung_fehlt)
+        return [""] * len(bilder)
 
     def _preis(self, art: str) -> float:
         self.aufrufe.append(f"{art}_preis")

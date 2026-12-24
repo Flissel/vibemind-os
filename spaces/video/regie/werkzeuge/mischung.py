@@ -69,7 +69,7 @@ def regel(mit_figur: bool, clip_szenen: list[int] | None) -> str:
         "Schilder, Logos oder Diagramme. Kein Motiv kommt im Video zweimal vor. Vergeben sind die "
         "Motive und Clips der angenommenen Szenen (einschuebe) und die der früheren Fassung (bisher) jeder anderen "
         "offenen Szene. Schreibst du eine Szene neu, behalte "
-        "passende Motive wörtlich.\n"
+        "passende Einschübe wörtlich, art, motiv und bewegung: Was du daran änderst, wird neu gemacht.\n"
         "schlagwort und unterzeile stehen groß im Bild. Zahlen gehören mit Beleg auf eine Folie, nie in einen "
         "Einschub.\n"
         f"Folien tragen höchstens {_ANTEIL} der Wörter einer Szene, mindestens eine bleibt sichtbar. "
@@ -254,6 +254,11 @@ def motiv_schluessel(einschub: dict) -> str:
     """Woran ein Medium wiedererkannt wird: Art, Motiv und Bewegung, nicht Satz oder Schlagwort."""
     teile = [einschub["art"], *(_einheitlich(einschub.get(feld)) for feld in ("motiv", "bewegung"))]
     return hashlib.sha256(json.dumps(teile).encode("ascii")).hexdigest()[:16]
+
+
+def bild_schluessel(einschub: dict) -> str:
+    """Woran ein Bild wiedererkannt wird, auch das Startbild eines Clips: nur am Motiv."""
+    return motiv_schluessel({"art": "bild", "motiv": einschub["motiv"]})
 
 
 def mischen(bild: dict, mischung: list[dict], medien: dict[str, tuple[str, str]]) -> dict:

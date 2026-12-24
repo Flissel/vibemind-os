@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from spaces.marketing.claw import video_slides
+from spaces.video.regie.werkzeuge import mischung as mischung_modul
 from spaces.video.regie.werkzeuge.mischung import (BEWEGUNG_MAX, BEWEGUNG_MIN, EINSCHUEBE_MAX, MISCHUNG_FORM,
                                                    MOTIV_MAX, MOTIV_MIN, mischen, motiv_schluessel, neben_fehler,
                                                    pruefen, regel, video_fehler)
@@ -92,6 +93,20 @@ def test_schluessel_haengt_an_art_motiv_und_bewegung() -> None:
     assert motiv_schluessel(gleich) == schluessel
     andere = [clip | {"art": "bild"}, clip | {"motiv": clip["motiv"] + " outside"}, clip | {"bewegung": "slow pan"}]
     assert len({schluessel, *map(motiv_schluessel, andere)}) == 4
+
+
+def test_bild_haengt_nur_am_motiv() -> None:
+    """Das Startbild eines Clips gilt weiter, wenn sich nur die Bewegung oder die Art aendert."""
+    clip, bild = einschub(2, "clip"), einschub(2)
+    schluessel = mischung_modul.bild_schluessel
+    assert schluessel(clip) == schluessel(clip | {"bewegung": "slow pan"})
+    assert schluessel(clip) == schluessel(bild | {"motiv": clip["motiv"]}) != motiv_schluessel(clip)
+    assert schluessel(bild) == motiv_schluessel(bild) != schluessel(clip)          # ein Bild behaelt seinen
+
+
+def test_regel_passende_einschuebe_woertlich() -> None:
+    (satz,) = [s for s in regel(True, None).replace("\n", " ").split(". ") if s.startswith("Schreibst du")]
+    assert all(wort in satz for wort in ("wörtlich", "art", "motiv", "bewegung"))
 
 
 # --- pruefen -----------------------------------------------------------------------------------

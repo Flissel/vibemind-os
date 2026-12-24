@@ -246,6 +246,10 @@ def _bytes(text: str) -> bytes:
     return text.encode("utf-8", "backslashreplace")
 
 
+ABHILFE_DATEI = ("Schließ Programme, die sie offen halten, oder stell sie aus einer Sicherung wieder her. Geht beides "
+                 "nicht, leg einen neuen Lauf an.")
+
+
 def _json_lesen(datei: Path) -> dict | None:
     """Das Objekt aus ``datei`` oder ``None``, wenn sie fehlt; alles andere ist ``LaufFehler``."""
     try:
@@ -254,9 +258,9 @@ def _json_lesen(datei: Path) -> dict | None:
     except FileNotFoundError:
         return None
     except (OSError, ValueError, RecursionError) as ausnahme:
-        raise LaufFehler(f"{datei.name} ist nicht lesbar.") from ausnahme
+        raise LaufFehler(f"{datei.name} ist nicht lesbar. {ABHILFE_DATEI}") from ausnahme
     if not isinstance(daten, dict):
-        raise LaufFehler(f"{datei.name} ist nicht lesbar.")
+        raise LaufFehler(f"{datei.name} ist nicht lesbar. {ABHILFE_DATEI}")
     return daten
 
 
@@ -411,7 +415,7 @@ class Lauf:
     def stand(self) -> dict:
         daten = self.lesen_json(STAND_DATEI)
         if daten is None or not _stand_gueltig(daten):
-            raise LaufFehler("Der Stand des Laufs ist nicht lesbar.")
+            raise LaufFehler(f"{STAND_DATEI} ist nicht lesbar. {ABHILFE_DATEI}")
         return daten
 
     def aendern(self, fn: Callable[[dict], T]) -> T:

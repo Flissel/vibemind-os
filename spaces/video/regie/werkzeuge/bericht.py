@@ -13,7 +13,7 @@ from typing import Any
 from spaces.marketing.claw import video_slides
 
 from . import medien
-from .bauen import ENGINE_NAMEN, _ton_lesen, gebauter_plan
+from .bauen import ENGINE_NAMEN, _ton_lesen, gebauter_plan, gezeigt
 from .befund import NICHT_GEPRUEFT, OHNE_SKILL
 from .lauf import (BAUEN, GLIEDERUNG, KONZEPT, PROTOKOLL_DATEI, PRUEFUNG, SZENEN, VERTONT_VON, ZUSAMMENFUEGEN, Lauf,
                    LaufFehler)
@@ -82,19 +82,16 @@ def _entfallen(szenen: list[dict[str, Any]], lauf: Lauf, je_motiv: dict[str, str
     Plan; das Bestellbuch kennt auch, was erst danach kam."""
     da, saetze = medien.fertige(lauf), []
     for szene in szenen:
-        gebaut = {(s["ab_satz"], s.get("datei")): s["vorlage"] for s in gebauter_plan(szene)["schritte"]}
         for einschub in szene["text"].get("mischung") or []:
             if einschub["art"] == "figur":
                 continue
-            motiv, ab = motiv_schluessel(einschub), einschub["ab_satz"]
-            gezeigt = next((vorlage for (satz, datei), vorlage in gebaut.items()
-                            if satz == ab and (datei or "").startswith(f"{medien.MEDIEN_ORDNER}/{motiv}-")), None)
-            if gezeigt == ("clipszene" if einschub["art"] == "clip" else "bildszene"):
+            motiv, vorlage = motiv_schluessel(einschub), gezeigt(szene, einschub)
+            if vorlage == ("clipszene" if einschub["art"] == "clip" else "bildszene"):
                 continue
-            if motiv in je_motiv and gezeigt == da.get(motiv, (None,))[0]:
+            if motiv in je_motiv and vorlage == da.get(motiv, (None,))[0]:
                 saetze.append(je_motiv[motiv])
             else:
-                was = "Der Einschub entfällt." if gezeigt is None else "Statt des Clips steht dort sein Startbild."
+                was = "Der Einschub entfällt." if vorlage is None else "Statt des Clips steht dort sein Startbild."
                 medium = "Der Clip" if einschub["art"] == "clip" else "Das Bild"
                 saetze.append(f"{medien.einschub_name(szene['nr'], einschub)} {was} {medium} ließ sich nicht einbauen.")
     return saetze
@@ -106,16 +103,18 @@ def _mischung(lauf: Lauf, stand: dict[str, Any], dauer_s: float) -> dict[str, An
         return None
     buch, bestellt = medien.zusammenfassung(lauf), medien.bestellungen(lauf)
     eintrag_zu = {eintrag["datei"]: eintrag for eintrag in bestellt}
-    gezeigt = [schritt["datei"] for szene in stand["szenen"] for schritt in gebauter_plan(szene)["schritte"]
+    dateien = [schritt["datei"] for szene in stand["szenen"] for schritt in gebauter_plan(szene)["schritte"]
                if schritt["vorlage"] in ("bildszene", "clipszene")]
     zahlen: dict[str, dict[str, int]] = {"bild": {}, "clip": {}}
-    for datei in gezeigt:
+    for datei in dateien:
         herkunft = _HERKUNFT.get(eintrag_zu.get(datei, {}).get("weg"), "unbekannter Herkunft")
         je_weg = zahlen["clip" if datei.endswith(".mp4") else "bild"]
         je_weg[herkunft] = je_weg.get(herkunft, 0) + 1
-    clips = {eintrag_zu[datei]["motiv"] for datei in gezeigt if datei.endswith(".mp4") and datei in eintrag_zu}
-    fehlt = [e for e in bestellt if e["weg"] == "bezahlt" and e["datei"] not in gezeigt
-             and not (e["motiv"] in clips and (e["zustand"] == medien.BESTANDEN or e.get("war_bestanden")))]
+    clips = [e for szene in stand["szenen"] for e in szene["text"].get("mischung") or []
+             if e["art"] == "clip" and gezeigt(szene, e) == "clipszene"]
+    fehlt = [e for e in bestellt if e["weg"] == "bezahlt" and e["datei"] not in dateien
+             and not ((e["zustand"] == medien.BESTANDEN or e.get("war_bestanden"))
+                      and any(medien.gehoert_zu(e, clip) for clip in clips))]
     # das Startbild steckt im Clip, auch wenn seine Datei gerade neu geladen wird
     return {"anteile": _anteile(lauf, stand, dauer_s), "bilder": zahlen["bild"], "clips": zahlen["clip"],
             "credits": buch["credits"], "credits_film": buch["film"], "sperre": buch["sperre"],
@@ -141,7 +140,7 @@ def _credits_satz(mischung: dict[str, Any], vertont: bool) -> str:
     lauf, film, grenze = (None if wert is None else _zahl(wert)
                           for wert in (mischung["credits"], mischung["credits_film"], mischung["grenze"]))
     if film is None:
-        return f"{lauf} in diesem Lauf, höchstens {grenze}. {mischung['sperre']}"
+        return f"{lauf} in diesem Lauf, höchstens {grenze}; was die anderen Fassungen ausgaben, ist offen"
     if film != lauf:
         return f"{lauf} in diesem Lauf, {film} mit allen Fassungen dieses Films, höchstens {grenze}"
     return f"{lauf} von höchstens {grenze} ausgegeben" + (", mit denen des stummen Laufs" if vertont else "")
@@ -162,7 +161,7 @@ def _mischung_text(mischung: dict[str, Any], vertont: bool) -> list[str]:
         zeilen.append(f"- Bezahlt, aber nicht im Video: {mischung['nicht_im_video']}")
     if mischung["entfallen"]:
         zeilen += ["", "Entfallene Einschübe:", "", *_punkte(mischung["entfallen"])]
-    return ["", "## Mischung", "", *zeilen]
+    return ["", "## Mischung", "", *([mischung["sperre"], ""] if mischung["sperre"] else []), *zeilen]
 
 
 # --- Bericht -------------------------------------------------------------------------------------------------------

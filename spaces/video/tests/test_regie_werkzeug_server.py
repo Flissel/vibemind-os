@@ -288,7 +288,7 @@ def test_scheitert_das_anhalten_kommt_trotzdem_eine_antwort(lauf: Lauf, monkeypa
                                                             caplog: pytest.LogCaptureFixture) -> None:
     (lauf.ordner / "stand.json").write_text("kaputt", encoding="utf-8")
     ergebnis = rufen(dienst(lauf), "auftrag_lesen")
-    assert ergebnis["isError"] is True and inhalt(ergebnis) == {"angehalten": "stand.json ist nicht lesbar."}
+    assert ergebnis["isError"] is True and "stand.json ist nicht lesbar." in inhalt(ergebnis)["angehalten"]
     assert (lauf.ordner / "stand.json").read_text(encoding="utf-8") == "kaputt"
     assert "LaufFehler" in caplog.text
 

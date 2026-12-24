@@ -477,7 +477,7 @@ def test_unklarer_lauf_wird_mit_kennung_genannt(neu: Any, monkeypatch: pytest.Mo
     satz = medien.sperrsatz(lauf)
     assert fremd.kennung in satz and "verschieb" in satz and "anderen Fassung" not in satz and "\\" not in satz
     assert welt.bezahltes() == set() and film_ausgegeben(lauf) is None and kann_kosten(lauf) is False
-    assert satz in zusammenfassung(lauf)["entfallen"][0] and zusammenfassung(lauf)["sperre"] == satz
+    assert medien.SATZ_GESPERRT in zusammenfassung(lauf)["entfallen"][0] and zusammenfassung(lauf)["sperre"] == satz
 
 
 def test_kaputter_film_im_eigenen_buch_haelt(neu: Any) -> None:
@@ -545,8 +545,9 @@ def test_unlesbare_fassung_heisst_nichts_bezahlen(neu: Any, monkeypatch: pytest.
     assert film_ausgegeben(andere) is None and kann_kosten(andere) is False
     besorgen(welt, andere)
     assert welt.bezahltes() == set() and zusammenfassung(andere)["film"] is None
-    (satz,) = zusammenfassung(andere)["entfallen"]
-    assert medien.SATZ_FASSUNG in satz and eine.kennung not in satz and "\\" not in satz
+    satz, (grund,) = medien.sperrsatz(andere), zusammenfassung(andere)["entfallen"]
+    assert satz == medien.SATZ_FASSUNG.format(kennung=eine.kennung) and "Sicherung" in satz and "\\" not in satz
+    assert medien.SATZ_GESPERRT in grund and satz not in grund
 
 
 def test_fremde_laeufe_zaehlen_nicht(neu: Any) -> None:
@@ -571,6 +572,77 @@ def test_kann_nichts_kosten_was_eine_fassung_schon_hat(neu: Any, monkeypatch: py
     assert kann_kosten(andere) is True
     besorgen(welt, eine)
     assert kann_kosten(andere) is False
+
+
+# --- dasselbe Motiv, andere Bewegung oder Art ----------------------------------------------------
+
+
+def als_bild(e: dict[str, Any]) -> dict[str, Any]:
+    return {feld: wert for feld, wert in e.items() if feld != "bewegung"} | {"art": "bild"}
+
+
+def altes_buch(lauf: Lauf, *clips: dict[str, Any]) -> None:
+    """Frueher stand das Startbild unter dem Schluessel seines Clips, auch im Dateinamen."""
+    pfad = lauf.ordner / BUCH_DATEI
+    daten = json.loads(pfad.read_text(encoding="utf-8"))
+    for e in clips:
+        for eintrag in daten["bestellungen"]:
+            if eintrag["art"] == "bild" and eintrag["prompt"].startswith(e["motiv"]):
+                name = f"medien/{motiv_schluessel(e)}-{eintrag['datei'].rsplit('-', 1)[1]}"
+                (lauf.ordner / eintrag["datei"]).rename(lauf.ordner / name)
+                eintrag.update(motiv=motiv_schluessel(e), datei=name)
+    pfad.write_text(json.dumps(daten), encoding="utf-8")
+
+
+@pytest.mark.parametrize("alt", [False, True])
+@pytest.mark.parametrize(("vorher", "nachher", "bestellt"), [
+    (clip("a"), clip("a", bewegung="the hands put it down"), ["bild", "clip", "clip"]),
+    (clip("a"), als_bild(clip("a")), ["bild", "clip"]), (als_bild(clip("a")), clip("a"), ["bild", "clip"])],
+    ids=["bewegung", "clip-zu-bild", "bild-zu-clip"])
+def test_das_bild_zum_motiv_wird_nur_einmal_bezahlt(neu: Any, monkeypatch: pytest.MonkeyPatch, vorher: dict,
+                                                    nachher: dict, bestellt: list[str], alt: bool) -> None:
+    lauf, welt = neu(40, [vorher], [bild("b")])
+    welt.lokal_an = False
+    besorgen(welt, lauf)
+    if alt and vorher["art"] == "clip":
+        altes_buch(lauf, vorher)
+    andere = vertonung(lauf, [nachher], [bild("b")])
+    for fassung in (lauf, andere):                              # dieselbe Fassung und eine zweite des Films
+        szenen_setzen(fassung, [nachher], [bild("b")])
+        fassung.aendern(lambda stand: stand["befunde"].append({}))
+        with monkeypatch.context() as flick:
+            flick.setattr(Lauf, "schritt", lambda _: "bauen")
+            assert kann_kosten(fassung) is (fassung is lauf and nachher["art"] == "clip")
+        besorgen(welt, fassung)
+        assert vorlagen(fassung, nachher) == [f"{nachher['art']}szene"]
+    assert sorted(art for art, _ in welt.bestellt) == sorted([*bestellt, "bild"])
+    assert startbild(lauf, motiv_schluessel(nachher)) is not None
+    dateien = [eintrag["datei"] for eintrag in buch(andere)]
+    assert len(set(dateien)) == len(dateien)
+
+
+def test_versuche_zaehlen_fuer_das_motiv(neu: Any) -> None:
+    lauf, welt = neu(40, [clip("a")])
+    welt.lokal_an, welt.urteile = False, [0.1, 0.1]
+    besorgen(welt, lauf)
+    for e in (clip("a", bewegung="the hands put it down"), als_bild(clip("a"))):
+        szenen_setzen(lauf, [e])
+        besorgen(welt, lauf)
+        assert len(welt.bestellt) == 2 and vorlagen(lauf, e) == [None]
+        assert "Motiv" in zusammenfassung(lauf)["entfallen"][0]
+
+
+def test_dasselbe_motiv_als_clip_und_als_bild(neu: Any) -> None:
+    """Die Regeln verbieten das; kommt es doch vor, ist es ein Bild und keine Wiederholung seiner selbst."""
+    lauf, welt = neu(40, [clip("a")], [als_bild(clip("a"))])
+    welt.liste_sichtbar = welt.lokal_an = False
+    welt.antworten = [(hf.HfUnklar("x"), True)]
+    besorgen(welt, lauf)
+    gebaut(lauf)
+    welt.liste_sichtbar = True
+    welt.aufrufe.clear()
+    besorgen(welt, lauf)
+    assert welt.zahl("laden") == 1 and vorlagen(lauf, clip("a"), als_bild(clip("a"))) == ["bildszene"] * 2
 
 
 # --- Bestellbuch ---------------------------------------------------------------------------------
@@ -749,6 +821,20 @@ def test_beschaedigte_dateien_vom_pc_halten_den_lauf_nicht_an(neu: Any) -> None:
 
 
 @pytest.mark.parametrize("art", ["bild", "clip"])
+def test_laesst_sich_nichts_ablegen_sagt_der_satz_was_zu_tun_ist(neu: Any, monkeypatch: pytest.MonkeyPatch,
+                                                                 art: str) -> None:
+    lauf, welt = neu(40, [clip("a") if art == "clip" else bild("a")])
+
+    def voll(*_: Any) -> None:
+        raise OSError("C:/geheim")
+
+    monkeypatch.setattr(sichtpruefung, "datei_ablegen", voll)
+    with pytest.raises(LaufFehler, match="Platz") as fehler:
+        besorgen(welt, lauf)
+    assert "geheim" not in str(fehler.value)
+
+
+@pytest.mark.parametrize("art", ["bild", "clip"])
 def test_datei_verschwindet_gleich_nach_der_pruefung(neu: Any, monkeypatch: pytest.MonkeyPatch, art: str) -> None:
     """Bezahlt und bestanden, aber nicht mehr da: Es wird neu geladen, nicht neu bestellt."""
     e = clip("a") if art == "clip" else bild("a")
@@ -791,8 +877,9 @@ def test_kaputtes_bestellbuch_ist_ein_fehler(neu: Any, inhalt: str | None) -> No
     welt.aufrufe.clear()
     for ruf in (lambda: beschaffen(lauf, welt.quellen(), mit_kosten=True), lambda: ausgegeben(lauf),
                 lambda: fertige(lauf), lambda: zusammenfassung(lauf)):
-        with pytest.raises(LaufFehler):
+        with pytest.raises(LaufFehler) as fehler:
             ruf()
+        assert "Bestellbuch" in str(fehler.value) and "Sicherung" in str(fehler.value)      # auch bei kaputtem JSON
     assert welt.aufrufe == [] and datei.read_text(encoding="utf-8") == inhalt
 
 
@@ -977,11 +1064,24 @@ def test_grenze_reicht_fuer_das_startbild_aber_nicht_fuer_den_clip(neu: Any) -> 
 
 
 def test_clips_samt_startbild_zuerst_dann_bilder_nach_szene(neu: Any) -> None:
-    lauf, welt = neu(40, [bild("a"), bild("b")], [clip("c")], None, [bild("d"), clip("e")])
+    """Von den Bildern erst je Szene das erste, das im Video kommt, dann die uebrigen."""
+    lauf, welt = neu(40, [bild("b", ab_satz=2), bild("a")], [clip("c")], None, [bild("d"), clip("e", ab_satz=2)],
+                     [einschub(0, "figur"), bild("f", ab_satz=1)])
     beschaffen(lauf, welt.quellen(), mit_kosten=True)
-    folge = [(art, next(n for n in "abcde" if f" {n} " in text or f" {n}." in text)) for art, text in welt.bestellt]
-    assert folge == [("bild", "c"), ("clip", "c"), ("bild", "e"), ("clip", "e"), ("bild", "a"), ("bild", "b"),
-                     ("bild", "d")]
+    folge = [(art, next(n for n in "abcdef" if f" {n} " in text or f" {n}." in text)) for art, text in welt.bestellt]
+    assert folge == [("bild", "c"), ("clip", "c"), ("bild", "e"), ("clip", "e"), ("bild", "a"), ("bild", "d"),
+                     ("bild", "f"), ("bild", "b")]
+
+
+@pytest.mark.parametrize(("credits", "geld", "bilder"), [(50, 49.5, 14), (40, 39.5, 9)])
+def test_reicht_es_nicht_hat_doch_jede_szene_etwas(neu: Any, credits: int, geld: float, bilder: int) -> None:
+    """Die Rechnung aus der README: acht Szenen mit je zwei Einschueben, zwei davon Clips."""
+    szenen = [[clip(f"a{nr}") if nr < 2 else bild(f"a{nr}"), bild(f"b{nr}", ab_satz=2)] for nr in range(8)]
+    lauf, welt = neu(credits, *szenen)
+    welt.lokal_an = False
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert ausgegeben(lauf) == geld and zusammenfassung(lauf)["bilder"]["bezahlt"] == bilder
+    assert None not in vorlagen(lauf, *(szene[0] for szene in szenen))
 
 
 def test_auftragstexte(neu: Any) -> None:
@@ -1512,6 +1612,12 @@ class Stoerer(Welt):
         return ganz[:len(ganz) // 2]
 
 
+def abwandeln(wuerfel: random.Random, e: dict[str, Any]) -> dict[str, Any]:
+    """Wie eine neu geschriebene Szene: dasselbe Motiv, vielleicht mit anderer Bewegung oder als Bild."""
+    wurf = wuerfel.random()
+    return als_bild(e) if wurf < 0.2 else e | {"bewegung": "the hands put it down"} if wurf < 0.4 else e
+
+
 def test_zufallsprobe_ueber_drei_fassungen(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Der stumme Lauf und zwei Vertonungen im Wechsel, mit Abstuerzen und verlorenen Dateien: ein Topf, kein Motiv ohne
     Grund zweimal, und alle drei nennen dieselbe Summe."""
@@ -1536,6 +1642,7 @@ def test_zufallsprobe_ueber_drei_fassungen(neu: Any, monkeypatch: pytest.MonkeyP
             for datei in lauf.ordner.glob("medien/*.jpg"):
                 if wuerfel.random() < 0.1:
                     datei.write_bytes(b"")
+            szenen_setzen(lauf, [abwandeln(wuerfel, szenen[0][0]), szenen[0][1]], szenen[1])
             kann, bis_dahin = kann_kosten(lauf), len(welt.bestellt)
             with monkeypatch.context() as gestoert:
                 gestoert.setattr(Lauf, "schreiben_json", welt.stoeren(schreiben))
@@ -1576,6 +1683,7 @@ def test_zufallsprobe_nie_doppelt_nie_ueber_der_grenze(neu: Any, monkeypatch: py
             for datei in [*lauf.ordner.glob("medien/*.jpg"), *lauf.ordner.glob("medien/*.mp4")]:
                 if wuerfel.random() < 0.1:
                     datei.write_bytes(b"")
+            szenen_setzen(lauf, [abwandeln(wuerfel, clip(f"a{folge}")), bild(f"b{folge}")], [bild(f"c{folge}")])
             for nr in range(2):
                 fertig = {"datei": "x"} if wuerfel.random() < 0.3 else None
                 lauf.aendern(lambda stand, nr=nr, fertig=fertig: stand["szenen"][nr].update(clip=fertig))

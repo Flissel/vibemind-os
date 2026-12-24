@@ -14,7 +14,7 @@ import pytest
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
 from spaces.marketing.workers import video_rendern
 from spaces.video.regie.skills.ablage import werkbuch_ordner
-from spaces.video.regie.werkzeuge import ablauf, bericht, medien
+from spaces.video.regie.werkzeuge import ablauf, bericht, medien, sichtpruefung
 from spaces.video.regie.werkzeuge.ablauf import fahren, main
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
 from spaces.video.regie.werkzeuge.lauf import FERTIG, Lauf
@@ -179,7 +179,9 @@ def test_zweite_vertonung_kauft_nichts_doppelt_und_der_bericht_nennt_den_film(
     assert "- Credits: 4 in diesem Lauf, 6 mit allen Fassungen dieses Films, höchstens 7" in zeilen
     (erste.ordner / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
     zeilen = "\n".join(bericht._mischung_text(bericht._mischung(quelle, quelle.stand(), 60.0), False))
-    assert f"- Credits: 4 in diesem Lauf, höchstens 7. {medien.SATZ_FASSUNG}" in zeilen
+    satz = medien.SATZ_FASSUNG.format(kennung=erste.kennung)
+    assert zeilen.count(satz) == 1 and zeilen.index(satz) < zeilen.index("Anteile am Video:")
+    assert "- Credits: 4 in diesem Lauf, höchstens 7; was die anderen Fassungen ausgaben, ist offen" in zeilen
 
 
 def test_unlesbare_fassung_wird_beim_start_genannt(bebildert: Lauf, teile: BauteileAttrappe,
@@ -189,7 +191,7 @@ def test_unlesbare_fassung_wird_beim_start_genannt(bebildert: Lauf, teile: Baute
     capsys.readouterr()
     assert befehl(teile, "starten", zweite.kennung, "--nur-bauen", "--mit-kosten") == 0
     ausgabe = capsys.readouterr().out
-    assert medien.SATZ_FASSUNG in ausgabe and "ausgegeben sind 0" not in ausgabe
+    assert medien.SATZ_FASSUNG.format(kennung=erste.kennung) in ausgabe and "ausgegeben sind 0" not in ausgabe
     assert not {"bild_preis", "bild_bestellen"} & set(teile.quellen.aufrufe)
 
 
@@ -203,7 +205,49 @@ def test_unklarer_lauf_wird_beim_start_genannt(bebildert: Lauf, teile: BauteileA
     assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
     ausgabe, text = capsys.readouterr().out, (neu.ordner / "bericht.md").read_text(encoding="utf-8")
     for wo in (ausgabe, text):
-        assert fremd.name in wo and medien.SATZ_FASSUNG not in wo
+        assert fremd.name in wo and "einer anderen Fassung" not in wo
+
+
+def bild_verlieren(*laeufe: Lauf) -> None:
+    """Ein am PC erzeugtes Bild ist in allen Fassungen weg."""
+    lokal = next(e for e in medien.bestellungen(laeufe[0]) if e["weg"] == "lokal")
+    for lauf in laeufe:
+        (lauf.ordner / lokal["datei"]).unlink()
+
+
+def test_unlesbare_fassung_haelt_solange_etwas_fehlt(bebildert: Lauf, teile: BauteileAttrappe,
+                                                     capsys: pytest.CaptureFixture[str]) -> None:
+    """Der Satz sagt, was zu tun ist; wer dem folgt, soll nicht schon einen fertigen Folienfilm haben."""
+    erste, zweite = vertont(teile, bebildert), vertont(teile, bebildert)
+    bild_verlieren(bebildert, erste, zweite)
+    datei = erste.ordner / "medien" / "bestellbuch.json"
+    gut = datei.read_bytes()
+    datei.write_text("{", encoding="utf-8")
+    capsys.readouterr()
+    assert befehl(teile, "starten", zweite.kennung, "--nur-bauen", "--mit-kosten") == 1
+    assert medien.SATZ_FASSUNG.format(kennung=erste.kennung) in capsys.readouterr().out
+    assert teile.aufrufe == [] and teile.quellen.aufrufe == [] and zweite.schritt() == "bauen"
+    datei.write_bytes(gut)
+    assert befehl(teile, "starten", zweite.kennung, "--nur-bauen", "--mit-kosten") == 0
+
+
+def test_ausgeschoepft_und_pc_aus_haelt_nur_wenn_etwas_fehlt(bebildert: Lauf, teile: BauteileAttrappe,
+                                                             capsys: pytest.CaptureFixture[str]) -> None:
+    auftrag = json.loads((bebildert.ordner / "lauf.json").read_text(encoding="utf-8"))
+    (bebildert.ordner / "lauf.json").write_text(json.dumps(auftrag | {"credits": 4}), encoding="utf-8")
+    quelle = Lauf.laden(bebildert.ordner)
+    ganz, luecke = vertont(teile, quelle), vertont(teile, quelle)
+    teile.quellen.lokal_an = False
+    teile.quellen.pruefung_fehlt = sichtpruefung.SATZ_FFMPEG_FEHLT
+    assert befehl(teile, "starten", ganz.kennung, "--nur-bauen", "--mit-kosten") == 0       # alles schon beschafft
+    teile.quellen.pruefung_fehlt = None
+    bild_verlieren(quelle, ganz, luecke)
+    teile.aufrufe.clear()
+    capsys.readouterr()
+    assert befehl(teile, "starten", luecke.kennung, "--nur-bauen", "--mit-kosten") == 1
+    assert f"starten {luecke.kennung} --nur-bauen --mit-kosten" in capsys.readouterr().out and teile.aufrufe == []
+    teile.quellen.lokal_an = True
+    assert befehl(teile, "starten", luecke.kennung, "--nur-bauen", "--mit-kosten") == 0
 
 
 def test_kaputtes_bestellbuch_legt_nichts_an(bebildert: Lauf, teile: BauteileAttrappe,

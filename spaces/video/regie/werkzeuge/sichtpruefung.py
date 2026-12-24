@@ -50,6 +50,12 @@ SATZ_CLIP_UNLESBAR = "Der Clip ist nicht lesbar."
 SATZ_BILD_UNLESBAR = "Das Bild ist nicht lesbar."
 SATZ_BILD_WEG = "Ein abgelegtes Bild ließ sich nicht wieder lesen."
 
+ABHILFE = {
+    SATZ_SCHRIFT_FEHLT: "Sie gehört zu Windows 10 und 11 und läuft über powershell.exe; beides muss da sein.",
+    SATZ_SPRACHE_FEHLT: "Füg in den Windows-Einstellungen eine Sprache mit Texterkennung hinzu, etwa Deutsch.",
+    SATZ_MODELL_FEHLT: "Setz FASTEMBED_CACHE_PATH auf den Ordner, in dem es liegt; geladen wird es nie von selbst.",
+    SATZ_FFMPEG_FEHLT: "Installier beide und nimm ihren Ordner in den PATH auf."}
+
 _UNLESBAR = (OSError, SyntaxError, ValueError, Image.DecompressionBombError)        # was Pillow an Kaputtem wirft
 
 
