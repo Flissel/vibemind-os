@@ -109,6 +109,35 @@ def test_ein_aussagesatz_ist_kein_auftrag(auftrag):
     assert ziel_app(auftrag) is None
 
 
+@pytest.mark.parametrize("auftrag", [
+    "Öffne Word nicht, sondern antworte hier im Chat", "Schreib nicht in Word", "Bitte öffne Word nicht", "Öffne kein Word",
+    "Öffne Word bitte auf keinen Fall", "Do not open Word", "Don't open Word", "Open Word? No, answer here",
+    "Bitte in Word nichts löschen", "Lösche in Excel nichts", "Schreibe in Word nichts: Hallo", "Word nie öffnen",
+    "Kannst du Word öffnen, aber nicht jetzt", "Öffne Word, nein, antworte hier", "Starte niemals Excel",
+    "Öffne Word und den Browser nicht, sondern antworte hier", "Öffne Word und schreibe nichts, sondern antworte hier",
+    "Öffne Word und schreibe jetzt nichts", "Word: nicht öffnen", "Excel: geht nicht", "Öffne Word: nicht jetzt",
+])
+def test_ein_verneinter_befehl_ist_keiner(auftrag):
+    assert ziel_app(auftrag) is None
+
+
+@pytest.mark.parametrize(("auftrag", "app"), [
+    ("Schreibe in Word: ich komme nicht", TEXT),
+    ("Kannst du in Word schreiben: ich komme nicht", TEXT),
+    ("Schreibe im Editor \"das geht nicht\"", EDITOR),
+    ("Schreibe „nicht“ in Word", TEXT),
+    ("Öffne Word und schreibe ich komme heute nicht", TEXT),
+    ("Open Notepad and type do not enter", EDITOR),
+])
+def test_eine_verneinung_im_text_zaehlt_nicht(auftrag, app):
+    assert ziel_app(auftrag) == app
+
+
+def test_ein_zu_langer_auftrag_nennt_keine_app():
+    assert ziel_app("Schreibe in Word: ".ljust(2000, "x")) == TEXT
+    assert ziel_app("Schreibe in Word: ".ljust(2001, "x")) is None
+
+
 @pytest.mark.parametrize(("app", "wort"), [(app, wort) for app, woerter in WOERTER.items() for wort in woerter])
 def test_jedes_wort_gilt_in_jeder_schreibweise(app, wort):
     for form in (wort, wort.upper(), wort.title(), f"({wort})", f"„{wort}“,", f"{wort}:"):

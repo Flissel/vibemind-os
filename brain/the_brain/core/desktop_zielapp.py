@@ -9,6 +9,8 @@ Tabellen gleich. Geraten wird nie:
   Word“, „In Excel schreibe …“), eine Bitte („bitte“, „kannst du“, „ich möchte“), „Word: …“ oder kurz „Word
   öffnen“ und „Word“. „Schreibe Hallo, die Zahlen stehen in Excel“ und „In Excel findest du die Zahlen“ erwähnen Excel
   nur. Was in keine dieser Formen passt, nennt keine App.
+- Ein verneinter Befehl ist keiner: „Öffne Word nicht“. Im Text zählt eine Verneinung nur dann nicht, wenn klar ist, wo er
+  beginnt (``_verneint``): in Anführungszeichen, nach „Schreibe in Word:“ oder nach „Öffne Word und schreibe“.
 """
 from __future__ import annotations
 
@@ -42,7 +44,8 @@ _SAGEN = (r"(?:(?:schreib|tipp|antwort|sag|send|schick|frag|teil|erzähl|erklär
           r"|gib|type|write|answer|reply|tell|search)")
 _AUSSAGE = (r"(?:ich|du|er|sie|es|wir|ihr|man|bin|bist|ist|sind|war|waren|steht|stehen|liegt|liegen|hat|habe|haben|gibt"
             r"|fehlt|fehlen)")
-_NICHT = r"(?:nicht|nie|niemals|kein\w*|kann|können|not|never)"
+_NEIN = r"(?:nichts?|nie|niemals|nein|kein\w*|not|never|nothing|no|dont|don)"      # „don't“ zerfällt in „don“ und „t“
+_NICHT = rf"(?:{_NEIN}|kann|können)"
 _WORT = r"(?![,:] )[^ ]+"
 
 # Befehlsformen, je Gruppe zuerst die eindeutigen, dann die, die auch ein Hauptwort sein können.
@@ -91,9 +94,17 @@ _ANWEISUNG = re.compile(rf"{_BEGINN}(?:(?:{_BITTE} {_FUELL})?(?:" + "|".join((
     rf"{_BITTE} {_FUELL}{_GENANNT} {_OEFFNEN}(?= (?:und|and|bitte|,|:)(?: |$)|$)",
 )) + ")")
 
+_VERNEINUNG = re.compile(rf"(?:^| ){_NEIN}(?= |$)")
+_SCHREIBT = re.compile(rf"(?:^| )(?:{'|'.join(_SCHREIBEN)})(?:en)?(?= |$)")
+_UND_SCHREIBE = re.compile(rf" (?:und|and) {_FUELL}{_SCHREIBEN[0]} (?!{_FUELL}{_NEIN}(?: |$))")
+
+HOECHSTENS_ZEICHEN = 2000       # wie im Starter
+
 
 def ziel_app(auftrag: str) -> str | None:
     """Der Schlüssel der einen App, die der Satz als Ziel nennt, sonst ``None``."""
+    if len(auftrag) > HOECHSTENS_ZEICHEN:
+        return None
     text = unicodedata.normalize("NFKC", auftrag).replace("\u2010", "-").casefold()
     text = re.sub(r"(?<=\d),(?=\d)", ".", _ZITAT.sub(_ohne_zitat, text.replace("#", " ")))
     text = _ENGLISCHES_WORT.sub("wort", text)
@@ -109,9 +120,18 @@ def ziel_app(auftrag: str) -> str | None:
         satz.append("," if teil in (";", ".", "!", "?") else teil)
     while satz and satz[-1] == ",":
         satz.pop()
-    if len(genannt) != 1 or not in_zusammensetzungen <= genannt or not _ANWEISUNG.match(" ".join(satz)):
+    zeile = " ".join(satz)
+    if (len(genannt) != 1 or not in_zusammensetzungen <= genannt or not _ANWEISUNG.match(zeile)
+            or _verneint(zeile)):
         return None
     return genannt.pop()
+
+
+def _verneint(satz: str) -> bool:
+    """Ob vor dem Text, der geschrieben werden soll, eine Verneinung steht. Ist sein Anfang unklar, zählt der ganze Satz."""
+    anweisung = _UND_SCHREIBE.split(satz, maxsplit=1)[0]
+    vorn = anweisung.partition(" :")[0]
+    return _VERNEINUNG.search(vorn if _SCHREIBT.search(vorn) else anweisung) is not None
 
 
 def _ohne_zitat(treffer: re.Match[str]) -> str:
