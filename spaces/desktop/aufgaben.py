@@ -1,9 +1,10 @@
 """Aufgabenbuch des Desktop-Space.
 
 Jede Aufgabe am Bildschirm ist eine JSON-Datei: was verlangt wurde, welche Schritte
-ausgeführt wurden, wie es ausging. Der Werkzeug-Dienst (`mcp_server.py`) schreibt, die
-App und der Prüfer lesen. Es gibt nur eine Maus, darum läuft höchstens eine Aufgabe, auch
-wenn mehrere Dienste in denselben Ordner schreiben: ``beginnen`` nimmt eine Dateisperre.
+ausgeführt wurden, wie es ausging. Der Werkzeug-Dienst (`mcp_server.py`) und die schnelle
+Spur des Sprachdienstes (`sprache/schnell.py`) schreiben, die App und der Prüfer lesen. Es
+gibt nur eine Maus, darum läuft höchstens eine Aufgabe, auch wenn mehrere Dienste in
+denselben Ordner schreiben: ``beginnen`` nimmt eine Dateisperre.
 
 Nur Standardbibliothek, kein Modell, kein Netz.
 """

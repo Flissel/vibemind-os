@@ -59,7 +59,8 @@ Die Länge prüfen, ohne den Wert zu zeigen. Es muss 64 herauskommen:
 
 Beide Seiten lesen ihn aus `VIBEMIND_SPRACHE_SCHLUESSEL_FILE` (Pfad zur Datei) oder `VIBEMIND_SPRACHE_SCHLUESSEL` (der
 Wert selbst). Die Datei geht vor. Sie muss UTF-8 ohne BOM sein, wie der Block oben sie schreibt; mit BOM passen die
-beiden Seiten nicht zusammen. Den Schlüssel nie in ein Repository oder einen Chat schreiben.
+beiden Seiten nicht zusammen. Den Schlüssel nie in ein Repository oder einen Chat schreiben. Steht er als Wert in der
+Umgebung, nimmt der Sprachdienst ihn nach dem Lesen dort heraus: Programme der schnellen Spur erben ihn nicht.
 
 ## Einstellungen
 
@@ -159,7 +160,10 @@ er sie dann auch hört, wo niemand sie gesagt hat, ist noch [zu messen](#namensh
 
 Jeder Befehl steht als eigene Aufgabe im Aufgabenbuch, im selben wie beim Werkzeug-Dienst. Darum läuft nie beides zugleich:
 
-- Läuft dort schon etwas, startet der Befehl nicht: „Es läuft gerade eine andere Desktop-Aufgabe. Nichts gestartet.“
+- Läuft dort schon etwas, startet der Befehl nicht: „Es läuft gerade eine andere Desktop-Aufgabe. Nichts gestartet.
+  Anhalten: „Stopp“ sagen.“ **Das hilft nur bei Aufgaben, die das Gehirn mit seiner eigenen Schleife ausführt.** Hat sie
+  ein anderer begonnen oder blieb sie nach einem Absturz liegen, wirkt „Stopp“ nicht auf sie, und der Rechner bleibt bis zu
+  zehn Minuten belegt.
 - Wartet ein Befehl noch auf sein Fenster (höchstens 8 Sekunden, bei Word, Excel und PowerPoint 25), nimmt der
   Werkzeug-Dienst keine Aufgabe aus dem Chat an. Ein neuer gesprochener Befehl oder Auftrag löst den wartenden ab. Dessen
   Programm geht trotzdem auf.
@@ -539,7 +543,11 @@ $env:VIBEMIND_SPRACHE_BRAIN_URL = "http://127.0.0.1:5999"
 & $python -m spaces.desktop.sprache
 ```
 
-**Bestanden:** Mindestens 18 von 20 öffnen das richtige Programm oder holen es nach vorn, und keiner öffnet ein falsches.
+**Vor jedem der zwei Teile einen Satz zum Aufwärmen sprechen, der nicht zählt.** Der erste Satz nach jedem Start lädt das
+Modell. „Danke“ genügt: Der Dienst verwirft es, und es steht nicht in der Tabelle unten.
+
+**Bestanden:** Mindestens 18 von 20 öffnen das richtige Programm oder holen es nach vorn, und das mit `bis_start_ms`
+[höchstens 2000](#die-dauer-ablesen). Keiner öffnet ein falsches.
 Danach die Adresse wieder wegnehmen (`Remove-Item Env:VIBEMIND_SPRACHE_BRAIN_URL`) oder auf den alten Wert stellen und den
 Dienst neu starten. Nicht bestanden: `VIBEMIND_SPRACHE_SCHNELL` wieder auf `aus`.
 
@@ -547,18 +555,20 @@ Dienst neu starten. Nicht bestanden: `VIBEMIND_SPRACHE_SCHNELL` wieder auf `aus`
 
 ```powershell
 $protokoll = "$env:LOCALAPPDATA\VibeMind\desktop-sprache\protokoll.jsonl"
-Get-Content $protokoll -Tail 20 | ConvertFrom-Json | Where-Object spur -eq "schnell" |
+Get-Content $protokoll -Tail 22 | ConvertFrom-Json | Where-Object spur -eq "schnell" |
   Format-Table zeit, programm, ausgang, bis_start_ms, seit_loslassen_ms
 ```
 
-`bis_start_ms` ist die Zeit vom Loslassen der Taste bis zum Start des Programms. Ziel sind höchstens 2000. Der erste Satz
-nach jedem Start zählt nicht mit, denn da lädt noch das Modell. Ist die Zahl zu groß, zeigt `erkennung_s`, wie viel davon
-die Erkennung war. Im Trockenlauf bleibt `bis_start_ms` leer; dort hilft `seit_loslassen_ms`.
+Die letzten 22 Zeilen sind die zwanzig Befehle und die zwei Sätze zum Aufwärmen. Fehlt ein Befehl in der Tabelle, hat der
+Dienst ihn nicht als solchen verstanden; er zählt als nicht bestanden. `bis_start_ms` ist die Zeit vom Loslassen der Taste
+bis zum Start des Programms. Ist sie zu groß, zeigt `erkennung_s`, wie viel davon die Erkennung war. Im Trockenlauf bleibt
+`bis_start_ms` leer; dort hilft `seit_loslassen_ms`.
 
 ### Namenshinweis messen
 
 Hört der Erkenner die Programmnamen auch bei Stille, darf die schnelle Spur nicht an: Einen eigenen Schalter für den Hinweis
-gibt es nicht. Die Messung vergleicht dieselben Aufnahmen mit und ohne Hinweis. Sie lädt das Modell, also vorher den
+gibt es nicht. Die Messung vergleicht dieselben Aufnahmen mit und ohne Hinweis. Sie nutzt fest das Modell `small` und die
+Sprache `de`, egal was eingestellt ist: Für ein anderes Modell sagt sie nichts aus. Sie lädt das Modell, also vorher den
 Sprachdienst beenden. Gebraucht wird zusätzlich `pytest`.
 
 Aufnahmen mit einer Windows-Stimme erzeugen (gut nur mit einer deutschen). Der Dateiname beginnt mit dem Programm, das

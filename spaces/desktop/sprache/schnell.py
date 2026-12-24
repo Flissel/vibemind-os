@@ -32,7 +32,8 @@ SCHLIESSEN_VERSUCHE = 5
 SCHLIESSEN_TAKT_S = 0.2
 
 NOT_AUS = "Der Not-Aus ist gesetzt. Nichts gestartet. Zum Weitermachen die Datei STOP im Aufgaben-Ordner löschen."
-# Nicht „zweimal Esc“: Das bliebe örtlich, wenn die Aufgabe aus dem Chat oder von einem anderen Agenten kommt.
+# Nicht „zweimal Esc“: Das bliebe örtlich. „Stopp“ fragt das Gehirn, und das hält nur an, was seine eigene Schleife
+# ausführt. Eine verwaiste oder anders begonnene Aufgabe belegt den Rechner, bis ihre Laufzeit um ist (zehn Minuten).
 BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Nichts gestartet. Anhalten: „Stopp“ sagen."
 NICHT_ABGESCHLOSSEN = ("Der vorige Befehl ist noch nicht abgeschlossen. Nichts gestartet. Bitte gleich noch einmal "
                        "sprechen.")
