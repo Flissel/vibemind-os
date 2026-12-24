@@ -118,8 +118,9 @@ def _mischung(lauf: Lauf, stand: dict[str, Any], dauer_s: float) -> dict[str, An
              and not (e["motiv"] in clips and (e["zustand"] == medien.BESTANDEN or e.get("war_bestanden")))]
     # das Startbild steckt im Clip, auch wenn seine Datei gerade neu geladen wird
     return {"anteile": _anteile(lauf, stand, dauer_s), "bilder": zahlen["bild"], "clips": zahlen["clip"],
-            "credits": buch["credits"], "credits_film": buch["film"], "grenze": buch["grenze"],
-            "nicht_im_video": _bezahlt_satz(fehlt), "entfallen": _entfallen(stand["szenen"], lauf, buch["je_motiv"])}
+            "credits": buch["credits"], "credits_film": buch["film"], "sperre": buch["sperre"],
+            "grenze": buch["grenze"], "nicht_im_video": _bezahlt_satz(fehlt),
+            "entfallen": _entfallen(stand["szenen"], lauf, buch["je_motiv"])}
 
 
 def _bezahlt_satz(eintraege: list[dict[str, Any]]) -> str:
@@ -140,7 +141,7 @@ def _credits_satz(mischung: dict[str, Any], vertont: bool) -> str:
     lauf, film, grenze = (None if wert is None else _zahl(wert)
                           for wert in (mischung["credits"], mischung["credits_film"], mischung["grenze"]))
     if film is None:
-        return f"{lauf} in diesem Lauf, höchstens {grenze}; das Bestellbuch einer anderen Fassung ist nicht lesbar"
+        return f"{lauf} in diesem Lauf, höchstens {grenze}. {mischung['sperre']}"
     if film != lauf:
         return f"{lauf} in diesem Lauf, {film} mit allen Fassungen dieses Films, höchstens {grenze}"
     return f"{lauf} von höchstens {grenze} ausgegeben" + (", mit denen des stummen Laufs" if vertont else "")

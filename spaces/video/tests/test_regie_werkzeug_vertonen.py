@@ -179,7 +179,7 @@ def test_zweite_vertonung_kauft_nichts_doppelt_und_der_bericht_nennt_den_film(
     assert "- Credits: 4 in diesem Lauf, 6 mit allen Fassungen dieses Films, höchstens 7" in zeilen
     (erste.ordner / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
     zeilen = "\n".join(bericht._mischung_text(bericht._mischung(quelle, quelle.stand(), 60.0), False))
-    assert "- Credits: 4 in diesem Lauf, höchstens 7; das Bestellbuch einer anderen Fassung ist nicht lesbar" in zeilen
+    assert f"- Credits: 4 in diesem Lauf, höchstens 7. {medien.SATZ_FASSUNG}" in zeilen
 
 
 def test_unlesbare_fassung_wird_beim_start_genannt(bebildert: Lauf, teile: BauteileAttrappe,
@@ -191,6 +191,19 @@ def test_unlesbare_fassung_wird_beim_start_genannt(bebildert: Lauf, teile: Baute
     ausgabe = capsys.readouterr().out
     assert medien.SATZ_FASSUNG in ausgabe and "ausgegeben sind 0" not in ausgabe
     assert not {"bild_preis", "bild_bestellen"} & set(teile.quellen.aufrufe)
+
+
+def test_unklarer_lauf_wird_beim_start_genannt(bebildert: Lauf, teile: BauteileAttrappe,
+                                               capsys: pytest.CaptureFixture[str]) -> None:
+    neu = vertont(teile, bebildert)
+    fremd = bebildert.ordner.parent / "20260101-0000-abcd"
+    (fremd / "medien").mkdir(parents=True)
+    (fremd / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
+    capsys.readouterr()
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
+    ausgabe, text = capsys.readouterr().out, (neu.ordner / "bericht.md").read_text(encoding="utf-8")
+    for wo in (ausgabe, text):
+        assert fremd.name in wo and medien.SATZ_FASSUNG not in wo
 
 
 def test_kaputtes_bestellbuch_legt_nichts_an(bebildert: Lauf, teile: BauteileAttrappe,

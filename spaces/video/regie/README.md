@@ -106,7 +106,9 @@ Wörter. `--nur-folien` bei `neu` lässt alle Einschübe weg.
 - **Bestellbuch:** `<kennung>/medien/bestellbuch.json` hält jede Bestellung fest, bevor sie abgeht. Bricht der Lauf
   danach ab, sucht `fortsetzen` den Auftrag bei Higgsfield und bestellt ihn nicht noch einmal; als ausgegeben zählt er
   auch, wenn er sich nicht findet. Die Datei nicht ändern und keinen Ordner einer Fassung löschen: Was sie ausgab, zählt
-  sonst nicht mehr. Ist sie nicht lesbar, hält der Lauf; ist es die einer anderen Fassung, wird nichts bezahlt.
+  sonst nicht mehr. Ist sie nicht lesbar, hält der Lauf; ist es die einer anderen Fassung, wird nichts bezahlt. Kaputte
+  Läufe anderer Filme stören nicht. Lässt sich bei einem nicht erkennen, wohin er gehört, wird auch nichts bezahlt;
+  schon der Start nennt seine Kennung und was zu tun ist.
 - **Neu bezahlt wird** ein geändertes Motiv, eine geänderte Bewegung und der Wechsel zwischen Bild und Clip. Satz,
   Schlagwort und Unterzeile lassen sich ändern, ohne dass etwas neu bestellt wird.
 - **Trockenlauf:** bestellt nichts und zeichnet Musterbilder, auch mit Obergrenze und ohne `--mit-kosten`.

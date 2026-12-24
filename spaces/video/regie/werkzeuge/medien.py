@@ -19,7 +19,9 @@ nicht weiterging. Ein Bild hat ``VERSUCHE_MAX`` Versuche, ein Clip einen.
 
 Ein stummer Lauf und alle seine Vertonungen sind Fassungen eines Films. Jede hat ihr Buch, aber Obergrenze und bezahlte
 Versuche gelten fuer den Film: Vor dem Bezahlen zaehlt ein Lauf die Buecher aller Fassungen, denselben Auftrag einmal,
-und uebernimmt, was eine andere schon hat. Buecher aendert nur, wer die Bausperre haelt; sie gilt fuer alle Laeufe.
+und uebernimmt, was eine andere schon hat. Zu welchem Film ein Buch gehoert, sagt sein Feld ``film``, die Kennung des
+stummen Laufs; nur aeltere Buecher haben es nicht. Buecher aendert nur, wer die Bausperre haelt; sie gilt fuer alle
+Laeufe.
 """
 
 from __future__ import annotations
@@ -95,6 +97,10 @@ SATZ_PC_AUS = "Die Bilderzeugung am PC läuft nicht."
 SATZ_PC_FEHLER = "Die Bilderzeugung am PC ist fehlgeschlagen."
 SATZ_REST = "Der Rest der Obergrenze reicht dafür nicht."
 SATZ_FASSUNG = "Das Bestellbuch einer anderen Fassung dieses Films ist nicht lesbar, darum wird nichts bezahlt."
+SATZ_UNKLAR = ("Ob der Lauf {kennung} zu diesem Film gehört, ist nicht zu erkennen: Bestellbuch, Stand und Auftrag "
+               "geben es nicht her. Darum wird nichts bezahlt. Gehört er nicht dazu, verschieb seinen Ordner an einen "
+               "anderen Ort, sonst stell sein Bestellbuch wieder her; dann starte noch einmal.")
+SATZ_ORDNER = "Die Ordner der anderen Läufe sind nicht lesbar, darum wird nichts bezahlt."
 SATZ_PREIS = "Higgsfield nannte keinen brauchbaren Preis."
 SATZ_NICHT_BESTELLT = "Higgsfield nahm die Bestellung nicht an."
 SATZ_OFFEN = "Bei Higgsfield ist noch eine Bestellung offen."
@@ -266,6 +272,10 @@ def _hinweise_gelten(hinweise: object) -> bool:
         for je_art in hinweise.values())
 
 
+def _film_gilt(film: object) -> bool:
+    return film is None or isinstance(film, str) and _KENNUNG.fullmatch(film) is not None
+
+
 def _buch_lesen(lauf: Lauf) -> dict:
     """Das Bestellbuch, ein leeres nur, wenn es noch keines gibt. Ein kaputtes ist ``LaufFehler``: Sonst wuerde
     vergessen, was schon bezahlt ist."""
@@ -273,7 +283,8 @@ def _buch_lesen(lauf: Lauf) -> dict:
     if buch is None:
         return {"version": BUCH_VERSION, "bestellungen": [], "hinweise": {}}
     if (buch.get("version") == BUCH_VERSION and isinstance(buch.get("bestellungen"), list)
-            and _hinweise_gelten(buch.get("hinweise")) and all(map(_eintrag_gilt, buch["bestellungen"]))):
+            and _film_gilt(buch.get("film")) and _hinweise_gelten(buch.get("hinweise"))
+            and all(map(_eintrag_gilt, buch["bestellungen"]))):
         return buch
     raise LaufFehler("Das Bestellbuch des Laufs ist nicht lesbar.")
 
@@ -334,34 +345,49 @@ def _fertig(lauf: Lauf, buch: dict, schluessel: str, art: str) -> dict | None:
 Fassungen = list[tuple[Lauf, dict]]         # je anderer Lauf desselben Films sein Buch
 
 
-def _fassungen(lauf: Lauf) -> Fassungen | None:
-    """Die anderen Fassungen, die ein Bestellbuch haben: der stumme Lauf und seine Vertonungen. ``None``, wenn eines
-    davon oder die Zugehoerigkeit eines Laufs nicht lesbar ist: Dann ist offen, was schon ausgegeben ist."""
-    film = lauf.stand().get(VERTONT_VON) or lauf.kennung
-    gefunden = []
+def _film_von(lauf: Lauf, buch: dict) -> str:
+    return buch.get("film") or lauf.stand().get(VERTONT_VON) or lauf.kennung
+
+
+def _fassungen(lauf: Lauf, buch: dict) -> tuple[Fassungen | None, str]:
+    """Die anderen Fassungen, die ein Bestellbuch haben: der stumme Lauf und seine Vertonungen. ``None`` und ein Satz,
+    warum, wenn offen ist, was der Film schon ausgegeben hat: Dann wird nichts bezahlt."""
+    film, gefunden = _film_von(lauf, buch), []
     try:
-        for ordner in sorted(lauf.ordner.parent.iterdir()):
-            if ordner.name == lauf.kennung or not _KENNUNG.fullmatch(ordner.name) or not (ordner / BUCH_DATEI).exists():
-                continue
-            anderer = replace(lauf, ordner=ordner.resolve(), kennung=ordner.name)
-            if _gehoert_dazu(anderer, film):
+        ordner = sorted(o for o in lauf.ordner.parent.iterdir()
+                        if o.name != lauf.kennung and _KENNUNG.fullmatch(o.name) and (o / BUCH_DATEI).exists())
+        andere = [replace(lauf, ordner=o.resolve(), kennung=o.name) for o in ordner]
+    except OSError:
+        return None, SATZ_ORDNER
+    for anderer in andere:
+        gehoert = _gehoert_dazu(anderer, film)
+        if gehoert is None:
+            return None, SATZ_UNKLAR.format(kennung=anderer.kennung)
+        if gehoert:
+            try:
                 gefunden.append((anderer, _buch_lesen(anderer)))
-    except (OSError, LaufFehler):
-        return None
-    return gefunden
+            except LaufFehler:
+                return None, SATZ_FASSUNG
+    return gefunden, ""
 
 
-def _gehoert_dazu(anderer: Lauf, film: str) -> bool:
-    """Ist sein Stand nicht lesbar, entscheidet der Auftrag: Der einer Vertonung ist bis auf die Stimme der des stummen
-    Laufs. ``LaufFehler``, wenn sie danach zusammengehoeren koennten."""
+def _gehoert_dazu(anderer: Lauf, film: str) -> bool | None:
+    """Das sagt sein Buch, auch wenn sonst nichts darin zu brauchen ist, dann sein Stand, zuletzt sein Auftrag: In einer
+    Vertonung ist es bis auf die Stimme der des stummen Laufs; Credits aendert mancher von Hand. ``None``: nicht zu
+    erkennen."""
     if anderer.kennung == film:
         return True
-    try:
+    with contextlib.suppress(LaufFehler):
+        seiner = (anderer.lesen_json(BUCH_DATEI) or {}).get("film")
+        if seiner is not None and _film_gilt(seiner):
+            return seiner == film
+    with contextlib.suppress(LaufFehler):
         return anderer.stand().get(VERTONT_VON) == film
-    except LaufFehler:
-        if replace(Lauf.laden(anderer.ordner).daten, stimme="setup") == replace(anderer.daten, stimme="setup"):
-            raise
-        return False
+    with contextlib.suppress(LaufFehler):
+        seine, meine = (replace(daten, stimme="setup", credits=0)
+                        for daten in (Lauf.laden(anderer.ordner).daten, anderer.daten))
+        return seine == meine
+    return None
 
 
 def _film(buch: dict, andere: Fassungen) -> list[dict]:
@@ -378,9 +404,31 @@ def _film_summe(buch: dict, andere: Fassungen) -> float:
 
 
 def film_ausgegeben(lauf: Lauf) -> float | None:
-    """Credits aller Fassungen zusammen; ``None``, wenn ein Buch nicht lesbar ist, nie 0."""
-    andere = _fassungen(lauf)
-    return None if andere is None else _film_summe(_buch_lesen(lauf), andere)
+    """Credits aller Fassungen zusammen; ``None``, wenn sie nicht zu zaehlen sind, nie 0. Warum, sagt ``sperrsatz``."""
+    buch = _buch_lesen(lauf)
+    andere, _ = _fassungen(lauf, buch)
+    return None if andere is None else _film_summe(buch, andere)
+
+
+def sperrsatz(lauf: Lauf) -> str:
+    """Warum dieser Lauf nichts bezahlt, obwohl er duerfte; leer, wenn nichts im Weg steht."""
+    return _fassungen(lauf, _buch_lesen(lauf))[1]
+
+
+def _uebernehmbar(anderer: Lauf, eintrag: dict) -> bool:
+    """Zaehlt dieser Versuch einer anderen Fassung auch hier? Bezahltes immer, vom PC nur ein Bild, das noch da ist."""
+    return eintrag["weg"] == "bezahlt" or (eintrag["weg"], eintrag["zustand"]) == ("lokal", BESTANDEN) and _unversehrt(
+        anderer, eintrag)
+
+
+def _versuche_im_film(lauf: Lauf, buch: dict, andere: Fassungen, schluessel: str, art: str) -> list[dict]:
+    """Die Versuche, mit denen ``beschaffen`` rechnet, nachdem es Verlorenes gestrichen und Fremdes uebernommen hat."""
+    alle = [e for e in _versuche(buch, schluessel, art)
+            if e["weg"] == "bezahlt" or e["zustand"] != BESTANDEN or _unversehrt(lauf, e)]
+    for anderer, b in andere:
+        alle += [e for e in _versuche(b, schluessel, art)
+                 if _uebernehmbar(anderer, e) and not any(_derselbe(e, a) for a in alle)]
+    return alle
 
 
 # --- Motive des Laufs ----------------------------------------------------------------------------------------------
@@ -450,10 +498,12 @@ def _satzende(text: object) -> str:
 
 class _Beschaffung:
     """Ein Durchgang. ``buch`` ist das Bestellbuch im Speicher, ``sichern`` schreibt es; ``andere`` sind die uebrigen
-    Fassungen des Films, ``None``, wenn eine nicht lesbar ist."""
+    Fassungen des Films, ``None``, wenn sie nicht zu zaehlen sind, ``sperre`` sagt dann, warum."""
 
-    def __init__(self, lauf: Lauf, q: Quellen, buch: dict, andere: Fassungen | None, bezahlt: bool) -> None:
+    def __init__(self, lauf: Lauf, q: Quellen, buch: dict, andere: Fassungen | None, sperre: str,
+                 bezahlt: bool) -> None:
         self.lauf, self.q, self.buch, self.andere, self.bezahlt = lauf, q, buch, andere, bezahlt
+        self.sperre = sperre
         self._lokal_an: bool | None = None          # gefragt wird erst, wenn es darauf ankommt
         self._lokal_fehler = 0
         self._lokal_benutzt = False
@@ -492,7 +542,7 @@ class _Beschaffung:
         for anderer, buch in self.andere or []:
             for art in ("bild", "clip") if m.clip else ("bild",):
                 for eintrag in _versuche(buch, m.schluessel, art):
-                    if eintrag["weg"] == "bezahlt" or (eintrag["weg"], eintrag["zustand"]) == ("lokal", BESTANDEN):
+                    if _uebernehmbar(anderer, eintrag):
                         self._eintrag_uebernehmen(m, anderer, eintrag)
 
     def _eintrag_uebernehmen(self, m: _Motiv, anderer: Lauf, fremd: dict) -> None:
@@ -511,11 +561,8 @@ class _Beschaffung:
                 eigener["nummer"] = eigener["nummer"] or neu["nummer"]
                 return
             neu["datei"] = eigener["datei"]
-        else:
-            belegt, nummer = {e["datei"] for e in self.buch["bestellungen"]}, 1
-            while neu["datei"] in belegt:
-                neu["datei"] = f"{MEDIEN_ORDNER}/{m.schluessel}-{nummer}{Path(fremd['datei']).suffix}"
-                nummer += 1
+        elif neu["datei"] in self._belegt():
+            neu["datei"] = self._freie_datei(m, fremd["art"])
         if roh is not None:
             with _ablage():
                 sichtpruefung.datei_ablegen(roh, self.lauf.pfad(neu["datei"]))
@@ -524,6 +571,16 @@ class _Beschaffung:
         else:
             eigener.update(neu)
         self.sichern()
+
+    def _belegt(self) -> set[str]:
+        return {e["datei"] for e in self.buch["bestellungen"] if e["zustand"] != NICHT_BESTELLT}
+
+    def _freie_datei(self, m: _Motiv, art: str) -> str:
+        """Ein Name, den kein anderer Versuch hat: Auch Uebernommenes bringt seinen mit."""
+        nummer, endung = len(_versuche(self.buch, m.schluessel, art)) + 1, "jpg" if art == "bild" else "mp4"
+        while (datei := f"{MEDIEN_ORDNER}/{m.schluessel}-{nummer}.{endung}") in self._belegt():
+            nummer += 1
+        return datei
 
     def hinweis(self, m: _Motiv, art: str, *saetze: str) -> None:
         self.buch["hinweise"].setdefault(m.schluessel, {}).setdefault(art, []).extend(saetze)
@@ -543,13 +600,11 @@ class _Beschaffung:
 
     def eintrag(self, m: _Motiv, art: str, weg: str, prompt: str = "", preis: float = 0) -> dict:
         """Ein neuer Versuch, noch nicht im Buch."""
-        nummer = len(_versuche(self.buch, m.schluessel, art)) + 1
-        endung = "jpg" if art == "bild" else "mp4"
         return {"motiv": m.schluessel, "art": art, "weg": weg, "zustand": BESTELLT, "preis": preis, "nummer": None,
                 "zeit": self.q.jetzt().astimezone(UTC).isoformat(timespec="seconds"), "prompt": prompt,
                 "modell": {"bild": BILD_MODELL, "clip": hf.MODELL}[art] if weg == "bezahlt" else "", "grund": "",
                 "ladeversuche": 0, "pruefsumme": "",
-                "datei": f"{MEDIEN_ORDNER}/{m.schluessel}-{nummer}.{endung}"}
+                "datei": self._freie_datei(m, art)}
 
     def aufnehmen(self, eintrag: dict) -> None:
         self.buch["bestellungen"].append(eintrag)
@@ -573,7 +628,7 @@ class _Beschaffung:
         """Fragt den Preis und bestellt, wenn er in den Rest passt, den der ganze Film noch hat. Eintrag und Adresse,
         wenn der Auftrag abging oder das offen ist, sonst ``None``. Nur auf diesem Weg werden Credits ausgegeben."""
         if self.andere is None:
-            self.hinweis(m, art, SATZ_FASSUNG)
+            self.hinweis(m, art, self.sperre)
             return None
         preis = self._fragen(preis_von)
         if not _preis_gilt(preis, "bezahlt"):
@@ -810,8 +865,10 @@ def beschaffen(lauf: Lauf, q: Quellen, *, mit_kosten: bool) -> None:
     if not alle or not motive and stand.get("trocken"):
         return
     trocken = bool(stand.get("trocken"))
-    b = _Beschaffung(lauf, q, _buch_lesen(lauf), [] if trocken else _fassungen(lauf),
-                     mit_kosten and lauf.daten.credits > 0)
+    buch = _buch_lesen(lauf)
+    buch["film"] = _film_von(lauf, buch)
+    andere, sperre = ([], "") if trocken else _fassungen(lauf, buch)
+    b = _Beschaffung(lauf, q, buch, andere, sperre, mit_kosten and lauf.daten.credits > 0)
     for m in motive:
         b.verlorene(m)
     if trocken:
@@ -841,11 +898,14 @@ def beschaffen(lauf: Lauf, q: Quellen, *, mit_kosten: bool) -> None:
 
 
 def kopieren(quelle: Lauf, neu: Lauf) -> None:
-    """Uebernimmt Medien und Bestellbuch in eine neue Fassung."""
+    """Uebernimmt Medien und Bestellbuch in eine neue Fassung; ihr Buch nennt den Film der ``quelle``."""
     ordner = quelle.pfad(MEDIEN_ORDNER)
     with _ablage():
         if ordner.is_dir():
             shutil.copytree(ordner, neu.pfad(MEDIEN_ORDNER), ignore=shutil.ignore_patterns("*.teil"))
+    buch = _buch_lesen(neu)
+    if neu.pfad(BUCH_DATEI).is_file() and buch.get("film") is None:
+        neu.schreiben_json(BUCH_DATEI, buch | {"film": _film_von(quelle, buch)})
 
 
 # --- Auskunft ------------------------------------------------------------------------------------------------------
@@ -853,18 +913,18 @@ def kopieren(quelle: Lauf, neu: Lauf) -> None:
 
 def kann_kosten(lauf: Lauf) -> bool:
     """Koennte dieser Lauf mit Erlaubnis noch etwas Bezahltes bestellen? Fragt nichts nach aussen. Solange der Pruefer
-    noch Szenen zurueckgeben kann, ja: Neue Texte bringen neue Motive. Was eine andere Fassung hat, fehlt nicht; ist
-    eine nicht lesbar, wird nie bezahlt."""
+    noch Szenen zurueckgeben kann, ja: Neue Texte bringen neue Motive. Was eine andere Fassung hat, fehlt nicht;
+    gibt es einen ``sperrsatz``, wird nie bezahlt."""
     schritt = lauf.schritt()
     if lauf.daten.credits == 0 or schritt in (ZUSAMMENFUEGEN, FERTIG):
         return False
-    buch, andere, stand = _buch_lesen(lauf), _fassungen(lauf), lauf.stand()
+    buch, stand = _buch_lesen(lauf), lauf.stand()
+    andere, _ = _fassungen(lauf, buch)
     if andere is None or _film_summe(buch, andere) >= lauf.daten.credits:
         return False
     if not stand["befunde"] or schritt not in (BAUEN, PRUEFUNG):
         return True
-    film = {"bestellungen": _film(buch, andere)}
-    return any(m.offen and _fehlt(m, lambda art, m=m: _versuche(film, m.schluessel, art),
+    return any(m.offen and _fehlt(m, lambda art, m=m: _versuche_im_film(lauf, buch, andere, m.schluessel, art),
                                   lambda art, m=m: any(_fertig(wo, b, m.schluessel, art) is not None
                                                        for wo, b in [(lauf, buch), *andere]), True)
                for m in _motive(stand))
@@ -910,9 +970,9 @@ def einschub_name(nr: int, einschub: dict) -> str:
 
 def zusammenfassung(lauf: Lauf) -> dict:
     """Was das Bestellbuch hergibt: ``bilder`` und ``clips`` je Weg, ``credits``, ``film`` (die Credits aller Fassungen,
-    ``None``, wenn eine nicht lesbar ist), ``grenze`` und in ``entfallen`` je Einschub ohne sein Medium ein Satz
-    mit Szene, Schlagwort und Grund; ``je_motiv`` sind dieselben nach ``motiv_schluessel``. Ob das Video ein Medium auch
-    zeigt, steht nur im gebauten Plan."""
+    ``None``, wenn sie nicht zu zaehlen sind, dann sagt ``sperre``, warum), ``grenze`` und in ``entfallen``
+    je Einschub ohne sein Medium ein Satz mit Szene, Schlagwort und Grund; ``je_motiv`` sind dieselben nach
+    ``motiv_schluessel``. Ob das Video ein Medium auch zeigt, steht nur im gebauten Plan."""
     buch = _buch_lesen(lauf)
     zahlen = {"bild": dict.fromkeys(WEGE, 0), "clip": dict.fromkeys(WEGE, 0)}
     entfallen: dict[str, str] = {}
@@ -928,5 +988,5 @@ def zusammenfassung(lauf: Lauf) -> dict:
             grund = _gruende(buch, m, "clip") or SATZ_NUR_BEZAHLT if m.clip else SATZ_ZU_VIELE
             entfallen[m.schluessel] = f"{anfang} Statt des Clips steht dort sein Startbild. {grund}"
     return {"bilder": zahlen["bild"], "clips": zahlen["clip"], "credits": _summe(buch),
-            "film": film_ausgegeben(lauf), "grenze": lauf.daten.credits, "entfallen": list(entfallen.values()),
-            "je_motiv": entfallen}
+            "film": film_ausgegeben(lauf), "sperre": sperrsatz(lauf), "grenze": lauf.daten.credits,
+            "entfallen": list(entfallen.values()), "je_motiv": entfallen}

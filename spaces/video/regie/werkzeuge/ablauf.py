@@ -301,15 +301,15 @@ def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
 
 def _credits_nennen(lauf: Lauf, mit_kosten: bool, melden: Melden) -> None:
     """``LaufFehler``, wenn dieser Start etwas bestellen koennte und der Schalter fehlt."""
-    ausgegeben = medien.film_ausgegeben(lauf)
-    if ausgegeben is None:
-        melden(medien.SATZ_FASSUNG)
+    sperre = medien.sperrsatz(lauf)
+    if sperre:
+        melden(sperre)
     elif medien.kann_kosten(lauf):
         grenze = (f"Bilder und Clips dürfen in diesem Film mit allen seinen Vertonungen bis zu {lauf.daten.credits} "
                   "Credits kosten")
         if not mit_kosten:
             raise LaufFehler(f"{grenze}. Weiter geht es nur mit --mit-kosten.")
-        melden(f"{grenze}, ausgegeben sind {ausgegeben:g}.")
+        melden(f"{grenze}, ausgegeben sind {medien.film_ausgegeben(lauf):g}.")
 
 
 def _umgebung_nennen(lauf: Lauf, melden: Melden) -> None:

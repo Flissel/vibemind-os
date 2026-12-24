@@ -396,12 +396,149 @@ def test_versuche_zaehlen_fuer_den_ganzen_film(neu: Any) -> None:
     assert len(welt.bestellt) == 2 and vorlagen(andere, bild("a")) == [None] and film_ausgegeben(stumm) == 4
 
 
-@pytest.mark.parametrize("kaputt", ["medien/bestellbuch.json", "stand.json"])
-def test_unlesbare_fassung_heisst_nichts_bezahlen(neu: Any, monkeypatch: pytest.MonkeyPatch, kaputt: str) -> None:
+def buch_ohne_film(lauf: Lauf) -> None:
+    """Ein Bestellbuch, wie es vor dem Feld ``film`` aussah."""
+    pfad = lauf.ordner / BUCH_DATEI
+    daten = json.loads(pfad.read_text(encoding="utf-8"))
+    daten.pop("film", None)
+    pfad.write_text(json.dumps(daten), encoding="utf-8")
+
+
+def verderben(lauf: Lauf, *namen: str) -> None:
+    for name in namen:
+        (lauf.ordner / name).write_text("{", encoding="utf-8")
+
+
+def film_im_buch(lauf: Lauf) -> str | None:
+    return json.loads((lauf.ordner / BUCH_DATEI).read_text(encoding="utf-8")).get("film")
+
+
+def test_buch_nennt_seinen_film(neu: Any) -> None:
+    stumm, welt = neu(40, [bild("a")])
+    vorher = vertonung(stumm, [bild("a")])                      # noch ohne Buch
+    besorgen(welt, stumm)
+    besorgen(welt, vorher)
+    nachher = vertonung(stumm, [bild("a")])
+    buch_ohne_film(stumm)
+    aus_altem = vertonung(stumm, [bild("a")])
+    assert [film_im_buch(lauf) for lauf in (vorher, nachher, aus_altem)] == [stumm.kennung] * 3
+    assert film_im_buch(stumm) is None                          # der stumme Lauf bleibt beim Vertonen unveraendert
+    szenen_setzen(stumm, [bild("b")])
+    besorgen(welt, stumm)
+    assert film_im_buch(stumm) == stumm.kennung and film_ausgegeben(aus_altem) == 4
+
+
+@pytest.mark.parametrize("ohne_film", [False, True])
+def test_fassung_ohne_lesbaren_stand_zaehlt_mit(neu: Any, ohne_film: bool) -> None:
+    """Das Buch nennt den Film; ein altes gehoert dazu, wenn der Auftrag passt, auch bei geaenderten Credits."""
+    stumm, welt = neu(4, [bild("a")])
+    eine, andere = vertonung(stumm, [bild("a")]), vertonung(stumm, [bild("a")], [bild("b")], [bild("c")])
+    besorgen(welt, eine)
+    verderben(eine, "stand.json")
+    if ohne_film:
+        buch_ohne_film(eine)
+        pfad = eine.ordner / "lauf.json"
+        pfad.write_text(json.dumps(json.loads(pfad.read_text(encoding="utf-8")) | {"credits": 90}), encoding="utf-8")
+    else:
+        verderben(eine, "lauf.json")
+    besorgen(welt, andere)
+    assert film_ausgegeben(andere) == 4 and len(welt.bestellt) == 2
+
+
+def test_kaputter_fremder_lauf_sperrt_nichts(neu: Any) -> None:
+    """Sein Buch nennt einen anderen Film: halb geloescht, kaputt oder von einer neueren Fassung des Programms."""
+    lauf, welt = neu(4, [bild("a")])
+    for schaden in ("geloescht", "kaputt", "neuer"):
+        fremd, _ = neu(40, [bild("x")])
+        besorgen(welt, fremd)
+        if schaden == "geloescht":
+            (fremd.ordner / "stand.json").unlink()
+            (fremd.ordner / "lauf.json").unlink()
+        else:
+            verderben(fremd, "stand.json", "lauf.json")
+        if schaden == "neuer":
+            pfad = fremd.ordner / BUCH_DATEI
+            pfad.write_text(json.dumps({"version": 9, "film": fremd.kennung, "posten": []}), encoding="utf-8")
+    besorgen(welt, lauf)
+    assert film_ausgegeben(lauf) == 2 and medien.sperrsatz(lauf) == ""
+
+
+@pytest.mark.parametrize("kaputtes_buch", [False, True])
+def test_unklarer_lauf_wird_mit_kennung_genannt(neu: Any, monkeypatch: pytest.MonkeyPatch, kaputtes_buch: bool) -> None:
+    """Weder Buch noch Stand noch Auftrag sagen, wohin er gehoert: im Zweifel nichts bezahlen."""
+    fremd, welt = neu(40, [bild("x")])
+    besorgen(welt, fremd)
+    buch_ohne_film(fremd)
+    verderben(fremd, "stand.json", "lauf.json", *[BUCH_DATEI] * kaputtes_buch)
+    lauf, welt = neu(4, [bild("a")])
+    welt.lokal_an = False
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    besorgen(welt, lauf)
+    satz = medien.sperrsatz(lauf)
+    assert fremd.kennung in satz and "verschieb" in satz and "anderen Fassung" not in satz and "\\" not in satz
+    assert welt.bezahltes() == set() and film_ausgegeben(lauf) is None and kann_kosten(lauf) is False
+    assert satz in zusammenfassung(lauf)["entfallen"][0] and zusammenfassung(lauf)["sperre"] == satz
+
+
+def test_kaputter_film_im_eigenen_buch_haelt(neu: Any) -> None:
+    lauf, welt = neu(4, [bild("a")])
+    besorgen(welt, lauf)
+    pfad = lauf.ordner / BUCH_DATEI
+    pfad.write_text(json.dumps(json.loads(pfad.read_text(encoding="utf-8")) | {"film": "../x"}), encoding="utf-8")
+    with pytest.raises(LaufFehler, match="nicht lesbar"):
+        besorgen(welt, lauf)
+
+
+def test_zwei_versuche_teilen_sich_nie_eine_datei(neu: Any) -> None:
+    """Uebernommen ist nur die offene Bestellung mit der Datei -2; das eigene Bild vom PC braucht einen anderen."""
+    stumm, welt = neu(40, [bild("a")])
+    eine, andere = vertonung(stumm, [bild("a")]), vertonung(stumm, [bild("a")])
+    welt.lokal_an = welt.liste_sichtbar = False
+    welt.antworten = [(hf.HfUnklar("x"), True)]
+    besorgen(welt, eine)
+    pfad = eine.ordner / BUCH_DATEI
+    daten = json.loads(pfad.read_text(encoding="utf-8"))
+    (offen,) = daten["bestellungen"]
+    vom_pc = offen | {"weg": "lokal", "preis": 0, "zustand": "durchgefallen", "zeit": "2026-12-23T17:00:00+00:00"}
+    daten["bestellungen"] = [vom_pc, offen | {"datei": offen["datei"].replace("-1.jpg", "-2.jpg")}]
+    pfad.write_text(json.dumps(daten), encoding="utf-8")
+    welt.lokal_an = True
+    besorgen(welt, andere)
+    assert zustaende(andere) == [("bild", "bezahlt", "bestellt"), ("bild", "lokal", "bestanden")]
+    assert len({eintrag["datei"] for eintrag in buch(andere)}) == 2
+    gezeigt = (andere.ordner / buch(andere)[1]["datei"]).read_bytes()
+    welt.liste_sichtbar = True
+    besorgen(welt, andere)
+    assert zustaende(andere)[0][2] == "bestanden"
+    assert (andere.ordner / buch(andere)[1]["datei"]).read_bytes() == gezeigt
+
+
+@pytest.mark.parametrize("fall", ["durchgefallen", "verloren"])
+def test_kann_kosten_zaehlt_wie_das_beschaffen(neu: Any, monkeypatch: pytest.MonkeyPatch, fall: str) -> None:
+    """Durchgefallene Bilder vom PC einer anderen Fassung und verlorene eigene sind keine Versuche mehr."""
+    stumm, welt = neu(40, [bild("a")])
+    andere = vertonung(stumm, [bild("a")])
+    welt.urteile = [0.1, 0.1] if fall == "durchgefallen" else [0.1]
+    beschaffen(stumm, welt.quellen(), mit_kosten=False)
+    if fall == "verloren":
+        andere = vertonung(stumm, [bild("a")])
+        for lauf in (stumm, andere):
+            for datei in lauf.ordner.glob("medien/*.jpg"):
+                datei.unlink()
+    andere.aendern(lambda stand: stand["befunde"].append({}))
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    assert kann_kosten(andere) is True
+    besorgen(welt, andere)
+    assert len(welt.bestellt) == 1 and kann_kosten(andere) is False
+
+
+@pytest.mark.parametrize("kaputt", [["medien/bestellbuch.json"], ["medien/bestellbuch.json", "stand.json"]])
+def test_unlesbare_fassung_heisst_nichts_bezahlen(neu: Any, monkeypatch: pytest.MonkeyPatch,
+                                                  kaputt: list[str]) -> None:
     stumm, welt = neu(40, [bild("a")])
     eine, andere = vertonung(stumm, [bild("a")]), vertonung(stumm, [bild("b")])
     besorgen(welt, eine)
-    (eine.ordner / kaputt).write_text("{", encoding="utf-8")
+    verderben(eine, *kaputt)
     welt.aufrufe.clear()
     welt.lokal_an = False
     monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
@@ -1383,12 +1520,15 @@ def test_zufallsprobe_ueber_drei_fassungen(neu: Any, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(os, "fsync", lambda _: None)
     wuerfel = random.Random(20261224)
     schreiben = Lauf.schreiben_json
-    clips = uebernommen = 0
+    clips = uebernommen = nein = 0
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
     for folge in range(FOLGEN):
         grenze = wuerfel.choice([3, 5, 13, 25, 60])
         szenen = [clip(f"a{folge}"), bild(f"b{folge}")], [bild(f"c{folge}")]
         stumm, _ = neu(grenze, *szenen)
         fassungen = [stumm, vertonung(stumm, *szenen), vertonung(stumm, *szenen)]
+        for fassung in fassungen:
+            fassung.aendern(lambda stand: stand["befunde"].append({}))
         welt = Stoerer(stumm, wuerfel)
         welt.fassungen = fassungen
         for _ in range(9):
@@ -1396,18 +1536,24 @@ def test_zufallsprobe_ueber_drei_fassungen(neu: Any, monkeypatch: pytest.MonkeyP
             for datei in lauf.ordner.glob("medien/*.jpg"):
                 if wuerfel.random() < 0.1:
                     datei.write_bytes(b"")
+            kann, bis_dahin = kann_kosten(lauf), len(welt.bestellt)
             with monkeypatch.context() as gestoert:
                 gestoert.setattr(Lauf, "schreiben_json", welt.stoeren(schreiben))
                 try:
                     beschaffen(lauf, welt.quellen(), mit_kosten=True)
                 except KeyboardInterrupt:
                     pass
+            assert kann or len(welt.bestellt) == bis_dahin      # nach einem Nein kostet nichts
+            nein += not kann
+            if (lauf.ordner / BUCH_DATEI).is_file():
+                dateien = [e["datei"] for e in buch(lauf) if e["zustand"] != "nicht_bestellt"]
+                assert len(set(dateien)) == len(dateien)
             bezahlt = sum(welt.preise[auftrag["art"]] for auftrag in welt.konto)
             (summe,) = {film_ausgegeben(fassung) for fassung in fassungen}
             assert bezahlt <= summe <= grenze
         clips += sum(auftrag["art"] == "clip" for auftrag in welt.konto)
         uebernommen += sum(ausgegeben(lauf) for lauf in fassungen) > summe
-    assert clips >= 5 and uebernommen >= 5
+    assert min(clips, uebernommen, nein) >= 5
 
 
 def test_zufallsprobe_nie_doppelt_nie_ueber_der_grenze(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:
