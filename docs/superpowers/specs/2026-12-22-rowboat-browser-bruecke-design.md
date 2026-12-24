@@ -122,7 +122,8 @@ von selbst nach zehn Minuten ohne verbundenes Programm. Nutzt ein anderes Progra
 Erweiterung, teilen sich beide diesen Prozess. Der Hintergrundprozess formt die Antworten; hat ihn ein anderes
 Programm in einer neueren Fassung gestartet, benutzt das Programm der Brücke ihn mit. Die Brücke liest deshalb nach
 jedem `tab new` die Version, die der Hintergrundprozess in seine eigene Datei schreibt, und arbeitet nur mit der
-festgelegten; ist die Datei nicht lesbar, steht ein Hinweis im Log und sie arbeitet weiter. Der Hintergrundprozess
+festgelegten. Lässt sich die Version nicht lesen, sendet sie ebenfalls keinen Befehl und meldet das in einem
+eigenen Satz (im Zweifel nicht arbeiten); im Log steht der Grund. Der Hintergrundprozess
 führt ein eigenes Log im Benutzerprofil, in dem Fehlertexte gescheiterter Schritte stehen können.
 
 **Feste Version.** `package.json` und `package-lock.json` (mit Prüfsummen) liegen unter

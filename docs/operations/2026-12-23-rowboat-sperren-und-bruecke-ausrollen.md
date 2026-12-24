@@ -814,8 +814,10 @@ Pause). Ohne sie gibt er die Meldungen trotzdem wörtlich weiter; sie sind für 
   anderen Rechnern. Die Brücke prüft nur die Adresse des Tabs. Das ist eine bekannte Grenze, kein offener Test.
 - Die Brücke schließt keine Tabs. Aufgegebene Arbeits-Tabs bleiben im Chrome offen.
 - Wo der Hintergrundprozess seine Datei mit der Version ablegt, ist aus dem Quelltext gelesen (Ordner
-  `.browsermcp` im Benutzerprofil). Findet die Brücke sie nicht, schreibt sie „Fassung des Hintergrundprozesses
-  nicht lesbar“ ins Log und arbeitet ohne diese Prüfung weiter. Nach dem ersten Aufruf im Log nachsehen.
+  `.browsermcp` im Benutzerprofil). Findet die Brücke sie nicht, sendet sie keinen Befehl, meldet „Am PC lässt
+  sich nicht prüfen, in welcher Fassung das Browser-Werkzeug läuft“ und schreibt „Fassung des Hintergrundprozesses
+  nicht lesbar“ ins Log. Kommt diese Meldung beim ersten Versuch, liegt die Datei woanders als gelesen: dann ist
+  es ein Fehler im Bau, kein Fehler am PC.
 - Der Hintergrundprozess führt im selben Ordner ein eigenes Log; darin können Fehlertexte gescheiterter Schritte
   stehen. Die Brücke schreibt dort nichts und liest es nicht.
 - Die Antwort auf die Abfrage enthält am PC die Titel und Adressen aller offenen Tabs. Die Brücke wertet nur die

@@ -80,6 +80,8 @@ HANDLER_TIMEOUT_S = 15     # Lese-Zeitlimit je Verbindung (langsame oder hängen
 # Werkzeugname, Argument, der Befehl für den eigenen Tab und die Abfrage des Stands kommen aus ``pcb_werkzeug``:
 # dort steht alles, was am Programm selbst abgelesen ist.
 LEERER_TAB = "about:blank"
+# So lange liest die Brücke die Version des Hintergrundprozesses erneut, bevor sie „nicht prüfbar“ meldet.
+FASSUNG_WARTEN_S = 1.0
 
 # Ungelesene Körper werden bis zu dieser Größe verworfen, damit Windows die Verbindung nicht per RST abbricht.
 _VERWERFEN_HOECHSTENS = 4 * MAX_KOERPER
@@ -95,6 +97,8 @@ _PAUSIERT = "Browser MCP ist am PC pausiert. Der Betreiber muss in der Erweiteru
 _VERSION = "Erweiterung und Browser-Werkzeug am PC passen nicht zusammen. Das richtet der Betreiber am PC."
 _ANDERE_FASSUNG = ("Am PC läuft das Browser-Werkzeug in einer anderen Fassung als der geprüften; ein anderes "
                    "Programm hat es gestartet. Das richtet der Betreiber am PC.")
+_FASSUNG_UNKLAR = ("Am PC lässt sich nicht prüfen, in welcher Fassung das Browser-Werkzeug läuft. Das richtet der "
+                   "Betreiber am PC.")
 _DIALOG = ("Die Seite hat ein Dialogfenster geöffnet; solange es offen ist, lässt sich dort nichts lesen. Der "
            "nächste Aufruf arbeitet in einem neuen Tab.")
 _UNLESBAR = {"ok": False, "meldung": "Anfrage nicht lesbar"}
@@ -245,6 +249,15 @@ class Dienst:
             # Der nächste Schritt ging nicht mehr hinaus; der Tab bleibt, wo er ist, das Kind läuft weiter.
             return _aus("zeit_um", _ZEIT_UM, ergebnisse=_ergebnisse(gelesen))
 
+    def _fassung_lesen(self, ende: float) -> str | None:
+        """Version des Hintergrundprozesses; liest kurz erneut, falls seine Datei gerade geschrieben wird."""
+        bis = min(ende, self._uhr() + FASSUNG_WARTEN_S)
+        while True:
+            laeuft = self._fassung()
+            if laeuft is not None or self._uhr() >= bis:
+                return laeuft
+            time.sleep(0.1)
+
     def _rest(self, ende: float) -> float:
         """Rest der Frist dieses Aufrufs; ist er aufgebraucht, endet der Aufruf vor dem nächsten Schritt."""
         rest = ende - self._uhr()
@@ -314,13 +327,16 @@ class Dienst:
                 if nummer is None:
                     raise KindFehler("antwort")
                 # Die Antworten formt der Hintergrundprozess des Programms. Hat ihn ein anderes Programm in einer
-                # anderen Fassung gestartet, sind sie ungeprüft: dann läuft kein Befehl. Nach ``TAB_NEU`` läuft er
-                # sicher; wechselt er später, verliert die Brücke ihren Tab und kommt wieder hier vorbei.
+                # anderen Fassung gestartet, sind sie ungeprüft: dann läuft kein Befehl. Das gilt auch, wenn sich
+                # die Fassung nicht lesen lässt. Nach ``TAB_NEU`` läuft er sicher; wechselt er später, verliert
+                # die Brücke ihren Tab und kommt wieder hier vorbei.
                 if self._fassung is not None:
-                    laeuft = self._fassung()
+                    laeuft = self._fassung_lesen(ende)
                     if laeuft is None:
-                        self._log.warning("Fassung des Hintergrundprozesses nicht lesbar – nicht geprüft")
-                    elif laeuft != VERSION:
+                        self._log.warning("Fassung des Hintergrundprozesses nicht lesbar – kein Befehl gesendet")
+                        raise KindFehler("fassung_unklar")
+                    if laeuft != VERSION:
+                        self._log.warning("Hintergrundprozess läuft in einer anderen Fassung – kein Befehl gesendet")
                         raise KindFehler("fassung")
                 self._tab_start = kind.starts
                 self._tab_nr = nummer
@@ -467,6 +483,8 @@ class Dienst:
             return _aus("nicht_eingerichtet", _NICHT_EINGERICHTET, ergebnisse=ergebnisse)
         if art == "fassung":
             return _aus("version", _ANDERE_FASSUNG, ergebnisse=ergebnisse)
+        if art == "fassung_unklar":
+            return _aus("version", _FASSUNG_UNKLAR, ergebnisse=ergebnisse)
         if programm[0] == "dialog":
             return _aus("dialog", _DIALOG, ergebnisse=ergebnisse)
         if programm[0] == "kein_browser":

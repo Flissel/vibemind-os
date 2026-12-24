@@ -1236,21 +1236,34 @@ def test_dialog_auf_der_seite_klare_meldung_und_danach_neuer_tab(tmp_path):
     assert protokoll()[2:] == ["tab new", "goto https://example.org", "get title"]
 
 
-@pytest.mark.parametrize("laeuft, ok", [("2.5.0", True), ("2.6.0", False), ("2.4.9", False), (None, True)])
-def test_nur_mit_der_geprueften_fassung_des_hintergrundprozesses(tmp_path, laeuft, ok, caplog):
+@pytest.mark.parametrize("laeuft, ok", [("2.5.0", True), ("2.6.0", False), ("2.4.9", False), (None, False)])
+def test_nur_mit_der_geprueften_fassung_des_hintergrundprozesses(tmp_path, laeuft, ok, caplog, monkeypatch):
+    monkeypatch.setattr(pc_browser, "FASSUNG_WARTEN_S", 0.0)
     k = MerkKind()
     d = Dienst(erlaubnis=Ja(), kind=k, log=logging.getLogger("fassung"), aufloesen=oeffentlich,
                fassung=lambda: laeuft)
     with caplog.at_level(logging.WARNING, logger="fassung"):
         r = d.ausfuehren(["goto https://example.org", "snapshot"], "z")
     if ok:
-        assert r["ok"] is True
-        assert ("nicht lesbar" in caplog.text) == (laeuft is None)            # unbekannt: Hinweis im Log, kein Halt
+        assert r["ok"] is True and caplog.text == ""
     else:
-        assert (r["art"], r["meldung"], r["ergebnisse"]) == ("version", pc_browser._ANDERE_FASSUNG, [])
+        # Unbekannt zählt wie falsch: im Zweifel läuft kein Befehl. Die Meldung sagt, welcher der beiden Fälle es ist.
+        meldung = pc_browser._FASSUNG_UNKLAR if laeuft is None else pc_browser._ANDERE_FASSUNG
+        assert (r["art"], r["meldung"], r["ergebnisse"]) == ("version", meldung, [])
+        assert ("nicht lesbar" in caplog.text) == (laeuft is None)
+        assert "2.6.0" not in caplog.text and "2.4.9" not in caplog.text
         assert [b for b, _, _ in k.gerufen] == ["tab new"]                    # kein Befehl des Agenten ging hinaus
         d.ausfuehren(["goto https://example.org"], "z")
         assert [b for b, _, _ in k.gerufen] == ["tab new", "tab new"]         # und es bleibt dabei
+
+
+def test_fassung_wird_kurz_erneut_gelesen_bevor_die_bruecke_ablehnt(tmp_path, monkeypatch):
+    monkeypatch.setattr(pc_browser, "FASSUNG_WARTEN_S", 5.0)
+    antworten = [None, None, "2.5.0"]
+    d = Dienst(erlaubnis=Ja(), kind=MerkKind(), log=logging.getLogger("fassung"), aufloesen=oeffentlich,
+               fassung=lambda: antworten.pop(0))
+    assert d.ausfuehren(["goto https://example.org", "snapshot"], "z")["ok"] is True
+    assert antworten == []
 
 
 def test_main_gibt_dem_dienst_die_pruefung_der_fassung(tmp_path, monkeypatch):
