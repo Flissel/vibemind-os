@@ -18,7 +18,8 @@ sys.path.insert(0, str(WURZEL))
 
 from core import desktop_app as d  # noqa: E402
 
-FRIST_S = 0.4
+FRIST_S = 10            # reichlich: Ein kurz stockender Rechner darf keinen Fall in den Fristablauf treiben
+FRIST_HAENGT_S = 0.4    # nur fuer "haengt": Dort wartet der Test auf den Ablauf
 
 
 class Gegenstelle:
@@ -78,7 +79,7 @@ class Gegenstelle:
 
         art, _, wert = self.wie.partition("|")
         if art == "haengt":
-            self.ende.wait(FRIST_S * 5)
+            self.ende.wait(FRIST_S)     # laenger als die Frist des Aufrufers; schliessen() beendet es sofort
         elif art == "reisst_ab":
             griff.connection.close()
         elif art == "halbe_antwort":
@@ -116,7 +117,6 @@ def gegenstelle(monkeypatch):
     from core import capability_targets, openfang_runtime_authority
     offen = []
     monkeypatch.setenv("OPENFANG_API_KEY", "test-schluessel")
-    monkeypatch.setenv("CAPABILITY_HTTP_TIMEOUT_S", str(FRIST_S))
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     for name in ("VIBEMIND_DESKTOP_NUR_GETIPPT", "VIBEMIND_EINGABE_SCHLUESSEL", "VIBEMIND_EINGABE_SCHLUESSEL_FILE"):
         monkeypatch.delenv(name, raising=False)
@@ -127,6 +127,7 @@ def gegenstelle(monkeypatch):
         g = Gegenstelle(wie)
         offen.append(g)
         monkeypatch.setenv("OPENFANG_URL", g.adresse)
+        monkeypatch.setenv("CAPABILITY_HTTP_TIMEOUT_S", str(FRIST_HAENGT_S if wie == "haengt" else FRIST_S))
         return g
 
     yield bauen
