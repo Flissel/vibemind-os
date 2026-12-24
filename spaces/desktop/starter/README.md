@@ -345,8 +345,10 @@ geklappt hat.
 - **Echte Klicks ausschalten** (`VIBEMIND_DESKTOP_AUSFUEHREN` am Werkzeug-Dienst) hält einen echten Auftrag an, aber erst,
   wenn der Werkzeug-Dienst **neu gestartet** ist, denn er liest den Schalter nur beim Start. Danach merkt es das Gehirn in
   etwa 5 Sekunden. Hängt der Dienst, wartet eine Frage bis zum HTTP-Limit des Gehirns (`CAPABILITY_HTTP_TIMEOUT_S`, Vorgabe
-  60 Sekunden), und erst danach kommt die nächste: Dann dauert es gut eine Minute. Wenn es eilt, einen der beiden Wege darüber
-  nehmen. Wer echte Klicks einschaltet, ändert an einem laufenden Trockenlauf nichts.
+  60 Sekunden), und erst danach kommt die nächste: Dann dauert es gut eine Minute. Kann das Gehirn das Aufgabenbuch nicht selbst
+  lesen, endet der Auftrag bei einem hängenden Dienst früher, nach zwei Fehlversuchen von je höchstens 5 Sekunden, mit
+  `aufgabenbuch_nicht_lesbar`. Wenn es eilt, einen der beiden Wege darüber nehmen. Wer echte Klicks einschaltet, ändert an einem
+  laufenden Trockenlauf nichts.
 - **Den Starter beenden** (Strg+C): Er hält den Auftrag an. Das Programm kann dabei noch bis zu 4 Sekunden weiterlaufen.
   Wird der Starter abgeschossen, endet das Programm sofort mit ihm.
 - **Zweimal Esc** sehen Freefall und der Sprachdienst. Der Sprachdienst hält damit nur an, was er selbst übergeben hat, und
@@ -374,8 +376,9 @@ So steht es im Fenster des Sprachdienstes, im Block oben und im Chat. Das hilft:
 gesetzt, fragt es bei jedem Stopp auch dort nach. Nimmt der Starter den Schlüssel nicht an, gilt kein Stopp als bestätigt, auch
 wenn nur die Schleife lief. Nach „Stopp“ oder zweimal Esc setzt der Sprachdienst dann den Not-Aus, und kein Auftrag läuft
 mehr, bis die Datei `STOP` von Hand gelöscht ist. Fehlt der Schlüssel am Gehirn und läuft es im Container, geschieht das auch
-ohne laufenden Starter. Erst den Schlüssel richten, dann [`STOP` löschen](../sprache/README.md#not-aus), sonst setzt der
-nächste Stopp sie wieder.
+ohne laufenden Starter. Dasselbe geschieht, wenn die Uhren von Gehirn und Starter mehr als 60 Sekunden auseinander gehen; dann
+hilft es, die Uhr zu stellen, nicht der Schlüssel. Erst die Ursache beheben, dann
+[`STOP` löschen](../sprache/README.md#not-aus), sonst setzt der nächste Stopp sie wieder.
 
 ## Gründe und was hilft
 
