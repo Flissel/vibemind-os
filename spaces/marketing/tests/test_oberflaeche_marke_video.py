@@ -694,7 +694,23 @@ def test_person_zu_gross(c, v, monkeypatch):
                                          "content-length": str(marke_video.PERSON_KOERPER_MAX + 1)},
                content=body, follow_redirects=False)
     assert r.status_code == 413 and gelesen == [] and v["person"] == []
-    assert marke_video.TEXTE["de"]["f_zu_gross"] in r.text
+    # der eigene Satz zum Clip (die Zahl aus der Grenze der API), nicht der Satz der Bilder
+    assert marke_video.TEXTE["de"]["f_person_zu_gross"] in r.text
+    assert "Der Clip ist zu groß. Erlaubt sind bis zu 48 MB. Hochgeladen wurde nichts." in r.text
+    assert marke_video.TEXTE["de"]["f_zu_gross"] not in r.text
+    c.cookies.set("sprache", "en")
+    r = c.post(f"{WEG}/person", headers={**H, "content-type": ct,
+                                         "content-length": str(marke_video.PERSON_KOERPER_MAX + 1)},
+               content=body, follow_redirects=False)
+    assert r.status_code == 413 and "The clip is too large. Up to 48 MB is allowed. Nothing was uploaded." in r.text
+    # das Hochladen von Bildern bleibt beim Satz der Bilder
+    c.cookies.set("sprache", "de")
+    r = c.post(f"{WEG}/figur", headers={**H, "content-type": ct,
+                                        "content-length": str(marke_video.FIGUR_KOERPER_MAX + 1)},
+               content=body, follow_redirects=False)
+    assert r.status_code == 413 and marke_video.TEXTE["de"]["f_zu_gross"] in r.text
+    assert marke_video.TEXTE["de"]["f_person_zu_gross"] not in r.text
+    assert gelesen == [] and v["person"] == [] and v["angelegt"] == []
 
 
 def test_person_fremde_marke(c, v):
@@ -753,7 +769,7 @@ def test_auswahl_nennt_person(c, v):
 def test_texte_zweisprachig(c, v):
     neu = ("figur_person", "p_titel", "p_hinweis", "p_name", "p_person", "p_clip", "p_ausschnitt", "a_anfang",
            "a_mitte", "a_ende", "p_einwilligung", "e_eigene", "e_schriftlich", "p_bestaetigt", "m_person_neu",
-           "l_person", "l_eigene", "l_schriftlich", "widerrufen", "videos_bleiben", "g_p_leer",
+           "l_person", "l_eigene", "l_schriftlich", "widerrufen", "videos_bleiben", "f_person_zu_gross", "g_p_leer",
            "g_p_zu_gross", "g_p_kein_video", "g_p_name", "g_p_einwilligung", "g_p_ausschnitt")
     for schluessel in neu:
         assert schluessel in marke_video.TEXTE["de"] and schluessel in marke_video.TEXTE["en"], schluessel
@@ -763,7 +779,7 @@ def test_texte_zweisprachig(c, v):
     v["stand"]["figuren"]["eigene"].append(person())
     a = _abschnitt(c.get(SEITE, headers=H).text)
     for schluessel in neu:
-        if not schluessel.startswith(("g_", "m_")) and "{" not in marke_video.TEXTE["en"][schluessel]:
+        if not schluessel.startswith(("g_", "m_", "f_")) and "{" not in marke_video.TEXTE["en"][schluessel]:
             assert marke_video.TEXTE["en"][schluessel] in a, schluessel
     assert "Written consent on 24 Dec 2026" in a and "Gesicht (own person)" in a
     for schluessel in neu:

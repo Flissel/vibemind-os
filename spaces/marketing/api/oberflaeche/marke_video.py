@@ -47,6 +47,7 @@ FIGUR_KOERPER_MAX = len(video_setup.FIGUR_BILDER) * video_setup.FIGUR_BYTES_MAX 
 PERSON_ANNEHMEN = "video/mp4,video/quicktime"
 PERSON_KOERPER_MAX = video_setup.PERSON_BYTES_MAX + 64 * 1024
 PERSON_AUSSCHNITT_VORGABE = "mitte"
+PERSON_MB = video_setup.PERSON_BYTES_MAX // (1024 * 1024)      # die Zahl in den Saetzen, nie eine zweite Grenze
 PROBE_CACHE = "private, max-age=86400"
 # bis der Hoerprobe abgerundet auf dieses Fenster: dieselbe Adresse ueber Seitenaufrufe (Cache des Browsers), gueltig
 # noch mindestens GUELTIG_S minus das Fenster, nie laenger als GUELTIG_S
@@ -125,8 +126,8 @@ TEXTE = {
         # Person als Figur (Plan 2026-12-24-avatar-lippen, Aufgabe 3)
         "figur_person": "{name} (eigene Person)",
         "p_titel": "Neue Person als Figur",
-        "p_hinweis": "Ein kurzer Clip der Person, MP4 oder MOV, bis 48 MB. Eine Person gilt nur für diese Marke und "
-                     "lässt sich nicht für andere Marken freigeben. Videos mit ihr tragen das Kennzeichen "
+        "p_hinweis": f"Ein kurzer Clip der Person, MP4 oder MOV, bis {PERSON_MB} MB. Eine Person gilt nur für diese "
+                     "Marke und lässt sich nicht für andere Marken freigeben. Videos mit ihr tragen das Kennzeichen "
                      "„KI-generiert“.",
         "p_name": "Name der Figur",
         "p_person": "Name der Person",
@@ -143,6 +144,7 @@ TEXTE = {
         "l_schriftlich": "Schriftliche Einwilligung am {datum}",
         "widerrufen": "Einwilligung widerrufen und löschen",
         "videos_bleiben": "Fertige Videos mit dieser Person bleiben bestehen.",
+        "f_person_zu_gross": f"Der Clip ist zu groß. Erlaubt sind bis zu {PERSON_MB} MB. Hochgeladen wurde nichts.",
         "f_firma": "Die Marke wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal versuchen. "
                    "Geändert wurde nichts.",
         "f_bestaetigen": "Bitte bestätige das Löschen mit dem Kästchen. Gelöscht wurde nichts.",
@@ -250,8 +252,9 @@ TEXTE = {
         "zurueck": "Back to the video setup",
         "figur_person": "{name} (own person)",
         "p_titel": "Add a person as a figure",
-        "p_hinweis": "A short clip of the person, MP4 or MOV, up to 48 MB. A person is for this brand only and cannot "
-                     "be shared with other brands. Videos with them carry the label “KI-generiert” (AI-generated).",
+        "p_hinweis": f"A short clip of the person, MP4 or MOV, up to {PERSON_MB} MB. A person is for this brand only "
+                     "and cannot be shared with other brands. Videos with them carry the label “KI-generiert” "
+                     "(AI-generated).",
         "p_name": "Figure name",
         "p_person": "Name of the person",
         "p_clip": "Clip (MP4 or MOV)",
@@ -267,6 +270,7 @@ TEXTE = {
         "l_schriftlich": "Written consent on {datum}",
         "widerrufen": "Withdraw consent and delete",
         "videos_bleiben": "Finished videos with this person stay as they are.",
+        "f_person_zu_gross": f"The clip is too large. Up to {PERSON_MB} MB is allowed. Nothing was uploaded.",
         "f_firma": "The brand was switched in the meantime. Please reload the page and try again. Nothing was "
                    "changed.",
         "f_bestaetigen": "Please confirm the deletion with the box. Nothing was deleted.",
@@ -730,14 +734,15 @@ async def figur_hochladen(request: Request) -> Response:
 async def person_hochladen(request: Request) -> Response:
     """POST /oberflaeche/marke/video/person (mehrteilig): Felder name, person, einwilligung_art, bestaetigt,
     ausschnitt, Datei clip. Gelesen wie figur_hochladen (Groesse vor dem Lesen, harte Grenze PERSON_KOERPER_MAX, CSRF,
-    Marke der Seite). Ohne Clip sagt es die Seite mit dem Satz PERSON_LEER, ohne die API zu fragen. bestaetigt ist
-    nur True, wenn das Kaestchen angehakt ankam (ein nicht angehaktes schickt der Browser gar nicht); was fehlt, geht
-    leer an person_anlegen, die es mit ihrem Satz ablehnt. Geprueft wird dort und in der Datenbank (121)."""
+    Marke der Seite); zu gross sagt die Seite mit dem eigenen Satz f_person_zu_gross, nicht mit dem der Bilder. Ohne
+    Clip sagt sie es mit dem Satz PERSON_LEER, ohne die API zu fragen. bestaetigt ist nur True, wenn das Kaestchen
+    angehakt ankam (ein nicht angehaktes schickt der Browser gar nicht); was fehlt, geht leer an person_anlegen, die
+    es mit ihrem Satz ablehnt. Geprueft wird dort und in der Datenbank (121)."""
     fehler, s, stuecke, felder = await marke_unterlagen.mehrteilig_lesen(request, PERSON_KOERPER_MAX)
     if isinstance(fehler, Response):
         return fehler
     if fehler == marke_unterlagen.ZU_GROSS:
-        return _abgelehnt(s, tx(s, "f_zu_gross"), status=413)
+        return _abgelehnt(s, tx(s, "f_person_zu_gross"), status=413)
     if fehler == marke_unterlagen.KAPUTT:
         return _abgelehnt(s, tx(s, "f_kaputt"))
     fehler, firma = await marke_unterlagen.firma_lesen(request, s, felder)
