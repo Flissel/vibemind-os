@@ -24,6 +24,11 @@ cat > /usr/local/bin/claude <<EOF
 export DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 DISABLE_FEEDBACK_COMMAND=1 DISABLE_UPDATES=1
 export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 USE_BUILTIN_RIPGREP=0
 export ENABLE_CLAUDEAI_MCP_SERVERS=false
+# Der Agent bekommt nur einen Platzhalter; die echte Anmeldung setzt der Vermittler ein.
+if [ "\$(id -u)" = 61235 ]; then
+  unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
+  export ANTHROPIC_BASE_URL=http://127.0.0.1:7457 CLAUDE_CODE_OAUTH_TOKEN=platzhalter-ohne-wert
+fi
 exec $ziel "\$@"
 EOF
 chmod 755 /usr/local/bin/claude

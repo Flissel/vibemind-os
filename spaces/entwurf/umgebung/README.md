@@ -4,8 +4,9 @@ Richtet am PC eine eigene WSL2-Distro `vibemind-entwurf` ein, in der Open Design
 laufen. Der Entwurfsdienst spricht nur über `http://127.0.0.1:7456` mit ihr. Andere Distros, Docker und die globale
 `.wslconfig` bleiben unberührt.
 
-Stand 24.12.2026: eingerichtet, die CLI ist angemeldet. Der erste echte Lauf ergab keine Seite, die Ursache ist behoben
-(`../README.md`, Was ungeprüft ist). Einen neuen echten Lauf gab es noch nicht.
+Stand 24.12.2026: eingerichtet, ein echter Lauf hat eine fertige Fassung geliefert. Danach kam der Vermittler dazu
+(Abschottung). Er ist mit einer Attrappe an der Stelle des Modells geprüft, mit dem echten Modell noch nicht. Bis zur
+neuen Anmeldung startet Open Design nicht.
 
 ## Was geladen wird
 
@@ -27,6 +28,7 @@ schrumpft nicht von selbst. Nicht auf eine Fassung festgelegt sind nur die Paket
 ```powershell
 pwsh -File einrichten.ps1 -Ordner <Ordner für die Distro>   # wiederholbar, überspringt Fertiges
 pwsh -File pruefen.ps1                                       # Abschottung prüfen, ohne Modell und ohne Anmeldung
+pwsh -File anmelden.ps1                                      # nur der Betreiber, einmal im Jahr
 pwsh -File starten.ps1                                       # läuft im Vordergrund, braucht OD_API_TOKEN(_FILE)
 pwsh -File stoppen.ps1                                       # hält nur diese Distro an
 pwsh -File dienste_messen.ps1 -Ausgabe <Datei>               # welche Dienste des PCs ohne Schlüssel antworten
@@ -42,15 +44,21 @@ lange nicht, ihre Threads warteten auf ausgelagerten Speicher. Ob der Bau allein
 
 ## Anmelden
 
-Das macht nur der Betreiber, einmal, in einem eigenen Fenster:
+Das macht nur der Betreiber, in einem eigenen Fenster:
 
 ```powershell
-wsl -d vibemind-entwurf -u entwurf --cd /home/entwurf -- claude auth login
+pwsh -File anmelden.ps1
 ```
 
-Die CLI zeigt eine Adresse. Die im Browser öffnen, zustimmen, den Code ins Fenster einfügen. Die Anmeldung liegt danach
-nur in der Distro und ist von der am PC getrennt. Prüfen lässt sie sich mit `claude auth status` statt `claude auth login`,
-aufheben mit `claude auth logout`.
+`claude setup-token` zeigt eine Adresse. Die im Browser öffnen, zustimmen, den Code ins Fenster einfügen. Danach steht
+ein Schlüssel auf dem Bildschirm; ihn an der letzten Frage einfügen und das Fenster schließen. Er gilt ein Jahr, erlaubt
+nach der Doku von Claude Code nur Modellaufrufe und liegt in `/home/vermittler/schluessel`, lesbar nur für den Vermittler.
+
+Die frühere Anmeldung liegt noch beim Benutzer `entwurf`. Im Abteil ist sie verdeckt. Ganz weg ist sie erst nach:
+
+```powershell
+wsl -d vibemind-entwurf -u entwurf --cd /home/entwurf -- claude auth logout
+```
 
 ## Abschottung
 
@@ -58,8 +66,13 @@ Der Agent in Open Design arbeitet ohne Rückfragen. Deshalb gibt es zwei Hüllen
 
 1. **Die Distro**: keine Windows-Laufwerke, keine Windows-Programme, eigener Benutzer `entwurf` ohne Rechte. Programm und
    CLI gehören root und sind für ihn nur lesbar.
-2. **Das Abteil** (`abteil.sh`): eigenes Netz, eigene Prozesse, eigene Einhängungen. Hinaus gehen nur
-   Namensauflösung und HTTPS ins Internet (`netz.nft`). Der PC, das Heimnetz, das Tailnet und andere Distros sind gesperrt.
+2. **Das Abteil** (`abteil.sh`): eigenes Netz, eigene Prozesse, eigene Einhängungen. Der Agent und Open Design kommen
+   gar nicht hinaus (`netz.nft`), auch nicht an den PC, das Heimnetz, das Tailnet und andere Distros.
+
+**Der Vermittler** (`vermittler.py`) läuft im Abteil unter dem eigenen Benutzer `vermittler`. Nur er darf ins Internet, nur
+er kann die Anmeldung lesen. Die CLI des Agenten hat einen wertlosen Platzhalter und spricht mit `127.0.0.1:7457`. Der
+Vermittler setzt die echte Anmeldung ein und reicht nur `POST /v1/messages` und `/v1/messages/count_tokens` an
+`api.anthropic.com` weiter. `pruefen.ps1` belegt das mit der echten CLI und `attrappe.py` an der Stelle des Modells.
 
 Das Abteil ist mehr, als der Entwurf in 5.5 verlangt. Der Grund ist ein Fund am Quelltext: Open Design prüft
 `OD_API_TOKEN` nicht, wenn eine Anfrage über Loopback kommt (`apps/daemon/src/server.ts`). Teilt WSL sein Loopback mit
@@ -74,12 +87,12 @@ Konnektoren, danach keiner, auch beim direkten Aufruf der CLI ohne die Hülle.
 
 Was bleibt:
 
-- Die Sperre der Konnektoren gilt für die CLI. Der Agent kann die Anmeldung lesen und könnte die Konnektoren damit
-  selbst anzusprechen versuchen; im Netz ist ihre Adresse nicht gesperrt. Ob das gelänge, ist nicht geprüft.
-- Der Agent kann jede Adresse im Internet per HTTPS erreichen, nicht nur das Modell.
-- Er teilt sich den Benutzer mit Open Design. Er kann also dessen Daten, andere Projekte darin und die Anmeldung der CLI
-  lesen und Open Design ohne Schlüssel ansprechen.
-- `claude auth login` und `dienste_messen.ps1` laufen ohne Abteil.
+- Der Agent kann das Modell über den Vermittler beliebig oft aufrufen, solange Open Design läuft.
+- Eine Anfrage an das Modell kann dessen eigene Werkzeuge verlangen, etwa das Abrufen einer Internetseite. Auf diesem Weg
+  könnte Inhalt eines Projekts nach außen gehen, die Anmeldung nicht. Der Vermittler prüft den Inhalt der Anfragen nicht.
+- Er teilt sich den Benutzer mit Open Design. Er kann also dessen Daten und andere Projekte darin lesen und Open Design
+  ohne Schlüssel ansprechen.
+- `anmelden.ps1` und `dienste_messen.ps1` laufen ohne Abteil.
 
 ## Nutzungsdaten
 

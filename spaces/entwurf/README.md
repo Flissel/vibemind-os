@@ -178,17 +178,19 @@ einen. `skipDiscoveryBrief` schaltet den Fragebogen ab, der Auftragstext verbiet
 
 Danach lief ein Auftrag durch das echte Werkzeug (0.27.4) bis zur fertigen Fassung, mit einer Attrappe an der Stelle
 der Agenten-CLI. Belegt sind damit Anlegen, Hochladen, Start, Stand und Abholen. Der Platzhalter in
-`tests/platzhalter.py` stellt nur nach, was wir annehmen. Offen sind:
+`tests/platzhalter.py` stellt nur nach, was wir annehmen.
 
-- ob das Modell auf dem Weg mit einem Lauf eine brauchbare Seite baut,
+Der zweite echte Lauf (24.12.2026) baute in 177 Sekunden mit einem einzigen Lauf drei brauchbare Seiten. Offen sind:
+
+- ob das Modell die Anmeldung über den Vermittler annimmt (`umgebung/README.md`, Abschottung),
 - ob `POST /api/runs/<id>/cancel` einen Lauf wirklich abbricht.
 
 Fehlt der Weg zum Abbrechen, läuft ein abgebrochener Lauf im Werkzeug zu Ende, und der nächste wartet
 höchstens 30 Minuten darauf.
 
 Dateien holt der Dienst über `files/<pfad>`, weil `raw/<pfad>` HTML durch die Vorschau des Werkzeugs schickt.
-Weicht die Größe trotzdem von der Dateiliste ab, steht das als Vermerk im Auftrag. Offen ist auch, wie lange ein
-Lauf dauert, wie gut das Ergebnis ist und ob das Werkzeug die Dateien zum Markenaussehen beachtet.
+Weicht die Größe trotzdem von der Dateiliste ab, steht das als Vermerk im Auftrag. Offen ist auch, ob das
+Werkzeug die Dateien zum Markenaussehen beachtet.
 
 ## Was Stufe 1 nicht enthält
 

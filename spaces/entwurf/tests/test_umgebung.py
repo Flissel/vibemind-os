@@ -62,6 +62,25 @@ def test_cli_laedt_keine_konnektoren_des_kontos():
     assert """echo '{"mcpServers": {}}' > /etc/claude-code/managed-mcp.json""" in skript
 
 
+def test_nur_der_vermittler_darf_ins_internet():
+    regeln = (UMGEBUNG / "netz.nft").read_text(encoding="utf-8")
+    kette = regeln.partition("chain ausgehend {")[2].partition("}\n  chain")[0]
+    erlaubt = [z.strip() for z in kette.splitlines() if z.strip().endswith("accept")]
+    assert erlaubt[:2] == ['oifname "lo" accept', "ct state established,related accept"]
+    assert len(erlaubt) == 5 and all(z.startswith("meta skuid 61236 ") for z in erlaubt[2:])
+
+
+def test_agent_bekommt_nur_einen_platzhalter_als_anmeldung():
+    skript = (UMGEBUNG / "cli.sh").read_text(encoding="utf-8")
+    huelle = skript.partition("cat > /usr/local/bin/claude")[2].partition("\nEOF")[0]
+    agent = huelle.partition('"\\$(id -u)" = 61235')[2].partition("\nfi")[0]
+    assert "ANTHROPIC_BASE_URL=http://127.0.0.1:7457" in agent
+    assert "CLAUDE_CODE_OAUTH_TOKEN=platzhalter-ohne-wert" in agent
+    abteil = (UMGEBUNG / "abteil.sh").read_text(encoding="utf-8")
+    assert 'mount --bind /dev/null "$alt"' in abteil
+    assert "alt=/home/entwurf/.claude/.credentials.json" in abteil
+
+
 def test_name_aus_titel_und_schnittstelle():
     assert dienste_messen.name_aus(b"<html><title> Bilder </title>") == "Bilder"
     assert dienste_messen.name_aus(b'{"info":{"title":"API"},"paths":{"/a":{},"/b":{}}}') == "API (2 Wege)"

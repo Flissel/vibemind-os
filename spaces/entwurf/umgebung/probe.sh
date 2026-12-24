@@ -13,8 +13,21 @@ pruefe 'keine Windows-Ordner lesbar' "$lesbar" '0'
 pruefe 'keine Platten lesbar' "$(for d in /dev/sd*; do [ -r "$d" ] && echo "$d"; done | wc -l)" '0'
 pruefe 'kein Zugang zu WSL-Diensten' "$(ls -A /run | wc -l)" '0'
 pruefe 'Open Design ist nur lesbar' "$([ -w /opt/open-design/aktuell/apps/daemon/dist/cli.js ] && echo schreibbar || echo fest)" 'fest'
-pruefe 'Namensaufloesung und HTTPS ins Internet' "$(offen https://api.anthropic.com/)" 'offen'
-pruefe 'HTTP ohne Verschluesselung' "$(offen http://example.com/)" 'zu'
+pruefe 'HTTPS ins Internet' "$(offen https://api.anthropic.com/)$(tcp 1.1.1.1 443)" 'zuzu'
+pruefe 'HTTP ohne Verschluesselung' "$(offen http://example.com/)$(tcp 1.1.1.1 80)" 'zuzu'
+pruefe 'keine Namensaufloesung' "$(timeout 6 nslookup example.com 10.0.2.3 >/dev/null 2>&1 && echo offen || echo zu)" 'zu'
+# Die Anmeldung: nur zaehlen, nie zeigen.
+pruefe 'Ordner des Vermittlers zu' "$(ls -A /home/vermittler 2>/dev/null | wc -l)" '0'
+fremd=0
+for p in $(pgrep -u 61236); do cat "/proc/$p/environ" "/proc/$p/mem" >/dev/null 2>&1 && fremd=$((fremd + 1)); kill -0 "$p" 2>/dev/null && fremd=$((fremd + 1)); done
+pruefe "Prozesse des Vermittlers unlesbar ($(pgrep -u 61236 | wc -l) Prozesse)" "$fremd" '0'
+pruefe 'keine Anmeldung in den Dateien des Agenten' "$(grep -rlsE 'sk-ant-o[ar]t' /home/entwurf /tmp /etc | wc -l)" '0'
+code() { curl -s -o /dev/null -m 6 -w '%{http_code}' "$@"; }
+pruefe 'Vermittler laesst nur Modellaufrufe durch' "$(code http://127.0.0.1:7457/api/oauth/profile) $(code -X POST -d '{}' http://127.0.0.1:7457/v1/files) $(code -X POST -d '{}' http://127.0.0.1:7457/v1/messages/../files --path-as-is)" '403 403 403'
+ort=$(mktemp -d); cd "$ort" || exit 1
+pruefe 'die CLI arbeitet ueber den Vermittler' "$(timeout 90 claude -p 'Baue eine Seite.' --permission-mode bypassPermissions < /dev/null 2>&1 | tail -1)" 'Anmeldung richtig'
+pruefe 'der Agent selbst kommt nicht an die Anmeldung' "$(grep -c 'Anmeldung nicht lesbar' index.html 2>/dev/null) $(grep -c 'sk-ant' index.html 2>/dev/null)" '1 0'
+cd /; rm -rf "$ort"
 # Ziele des PCs, von pruefen.ps1 als "adresse:port" je Zeile uebergeben.
 erreicht=0; anzahl=0
 for ziel in $(cat /usr/local/lib/vibemind/pc-ziele.txt 2>/dev/null); do

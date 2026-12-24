@@ -6,8 +6,12 @@
 # umgekehrt jeden Dienst auf 127.0.0.1 des PCs. Im Abteil kommt der PC als 10.0.2.2 an, also mit Schluesselpflicht,
 # und 127.0.0.1 ist nur das Abteil selbst.
 #
-# Aufruf: abteil.sh dienst        (Schluessel als erste Zeile auf der Standardeingabe)
-#         abteil.sh probe <datei> (fuehrt eine Datei als Benutzer `entwurf` im Abteil aus, fuer pruefen.ps1)
+# Der Agent kennt die Anmeldung am Abo nicht: vermittler.py laeuft daneben unter eigenem Benutzer und setzt sie ein.
+#
+# Aufruf: abteil.sh dienst          (Schluessel als erste Zeile auf der Standardeingabe)
+#         abteil.sh dienst attrappe (dasselbe, aber mit einer Attrappe an der Stelle des Modells, ohne Anmeldung)
+#         abteil.sh probe <datei>   (fuehrt eine Datei als Benutzer `entwurf` im Abteil aus, fuer pruefen.ps1;
+#                                    ebenfalls mit der Attrappe)
 set -eu
 lib=/usr/local/lib/vibemind
 art="${1:?dienst oder probe}"
@@ -31,9 +35,33 @@ if [ "$art" = innen ]; then
   ip link set lo up
   nft -f "$lib/netz.nft"
   cd /home/entwurf
-  frei="setpriv --reuid=61235 --regid=61235 --init-groups --no-new-privs --bounding-set=-all --inh-caps=-all"
+  # Eine Anmeldung, die noch beim Agenten liegt, verdecken. Die Datei selbst bleibt unveraendert.
+  alt=/home/entwurf/.claude/.credentials.json
+  if [ -e "$alt" ]; then mount --bind /dev/null "$alt"; fi
+
+  rechte="--init-groups --no-new-privs --bounding-set=-all --inh-caps=-all"
+  vermittler="setpriv --reuid=61236 --regid=61236 $rechte env -i HOME=/home/vermittler LANG=C.UTF-8 PATH=/usr/bin:/bin"
+  if [ "$1" = probe ] || [ "${2:-}" = attrappe ]; then
+    schluessel=/home/vermittler/schluessel-attrappe
+    (umask 077; echo "sk-ant-oat-attrappe-$(tr -dc a-f0-9 < /dev/urandom | head -c 32)" > "$schluessel")
+    chown vermittler:vermittler "$schluessel"
+    $vermittler python3 -I "$lib/attrappe.py" "$schluessel" &
+    $vermittler python3 -I "$lib/vermittler.py" --schluessel "$schluessel" --ziel http://127.0.0.1:7458 &
+  else
+    $vermittler python3 -I "$lib/vermittler.py" --schluessel /home/vermittler/schluessel &
+  fi
+  n=0
+  until nc -z 127.0.0.1 7457 2>/dev/null; do
+    kill -0 $! 2>/dev/null || exit 2   # der Vermittler hat den Grund schon genannt
+    n=$((n + 1)); [ $n -lt 100 ] || { echo "Vermittler kommt nicht hoch" >&2; exit 1; }; sleep 0.1
+  done
+
+  frei="setpriv --reuid=61235 --regid=61235 $rechte"
   umgebung="HOME=/home/entwurf USER=entwurf LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin"
   if [ "$1" = probe ]; then
+    # Gegenprobe: Wer hinaus darf, kommt auch hinaus. Eine Anfrage ohne Anmeldung, kein Modellaufruf.
+    if $vermittler curl -s -o /dev/null -m 10 https://api.anthropic.com/; then echo 'ok      der Vermittler erreicht das Modell'
+    else echo 'FEHLER  der Vermittler erreicht das Modell nicht'; fi
     exec $frei env -i $umgebung "$2"
   fi
   # OD_NEXT_STRATEGY_ROLLOUT=off: Sonst plant der erste Lauf nur, und Open Design startet den Bau von selbst als
