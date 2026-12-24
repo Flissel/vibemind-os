@@ -87,10 +87,8 @@ Clips. Nichts davon geht von selbst nach Rowboat oder in die Marketing-Datenbank
 Video ist, weder Ton noch Bilder; das Aussehen prüft der Betreiber. `--bildweg mcp` geht nur trocken: Bilder kamen beim
 Modell nachweislich nicht an (23.12.2026).
 
-**Stand 24.12.2026:** Der erste echte Mischfilm brauchte 8 Szenen, 21 Aufrufe, 32 Minuten und 47,5 Credits; die Stimme kam danach über `vertonen` dazu. Mit einer
-Marke lief noch keiner. Vor jedem Lauf müssen beide Abo-Zugänge laufen; jeder Agent hat seine Zeile im Budget (100 am
-Tag). Ein Zugang darf Werkzeugantworten nicht kürzen: Der Prüfstoff hat rund 30.000 Zeichen, sonst bleiben die letzten
-Szenen ungeprüft.
+**Stand 24.12.2026:** ein Mischfilm: 8 Szenen, 21 Aufrufe, 32 Minuten, 47,5 Credits. Beide Abo-Zugänge müssen laufen
+(Budget je Agent 100 am Tag) und Werkzeugantworten bis 80.000 Zeichen durchlassen, sonst fehlen dem Prüfer Szenen.
 
 ### Mischung: Bilder, Clips und die große Figur
 
