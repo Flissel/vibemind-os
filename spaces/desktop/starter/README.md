@@ -159,8 +159,8 @@ Vorher muss da sein:
 - **Freefall 0.3.0,** vom Betreiber selbst installiert. Neben dem Ordner `bin` mit `freefall-windows.exe` muss der Ordner
   `brain` liegen, darin `python\python.exe`.
 - **Eine eigene Instanz des Abo-Zugangs** mit eigenem Budget, und zwar in der Textfassung und ohne Werkzeuge. Es gibt sie noch
-  nicht. [Was dafür zu tun ist](#was-zum-ausrollen-gehört-und-nicht-getan-ist), steht am Ende; auch die beiden Fragen in Schritt 4
-  dort müssen geklärt sein.
+  nicht. [Was dafür zu tun ist](#was-zum-ausrollen-gehört-und-nicht-getan-ist), steht am Ende; auch die Frage nach den Konnektoren
+  in Schritt 4 dort muss geklärt sein.
 - **Das Gehirn** mit den [Einstellungen von oben](#am-gehirn), einem Prozess (`BRAIN_HTTP_WORKERS=1`) und danach neu gestartet.
 
 Bitte in dieser Reihenfolge, und erst weiter, wenn ein Schritt klappt.
@@ -171,7 +171,9 @@ Bitte in dieser Reihenfolge, und erst weiter, wenn ein Schritt klappt.
 
 ### 2. Prüfen, was der Abo-Zugang zulässt
 
-Er muss Bilder wegwerfen und dem Modell alle Werkzeuge nehmen. Beides zu prüfen kostet keinen Aufruf des Modells.
+Er muss Bilder wegwerfen und dem Modell die eingebauten Werkzeuge der Claude-CLI nehmen. Beides zu prüfen kostet keinen Aufruf
+des Modells. **MCP-Werkzeuge und Konnektoren zeigt diese Prüfung nicht.** Dafür gibt es nur die Startdatei
+([Ausroll-Schritt 3](#was-zum-ausrollen-gehört-und-nicht-getan-ist)) und Ausroll-Schritt 4.
 
 **a) Welche Datei läuft, und wie?** Der Abo-Zugang nennt die Datei beim Start in seiner ersten Zeile. Je nach Start
 steht sie in seinem Fenster oder in seiner Log-Datei. Es muss `desktop-freefall` dastehen und am Ende `claude_code_openai_shim.py`:
@@ -181,9 +183,8 @@ budget-waechter aktiv fuer desktop-freefall (shim: C:\…\.local\bin\claude_code
 ```
 
 Ob die Werkzeuge aus sind, zeigt er beim Start **nicht**. Das steht nur in seiner Startdatei: Sie muss alle Zeilen aus
-[Ausroll-Schritt 3](#was-zum-ausrollen-gehört-und-nicht-getan-ist) enthalten. Nach dem ersten Auftrag, der Freefall wirklich
-startet, muss in seinem Log außerdem eine Zeile mit `round:` stehen. Fehlt sie, hier aufhören: Dann waren die
-Werkzeuge an, oder der Aufruf des Modells ist gescheitert.
+[Ausroll-Schritt 3](#was-zum-ausrollen-gehört-und-nicht-getan-ist) enthalten. Am Log zu sehen ist es erst nach dem ersten
+Auftrag ([Schritt 7](#7-der-erste-auftrag)).
 
 **b) Was tut diese Datei?** Im zweiten Fenster, nach Schritt 1 „Vorbereiten“ von oben. In der letzten Zeile des Blocks
 muss derselbe Pfad stehen wie eben:
@@ -218,7 +219,7 @@ for schalter in ("1", ""):
     beim_modell.clear()
     print("mit SHIM_TOOL_CALLS=1:" if schalter else "ohne den Schalter:",
           "Bild verworfen," if text == "User: Nur Text" else "BILD GEHT WEITER,",
-          "Werkzeuge aus" if ohne_werkzeuge else "WERKZEUGE AN")
+          "eingebaute Werkzeuge aus" if ohne_werkzeuge else "EINGEBAUTE WERKZEUGE AN")
 '@
 $bildprobe | & $python - "$env:USERPROFILE\.local\bin\claude_code_openai_shim.py"
 ```
@@ -227,8 +228,8 @@ Der Block startet die Datei für einen Augenblick auf einem freien Port, schickt
 zeigt, was beim Modell angekommen wäre. Statt des Modells antwortet er selbst. Zwischen anderen Zeilen müssen diese stehen:
 
 ```text
-mit SHIM_TOOL_CALLS=1: Bild verworfen, Werkzeuge aus
-ohne den Schalter: Bild verworfen, WERKZEUGE AN
+mit SHIM_TOOL_CALLS=1: Bild verworfen, eingebaute Werkzeuge aus
+ohne den Schalter: Bild verworfen, EINGEBAUTE WERKZEUGE AN
 ```
 
 Die erste zählt, so soll der Dienst laufen. Die zweite zeigt, warum der Schalter Pflicht ist. **Steht in der ersten etwas
@@ -319,6 +320,11 @@ Das kann einige Minuten dauern. Danach steht `trocken: True` da und ein Bericht,
 oder „Nicht geschafft“ beginnt. **Steht dort `trocken: False`, hier aufhören:** Dann lief dieser
 Auftrag schon mit echten Klicks. Der Editor muss immer noch leer sein. Steht etwas darin, nicht weitermachen.
 
+**Dann ins Log des Abo-Zugangs sehen.** Seit diesem Auftrag muss dort eine Zeile stehen, die mit `round:` beginnt. Fehlt sie,
+nicht weitermachen: Dann waren die eingebauten Werkzeuge an, oder es kam keine Antwort des Modells zustande. Ob Freefall mit der
+gestreamten Antwort zurechtkommt, zeigt sich ebenfalls hier: Endet der Auftrag trotz dieser Zeile mit „Nicht geschafft“, kann es
+daran liegen.
+
 Echte Klicks gehören nicht in diese Anleitung. Darüber entscheidet der Betreiber, wenn der Trockenlauf samt Anhalten
 geklappt hat.
 
@@ -347,9 +353,14 @@ Reißt nur die Verbindung zum Gehirn ab, beendet der Starter den Auftrag spätes
 
 ## Wenn der Desktop belegt bleibt
 
-Hält Freefall nicht an, startet das Gehirn keine neue Desktop-Aufgabe, auch keine für die Schleife. Jeder Auftrag endet dann
-mit „Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei. …“. So steht es im Fenster des Sprachdienstes
-und im Block oben. Bei einer im Chat getippten Aufgabe steht nur „Die Desktop-Aufgabe ist nicht gelungen.“ Das hilft:
+Bestätigt der Starter das Anhalten nicht, startet das Gehirn keine neue Desktop-Aufgabe, auch keine für die Schleife. Das
+geschieht nur, wenn Freefall oder eines seiner Kinder sich nicht beenden lässt, der Starter hängt oder den Schlüssel nicht
+annimmt. Belegt bloß ein anderes Programm Port 8184, sperrt das nichts: Der nächste Auftrag an Freefall endet mit
+`zweiter_port_belegt`, die Schleife arbeitet weiter.
+
+Ist der Desktop belegt, endet jeder Auftrag mit „Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei. …“.
+So steht es im Fenster des Sprachdienstes und im Block oben. Bei einer im Chat getippten Aufgabe steht nur „Die
+Desktop-Aufgabe ist nicht gelungen.“ Das hilft:
 
 1. **Den Starter neu starten:** Strg+C, dann wieder `& $python -m spaces.desktop.starter`. Das Programm endet mit ihm, und
    das Gehirn gibt den Platz nach wenigen Sekunden frei.
@@ -511,10 +522,15 @@ Schlüssel und ein Starter, der mitten im Auftrag stirbt. Fenster, App-Start und
    **`SHIM_TOOL_CALLS=1` ist Pflicht:** Nur damit verliert das Modell die eingebauten Werkzeuge der Claude-CLI (Dateien, Befehle,
    Netz), und es liest hier fremden Text. Die vier leeren Zeilen löschen geerbte Werte: Die ersten beiden gäben dem Modell wieder
    Werkzeuge, `SHIM_MODUL` lüde eine andere Datei, `SHIM_DUMP_DIR` legte jede Anfrage samt Bild auf der Platte ab.
-4. **Vor dem ersten Lauf zwei Dinge klären:**
-   - **Konnektoren des Abo-Kontos:** `SHIM_TOOL_CALLS=1` nimmt sie nicht weg. In der Umgebung des Dienstes `claude mcp list`
-     aufrufen; dort darf keiner stehen (Post, Kalender, Ablage). `ENABLE_CLAUDEAI_MCP_SERVERS=false` soll sie sperren.
-   - **Gestreamte Antwort:** ob Freefall sie mit `SHIM_TOOL_CALLS=1` versteht.
+
+   Danach die Zeile, die ihn startet, beide Pfade angepasst. Ohne `--port` nähme er 8114, und der gehört einem anderen Dienst:
+
+   ```bat
+   "C:\Pfad\zur\Umgebung\Scripts\python.exe" "C:\Pfad\zum\aeusseren-Repo\scripts\brain_devops_shim.py" --host 127.0.0.1 --port 8185
+   ```
+4. **Vor dem ersten Lauf die Konnektoren des Abo-Kontos klären:** `SHIM_TOOL_CALLS=1` nimmt sie nicht weg. In der Umgebung des
+   Dienstes `claude mcp list` aufrufen; dort darf keiner stehen (Post, Kalender, Ablage). `ENABLE_CLAUDEAI_MCP_SERVERS=false` soll
+   sie sperren. Ob Freefall die gestreamte Antwort versteht, muss vorher niemand klären: Das zeigt der erste Trockenlauf.
 5. **Freefall 0.3.0 installieren.** Das macht der Betreiber selbst.
 6. **Den Schlüssel** am Gehirn und am Starter hinterlegen, dazu `VIBEMIND_DESKTOP_ZWEITER_URL` am Gehirn.
 7. **Starter und Abo-Zugang in die Startliste** des Betriebs aufnehmen. Es gibt keine geplante Aufgabe und keinen Autostart.
