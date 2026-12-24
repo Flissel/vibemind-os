@@ -4,7 +4,7 @@ Taste halten, sprechen, loslassen. Der Dienst erkennt den Satz auf diesem Rechne
 Bedenkzeit und übergibt ihn an die Leitstelle im Gehirn. Dort läuft er als Desktop-Aufgabe, eine nach der anderen. Den
 Bericht zeigt das kleine Fenster unten rechts.
 
-**Stand:** gebaut und gegen Attrappen getestet, nicht ausgerollt. Was noch niemand am echten Rechner geprüft hat, steht
+**Stand:** gegen Attrappen getestet, am echten Rechner erst kurz benutzt. Was dort noch niemand geprüft hat, steht
 unter [Ungetestet](#ungetestet).
 
 | Bedienung | Wirkung |
@@ -65,12 +65,23 @@ Alle kommen aus der Umgebung. Ein falscher Wert beendet den Start mit einem Satz
 | `VIBEMIND_SPRACHE_PORT` | `8182` | 1024 bis 65535, nicht 8765 und 8766 |
 | `VIBEMIND_SPRACHE_BRAIN_URL` | `http://127.0.0.1:5000` | nur `http` zu `127.0.0.1`, `localhost` oder `[::1]`, ohne Pfad und ohne Schrägstrich am Ende |
 | `VIBEMIND_SPRACHE_MODELL` | `small` | `tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo` oder ein vorhandener Ordner |
+| `VIBEMIND_SPRACHE_SPRACHE` | `de` | bevorzugte Sprache: `de`, `en`, `fr`, `es`, `it`, `pt`, `nl`, `pl`, `tr`, `ru`, `uk`, `ar` oder `raten` ([was sie bewirkt](#mehrere-sprachen)) |
 | `VIBEMIND_SPRACHE_MIKROFON` | aus | nur `1` schaltet ein |
 | `VIBEMIND_SPRACHE_TASTE` | `f9` | `f9`, `f8`, `pause`, `strg_rechts` ([welche passt](#welche-sprechtaste)) |
 | `VIBEMIND_SPRACHE_BEDENKZEIT` | `1.5` | 0 bis 10 Sekunden, mit Punkt |
 | `VIBEMIND_SPRACHE_SCHLUESSEL` oder `VIBEMIND_SPRACHE_SCHLUESSEL_FILE` | leer | mindestens 32 Zeichen |
 
 Dazu `HF_HOME` für das Modell und `VIBEMIND_DESKTOP_AUFGABEN_DIR` für den Aufgaben-Ordner.
+
+### Mehrere Sprachen
+
+Der Dienst versteht jede Sprache, die das Modell kennt. Es errät sie an jedem Satz neu, und bei kurzen Sätzen rät es
+manchmal falsch: Aus „Öffne Word“ wurde Französisch oder Englisch. Darum gilt eine andere als die bevorzugte Sprache nur,
+wenn das Modell sich mindestens zu 80 % sicher ist. Sonst erkennt es den Satz noch einmal in der bevorzugten Sprache, das
+dauert etwa eine Sekunde länger. Klar gesprochenes Englisch bleibt Englisch. Mit `raten` gilt immer die Vermutung.
+
+Die Grenze ist an wenigen Sätzen einer Windows-Stimme gemessen, nicht an echten Aufnahmen. Der Dienst schreibt deshalb zu
+jedem Satz eine Zeile mit Messwerten in sein PowerShell-Fenster (Länge, geratene Sprache, Sicherheit), nie den Satz.
 
 ### Welche Sprechtaste
 
@@ -132,6 +143,9 @@ verstanden, abgelehnt oder nicht fertig geworden, 2 falscher Aufruf oder unbrauc
 
 **Zuerst sicherstellen, dass nichts geklickt wird:** In der Umgebung des Werkzeug-Dienstes (Eintrag `spaces-desktop` in
 OpenFang) darf `VIBEMIND_DESKTOP_AUSFUEHREN` nicht auf `1` stehen. Dieser Schalter gilt dort und nicht im Fenster hier.
+**Lief der Desktop-Space hier schon vorher, kann er längst auf `1` stehen.** Dann gibt es keinen Trockenlauf: Die Probe mit
+`--uebergeben` und jeder gesprochene Auftrag aus Schritt 5 klicken und tippen sofort echt. Wer trocken proben will, schaltet
+ihn vorher aus und startet den Werkzeug-Dienst neu.
 
 Ohne `--uebergeben` geht nichts hinaus:
 
@@ -139,14 +153,16 @@ Ohne `--uebergeben` geht nichts hinaus:
 & $python -m spaces.desktop.sprache.probe --text "Öffne den Editor"
 ```
 
-Mit `--uebergeben` geht der Satz sofort und ohne Bedenkzeit an das Gehirn. Er löst dort Läufe des Desktop-Agenten aus:
+Mit `--uebergeben` geht der Satz sofort und ohne Bedenkzeit an das Gehirn. „Öffne den Editor“ kommt ohne den
+Desktop-Agenten aus, andere Aufträge lösen Läufe des Agenten aus:
 
 ```powershell
 & $python -m spaces.desktop.sprache.probe --text "Öffne den Editor" --uebergeben
 ```
 
-Der Bericht muss mit „Trockenlauf, nichts ausgeführt“ beginnen. Strg+C lässt die Leitstelle anhalten; bestätigt sie das
-nicht, setzt die Probe den Not-Aus.
+Der Bericht muss mit „Trockenlauf, nichts ausgeführt“ beginnen. Aufträge, die danach im Editor tippen sollen, enden im
+Trockenlauf mit „Nicht geschafft“, wenn er nicht schon vorn liegt: Geöffnet wird ja nichts. Strg+C lässt die Leitstelle
+anhalten; bestätigt sie das nicht, setzt die Probe den Not-Aus.
 
 ### 4. Dienst ohne Mikrofon
 
@@ -166,7 +182,7 @@ wird; bitte nicht vorher abschießen. Ein schon übergebener Auftrag läuft nach
 
 ### 5. Dienst mit Mikrofon im Trockenlauf
 
-Noch einmal prüfen, dass `VIBEMIND_DESKTOP_AUSFUEHREN` beim Werkzeug-Dienst nicht an ist. Dann:
+Noch einmal prüfen, dass `VIBEMIND_DESKTOP_AUSFUEHREN` beim Werkzeug-Dienst nicht an ist ([warum](#3-probe-mit-text-im-trockenlauf)). Dann:
 
 ```powershell
 $env:VIBEMIND_SPRACHE_MIKROFON = "1"
@@ -197,7 +213,8 @@ Umgebung des Werkzeug-Dienstes. Ab dann bedient jeder angenommene Auftrag Maus u
 Invoke-RestMethod -Method Post http://127.0.0.1:8182/stopp
 ```
 
-- **Ob er geklappt hat,** steht in der Anzeige und hier:
+- **Ob er geklappt hat,** steht in der Anzeige. Von außen ist nur zu sehen, ob noch etwas offen ist (`offen`) und welche Art
+  Meldung zuletzt kam (`art`, etwa `laeuft`, `bericht` oder `fehler`):
 
 ```powershell
 Invoke-RestMethod http://127.0.0.1:8182/stand
@@ -258,6 +275,17 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 
 ## Gut zu wissen
 
+- **Programme öffnen:** „Öffne Word“, „Kannst du bitte Excel starten?“ oder „Open the editor“ öffnet Editor, Chrome,
+  Explorer, Word, Excel oder PowerPoint, sonst nichts. Das Programm startet ohne Datei und ohne Angaben aus dem Satz. Ist es
+  schon offen, kommt es nach vorn. Dabei wird kein Modell gefragt, und es geht auch, wenn vorn ein gesperrtes Fenster
+  liegt, denn dort geschieht nichts. Was danach im Satz steht, läuft im neuen Fenster mit allen Prüfungen.
+- **Word, Excel und PowerPoint im Text:** „Schreibe Hallo in Word“ und „Schreibe, die Zahlen stehen in der Excel-Tabelle“
+  sind gleich gebaut. Darum holen solche Sätze kein Office-Programm nach vorn: Ist es nicht schon vorn, wird nichts getippt.
+  Sicher geht „Öffne Word und schreibe Hallo“. Für ein anderes Ziel zuerst den Ort nennen: „Schreibe im Chat, die Zahlen
+  stehen in der Excel-Tabelle“.
+- **„Im aktiven Fenster (…) steht etwas, das nach Zugangsdaten aussieht“:** Die Sperrliste hält die Aufgabe an. Sie achtet
+  auch auf Namen von Reitern und Listeneinträgen wie „Schlüssel“ oder „Token“. Darum kann sie ein harmloses Fenster
+  treffen, zum Beispiel einen Chat, in dem diese Wörter vorkommen. Ein anderes Fenster anklicken und es noch einmal sagen.
 - **Ein Stopp sieht eine getippte Aufgabe nicht, die gerade erst startet.** Nach ein paar Sekunden noch einmal anhalten.
 - **Startet das Gehirn mitten in einer Aufgabe neu,** lehnt es neue Aufträge bis zu 10 Minuten lang ab. So lange gilt die
   alte Aufgabe im Aufgabenbuch noch als offen. Wartende Aufträge sind nach einem Neustart weg.
@@ -266,6 +294,8 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 - **Höchstens 5 Aufträge warten.** Den nächsten lehnt das Gehirn ab.
 - **„Untertitel der Folie …“ am Satzanfang** hält der Filter für Hintergrundgeräusch, weil Erkenner bei Stille solche Zeilen
   erfinden. Anders sagen, etwa „Ändere auf der Folie den Untertitel“.
+- **„Danke“, „Vielen Dank“ und „Thank you“ sind kein Auftrag.** Auch solche Sätze erfindet der Erkenner bei Stille. Er
+  verwirft sie nur, wenn sonst nichts gesagt wurde.
 - **Ein neuer Satz in der Bedenkzeit ersetzt den vorigen.** Die Anzeige sagt das.
 - **Andere Tasten und Klicks stören die Aufnahme nicht,** außer bei `strg_rechts` ([warum](#welche-sprechtaste)).
 
@@ -274,7 +304,7 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 - **Im Arbeitsspeicher:** der Ton bis zur Erkennung; danach der Satz und die letzte Meldung, bis eine neue kommt oder
   der Dienst endet.
 - **Auf der Platte:** Der Sprachdienst schreibt keinen Ton, keinen Satz und keinen Schlüssel, auch nicht ins Log. Dort stehen
-  nur Fehlerarten. Seine einzige Datei ist `STOP` beim Not-Aus.
+  nur Fehlerarten und Messwerte der Erkennung. Seine einzige Datei ist `STOP` beim Not-Aus.
 - **Auf dem Bildschirm:** Verstandener Satz, laufende Aufträge und Berichte stehen im Fenster. Wer vor dem Bildschirm sitzt,
   liest sie mit. In Bildschirmaufnahmen fehlt das Fenster, denn der Desktop-Agent liest den ganzen Bildschirm. Darum ist
   es auch bei geteiltem Bildschirm und in Aufzeichnungen unsichtbar.
@@ -282,7 +312,8 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
   geschieht, und Sätze und Berichte stehen im PowerShell-Fenster des Dienstes. Das ist in Aufnahmen zu lesen, auch für den
   Desktop-Agenten; also verdecken oder auf einen anderen Bildschirm legen, der nicht aufgenommen wird. Die Ausgabe nicht in
   eine Datei umleiten: Dann gibt es keinen Ort für die Texte, und die Anzeige gilt als ausgefallen.
-- **Über HTTP:** Die letzte Meldung gibt `/stand` jedem Programm auf diesem Rechner, aber keiner Webseite.
+- **Über HTTP:** kein Text. `/stand` kann jedes Programm auf diesem Rechner rufen, darum nennt es nur die Art der letzten
+  Meldung und ob etwas offen ist. Den Satz und den Bericht zeigt nur die Anzeige.
 - **Im Gehirn:** Ab der Übergabe wird der Satz behandelt wie ein getippter. Er steht im Plan-Verlauf und im Aufgabenbuch
   und geht an den Desktop-Agenten, dessen Sprachmodell nicht auf diesem Rechner läuft. Die Aufnahme geht nie dorthin.
 - **Im Zugriffsprotokoll des Gehirns** steht die volle Kennung jedes Auftrags. Wer sie kennt und das Gehirn erreicht, kann
@@ -319,17 +350,18 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 
 ## Ungetestet
 
-Getestet ist der Weg vom Tastendruck bis zum Bericht mit Attrappen für Mikrofon, Erkenner, Agent und Klicks. Noch nie
-am echten Rechner gelaufen sind:
+Getestet ist der Weg vom Tastendruck bis zum Bericht mit Attrappen für Mikrofon, Erkenner, Agent und Klicks. Am 23.12.2026
+liefen am echten Rechner zum ersten Mal Mikrofon, Erkennung, Übergabe und Bericht; ausgeführt wurde dabei kein Auftrag. Nicht
+geprüft sind:
 
-- das echte Mikrofon: Öffnen, Abziehen, Überläufe, letzter Tonblock
+- das echte Mikrofon im Einzelnen: Abziehen, Überläufe, letzter Tonblock
 - die echte Taste, zweimal Esc und das Zusammenspiel mit anderen Programmen, die dieselbe Taste nutzen
 - das echte Fenster: Fokus, Durchklicken, ob es in Bildschirmaufnahmen wirklich fehlt, mehrere Bildschirme, Skalierung
 - der Dienst mit eingeschaltetem Mikrofon als Ganzes, auch Strg+C dabei
-- das echte Modell: Güte und Dauer der Erkennung
-- die Übergabe an ein laufendes Gehirn, vor allem an eines im Container
+- das echte Modell: Güte der Erkennung mit der eigenen Stimme und dem eigenen Mikrofon
 - der Not-Aus zusammen mit dem laufenden Werkzeug-Dienst
 - echte Klicks aus einem gesprochenen Auftrag
+- der echte Start von Word, Excel und PowerPoint, und ob Windows das Fenster nach vorn lässt
 - der Dauerbetrieb: Speicher, Ruhezustand, Bildschirmsperre
 
 ## Was zum Ausrollen gehört und nicht getan ist

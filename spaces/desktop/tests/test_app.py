@@ -324,6 +324,62 @@ class AppTests(unittest.TestCase):
         s = self._vorholen(kennung)
         self.assertEqual((s["ok"], s["meldung"]), (True, "vorgeholt, verdeckt von electron"))
 
+    def _oeffnen(self, kennung: str, programm: str = "word") -> dict:
+        return self.server.call_tool(
+            "desktop_task_step", {"task_id": kennung, "action": "oeffnen", "programm": programm})["schritt"]
+
+    def test_schritt_oeffnen_startet_ein_programm_der_festen_liste_ohne_blick(self) -> None:
+        self.klassen[99] = "OpusApp"
+        kennung = self._aufgabe()
+        s = self._oeffnen(kennung)
+        self.assertEqual((s["art"], s["ok"], s["echt"], s["meldung"]), ("oeffnen", True, True, "gestartet"))
+        self.assertEqual(s["angaben"], {"programm": "word"})
+        self.assertEqual(len(self.gestartet), 1)
+        self.assertEqual(self.buch(kennung)["zustand"], "laeuft")
+
+    def test_schritt_oeffnen_holt_ein_offenes_fenster_statt_noch_einmal_zu_starten(self) -> None:
+        s = self._oeffnen(self._aufgabe(), "chrome")
+        self.assertEqual((s["meldung"], self.vorgeholt, self.gestartet), ("vorgeholt", [12], []))
+
+    def test_schritt_oeffnen_sagt_wenn_das_fenster_nicht_vorn_liegt(self) -> None:
+        self.klassen[99], self.vorn_klappt = "OpusApp", False
+        with mock.patch.object(self.app, "vordergrund_hwnd", lambda: 0):
+            s = self._oeffnen(self._aufgabe())
+        self.assertEqual((s["ok"], s["meldung"]), (True, "gestartet, Fenster nicht vorn"))
+
+    def test_schritt_oeffnen_meldet_was_fehlt_und_nie_einen_pfad(self) -> None:
+        kennung = self._aufgabe()
+        with mock.patch.object(self.app, "programmdatei", lambda s: None):
+            s = self._oeffnen(kennung)
+        self.assertEqual((s["ok"], s["meldung"].split(":")[0]), (False, "programm_fehlt"))
+        with mock.patch.object(self.app, "starten", mock.Mock(side_effect=OSError("C:/geheim"))):
+            s = self._oeffnen(kennung)
+        self.assertEqual((s["ok"], s["meldung"].split(":")[0]), (False, "start_fehlgeschlagen"))
+        self.assertNotIn("geheim", json.dumps(self.buch(kennung)))
+
+    def test_schritt_oeffnen_im_trockenlauf_mit_not_aus_mit_falschem_programm_und_ohne_beleg(self) -> None:
+        kennung = self._aufgabe()
+        with self.assertRaisesRegex(self.server.ToolError, "^eingabe_ungueltig"):
+            self._oeffnen(kennung, "cmd")
+        with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUSFUEHREN": ""}):
+            s = self._oeffnen(kennung)
+        self.assertEqual((s["ok"], s["echt"]), (True, False))
+        self.assertTrue(s["meldung"].startswith("trocken"))
+        Path(self.ordner.name, "STOP").write_text("", encoding="utf-8")
+        with self.assertRaisesRegex(self.server.ToolError, "^not_aus"):
+            self._oeffnen(kennung)
+        Path(self.ordner.name, "STOP").unlink()
+        self._mit_schalter()
+        with self.assertRaisesRegex(self.server.ToolError, "^nur_getippt: "):
+            self._oeffnen(kennung)
+        self.assertEqual((self.vorgeholt, self.gestartet), ([], []))
+
+    def test_der_ladebildschirm_von_office_gilt_nicht_als_fenster(self) -> None:
+        self.liste = [{"hwnd": 21, "titel": "Wird geöffnet - Word", "programm": "winword"},
+                      {"hwnd": 22, "titel": "Dokument1 - Word", "programm": "winword"}]
+        self.klassen.update({21: "Ladebild", 22: "OpusApp"})
+        self.assertEqual(self.app.fenster_von("word"), (22, 0))
+
     def test_schritt_vorholen_im_trockenlauf_und_mit_falschen_angaben(self) -> None:
         kennung = self._aufgabe()
         for angaben in ({"programm": "rechner"}, {"programm": None}, {}, {"programm": "chrome", "x": 1}):
@@ -406,7 +462,8 @@ class AppTests(unittest.TestCase):
         namen = [t["name"] for t in self.server.TOOLS]
         self.assertIn("desktop_app", namen)
         schema = next(t for t in self.server.TOOLS if t["name"] == "desktop_app")["inputSchema"]
-        self.assertEqual(schema["properties"]["programm"]["enum"], ["editor", "chrome", "explorer"])
+        self.assertEqual(schema["properties"]["programm"]["enum"],
+                         ["editor", "chrome", "explorer", "word", "excel", "powerpoint"])
         self.assertNotIn("desktop_app", self.server.BLICK_WERKZEUGE)
 
 
@@ -437,6 +494,18 @@ class EchteHelferTests(unittest.TestCase):
                 richtig.write_bytes(b"")
                 self.assertEqual(self.app.programmdatei("chrome"), richtig)
         self.assertIsNone(self.app.programmdatei("cmd"))
+
+    def test_office_nur_vom_festen_ort_oder_aus_dem_programmeintrag(self) -> None:
+        with tempfile.TemporaryDirectory() as wurzel:
+            leer = {"ProgramFiles": wurzel, "ProgramFiles(x86)": wurzel, "LocalAppData": wurzel}
+            with mock.patch.object(self.app, "_app_pfad_aus_registry", lambda d: Path(wurzel) / "boese.exe"), \
+                    mock.patch.dict(os.environ, leer):
+                for schluessel, datei in (("word", "WINWORD.EXE"), ("excel", "EXCEL.EXE"), ("powerpoint", "POWERPNT.EXE")):
+                    self.assertIsNone(self.app.programmdatei(schluessel))
+                    pfad = Path(wurzel) / "Microsoft Office" / "root" / "Office16" / datei
+                    pfad.parent.mkdir(parents=True, exist_ok=True)
+                    pfad.write_bytes(b"")
+                    self.assertEqual(str(self.app.programmdatei(schluessel)).lower(), str(pfad).lower())
 
 
 if __name__ == "__main__":

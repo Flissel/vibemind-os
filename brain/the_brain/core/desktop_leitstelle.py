@@ -476,7 +476,11 @@ def _start_ergebnis(antwort: Mapping[str, Any]) -> dict[str, Any]:
     if schritt.get("pending") is True:
         grund = "freigabe_ausstehend"
     else:
-        grund = ergebnis.get("grund") or _fehlercode(schritt.get("error")) or "start_fehler"
+        fehler = schritt.get("error")
+        grund = ergebnis.get("grund") or _fehlercode(fehler) or "start_fehler"
+        if grund == "start_fehler" and not kennung and str(fehler or "").startswith("OpenFangUnavailable"):
+            # Keine Antwort auf den Start selbst: Die Schleife beginnt erst nach ihm, getan ist also nichts.
+            grund = "start_zu_spaet"
     # Der Werkzeug-Dienst nennt denselben Fall anders als die Schleife.
     return {"ok": False, "grund": "schon_eine_aufgabe" if grund == "aufgabe_laeuft" else grund, **kennung}
 

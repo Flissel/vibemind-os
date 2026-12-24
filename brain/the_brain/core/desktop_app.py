@@ -1,7 +1,7 @@
 """Fester Satz des Desktop-Space: "Öffne <Programm>" und "Hol <Programm> nach vorn".
 
-Ohne Modell. Aus dem Satz wird nur einer von drei festen Schluesseln (editor, chrome, explorer)
-und einer von zwei Modi; nichts sonst aus dem Satz erreicht den Werkzeug-Dienst. Ausgefuehrt
+Ohne Modell. Aus dem Satz wird nur einer der festen Schluessel (editor, chrome, explorer, word,
+excel, powerpoint) und einer von zwei Modi; nichts sonst aus dem Satz erreicht den Werkzeug-Dienst. Ausgefuehrt
 wird ueber den festen Aufruf ``desktop_app`` (Ereignis ``desktop.app``) mit eigenem
 Laufzeit-Kontext (Spur in OpenFang), gebucht im Aufgabenbuch des Desktop-Space (Protokoll, das
 die App liest). Wirkklasse ``external``: es geschieht etwas am Bildschirm.
@@ -26,14 +26,19 @@ EREIGNIS = "desktop.app"
 CAPABILITY = "desktop_app"
 _ZAEHLER = itertools.count(1)
 
-# Woerter fuer die drei erlaubten Programme. Mehr gibt es nicht: was hier fehlt, hat keinen festen Weg.
+# Woerter fuer die erlaubten Programme. Mehr gibt es nicht: was hier fehlt, hat keinen festen Weg.
 NAMEN = {
     "editor": ("editor", "texteditor", "text-editor", "notepad", "windows-editor"),
     "chrome": ("chrome", "google chrome", "chrome-browser", "google-chrome"),
     "explorer": ("explorer", "datei-explorer", "dateiexplorer", "windows-explorer", "file explorer"),
+    "word": ("word", "microsoft word", "ms word"),
+    "excel": ("excel", "microsoft excel", "ms excel"),
+    "powerpoint": ("powerpoint", "power point", "microsoft powerpoint", "ms powerpoint"),
 }
-ANZEIGE = {"editor": "den Editor", "chrome": "Chrome", "explorer": "den Explorer"}  # Akkusativ
-NOMINATIV = {"editor": "der Editor", "chrome": "Chrome", "explorer": "der Explorer"}
+ANZEIGE = {"editor": "den Editor", "chrome": "Chrome", "explorer": "den Explorer",  # Akkusativ
+           "word": "Word", "excel": "Excel", "powerpoint": "PowerPoint"}
+NOMINATIV = {"editor": "der Editor", "chrome": "Chrome", "explorer": "der Explorer",
+             "word": "Word", "excel": "Excel", "powerpoint": "PowerPoint"}
 
 _PROGRAMM = "(?P<programm>" + "|".join(
     re.escape(n).replace(r"\ ", r"\s+") for n in sorted({n for ns in NAMEN.values() for n in ns}, key=len, reverse=True)
@@ -76,6 +81,54 @@ def auftrag_aus_satz(satz: Any) -> Optional[Tuple[str, str]]:
             schluessel = schluessel_aus_wort(m.group("programm"))
             if schluessel:
                 return schluessel, modus
+    return None
+
+
+# So versteht der Spracherkenner "Word" (gemessen 23.12.2026). Nur hinter einem Wort fuers Oeffnen: Sonst ist
+# "Wort" ein gewoehnliches Wort und darf kein Programm meinen.
+_VERHOERT = {"wort": "word", "wörter": "word", "woerter": "word"}
+_EIN_NAME = "|".join(
+    re.escape(n).replace(r"\ ", r"\s+")
+    for n in sorted({*_VERHOERT, *(n for ns in NAMEN.values() for n in ns)}, key=len, reverse=True))
+_OEFFNEN_NAME = f"(?P<programm>{_EIN_NAME})"
+_OEFFNEN_ZIEL = r"(?:(?:den|das|die|the|my|meinen?)\s+)?(?:(?:programm|app)\s+)?" + _OEFFNEN_NAME
+_HOEFLICH = r"(?:(?:bitte|für\s+mich|mal|einmal|doch|kurz|schnell|mir|jetzt|okay|ok|hey|also|ja|please|now),?\s+)*"
+_FRAGE = (r"(?:(?:kannst|könntest|koenntest|würdest|wuerdest)\s+du|(?:können|könnten|koennen|koennten)\s+sie"
+          r"|(?:can|could|would)\s+you|ich\s+(?:möchte|moechte|will))\s+")
+_VERB = r"(?:öffne|oeffne|starte|start|open(?:\s+up)?|launch)\s+"
+_VERB_HINTEN = r"\s+" + _HOEFLICH + r"(?:öffnen|oeffnen|starten|aufmachen)"
+# Danach ist der Satz zu Ende, oder es folgt ein weiterer Teil des Auftrags. Alles andere ("mit geheim.txt",
+# "nicht", "-Vorlagen") ist kein fester Auftrag.
+_OEFFNEN_REST = (_ORT + r"(?:,?\s+(?:bitte|please|für\s+mich|for\s+me))*"
+                 r"(?:\s*[.!?]*|(?P<weiter>,?\s+(?:und|dann|danach|and|then)\s+\S.*|\s*[.!;]\s+\S.*"
+                 r"|,\s+(?:schreib|tipp|such|klick|geh|leg|erstell|mach|füg|fueg|trag|kopier|speicher|gib|drück|drueck|wähl|waehl"
+                 r"|write|type|enter|press|search|click|go|create|add|copy|save)\w*\s+\S.*))")
+# "Öffne Word und Excel bitte nicht": Bis zum "nicht" kommen nur noch Programme.
+_DOCH_NICHT = re.compile(rf"\s*(?:(?:und|and|bitte|{_EIN_NAME})\s+)*(?:nicht|not)\W*", re.IGNORECASE)
+_OEFFNEN = tuple(re.compile(_HOEFLICH + kern + _OEFFNEN_REST, re.IGNORECASE) for kern in (
+    rf"(?:{_FRAGE})?{_HOEFLICH}{_VERB}{_HOEFLICH}{_OEFFNEN_ZIEL}",
+    rf"mache?\s+{_HOEFLICH}{_OEFFNEN_ZIEL}\s+{_HOEFLICH}auf",
+    rf"(?:{_FRAGE})?{_HOEFLICH}{_OEFFNEN_ZIEL}{_VERB_HINTEN}",
+))
+
+
+def oeffnen_aus_auftrag(satz: Any) -> Optional[Tuple[str, bool]]:
+    """("word", True) aus "Kannst du bitte Word öffnen?"; False, wenn danach noch etwas zu tun ist.
+
+    Fuer Desktop-Aufgaben, auch gesprochene. Wie bei ``auftrag_aus_satz`` kommt aus dem Satz nur ein fester
+    Schluessel; der Rest des Satzes geht nicht an das Programm.
+    """
+    if not isinstance(satz, str):
+        return None
+    text = " ".join(satz.split())
+    for muster in _OEFFNEN:
+        m = muster.fullmatch(text)
+        if m:
+            wort = " ".join(m.group("programm").lower().split())
+            schluessel, weiter = _VERHOERT.get(wort) or schluessel_aus_wort(wort), m.group("weiter")
+            if schluessel is None or (weiter and _DOCH_NICHT.fullmatch(weiter)):
+                return None
+            return schluessel, weiter is None
     return None
 
 
@@ -279,7 +332,8 @@ FEHLERSAETZE = {
                     "Ich habe am Desktop nichts angefasst."),
     "werkzeug_veraltet": ("Das kann ich gerade nicht: Der Werkzeug-Dienst des Desktop ist älter als das Gehirn "
                           "und kennt den Beleg für getippte Sätze nicht. Ich habe {name} nicht angefasst."),
-    "auftrag_unklar": "Welches Programm? Ich kann den Editor, Chrome und den Explorer öffnen oder nach vorn holen.",
+    "auftrag_unklar": "Welches Programm? Ich kann den Editor, Chrome, den Explorer, Word, Excel und PowerPoint öffnen "
+                      "oder nach vorn holen.",
 }
 ALLGEMEIN = "Das hat nicht geklappt. Am Desktop habe ich nichts geändert."
 

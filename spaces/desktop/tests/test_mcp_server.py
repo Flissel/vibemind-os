@@ -474,7 +474,8 @@ class DesktopMcpServerTests(unittest.TestCase):
             {"gesperrt": True}])
 
     def test_a_blocked_active_window_gives_no_elements_and_is_not_even_asked(self) -> None:
-        leer = {"gesperrt": True, "fenster": "", "programm": "", "elemente": [], "sichtbare_fenster": []}
+        leer = {"gesperrt": True, "sperre": {"grund": "fenster"}, "fenster": "", "programm": "", "elemente": [],
+                "sichtbare_fenster": []}
         self.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
         self.assertEqual(self.server.call_tool("desktop_elements", {}), leer)
         self.assertEqual(self.aufrufe, [])
@@ -483,8 +484,10 @@ class DesktopMcpServerTests(unittest.TestCase):
         self.http.stop()
         elemente = self._knoepfe(150) + [{"name": "", "control_type": "EditControl", "is_password": True,
                                           "bounds": {"left": 5, "top": 5, "width": 50, "height": 20}}]
+        leer["sperre"] = {"grund": "inhalt", "programm": "chrome"}
         with mock.patch.object(self.server, "_http",
-                               return_value={"success": True, "window": {"title": "Seite"}, "elements": elemente}):
+                               return_value={"success": True, "window": {"title": "Seite"}, "elements": elemente}), \
+                mock.patch.object(self.server.blick, "programm_aus_pid", lambda pid: "chrome"):
             self.assertEqual(self.server.call_tool("desktop_elements", {}), leer)
         self.http.start()
 

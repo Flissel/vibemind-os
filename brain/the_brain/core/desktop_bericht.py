@@ -36,6 +36,8 @@ _GRUND = {
     "schon_eine_aufgabe": "Es lief schon eine andere Desktop-Aufgabe.",
     "beschaeftigt": "Das Gehirn war zu lange mit anderen Aufträgen beschäftigt.",
     "start_fehler": "Der Start der Aufgabe ist gescheitert.",
+    "start_zu_spaet": "Der Rechner hat den Start nicht bestätigt; getan wurde nichts. "
+                      "Gib den Auftrag bitte noch einmal.",
     "ohne_abschluss": "Die Aufgabe endete ohne Abschluss; ob sie fertig wurde, ist nicht bekannt.",
     "dienst_nicht_erreichbar": "Der Desktop-Dienst läuft gerade nicht.",
     "abgelaufen": "Die Aufgabe wurde nicht rechtzeitig abgeschlossen.",
@@ -52,8 +54,12 @@ _GRUND = {
     "aufgabenbuch_nicht_lesbar": "Das Aufgabenbuch des Desktops war nicht lesbar.",
     "bildschirm_nicht_lesbar": "Der Bildschirm konnte nicht gelesen werden.",
     "fenster_gesperrt": "Das aktive Fenster steht auf der Sperrliste.",
+    "programm_fehlt": "Das Programm ist auf diesem Rechner nicht zu finden.",
+    "start_fehlgeschlagen": "Windows hat das Programm nicht gestartet.",
+    "start_ungewiss": "Ob das Programm geöffnet wurde, ist ungewiss.",
     "falsches_fenster": "Das gemeinte Programm war nicht das aktive Fenster.",
     "auswahl_nicht_bestaetigt": "Der gewählte Eintrag war danach nicht ausgewählt.",
+    "schritt_zu_spaet": "Der Rechner war zu langsam; der letzte Schritt wurde nicht mehr ausgeführt.",
     "tippen_ohne_wirkung": "Der getippte Text kam am Bildschirm nicht an.",
     "kein_textziel": "Kein Textfeld hatte den Fokus.",
     "punkt_verdeckt": "Über dem Ziel lag ein anderes Fenster.",
@@ -120,6 +126,8 @@ def eintrag_aus_abschluss(abschluss: Mapping[str, Any]) -> dict[str, Any]:
     if abschluss.get("ausfuehrer") in _FREMD:
         # Ein fremdes Programm schreibt nicht ins Buch; gezählt sind seine Meldungen.
         fremd, anzahl = {"ausfuehrer": abschluss["ausfuehrer"]}, int(abschluss.get("aufrufe") or 0)
+    if grund == abschluss.get("grund") and abschluss.get("hinweis"):
+        fremd["hinweis"] = str(abschluss["hinweis"])    # eigener Satz der Schleife, genauer als der feste zum Grund
     begonnen, beendet = _zeit(buch.get("begonnen")), _zeit(buch.get("beendet"))
     # Unbekannt bleibt None: Wer den Stand liest, darf es nie für echte Klicks halten.
     trocken = next((t for t in (buch.get("trocken"), abschluss.get("trocken")) if isinstance(t, bool)), None)
@@ -165,7 +173,8 @@ def _teile(eintrag: Mapping[str, Any]) -> tuple[str, str]:
         return vorsatz, " ".join(teil for teil in (titel, _ergebnis(eintrag), umfang) if teil)
     if eintrag.get("zustand") == "abgebrochen" and eintrag.get("grund") in ANGEHALTEN:
         return "Angehalten: ", f"{titel} Bis dahin: {schritte}{f' ({fremd})' if fremd else ''}."
-    return _NICHT_GESCHAFFT, f"{titel} {grund_satz(eintrag.get('grund'))} {umfang}"
+    warum = _satz(eintrag.get("hinweis"), MAX_ERGEBNIS_ZITAT) or grund_satz(eintrag.get("grund"))
+    return _NICHT_GESCHAFFT, f"{titel} {warum} {umfang}"
 
 
 def einzelbericht(eintrag: Mapping[str, Any]) -> str:

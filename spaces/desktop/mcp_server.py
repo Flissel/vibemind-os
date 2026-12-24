@@ -48,13 +48,16 @@ MAX_TEXT_ZEICHEN = 2000
 MAX_BILDSCHIRMTEXT = 12000
 MAX_WARTEN_SEKUNDEN = 5
 MAX_ELEMENTE = 120
-ARTEN = ("click", "type", "key", "hotkey", "scroll", "wait", "note", "vorholen")
+ARTEN = ("click", "type", "key", "hotkey", "scroll", "wait", "note", "vorholen", "oeffnen")
 # Bewegen weder Maus noch Tastatur und brauchen deshalb keinen Blick auf den Bildschirm.
 OHNE_HANDLUNG = ("wait", "note")
 # "vorholen" holt ein offenes Fenster eines der festen Programme nach vorn (nie starten). Dafuer
 # braucht es keinen Blick, und geprueft wird nicht das gerade aktive Fenster, sondern das Fenster,
 # das nach vorn kaeme: Gesperrte Fenster holt app_start nie nach vorn.
-OHNE_BLICK = OHNE_HANDLUNG + ("vorholen",)
+# "oeffnen" tut dasselbe und startet das Programm, wenn kein freies Fenster offen ist. Am gerade aktiven Fenster
+# geschieht dabei nichts: Darum haelt auch ein gesperrtes den Schritt nicht auf.
+APP_SCHRITTE = ("vorholen", "oeffnen")
+OHNE_BLICK = OHNE_HANDLUNG + APP_SCHRITTE
 MAX_NOTIZ_ZEICHEN = 120
 # Nur was der Agent wirklich zu lesen bekommt, zählt als Blick; ein gespeichertes Bild nicht.
 # desktop_blick zählt nicht: Er zeigt keine Klickpunkte und ist für das Mitsehen gedacht.
@@ -206,7 +209,8 @@ TOOLS: list[dict[str, Any]] = [
                 "seconds": {"type": "number", "minimum": 0, "maximum": MAX_WARTEN_SEKUNDEN},
                 "why": {"type": "string", "maxLength": 120, "description": "One short line for the person watching."},
                 "programm": {"type": "string", "enum": list(app_start.PROGRAMME),
-                             "description": "Only for action vorholen: bring an open window of this program to the front. Never starts it."},
+                             "description": "Only for vorholen (bring an open window of this program to the front, never "
+                                            "start it) and oeffnen (the same, and start it if none is open)."},
                 "beleg": {"type": "string", "maxLength": 100,
                           "description": "Set by the brain only. With VIBEMIND_DESKTOP_NUR_GETIPPT=1 the call "
                                          "is refused without a valid one."},
@@ -348,15 +352,26 @@ def _sichtbare_fenster() -> tuple[list[dict[str, Any]], bool]:
 
 
 def _aktives_fenster() -> Optional[dict[str, Any]]:
-    """Das aktive Fenster nach der vollen Sperrliste: Programm, Titel UND Elemente.
+    """Wie ``_fenster_pruefen``, ohne den Grund der Sperre."""
+    return _fenster_pruefen()[0]
 
-    None heisst gesperrt. Geprueft werden bis zu 200 Elemente (ein Kennwortfeld steht oft erst weit
+
+def _fenster_pruefen() -> tuple[Optional[dict[str, Any]], Optional[dict[str, str]]]:
+    """(aktives Fenster, None) oder (None, Grund der Sperre).
+
+    Der Grund ist fuer die Meldung an den Menschen und nie ein Titel oder Elementname: ``{"grund": "fenster"}``,
+    wenn Programm oder Titel gesperrt sind, sonst ``{"grund": "inhalt", "programm": ...}``. Der Programmname steht
+    nur beim Inhalt: Dort ist es ein gewoehnliches Programm, das auch die Fensterliste nennt.
+
+    Das aktive Fenster nach der vollen Sperrliste: Programm, Titel UND Elemente.
+
+    Geprueft werden bis zu 200 Elemente (ein Kennwortfeld steht oft erst weit
     hinten). Ist das Fenster schon am Programm oder Titel gesperrt, wird der Dienst nicht gefragt.
     Wirft ToolError, wenn der Dienst die Elemente nicht liefert.
     """
     vorn = blick.vordergrund()
     if vorn is not None and blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
-        return None
+        return None, {"grund": "fenster"}
     antwort = _http("GET", f"/api/mcp/elements?max_elements={BLICK_ELEMENTE_GEPRUEFT}",
                     timeout=ELEMENTE_PRUEF_TIMEOUT)
     if not isinstance(antwort, Mapping) or antwort.get("success") is not True:
@@ -369,14 +384,16 @@ def _aktives_fenster() -> Optional[dict[str, Any]]:
     else:
         programm = str(vorn.get("programm") or "")
     alle = [e for e in (antwort.get("elements") or []) if isinstance(e, Mapping)]
+    if blick.gesperrt(programm, titel):
+        return None, {"grund": "fenster"}
     if blick.gesperrt(programm, titel, alle):
-        return None
+        return None, {"grund": "inhalt", "programm": blick.programm_kurz(programm)}
     # hwnd des Fensters, das der Dienst gelesen und das die Sperrliste geprueft hat (fuer die Pruefung,
     # ob ein Klick wirklich dieses Fenster trifft). None, wenn weder Dienst noch Windows es nennen.
     hwnd = fenster.get("hwnd") if isinstance(fenster.get("hwnd"), int) and not isinstance(fenster.get("hwnd"), bool) else None
     if hwnd is None and vorn is not None and isinstance(vorn.get("hwnd"), int):
         hwnd = vorn["hwnd"]
-    return {"titel": titel, "programm": programm, "alle": alle, "hwnd": hwnd}
+    return {"titel": titel, "programm": programm, "alle": alle, "hwnd": hwnd}, None
 
 
 def _screen_read() -> dict[str, Any]:
@@ -410,12 +427,12 @@ def _elements() -> dict[str, Any]:
     """Das aktive Fenster mit Klickpunkten, dazu Programm und die Liste der sichtbaren Fenster.
 
     Dieselbe Sperrliste wie ``desktop_blick``: Ein gesperrtes aktives Fenster liefert nur
-    ``gesperrt``, keine Elemente und keinen Titel. Geprueft werden bis zu 200 Elemente (ein
+    ``gesperrt`` und den Grund, keine Elemente und keinen Titel. Geprueft werden bis zu 200 Elemente (ein
     Kennwortfeld steht oft erst weit hinten), hinaus gehen hoechstens ``MAX_ELEMENTE``.
     """
-    aktiv = _aktives_fenster()
+    aktiv, sperre = _fenster_pruefen()
     if aktiv is None:
-        return {"gesperrt": True, "fenster": "", "programm": "", "elemente": [], "sichtbare_fenster": []}
+        return {"gesperrt": True, "sperre": sperre, "fenster": "", "programm": "", "elemente": [], "sichtbare_fenster": []}
     titel, programm, alle = aktiv["titel"], aktiv["programm"], aktiv["alle"]
     elemente = []
     for roh in alle:
@@ -708,11 +725,7 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 echt = True  # ab hier kann Windows gehandelt haben
                 ergebnis = app_start.ausfuehren(schluessel, modus)
                 ok = ergebnis["getan"] in ("vorgeholt", "gestartet")
-                meldung = ergebnis["getan"] + ("" if ergebnis.get("fenster_da") is not False else ", kein Fenster erschienen")
-                if ergebnis["getan"] == "gestartet" and ergebnis.get("fenster_da") and ergebnis.get("vorn") is False:
-                    meldung += ", Fenster nicht vorn"
-                if ergebnis.get("verdeckt_von"):
-                    meldung += ", verdeckt von " + str(ergebnis["verdeckt_von"])
+                meldung = app_start.meldung(ergebnis)
         except app_start.AppFehler as exc:
             meldung = str(exc)
         except OSError:
@@ -872,7 +885,7 @@ def _schritt_auftrag(arguments: Mapping[str, Any]) -> tuple[str, dict[str, Any],
     if art == "note":
         _nur(arguments, {"task_id", "action", "text"})
         return art, {"notiz": _text(arguments, "text", hoechstens=MAX_NOTIZ_ZEICHEN)}, {}, ""
-    if art == "vorholen":
+    if art in APP_SCHRITTE:
         _nur(arguments, {"task_id", "action", "programm", "why"})
         programm = arguments.get("programm")
         if programm not in app_start.PROGRAMME:
@@ -913,7 +926,8 @@ def _tipp_ausgang(antwort: Mapping[str, Any], ok: bool, meldung: str) -> tuple[b
 
 
 SCHRITT_GESPERRT = ("Das aktive Fenster steht auf der Sperrliste (Kennwort, Bank, Anmeldung, privat oder eine "
-                    "Datei mit Zugangsdaten); dort wird nichts geklickt und nichts getippt.")
+                    "Datei mit Zugangsdaten); dort wird nichts geklickt und nichts getippt. Klick ein anderes Fenster an "
+                    "und gib den Auftrag noch einmal.")
 
 
 # Ein Mausklick trifft das OBERSTE Fenster am Punkt, nicht das aktive (am Geraet gesehen, 01.12.2026:
@@ -949,9 +963,59 @@ def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, A
     return None if unter["hwnd"] == hwnd else punkt_verdeckt_meldung(unter.get("programm"))
 
 
+# Das Gehirn wartet 60 s auf eine Antwort (CAPABILITY_HTTP_TIMEOUT_S). Dauert es hier laenger, gilt der Aufruf dort
+# als gescheitert: Am 23.12.2026 brauchte das Anlegen der Aufgabendatei bei ueberlasteter Platte fast drei Minuten.
+# Dann darf weder eine Aufgabe offen bleiben noch ein Klick nachkommen.
+ANTWORT_FRIST_S = 45
+START_ZU_SPAET = "Zu spät angelegt: Auf diesen Start wartet niemand mehr."
+_uhr = time.monotonic
+
+
+def _eingang(arguments: Mapping[str, Any]) -> float:
+    """Seit wann das Gehirn wartet, auf ``_uhr``. Erst nach ``_ohne_beleg`` rufen: Dann ist das Zeichen geprueft.
+
+    OpenFang laesst Aufrufe nacheinander durch. Diese Wartezeit steht nur im Zeichen, das unmittelbar vor dem
+    Aufruf entsteht; ohne Zeichen zaehlt die Zeit ab hier.
+    """
+    if not beleg_verlangt(os.environ):
+        return _uhr()
+    return _uhr() - max(0.0, time.time() - int(str(arguments[BELEG_FELD]).partition(".")[0]))
+
+
+def _zu_spaet(eingang: float) -> bool:
+    return _uhr() - eingang > ANTWORT_FRIST_S
+
+
+def _zu_spaeten_start_schliessen(kennung: str) -> None:
+    for versuch in range(5):
+        try:
+            aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=START_ZU_SPAET)
+            return
+        except OSError:           # ein Leser haelt die Datei; Windows laesst dann keinen Tausch zu
+            if versuch == 4:
+                raise
+            time.sleep(0.2)
+
+
+def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    empfangen = _uhr()
+    _nur(arguments, {"task", "beleg"})
+    ohne = _ohne_beleg("desktop_task_start", arguments)
+    eingang = min(empfangen, _eingang(arguments))
+    arguments = ohne
+    aufgabe = aufgaben.beginnen(arguments.get("task"), trocken=not _ausfuehren_erlaubt(os.environ))
+    if _zu_spaet(eingang):
+        _zu_spaeten_start_schliessen(aufgabe["id"])
+        raise ToolError("start_zu_spaet: der Rechner war zu langsam; die Aufgabe ist geschlossen, getan wurde nichts")
+    return aufgabe
+
+
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    empfangen = _uhr()
     # Zuerst der Beleg (nur mit Schalter): ohne ihn wird nichts geprueft, gebucht oder ausgefuehrt.
-    arguments = _ohne_beleg("desktop_task_step", arguments)
+    ohne = _ohne_beleg("desktop_task_step", arguments)
+    eingang = min(empfangen, _eingang(arguments))
+    arguments = ohne
     art, ins_buch, an_dienst, pfad = _schritt_auftrag(arguments)
     kennung = arguments.get("task_id")
     warum = arguments.get("why")
@@ -968,7 +1032,7 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if art not in OHNE_BLICK:
         aktiv = None
         try:
-            aktiv = _aktives_fenster()
+            aktiv, sperre = _fenster_pruefen()
             frei = aktiv is not None
             pruef_fehler = ""
         except ToolError as exc:
@@ -986,7 +1050,9 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
             except aufgaben.AufgabenFehler:
                 pass  # schon beendet: der Schritt bleibt abgelehnt
-            raise ToolError("gesperrt: " + SCHRITT_GESPERRT)
+            # In Klammern der Grund fuer die Meldung des Gehirns, feste Form (siehe _fenster_pruefen).
+            zusatz = " ".join(f"{k}={v}" for k, v in (sperre or {}).items())
+            raise ToolError(f"gesperrt: {SCHRITT_GESPERRT} [{zusatz}]")
         # Trifft der Klick ueberhaupt das gepruefte Fenster? Sonst kein Schritt; die Aufgabe laeuft
         # weiter, der Aufrufer entscheidet (die Schleife beendet sie mit Grund).
         verdeckt = _punkt_pruefen(aktiv, art, an_dienst)
@@ -1000,18 +1066,18 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if art in OHNE_BLICK:
         aktiv = None
     try:
-        if art == "vorholen":
+        if art not in ("wait", "note") and _zu_spaet(eingang):
+            raise ToolError("schritt_zu_spaet: der Rechner war zu langsam; nichts ausgeführt")
+        if art in APP_SCHRITTE:
             # Ein Schritt der laufenden Aufgabe (das Werkzeug desktop_app braeuchte eine eigene Aufgabe,
-            # und es laeuft nur eine). Nur nach vorn holen, nie starten.
+            # und es laeuft nur eine). Gestartet wird nur mit "oeffnen".
             if aufgabe["trocken"] or not _ausfuehren_erlaubt(os.environ):
                 meldung = "trocken: gebucht, nicht ausgeführt"
             else:
                 echt = True
-                ausgang = app_start.ausfuehren(ins_buch["programm"], "vorholen")
-                ok = ausgang["getan"] == "vorgeholt"
-                meldung = str(ausgang["getan"])
-                if ok and ausgang.get("verdeckt_von"):
-                    meldung += ", verdeckt von " + blick.programm_kurz(ausgang["verdeckt_von"])
+                ausgang = app_start.ausfuehren(ins_buch["programm"], art)
+                ok = ausgang["getan"] in ("vorgeholt", "gestartet")
+                meldung = app_start.meldung(ausgang)
         elif art == "wait":
             time.sleep(float(ins_buch["seconds"]))
             meldung = "gewartet"
@@ -1037,6 +1103,10 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
         ok, meldung = False, str(exc)
     except app_start.AppFehler as exc:
         ok, meldung = False, str(exc)
+    except OSError:
+        if art not in APP_SCHRITTE:
+            raise
+        ok, meldung = False, "start_fehlgeschlagen: Windows hat das Programm nicht gestartet"
     schritt = aufgaben.schritt_abschliessen(
         kennung, begonnen["nr"], ok=ok, echt=echt, meldung=meldung, dauer_ms=int((time.monotonic() - start) * 1000)
     )
@@ -1072,10 +1142,7 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         if name == "desktop_screenshot":
             return _screenshot(arguments)
         if name == "desktop_task_start":
-            _nur(arguments, {"task", "beleg"})
-            arguments = _ohne_beleg("desktop_task_start", arguments)
-            trocken = not _ausfuehren_erlaubt(os.environ)
-            return aufgaben.beginnen(arguments.get("task"), trocken=trocken)
+            return _task_start(arguments)
         if name == "desktop_task_step":
             return _task_step(arguments)
         if name == "desktop_task_finish":

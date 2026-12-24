@@ -147,6 +147,23 @@ def test_andere_abbrueche_sind_nicht_angehalten():
     assert einzelbericht(eintrag(zustand="abgelaufen", grund="von_aussen_beendet")).startswith("Nicht geschafft: ")
 
 
+def test_weiss_die_schleife_mehr_steht_ihr_hinweis_im_bericht():
+    e = eintrag_aus_abschluss(abschluss(zustand="abgebrochen", grund="fenster_gesperrt", hinweis="Klick woanders hin.",
+                                        aufgabe=None))
+    assert "Klick woanders hin." in einzelbericht(e) and grund_satz("fenster_gesperrt") not in einzelbericht(e)
+
+
+def test_ohne_hinweis_bleibt_der_feste_satz_und_das_ergebnis_draussen():
+    text = einzelbericht(eintrag(zustand="abgebrochen", grund="fenster_gesperrt", ergebnis="Text vom Bildschirm"))
+    assert grund_satz("fenster_gesperrt") in text and "Bildschirm" not in text
+
+
+def test_ein_von_aussen_beendetes_buch_verwirft_den_hinweis():
+    e = eintrag_aus_abschluss({"zustand": "fehlgeschlagen", "grund": "start_ungewiss", "hinweis": "Ungewiss.",
+                               "aufgabe": {"aufgabe": "Öffne Word", "zustand": "abgebrochen"}})
+    assert e["grund"] == "von_aussen_beendet" and "hinweis" not in e
+
+
 def test_null_schritte():
     assert einzelbericht(eintrag(zustand="abgebrochen", grund="gestoppt", schritte=0)).endswith("Bis dahin: 0 Schritte.")
 
@@ -210,13 +227,13 @@ def test_jeder_grund_der_schleife_hat_einen_satz():
     codes = set(re.findall(r'abschluss\(\s*(?:zustand|"[a-z]+"),\s*"([a-z_]+)"', quelle))
     codes |= set(re.findall(r'"grund": "([a-z_]+)"', quelle)) | set(re.findall(r'abbrechen\("([a-z_]+)"', quelle))
     assert {"budget_erschoepft", "rundengrenze", "schleife_abgebrochen", "schon_eine_aufgabe"} <= codes
-    ohne_satz = sorted(c for c in codes - {"agent_meldet_fertig"} if grund_satz(c).startswith(UNBEKANNT))
+    ohne_satz = sorted(c for c in codes - {"agent_meldet_fertig", "programm_geoeffnet"} if grund_satz(c).startswith(UNBEKANNT))
     assert ohne_satz == []
 
 
 @pytest.mark.parametrize("code", [
     "budget_erschoepft", "zeitgrenze", "herkunft", "schon_eine_aufgabe", "beschaeftigt", "gestoppt",
-    "ohne_abschluss", "start_fehler", "not_aus", "dienst_nicht_erreichbar", "abgelaufen", "nur_getippt",
+    "ohne_abschluss", "start_fehler", "start_zu_spaet", "not_aus", "dienst_nicht_erreichbar", "abgelaufen", "nur_getippt",
 ])
 def test_die_gruende_der_leitstelle_haben_einen_satz(code):
     satz = grund_satz(code)

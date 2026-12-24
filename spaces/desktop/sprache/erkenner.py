@@ -27,7 +27,17 @@ _NACHSPANN = re.compile(
     r"|subtitles\s+by\b"
     r"|copyright\b.*\b(?:19|20)[0-9]{2}\b)",
     re.IGNORECASE | re.DOTALL)
-FLOSKELN = ("vielen dank fürs zuschauen", "thanks for watching", "bis zum nächsten mal")
+# Kürzel eines Senders mit Jahr, sonst nichts.
+_SENDER_JAHR = re.compile(r"\W*[A-ZÄÖÜ]{2,4}\W+(?:19|20)[0-9]{2}\W*")
+# Nur als ganzer Satz: „Schreib vielen Dank“ ist ein Auftrag.
+FLOSKELN = (
+    "vielen dank fürs zuschauen", "bis zum nächsten mal", "vielen dank", "danke", "danke schön", "dankeschön", "tschüss",
+    "thanks for watching", "thank you for watching", "thank you", "thank you very much", "thank you so much", "thanks",
+    "you", "bye", "bye bye",
+)
+# Ab diesem Anteil gilt die geratene Sprache. Gemessen am Modell „small“ mit kurzen Sätzen einer Windows-Stimme: richtig
+# erkanntes Englisch lag bei mindestens 0,98, falsch geratene Sprachen lagen bei höchstens 0,55.
+SPRACHE_KLAR = 0.8
 
 
 @dataclass(frozen=True)
@@ -61,8 +71,10 @@ def _whisper_modell(modell: str, **angaben: Any) -> Any:
 class WhisperErkenner:
     """Lädt das Modell beim ersten Gebrauch. Nach einem Fehlschlag versucht es der nächste Gebrauch neu."""
 
-    def __init__(self, modell: str, *, fabrik: Callable[..., Any] | None = None) -> None:
+    def __init__(self, modell: str, *, sprache: str | None = None, fabrik: Callable[..., Any] | None = None) -> None:
+        """``sprache`` gilt, wenn das Modell die gesprochene nicht klar erkennt; ``None``: seine Vermutung gilt immer."""
         self._name = modell
+        self._sprache = sprache
         self._fabrik = fabrik or _whisper_modell
         self._sperre = threading.Lock()
         self._modell: Any = None
@@ -73,17 +85,29 @@ class WhisperErkenner:
         return self._stand
 
     def erkenne(self, ton: numpy.ndarray) -> Erkannt:
-        abschnitte, info = self._geladen().transcribe(
-            ton, language=None, vad_filter=True, condition_on_previous_text=False)
-        abschnitte = list(abschnitte)    # erkannt wird erst beim Durchlaufen
+        abschnitte, info = self._verstehe(ton, None)
+        geraten, anteil = info.language, info.language_probability
+        if self._sprache is not None and geraten != self._sprache and anteil < SPRACHE_KLAR:
+            abschnitte, info = self._verstehe(ton, self._sprache)
+        erkannt = self._zusammen(list(abschnitte), info.language)    # erkannt wird erst beim Durchlaufen
+        # Nur Messwerte, nie der Satz: Ohne sie ist hinterher nicht zu klären, warum etwas falsch verstanden wurde.
+        LOG.info("Erkannt: ton=%.1fs geraten=%s %.2f sprache=%s sicherheit=%.2f kein_ton=%.2f", len(ton) / 16000,
+                 geraten, anteil, erkannt.sprache, erkannt.sicherheit, erkannt.kein_ton)
+        return erkannt
+
+    def _verstehe(self, ton: numpy.ndarray, sprache: str | None) -> Any:
+        return self._geladen().transcribe(ton, language=sprache, vad_filter=True, condition_on_previous_text=False)
+
+    @staticmethod
+    def _zusammen(abschnitte: list[Any], sprache: str) -> Erkannt:
         if not abschnitte:
-            return Erkannt(text="", sprache=info.language, sicherheit=-9.0, kein_ton=1.0)
+            return Erkannt(text="", sprache=sprache, sicherheit=-9.0, kein_ton=1.0)
         dauern = [a.end - a.start for a in abschnitte]
         if sum(dauern) <= 0:
             dauern = [1.0] * len(abschnitte)
         return Erkannt(
             text=" ".join(a.text.strip() for a in abschnitte).strip(),
-            sprache=info.language,
+            sprache=sprache,
             sicherheit=sum(d * a.avg_logprob for d, a in zip(dauern, abschnitte)) / sum(dauern),
             kein_ton=max(a.no_speech_prob for a in abschnitte),
         )
@@ -114,6 +138,6 @@ def unsinn(erkannt: Erkannt) -> str | None:
     if erkannt.sicherheit < -1.2:
         return "unsicher"
     satz = " ".join(re.findall(r"\w+", erkannt.text.casefold()))    # ohne Satzzeichen
-    if _NACHSPANN.match(erkannt.text) or satz in FLOSKELN:
+    if _NACHSPANN.match(erkannt.text) or _SENDER_JAHR.fullmatch(erkannt.text) or satz in FLOSKELN:
         return "floskel"
     return None

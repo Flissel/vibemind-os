@@ -52,8 +52,8 @@ def erkenner(monkeypatch):
         ergebnis: object = Erkannt(SATZ, "de", -0.21, 0.02)
         toene: list = []
 
-        def __init__(self, modell):
-            assert modell == "small"
+        def __init__(self, modell, *, sprache):
+            assert (modell, sprache) == ("small", "de")
 
         def erkenne(self, ton):
             self.toene.append(ton)
@@ -279,6 +279,24 @@ def test_uebergeben_verfolgt_bis_zum_bericht(uebergeben, capsys):
     aus = capsys.readouterr().out
     assert klient.verlauf == [("auftrag", SATZ)]
     assert FERTIG["bericht"] in aus and "Strg+C" in aus and aus.count("Läuft") == 1
+
+
+def test_steuerzeichen_aus_dem_gehirn_kommen_nicht_auf_die_konsole(uebergeben, capsys):
+    """Titel und Ergebnis im Bericht können vom Bildschirm oder aus einem Modell stammen."""
+    assert uebergeben(Klient([stand("fertig", "Erledigt:\x1b[2J\x07 a\r\nZweite Zeile\u202e.")])) == 0
+    aus = capsys.readouterr().out
+    assert "Zweite Zeile" in aus and "\nZweite" in aus
+    assert not set("\x1b\x07\r\u202e") & set(aus)
+
+
+def test_auch_die_antwort_auf_den_stopp_und_der_eigene_satz_sind_gefiltert(capsys):
+    class Angehalten:
+        def stopp(self):
+            return {"ok": True, "text": "Angehalten.\x1b]0;x\x07"}
+    assert probe.halte_an(Angehalten()) == 1
+    assert probe.main(["--text", "Öffne\x1b[31m den Editor"]) == 0
+    aus = capsys.readouterr().out
+    assert "Angehalten." in aus and "den Editor" in aus and not set("\x1b\x07") & set(aus)
 
 
 @pytest.mark.parametrize("zustand", ["abgelehnt", "fehlgeschlagen", "abgebrochen", "abgelaufen"])

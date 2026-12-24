@@ -23,8 +23,8 @@ import time
 from typing import Any, Callable, Mapping, Optional
 
 from .desktop_schleife_contract import (
-    AGENT, ANWEISUNG, EREIGNISSE, AktionAbgelehnt, AufrufAbgelehnt, ZIEL_SERVER, auswahl_bestaetigt, protokoll_ziel,
-    pruefe_aktion, pruefe_aufruf,
+    AGENT, ANWEISUNG, EREIGNISSE, SPERR_ZUSATZ, AktionAbgelehnt, AufrufAbgelehnt, ZIEL_SERVER, auswahl_bestaetigt,
+    protokoll_ziel, pruefe_aktion, pruefe_aufruf,
 )
 
 logger = logging.getLogger(__name__)
@@ -79,6 +79,8 @@ def _in_worten(schritt: Mapping[str, Any], ziel: Any = None) -> str:
         return "Tasten " + "+".join(str(k) for k in schritt.get("keys") or []) + " drücken"
     if art == "scroll":
         return f"{schritt.get('amount')}× nach {schritt.get('direction')} rollen"
+    if art == "oeffnen":
+        return f"{_akkusativ(str(schritt.get('programm')))} öffnen"
     return art or "unbekannter Schritt"
 
 
@@ -130,7 +132,8 @@ KEIN_TEXTZIEL_HINWEIS = ("Getippt wurde nichts: Kein Textfeld hatte den Fokus. "
 # Am Geraet gesehen (01.12.2026): Ein aus dem Hintergrund gestartetes Fenster kommt nicht nach vorn.
 # Nennt der AUFTRAG eines der festen Programme (Editor, Chrome, Explorer), wird deshalb nur getippt
 # und nur eine Taste gedrueckt, wenn dieses Programm nachweislich das aktive Fenster ist.
-PROGRAMM_DATEI = {"editor": "notepad", "chrome": "chrome", "explorer": "explorer"}
+PROGRAMM_DATEI = {"editor": "notepad", "chrome": "chrome", "explorer": "explorer",
+                  "word": "winword", "excel": "excel", "powerpoint": "powerpnt"}
 
 
 FALSCHES_FENSTER_TEXT = ("{nom} ist nicht das aktive Fenster; getippt wurde nichts. "
@@ -148,6 +151,95 @@ def _akkusativ(schluessel: str) -> str:
     return ANZEIGE.get(schluessel, "das Programm")
 
 
+# Bei diesen Gruenden sagt der Satz der Schleife mehr als der feste im Bericht: welches Programm und was zu tun ist.
+# Er ist hier immer eigener Wortlaut, nie Text vom Bildschirm oder aus dem Modell.
+MIT_HINWEIS = ("fenster_gesperrt", "programm_fehlt", "start_fehlgeschlagen", "start_ungewiss", "falsches_fenster")
+
+
+SCHRITT_ZU_SPAET_TEXT = "Der Rechner war zu langsam; der letzte Schritt wurde nicht mehr ausgeführt."
+
+
+def _sperre_aus(meldung: str) -> Optional[dict[str, Optional[str]]]:
+    treffer = SPERR_ZUSATZ.search(meldung)
+    return {"grund": treffer.group(1), "programm": treffer.group(2)} if treffer else None
+
+
+def _gesperrt_text(sperre: Any = None) -> str:
+    """Warum die Aufgabe am aktiven Fenster endet und was zu tun ist; nie ein Titel oder Elementname."""
+    sperre = sperre if isinstance(sperre, Mapping) else {}
+    was = "Das aktive Fenster steht auf der Sperrliste"
+    if sperre.get("grund") == "inhalt":
+        name = str(sperre.get("programm") or "")
+        klammer = f" ({name})" if re.fullmatch(r"[a-z0-9._-]{1,40}", name) else ""
+        was = f"Im aktiven Fenster{klammer} steht etwas, das nach Zugangsdaten aussieht"
+    return f"{was}; dort wird nichts geklickt und nichts getippt. Klick ein anderes Fenster an und gib den Auftrag noch einmal."
+
+
+def _ende_nach_fehler(meldung: str, abschluss: Callable[..., dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Das Ende der Aufgabe, wenn der Werkzeug-Dienst einen eigenen Schritt der Schleife ablehnt; None: weiter."""
+    if meldung.startswith("not_aus"):
+        return abschluss("abgebrochen", "not_aus", "Angehalten ueber die Datei STOP.")
+    if meldung.startswith("nur_getippt"):
+        return abschluss("fehlgeschlagen", "beleg_abgelehnt",
+                         "Der Werkzeug-Dienst hat den Beleg für diesen Schritt nicht angenommen; "
+                         "es wurde nichts ausgeführt.")
+    if meldung.startswith("aufgabe_beendet") or meldung.startswith("schritte_erschoepft"):
+        return abschluss("abgebrochen", "von_aussen_beendet", meldung, schon_beendet=True)
+    return None
+
+
+def _programm_oeffnen(task_id: str, schluessel: str, nur_oeffnen: bool, werkzeug: Callable[[str, dict], Any],
+                      abschluss: Callable[..., dict[str, Any]], gebucht: Callable[[Mapping[str, Any], Any], None],
+                      ) -> tuple[bool, Optional[dict[str, Any]]]:
+    """Oeffnet das Programm, mit dem der AUFTRAG beginnt. (erledigt, Ende der Aufgabe oder None).
+
+    Nicht erledigt und ohne Ende heisst: Der Werkzeug-Dienst ist aelter und kennt den Schritt nicht. Am gerade
+    aktiven Fenster geschieht nichts, darum laeuft der Schritt vor der Sperrliste. Danach gilt sie wieder.
+    """
+    schritt = {"action": "oeffnen", "programm": schluessel, "why": "Programm aus dem Auftrag öffnen"}
+    akk, nom = _akkusativ(schluessel), _nominativ(schluessel)
+    try:
+        antwort = werkzeug("desktop_task_step", {"task_id": task_id, **schritt})
+    except WerkzeugFehler as fehler:
+        meldung = str(fehler)
+        logger.info("[desktop] Programm %s nicht geoeffnet: %s", schluessel, meldung.split(":", 1)[0][:40])
+        ende = _ende_nach_fehler(meldung, abschluss)
+        if ende is None and not meldung.startswith("eingabe_ungueltig"):
+            ende = abschluss("fehlgeschlagen", "start_ungewiss",
+                             f"{nom}: Der Werkzeug-Dienst hat das Öffnen nicht bestätigt. Sieh nach, ob es offen ist.")
+        return False, ende
+    ausgang = antwort.get("schritt") if isinstance(antwort, Mapping) else None
+    ausgang = ausgang if isinstance(ausgang, Mapping) else {}
+    meldung = str(ausgang.get("meldung") or "")
+    gebucht(schritt, ausgang.get("ok"))
+    if ausgang.get("ok") is not True:
+        if meldung.startswith("schritt_zu_spaet"):
+            return True, abschluss("fehlgeschlagen", "schritt_zu_spaet", SCHRITT_ZU_SPAET_TEXT)
+        if meldung.startswith("programm_fehlt"):
+            return True, abschluss("fehlgeschlagen", "programm_fehlt", f"{nom} ist auf diesem Rechner nicht zu finden.")
+        if meldung.startswith("nicht_vorn"):
+            return True, abschluss("fehlgeschlagen", "falsches_fenster",
+                                   f"Windows hat {akk} nicht nach vorn gelassen; getippt wurde nichts.")
+        return True, abschluss("fehlgeschlagen", "start_fehlgeschlagen", f"Windows hat {akk} nicht geöffnet.")
+    if meldung.startswith("trocken"):
+        return True, abschluss("fertig", "programm_geoeffnet", "") if nur_oeffnen else None
+    vorn = False
+    if "kein Fenster erschienen" in meldung:
+        text = f"{nom} ist gestartet, ein Fenster war nach einigen Sekunden aber noch nicht zu sehen."
+    elif "Fenster nicht vorn" in meldung:
+        text = f"{nom} ist geöffnet, das Fenster liegt aber nicht vorn."
+    else:
+        vorn = True
+        text = f"{nom} ist geöffnet." if meldung.startswith("gestartet") else f"{nom} war schon offen und liegt jetzt vorn."
+        darueber = _programm_aus(meldung, r", verdeckt von ([a-z0-9._-]{1,40}|einem anderen Programm)$")
+        if darueber:
+            text += f" Darüber liegt ein Fenster von {darueber}."
+    if nur_oeffnen:
+        return True, abschluss("fertig", "programm_geoeffnet", text)
+    # Der Rest des Auftrags gilt dem neuen Fenster. Liegt es nicht vorn, traefe er das alte.
+    return True, None if vorn else abschluss("fehlgeschlagen", "falsches_fenster", text + " Weiter wurde nichts getan.")
+
+
 def _zielprogramm_vorholen(task_id: str, gemeint: str, werkzeug: Callable[[str, dict], Any],
                            abschluss: Callable[..., dict[str, Any]]) -> Optional[dict[str, Any]]:
     """Holt das im AUFTRAG genannte Programm nach vorn. None: weiter in der Runde; sonst das Ende.
@@ -163,14 +255,9 @@ def _zielprogramm_vorholen(task_id: str, gemeint: str, werkzeug: Callable[[str, 
                                                  "why": "Zielprogramm nach vorn holen"})
     except WerkzeugFehler as fehler:
         meldung = str(fehler)
-        if meldung.startswith("not_aus"):
-            return abschluss("abgebrochen", "not_aus", "Angehalten ueber die Datei STOP.")
-        if meldung.startswith("nur_getippt"):
-            return abschluss("fehlgeschlagen", "beleg_abgelehnt",
-                             "Der Werkzeug-Dienst hat den Beleg für diesen Schritt nicht angenommen; "
-                             "es wurde nichts ausgeführt.")
-        if meldung.startswith("aufgabe_beendet") or meldung.startswith("schritte_erschoepft"):
-            return abschluss("abgebrochen", "von_aussen_beendet", meldung, schon_beendet=True)
+        ende = _ende_nach_fehler(meldung, abschluss)
+        if ende is not None:
+            return ende
         # Werkzeug-Dienst aelteren Stands kennt den Schritt nicht: weiter wie bisher. Vor dem Tippen
         # prueft die Schleife ohnehin, welches Programm vorn ist.
         logger.info("[desktop] Zielprogramm %s nicht vorgeholt: %s", gemeint, meldung.split(":", 1)[0][:40])
@@ -182,11 +269,12 @@ def _zielprogramm_vorholen(task_id: str, gemeint: str, werkzeug: Callable[[str, 
         return None  # vorgeholt, oder im Trockenlauf gebucht
     nom, akk = _nominativ(gemeint), _akkusativ(gemeint)
     if meldung.startswith("nicht_offen"):
-        # Kein offenes (freies) Fenster des Programms. Gestartet wird hier nie. Die Aufgabe laeuft weiter
-        # wie bisher: Der Auftrag kann gerade das Oeffnen verlangen ("Öffne den Editor und …"), und das
-        # geht ueber gepruefte Klicks. Vor jedem Tippen prueft die Schleife ohnehin, welches Programm
+        # Kein offenes (freies) Fenster des Programms. Gestartet wird hier nie, das tut nur _programm_oeffnen,
+        # wenn der Auftrag damit beginnt. Die Aufgabe laeuft weiter wie bisher, ueber gepruefte Klicks. Vor jedem Tippen prueft die Schleife ohnehin, welches Programm
         # vorn ist; dann endet die Aufgabe mit Grund. Der gescheiterte Schritt steht im Aufgabenbuch.
         return None
+    if meldung.startswith("schritt_zu_spaet"):
+        return abschluss("fehlgeschlagen", "schritt_zu_spaet", SCHRITT_ZU_SPAET_TEXT)
     if meldung.startswith("nicht_vorn"):
         return abschluss("fehlgeschlagen", "falsches_fenster",
                          f"Windows hat {akk} nicht nach vorn gelassen; getippt wurde nichts.")
@@ -199,16 +287,83 @@ def _programm_aus(meldung: str, muster: str) -> Optional[str]:
     return treffer.group(1) if treffer else None
 
 
-def gemeintes_programm(auftrag: str) -> Optional[str]:
-    """Schluessel des einen festen Programms, das der AUFTRAG nennt; None bei keinem oder mehreren."""
+# Word, Excel und PowerPoint sind auch gewoehnliche Woerter in dem Text, den ein AUFTRAG tippen laesst ("schreibe
+# Excel ist toll", "type the word hello"). Als Programm zaehlen sie nur in der ersten Ortsangabe des Satzes ("in mein
+# Word", "in die Excel-Tabelle") und davor hinter "aus" oder, vor dem Tippen, hinter einem Wort fuers Oeffnen und
+# Vorholen. Beim Tippen ist auch "an Erika" oder "auf Slack" ein Ort.
+_OFFICE = {"word": "word", "excel": "excel", "powerpoint": "power ?point"}
+_OFFICE_DAVOR = (r"(?:(?:das|dem|den|die|der|ein|eine[mnrs]?|meine?[mnrs]?|offene[mnrs]?|neue[mnrs]?|bitte|mal|mir|jetzt|zu|nach|to"
+                 r"|microsoft|ms) ){0,3}")
+_OFFICE_DATEI = r"[ -](?:dokument|datei|tabelle|mappe|präsentation|document|file|sheet|presentation)"
+_TIPPEN = re.compile(r" (?:schreib|tipp|gib|trag|füg|fueg|such|find|google|antwort|send|schick|sag"
+                     r"|type|write|enter|search|reply|answer)")
+_ORTSANGABE = re.compile(r" (?:in|im|ins|into|bei) ")
+_ORT_BEIM_TIPPEN = re.compile(r" (?:in|im|ins|into|bei|an|ans|auf|to) ")
+_OFFICE_VERB = r" (?:öffne|oeffne|starte?|open|launch|hole?|bringe?|wechs(?:le|el|eln)|gehe?|switch|go) "
+
+
+_OFFICE_BEGINN = r"(?: (?:bitte|mal|jetzt|okay|ok|hey|please|now))*" + _OFFICE_VERB
+
+
+def _nur_woerter(auftrag: Any) -> str:
+    return " " + re.sub(r"[^0-9a-zäöüß-]+", " ", str(auftrag or "").lower()).strip() + " "
+
+
+def _office_genannt(text: str, schon: bool) -> set[str]:
+    """Office-Programme, die der AUFTRAG (klein, nur Woerter) als Ziel nennt. ``schon``: eines steht bereits fest."""
+    tippen = _TIPPEN.search(text)
+    ab = tippen.start() if tippen else len(text)
+    ort = _ORTSANGABE.search(text, 0, ab + 1) or _ORT_BEIM_TIPPEN.search(text, ab)
+    davor, danach = (text[:ort.start() + 1], text[ort.end():]) if ort else (text, "")
+
+    def treffer(muster: str, teil: str) -> set[str]:
+        return {s for s, name in _OFFICE.items() if re.search(muster % name, teil)}
+
+    ziele = treffer(_OFFICE_VERB + _OFFICE_DAVOR + "%s(?:" + _OFFICE_DATEI + ")? ", davor[:ab + 1])
+    ziele |= {s for s, name in _OFFICE.items()
+              if re.match(rf"{_OFFICE_DAVOR}{name}(?:{_OFFICE_DATEI})? |the {name}{_OFFICE_DATEI} ", danach)}
+    return ziele | treffer(r" (?:aus|from) (?:microsoft |ms )?%s ", davor) if ziele or schon else set()
+
+
+def genannte_programme(auftrag: str) -> frozenset[str]:
+    """Schluessel der festen Programme, die der AUFTRAG nennt.
+
+    Editor, Chrome und Explorer gehen vor: Sind sie genannt, kann Office auch nur im zu tippenden Text stehen
+    ("Schreibe Gern in Excel in den Editor"). Das Programm, mit dessen Oeffnen der AUFTRAG beginnt, zaehlt immer.
+    """
     try:
         from .desktop_app import NAMEN
     except Exception:  # noqa: BLE001
+        return frozenset()
+    text = _nur_woerter(auftrag)
+    gefunden = {schluessel for schluessel, namen in NAMEN.items() if schluessel not in _OFFICE
+                and any(" " + " ".join(n.split()) + " " in text for n in namen)}
+    oeffnen = _oeffnen_aus(auftrag)
+    start = {oeffnen[0]} if oeffnen else set()
+    if not gefunden:
+        gefunden = _office_genannt(text, bool(start))
+    return frozenset(gefunden | start)
+
+
+def gemeintes_programm(auftrag: str) -> Optional[str]:
+    """Das Programm, das nach vorn gehoert: das zu oeffnende, sonst das einzige genannte; None bei mehreren.
+
+    Office kommt nur nach vorn, wenn der AUFTRAG mit dem Oeffnen oder Vorholen beginnt. "Schreibe Hallo in Word" und
+    "Schreibe die Zahlen stehen in Excel" sind gleich gebaut; dort wird nur geprueft, ob es schon vorn ist.
+    """
+    oeffnen, genannt = _oeffnen_aus(auftrag), genannte_programme(auftrag)
+    if oeffnen:
+        return oeffnen[0]
+    schluessel = next(iter(genannt)) if len(genannt) == 1 else None
+    if schluessel in _OFFICE and not re.match(
+            _OFFICE_BEGINN + _OFFICE_DAVOR + _OFFICE[schluessel] + r"\b", _nur_woerter(auftrag)):
         return None
-    text = " " + re.sub(r"[^0-9a-zäöüß-]+", " ", str(auftrag or "").lower()) + " "
-    gefunden = {schluessel for schluessel, namen in NAMEN.items()
-                if any(" " + " ".join(n.split()) + " " in text for n in namen)}
-    return next(iter(gefunden)) if len(gefunden) == 1 else None
+    return schluessel
+
+
+def _oeffnen_aus(auftrag: Any) -> Optional[tuple[str, bool]]:
+    from .desktop_app import oeffnen_aus_auftrag   # erst hier: desktop_app braucht diese Datei
+    return oeffnen_aus_auftrag(auftrag)
 
 
 def _programm_passt(schluessel: str, programm: Any) -> bool:
@@ -301,7 +456,10 @@ def fuehre_aufgabe(
     vorher: Optional[str] = None  # Aktion des unmittelbar vorher ausgefuehrten Schritts
     vorher_fenster = ""  # Fenster, in dem dieser Schritt geprueft wurde
     offene_auswahl: Optional[Mapping[str, Any]] = None  # Auswahl, deren Zustand noch zu pruefen ist
-    gemeint = gemeintes_programm(auftrag)  # festes Programm, das der AUFTRAG nennt (oder None)
+    gemeint = gemeintes_programm(auftrag)  # festes Programm, das nach vorn gehoert (oder None)
+    genannt = genannte_programme(auftrag)  # getippt wird nur, wenn eines davon vorn ist; leer: keine Aussage
+    oeffnen = _oeffnen_aus(auftrag)  # (Programm, nur oeffnen), wenn der AUFTRAG damit beginnt; sonst None
+    oeffnen_versucht = False
     vorgeholt = False  # das Zielprogramm wird je Aufgabe hoechstens einmal nach vorn geholt
     verdeckt_von: Optional[str] = None  # Programm eines Fensters, das beim Tippen ueber dem Ziel lag
     tipp_davor: Optional[tuple] = None  # gelesener Bildschirm vor dem letzten echten Tipp-Schritt
@@ -310,6 +468,9 @@ def fuehre_aufgabe(
     geplant: list[str] = []  # gebuchte Schritte in Worten
 
     def abschluss(zustand: str, grund: str, text: str, *, schon_beendet: bool = False) -> dict[str, Any]:
+        # Fuer den Bericht: nur der eigene Satz, ohne die geplanten Schritte eines Trockenlaufs (darin stehen
+        # Elementnamen und getippter Text).
+        hinweis = text if grund in MIT_HINWEIS else ""
         if verdeckt_von:
             text = text.rstrip() + f" Hinweis: Beim Tippen lag ein Fenster von {verdeckt_von} über dem Ziel; zu sehen war es nicht."
         if trocken is True:
@@ -321,13 +482,17 @@ def fuehre_aufgabe(
                 pass  # z. B. inzwischen von aussen beendet; der Stand im Buch gilt
         return {"task_id": task_id, "zustand": zustand, "grund": grund, "ergebnis": text, "agentenlaeufe": laeufe,
                 "aufrufe": _aufrufe_seit_start(),
-                "trocken": trocken, "geplant": list(geplant)}
+                "trocken": trocken, "geplant": list(geplant), **({"hinweis": hinweis} if hinweis else {})}
 
     def vermerk(text: str) -> None:
         try:
             werkzeug("desktop_task_step", {"task_id": task_id, "action": "note", "text": text[:120]})
         except (WerkzeugFehler, FreigabeAusstehend):
             pass
+
+    def gebucht(schritt: Mapping[str, Any], ok: Any) -> None:
+        _protokolliere(task_id, schritt, [], ok, spur, herkunft, "fester-satz")
+        geplant.append(_in_worten(schritt))
 
     # Aufrufe statt Runden (gemessen 01.12.2026: drei Buchungen bei zwei Runden). Der Tagesrest sinkt
     # mit jedem einzelnen Modellaufruf am Waechter, auch mit denen, die OpenFang innerhalb EINES
@@ -350,6 +515,8 @@ def fuehre_aufgabe(
     except Exception:  # noqa: BLE001 - ein kaputter Waechter heisst: nicht starten
         rest = 0
     runden = min(max_runden, MAX_RUNDEN, rest)
+    if oeffnen and oeffnen[1]:
+        runden = max(1, runden)  # reines Oeffnen fragt kein Modell; vor jedem Modellaufruf wird der Rest neu gelesen
     if runden < 1:
         return abschluss("fehlgeschlagen", "budget_erschoepft", f"Das Tagesbudget von {denker} reicht fuer keine Runde.")
     rest_am_start = rest
@@ -377,7 +544,26 @@ def fuehre_aufgabe(
             elemente, fenster, text, gesehen = [], "", "", False
             programm, sichtbar, text_gesperrt, elemente_gekuerzt = "", [], False, False
             try:
-                gelesen = werkzeug("desktop_elements", {})
+                try:
+                    gelesen = werkzeug("desktop_elements", {})
+                except WerkzeugFehler:
+                    if oeffnen_versucht or not oeffnen:
+                        raise
+                    gelesen = {}  # zum Oeffnen muss das gerade aktive Fenster nicht lesbar sein
+                if oeffnen and not oeffnen_versucht:
+                    oeffnen_versucht = True
+                    # Desktop und Taskleiste gehoeren auch zum Explorer: Ob ein Ordnerfenster vorn liegt, weiss nur
+                    # der Werkzeug-Dienst.
+                    if oeffnen[0] != "explorer" and _programm_passt(oeffnen[0], gelesen.get("programm")):
+                        vorgeholt = True
+                        if oeffnen[1]:
+                            return abschluss("fertig", "programm_geoeffnet", f"{_nominativ(oeffnen[0])} liegt schon vorn.")
+                    else:
+                        vorgeholt, ende = _programm_oeffnen(task_id, *oeffnen, werkzeug, abschluss, gebucht)
+                        if ende is not None:
+                            return ende
+                        if vorgeholt or not gelesen:
+                            gelesen = werkzeug("desktop_elements", {})
                 # Zielprogramm einmal selbst nach vorn holen (am Geraet gesehen, 01.12.2026): Der Satz
                 # wird in der App getippt, also ist die App das aktive Fenster; ein Auftrag "… in den
                 # Editor" erreichte den Editor sonst nie. Nur vorholen, nie starten, kein Agentenlauf.
@@ -389,8 +575,7 @@ def fuehre_aufgabe(
                     gelesen = werkzeug("desktop_elements", {})
                 if gelesen.get("gesperrt") is True:
                     # Kennwortmanager, Bank, privates Fenster, Anmeldung: Der Agent wird nicht gefragt.
-                    return abschluss("abgebrochen", "fenster_gesperrt",
-                                     "Das aktive Fenster steht auf der Sperrliste; dort arbeitet die Schleife nicht.")
+                    return abschluss("abgebrochen", "fenster_gesperrt", _gesperrt_text(gelesen.get("sperre")))
                 alle = list(gelesen.get("elemente") or [])
                 elemente = alle[:MAX_ELEMENTE]
                 elemente_gekuerzt = len(alle) > MAX_ELEMENTE or gelesen.get("elemente_gekuerzt") is True
@@ -502,19 +687,20 @@ def fuehre_aufgabe(
             # Tippen und Tasten gehen an das Fenster, das im Moment des Schritts vorn liegt. Nennt der
             # AUFTRAG ein festes Programm, wird jetzt (nach dem Ueberlegen des Agenten) frisch gelesen,
             # welches Programm vorn ist. Ist es ein anderes oder nicht bestimmbar: kein Schritt.
-            if gemeint and aktion["schritt"].get("action") in BLIND_NACH_TIPPEN:
+            if genannt and aktion["schritt"].get("action") in BLIND_NACH_TIPPEN:
+                ziel = gemeint or (next(iter(genannt)) if len(genannt) == 1 else None)
+                falsch = (FALSCHES_FENSTER_TEXT.format(nom=_nominativ(ziel), akk=_akkusativ(ziel)) if ziel
+                          else "Keines der genannten Programme ist das aktive Fenster; getippt wurde nichts.")
                 try:
                     jetzt = werkzeug("desktop_elements", {})
                 except WerkzeugFehler:
-                    return abschluss("fehlgeschlagen", "falsches_fenster", FALSCHES_FENSTER_TEXT.format(
-                        nom=_nominativ(gemeint), akk=_akkusativ(gemeint)))
+                    return abschluss("fehlgeschlagen", "falsches_fenster", falsch)
                 if isinstance(jetzt, Mapping) and jetzt.get("gesperrt") is True:
-                    return abschluss("abgebrochen", "fenster_gesperrt",
-                                     "Das aktive Fenster steht auf der Sperrliste; dort arbeitet die Schleife nicht.")
-                if not isinstance(jetzt, Mapping) or not _programm_passt(gemeint, jetzt.get("programm")):
+                    return abschluss("abgebrochen", "fenster_gesperrt", _gesperrt_text(jetzt.get("sperre")))
+                if not isinstance(jetzt, Mapping) or not any(
+                        _programm_passt(p, jetzt.get("programm")) for p in genannt):
                     vermerk(f"Runde {runde}: {aktion['schritt'].get('action')} nicht gesendet, falsches Fenster vorn")
-                    return abschluss("fehlgeschlagen", "falsches_fenster", FALSCHES_FENSTER_TEXT.format(
-                        nom=_nominativ(gemeint), akk=_akkusativ(gemeint)))
+                    return abschluss("fehlgeschlagen", "falsches_fenster", falsch)
 
             try:
                 ergebnis = werkzeug("desktop_task_step", {"task_id": task_id, **aktion["schritt"]})
@@ -525,8 +711,7 @@ def fuehre_aufgabe(
                 if meldung.startswith("gesperrt"):
                     # Der Werkzeug-Dienst hat im Moment des Schritts ein gesperrtes Fenster gefunden
                     # und die Aufgabe selbst beendet.
-                    return abschluss("abgebrochen", "fenster_gesperrt",
-                                     "Das aktive Fenster steht auf der Sperrliste; dort arbeitet die Schleife nicht.",
+                    return abschluss("abgebrochen", "fenster_gesperrt", _gesperrt_text(_sperre_aus(meldung)),
                                      schon_beendet=True)
                 if meldung.startswith("aufgabe_beendet") or meldung.startswith("schritte_erschoepft"):
                     return abschluss("abgebrochen", "von_aussen_beendet", meldung, schon_beendet=True)
@@ -562,6 +747,8 @@ def fuehre_aufgabe(
                     return abschluss("fehlgeschlagen", "punkt_nicht_pruefbar",
                                      "Welches Fenster unter dem Ziel liegt, war nicht bestimmbar; "
                                      "geklickt wurde nichts.")
+                if meldung.startswith("schritt_zu_spaet"):
+                    return abschluss("fehlgeschlagen", "schritt_zu_spaet", SCHRITT_ZU_SPAET_TEXT)
                 if meldung.startswith("nicht_angekommen"):
                     # Gesendet, aber der Text des Feldes ist unveraendert: nicht noch einmal versuchen.
                     return abschluss("fehlgeschlagen", "tippen_ohne_wirkung", TIPPEN_OHNE_WIRKUNG_TEXT)

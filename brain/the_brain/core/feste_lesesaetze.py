@@ -10,7 +10,7 @@ Ergaenzt die Tabelle in core/verstehen.py (``_FESTE_LESEFRAGEN``, ``FESTE_ANTWOR
   -> coding_laeufe, "Zeig mir das Ergebnis des letzten Laufs" -> coding_ergebnis (core/coding_stand.py)
 * Aufträge   "Welche Aufträge laufen gerade?"      -> schedule_auftraege (core/auftraege_lesen.py)
 * Desktop    "Öffne den Editor", "Hol Chrome nach vorn" -> desktop_app (core/desktop_app.py; Handlung,
-  Wirkklasse external, nur Editor, Chrome, Explorer)
+  Wirkklasse external, nur Editor, Chrome, Explorer, Word, Excel, PowerPoint)
 
 Agent Farm bekommt keinen Satz: hinter agentfarm_list_teams laeuft kein Dienst (siehe
 docs im Bericht an die Koordination), der Satz bleibt "noch kein Weg".

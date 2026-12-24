@@ -3,7 +3,7 @@
 Wege, nur an diesem Rechner und nie aus einer Webseite:
 
 * ``GET  /healthz``  läuft er, nimmt er auf, steht das Modell, gibt es einen Schlüssel
-* ``GET  /stand``    die letzte Meldung der Anzeige, und ob noch etwas offen ist
+* ``GET  /stand``    die Art der letzten Meldung und ob noch etwas offen ist, nie ihr Text
 * ``POST /stopp``    anhalten, wie per Zuruf
 
 Keiner nimmt Text oder Ton an: Sonst ließe jedes Programm am Rechner seine Sätze hier als gesprochen belegen.
@@ -108,7 +108,7 @@ class _Anfrage(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(roh)))
-        self.send_header("Cache-Control", "no-store")       # hier kann der gesprochene Satz stehen
+        self.send_header("Cache-Control", "no-store")
         for name, wert in koepfe.items():
             self.send_header(name, wert)
         self.end_headers()
@@ -127,8 +127,8 @@ def server_bauen(einstellungen: Einstellungen, ablauf: Ablauf, anzeige: StilleAn
                 "erkenner": erkenner.stand(), "schluessel": bool(einstellungen.schluessel)}
 
     def stand() -> dict[str, Any]:
-        letzte = ablauf.letzte
-        return {"art": letzte.art, "text": letzte.text, "offen": ablauf.offen()}
+        # Ohne Text: Diesen Weg kann jedes Programm am Rechner rufen, und in der Meldung steht der gesprochene Satz.
+        return {"art": ablauf.letzte.art, "offen": ablauf.offen()}
 
     def stopp() -> dict[str, Any]:
         ablauf.stopp(zuruf=True)
@@ -202,7 +202,7 @@ class _Teile:
 def _bauen(einstellungen: Einstellungen) -> _Teile:
     """Alle Teile, ohne etwas zu öffnen: kein Mikrofon, kein Fenster, kein Modell, keine Taste."""
     an = einstellungen.mikrofon
-    erkenner = WhisperErkenner(einstellungen.modell)
+    erkenner = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache)
     anzeige = FensterAnzeige() if an else StilleAnzeige()
     ablauf = Ablauf(erkenner=erkenner, mikrofon=SounddeviceMikrofon() if an else KeinMikrofon(),
                     klient=Klient(einstellungen.brain_url, einstellungen.schluessel), zeige=anzeige.zeige,
@@ -216,6 +216,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Sprachdienst des Desktop-Space. Einstellungen kommen aus der Umgebung, siehe README.md.",
     ).parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    logging.getLogger("desktop.sprache.erkenner").setLevel(logging.INFO)    # Messwerte je Satz, nie der Satz
     try:
         einstellungen = laden()
     except EinstellungsFehler as fehler:

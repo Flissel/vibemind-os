@@ -469,8 +469,10 @@ SCHRITT_FELDER: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # Nur von der Schleife selbst (nie aus einer Antwort des Agenten, pruefe_aktion kennt die Aktion
     # nicht): das im AUFTRAG genannte feste Programm nach vorn holen.
     "vorholen": (("programm", "why"), ()),
+    # Ebenso, nur wenn der AUFTRAG mit dem Oeffnen beginnt: startet das Programm, wenn es nicht offen ist.
+    "oeffnen": (("programm", "why"), ()),
 }
-VORHOL_PROGRAMME = ("editor", "chrome", "explorer")
+APP_PROGRAMME = ("editor", "chrome", "explorer", "word", "excel", "powerpoint")
 SCHLEIFEN_WERKZEUGE = (
     "desktop_task_status", "desktop_elements", "desktop_screen_read", "desktop_task_step", "desktop_task_finish",
 )
@@ -489,6 +491,9 @@ EREIGNISSE = {
 # Eine Desktop-Aufgabe beginnt nur mit diesem Vorsatz. Ins Aufgabenbuch kommt der Rest des Satzes.
 _VORSATZ = re.compile(r"^\s*desktop[-\s]?aufgabe\s*:\s*(\S.*?)\s*$", re.IGNORECASE | re.DOTALL)
 _FEHLERCODE = re.compile(r"[a-z][a-z_]{0,39}")
+# Warum der Werkzeug-Dienst einen Schritt am gesperrten Fenster abgelehnt hat. Der Programmname kommt dort aus
+# blick.programm_kurz: einfache Zeichen oder der neutrale Ersatz.
+SPERR_ZUSATZ = re.compile(r"\[grund=(fenster|inhalt)(?: programm=([a-z0-9._-]{1,40}|einem anderen Programm))?\]")
 
 
 def auftrag_aus_absicht(absicht: Any) -> Optional[str]:
@@ -535,13 +540,16 @@ def protokoll_ziel(schritt: Mapping[str, Any], ziel: Any = None) -> str:
         return "hotkey " + "+".join(str(k) for k in schritt.get("keys") or [])
     if art == "scroll":
         return f"scroll {schritt.get('direction')} {schritt.get('amount')}"
+    if art in ("vorholen", "oeffnen"):
+        return f"{art} {schritt.get('programm')}"
     return art or "unbekannt"
 
 
 def fehlercode_aus_ergebnis(ergebnis: Any) -> str:
     """Nur der Code einer Fehlerantwort des Werkzeug-Dienstes ("not_aus", "aufgabe_beendet").
 
-    Freier Text bleibt draussen: Er kann Bildschirmtext enthalten.
+    Freier Text bleibt draussen: Er kann Bildschirmtext enthalten. Nur bei "gesperrt" kommt der feste Zusatz
+    SPERR_ZUSATZ mit, damit die Meldung sagen kann, woran es lag.
     """
     try:
         texte = [t.get("text") for t in ergebnis.get("content") if isinstance(t, Mapping)]
@@ -549,6 +557,9 @@ def fehlercode_aus_ergebnis(ergebnis: Any) -> str:
         code = str(fehler).split(":", 1)[0].strip()
     except Exception:  # noqa: BLE001 - jede unlesbare Form heisst: kein Code
         return "werkzeug_fehler"
+    zusatz = SPERR_ZUSATZ.search(str(fehler)) if code == "gesperrt" else None
+    if zusatz:
+        return f"gesperrt: {zusatz.group(0)}"
     return code if _FEHLERCODE.fullmatch(code) else "werkzeug_fehler"
 
 
@@ -619,8 +630,8 @@ def pruefe_aufruf(werkzeug: Any, argumente: Any) -> dict[str, Any]:
     elif aktion == "hotkey":
         if not isinstance(argumente["keys"], list) or tuple(argumente["keys"]) not in TASTENKOMBINATIONEN:
             raise AufrufAbgelehnt("keys steht nicht in der festen Liste")
-    elif aktion == "vorholen":
-        if argumente["programm"] not in VORHOL_PROGRAMME:
+    elif aktion in ("vorholen", "oeffnen"):
+        if argumente["programm"] not in APP_PROGRAMME:
             raise AufrufAbgelehnt("programm steht nicht in der festen Liste")
     elif aktion == "scroll":
         menge = argumente["amount"]

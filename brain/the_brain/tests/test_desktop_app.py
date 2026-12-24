@@ -32,18 +32,61 @@ WURZEL = Path(__file__).resolve().parents[1]
     ("Bring den Explorer in den Vordergrund", ("explorer", "vorholen")),
     ("Wechsle zu Chrome", ("chrome", "vorholen")),
     ("Hol mir den Editor nach vorn bitte.", ("editor", "vorholen")),
+    ("Öffne Word", ("word", "oeffnen")),
+    ("Starte Microsoft Excel", ("excel", "oeffnen")),
+    ("Hol PowerPoint nach vorn", ("powerpoint", "vorholen")),
 ])
 def test_saetze_ergeben_nur_feste_schluessel(satz, erwartet):
     assert d.auftrag_aus_satz(satz) == erwartet
 
 
 @pytest.mark.parametrize("satz", [
-    "Öffne Excel", "Öffne cmd", "Starte powershell", "Öffne C:/Windows/notepad.exe",
+    "Öffne den Taschenrechner", "Öffne cmd", "Starte powershell", "Öffne C:/Windows/notepad.exe",
     "Öffne den Editor mit geheim.txt", "Öffne den Editor und tippe Hallo", "Starte Chrome --incognito",
     "Öffne die Datei", "Hol den Editor", "Öffne den Video-Editor", "Was ist ein Editor?", "", None, 5,
 ])
 def test_alles_andere_hat_keinen_festen_weg(satz):
     assert d.auftrag_aus_satz(satz) is None
+
+
+@pytest.mark.parametrize("satz, erwartet", [
+    ("Öffne Word.", ("word", True)),
+    ("Kannst du bitte Word öffnen?", ("word", True)),
+    ("Kannst du bitte das Wort öffnen?", ("word", True)),       # so kam es am 23.12.2026 an
+    ("Open the word.", ("word", True)),                         # ebenso
+    ("Öffne Wörter!", ("word", True)),                          # so versteht das Modell „Öffne Word“
+    ("Word starten", ("word", True)),
+    ("Mach mal bitte Excel auf", ("excel", True)),
+    ("Can you please open PowerPoint?", ("powerpoint", True)),
+    ("Okay, öffne mal schnell Word", ("word", True)),
+    ("Bitte, öffne Word.", ("word", True)),
+    ("Öffne Word, bitte.", ("word", True)),
+    ("Öffne das Programm Excel für mich, bitte.", ("excel", True)),
+    ("Ich möchte Word öffnen", ("word", True)),
+    ("Können Sie Word öffnen?", ("word", True)),
+    ("Could you open up Word, please?", ("word", True)),
+    ("Öffne Word, schreib Hallo", ("word", False)), ("Öffne Word, gib Hallo ein", ("word", False)),
+    ("Open Word, enter hello", ("word", False)),
+    ("Öffne Word und schreibe das geht so nicht", ("word", False)), ("Öffne Word und schreibe nicht", ("word", False)),
+    ("Kannst du für mich Word öffnen?", ("word", True)),
+    ("Bitte öffne Excel und lege eine neue Tabelle an.", ("excel", False)),
+    ("Öffne den Editor und schreibe Hallo Welt", ("editor", False)),
+    ("Öffne Word, dann schreib Hallo", ("word", False)),
+    ("Open the editor and type hello", ("editor", False)),
+])
+def test_ein_auftrag_der_mit_dem_oeffnen_beginnt(satz, erwartet):
+    assert d.oeffnen_aus_auftrag(satz) == erwartet
+
+
+@pytest.mark.parametrize("satz", [
+    "Öffne nicht Word", "Bitte öffne Word nicht", "Öffne Word und Excel nicht", "Öffne Word und Excel bitte nicht",
+    "Öffne Word, Excel und PowerPoint nicht", "Öffne Word, nein, öffne Excel", "Öffne Word, aber erst morgen", "Ich möchte Word nicht öffnen",
+    "Schreibe Hallo und öffne Word", "Öffne die Datei Word", "Öffne Word-Vorlagen", "Öffne Chrome --incognito", "Schreib Hallo in Word",
+    "Öffne C:/Windows/notepad.exe", "Öffne den Editor mit geheim.txt", "Das Wort öffnen heißt auf Englisch open",
+    "Kannst du sagen, ob Word offen ist?", "Schließe Word", "Öffne cmd", "", None, 5,
+])
+def test_alles_andere_oeffnet_nichts(satz):
+    assert d.oeffnen_aus_auftrag(satz) is None
 
 
 def test_ausdrueckliche_felder_nur_mit_festen_werten():
