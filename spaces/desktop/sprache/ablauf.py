@@ -49,7 +49,8 @@ Stopp zu sagen, steht es untereinander.
 
 Berichte und Fehler gehen nicht verloren: Was noch keine ``LESEZEIT_S`` stand, kommt nach einer Unterbrechung wieder.
 Der Ausgang eines Befehls ersetzt nur dessen eigenes „Läuft“. Steht schon etwas Neueres da, kommt er danach; ein Hinweis
-entfällt aber, sobald ein neuerer Befehl fertig ist, denn dann ist er überholt.
+entfällt aber, sobald ein neuerer Befehl fertig ist, denn dann ist er überholt. Das gilt nicht, wenn
+der neuere nur „belegt“ meldet.
 
 Die Sperre schützt den Zustand und die Reihenfolge der Meldungen. Unter ihr wird nie auf Mikrofon, Erkenner,
 Gehirn, Aufgabenbuch, Not-Aus oder das Protokoll gewartet. Im Log steht nie ein Satz, nur der Name der Ausnahme.
@@ -254,7 +255,7 @@ class Ablauf:
         self._fehlschlag: object | None = None      # gesetzt, solange weder Stopp noch Not-Aus sicher wirkt
         self._uebergaben = 0                        # zählt auch die Befehle der schnellen Spur
         self._spur_halt_bei = 0                     # Stand von _uebergaben beim letzten Stopp der schnellen Spur
-        self._fertig_bis = 0                        # Nummer des neuesten Befehls, der schon fertig ist
+        self._fertig_bis = 0                        # Nummer des neuesten fertigen Befehls, der nicht „belegt“ war
         self._halt_bei: int | None = None           # Stand von _uebergaben, als der laufende Stopp begann
         self._stopps: list[threading.Thread] = []
 
@@ -315,7 +316,8 @@ class Ablauf:
             if satz is None or satz.phase != _NIMMT_AUF:
                 return
             self._verwirf(satz)
-            satz.angetippt = kurz = self._uhr() - satz.aufnahme_seit < MINDESTDAUER_S
+            # „zu_kurz“ hat der Tastenwächter schon gemessen. Hier ist es etwas später, an der Grenze käme mehr heraus.
+            satz.angetippt = kurz = grund == "zu_kurz" or self._uhr() - satz.aufnahme_seit < MINDESTDAUER_S
             if grund == "zu_lang":
                 satz.ausgang = "zu_lang"
                 self._melde(Meldung("hinweis", _AUFNAHME_ZU_LANG))
@@ -570,7 +572,8 @@ class Ablauf:
                 satz.ausgang, satz.ende = ausgang.code, self._uhr()
                 if ausgang.wartezeit_ms is not None:
                     satz.start = lauf.beginn + ausgang.wartezeit_ms / 1000
-                self._fertig_bis = max(self._fertig_bis, lauf.nummer)
+                if ausgang.code != "belegt":    # der hat nichts gestartet, also gilt der vorige noch
+                    self._fertig_bis = max(self._fertig_bis, lauf.nummer)
                 if ausgang.text:
                     self._zeige_ausgang(lauf, ausgang)
                 elif self._steht_da(lauf):      # der Verfolger hatte sein „Läuft“ wieder hingestellt

@@ -2053,6 +2053,17 @@ def test_auch_ein_hinweis_der_erst_nach_dem_neueren_befehl_kommt_entfaellt(s):
     assert s.texte("hinweis") == ["Editor ist offen."]
 
 
+def test_ein_belegter_befehl_ueberholt_den_vorigen_nicht(s):
+    """Er hat nichts gestartet: Was aus dem vorigen wurde, stimmt noch."""
+    s.befiehl("Hol Word nach vorn")
+    s.befiehl()
+    s.spur.ende("belegt", NICHT_ABGESCHLOSSEN, nr=1)
+    s.spur.ende("vorgeholt", "Word ist vorn.")
+    assert s.letzte == ("hinweis", NICHT_ABGESCHLOSSEN)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("hinweis", "Word ist vorn.")
+
+
 def test_ein_haengender_befehl_haelt_die_berichte_des_gehirns_nicht_ewig_auf(s):
     kennung = s.gib_auftrag(AUFTRAG)
     s.befiehl()
@@ -2459,7 +2470,8 @@ def test_ein_ersetzter_satz_und_sein_nachfolger_haben_je_eine_zeile(mit_protokol
 
 
 @pytest.mark.parametrize("grund, gehalten_s, ausgaenge", [
-    ("zu_kurz", 0.1, []), ("kombination", 0.1, []), ("kombination", 0.4, ["abgebrochen"]), ("zu_lang", 60, ["zu_lang"])])
+    ("zu_kurz", 0.1, []), ("zu_kurz", 0.31, []),        # gemessen hat der Tastenwächter, etwas früher
+    ("kombination", 0.1, []), ("kombination", 0.4, ["abgebrochen"]), ("zu_lang", 60, ["zu_lang"])])
 def test_verworfene_aufnahmen_zaehlen_nur_wenn_jemand_gesprochen_haben_kann(mit_protokoll, grund, gehalten_s, ausgaenge):
     """Sonst schriebe mit ``strg_rechts`` jedes Kopieren eine Zeile."""
     b = mit_protokoll()
