@@ -6,6 +6,7 @@ from pathlib import Path
 import copy
 import json
 import sys
+import time
 
 import pytest
 
@@ -57,13 +58,13 @@ def _hop(event_id: str, argumente, **kwargs) -> HopSpec:
     )
 
 
-def _lauf(monkeypatch, hop, *, executor=None, validator=None):
+def _lauf(monkeypatch, hop, *, executor=None, validator=None, plan_ctx=None):
     built = []
     executor = executor or _Executor(_quittung([{"id": "n1"}]))
     monkeypatch.setattr("core.plan_executor.PlanExecutor._capture_kg_hits", lambda *args: [])
     monkeypatch.setattr("core.capability_targets.build_executor",
                         lambda target: built.append(target) or executor)
-    result = PlanExecutor(validator=validator)._exec_hop(hop, {})
+    result = PlanExecutor(validator=validator)._exec_hop(hop, {}, **({"plan_ctx": plan_ctx} if plan_ctx else {}))
     return result, built, executor
 
 
@@ -79,6 +80,8 @@ def _lauf(monkeypatch, hop, *, executor=None, validator=None):
     ("idea.rate_reason_delete", "brain-ideas", "bewertung_entfernen"),
     ("idea.delete", "brain-ideas", "idea_delete"),
     ("idea.einordnen", "brain-ideas", "bubble_einordnung"),
+    ("idea.prototyp", "brain-ideas", "idea_prototyp"),
+    ("idea.verweis", "brain-ideas", "idea_verweis"),
     ("bubble.rate", "brain-bubbles", "bubble_rate"),
     ("bubble.delete", "brain-bubbles", "bubble_delete"),
     ("bubble.promote", "brain-bubbles", "bubble_promote"),
@@ -167,6 +170,108 @@ def test_befoerdern_schluessel_gilt_nur_fuer_seine_bubble_und_nur_einmal(monkeyp
     noch_mal, _b, executor = _lauf(monkeypatch, _hop("bubble.promote", argumente), validator=_Validator())
     assert erst.ok is True
     assert noch_mal.ok is False and bf.OHNE_SCHLUESSEL in noch_mal.error and executor.calls == []
+
+
+# ── Prototyp bestellen: getippt, mit dem Schluessel des festen Satzes, mit Beleg ──
+
+GETIPPT = {"plan_id": "ideen_1795000000000", "eingabe_herkunft": "getippt"}
+KARTE = "c" * 32
+BESTELLT = {"bubble_id": "bub1", "karte": KARTE, "auftrag": "abcdefgh12345678", "stand": "wartet"}
+
+
+def _bestellen(monkeypatch, argumente, plan_ctx=GETIPPT, executor=None):
+    monkeypatch.setenv("VIBEMIND_RUECKWEG_SECRET", "testschluessel-stadtfest")
+    return _lauf(monkeypatch, _hop("idea.prototyp", argumente, retries=3), validator=_Validator(), plan_ctx=plan_ctx,
+                 executor=executor or _Executor(_quittung(BESTELLT)))
+
+
+@pytest.mark.parametrize("marke", [{}, {"marke": "stadtfest"}])
+def test_bestellung_traegt_den_beleg_nur_zum_werkzeug(monkeypatch, marke) -> None:
+    from core.prototyp_bestellung import mit_schluessel
+    from spaces._contract import kartenregeln as regeln
+    argumente = {"bubble_id": "bub1", **marke}
+
+    result, built, executor = _bestellen(monkeypatch, mit_schluessel(argumente))
+
+    assert result.ok is True, result.error
+    assert built == ["mcp:brain-ideas:spaces-ideas:idea_prototyp"]
+    [(gesendet, kwarg)] = executor.calls
+    beleg = gesendet.pop("beleg")
+    assert (gesendet, kwarg) == (argumente, None)          # ohne den Schluessel des Satzes
+    assert regeln.beleg_pruefen("testschluessel-stadtfest", beleg, "idea_prototyp", argumente,
+                                "ideen_1795000000000", time.time()) == ""
+    assert result.rendered_arg == argumente and "beleg" not in str(vars(result))
+
+
+@pytest.mark.parametrize("argumente", [
+    {"bubble_id": "bub1"},                                       # Planer ohne den festen Satz
+    {"bubble_id": "bub1", "bestaetigung": "0123456789abcdef"},   # erfundener Schluessel
+    {"bubble_id": "bub1", "bestaetigung": None},
+    [], "", "Stadtfest",
+])
+def test_bestellen_ohne_schluessel_laeuft_nicht(monkeypatch, argumente) -> None:
+    from core.prototyp_bestellung import NUR_GETIPPT
+    result, _built, executor = _bestellen(monkeypatch, argumente)
+    assert result.ok is False and result.error == NUR_GETIPPT
+    assert executor.calls == []
+
+
+@pytest.mark.parametrize("herkunft", [None, "", "gesprochen_belegt", "unbekannt", True])
+def test_bestellen_nur_getippt(monkeypatch, herkunft) -> None:
+    from core.prototyp_bestellung import NUR_GETIPPT, mit_schluessel
+    result, _built, executor = _bestellen(monkeypatch, mit_schluessel({"bubble_id": "bub1"}),
+                                          {**GETIPPT, "eingabe_herkunft": herkunft})
+    assert result.ok is False and result.error == NUR_GETIPPT
+    assert executor.calls == []
+
+
+def test_das_verzeichnis_verlangt_den_betreiber_auch_ohne_plan_ausfuehrer() -> None:
+    from core.capability_targets import find_registered_mcp_authority
+    from core.herkunft import tor_mcp
+    instanz = find_registered_mcp_authority("brain-ideas", "spaces-ideas", "idea_prototyp")
+    assert instanz.required_origin == "betreiber"
+    assert tor_mcp(None, "spaces-ideas", "idea_prototyp", instanz.required_origin) is False
+    assert find_registered_mcp_authority("brain-ideas", "spaces-ideas", "idea_verweis").required_origin == ""
+
+
+def test_schluessel_der_bestellung_gilt_einmal_kurz_und_nur_fuer_seine_bubble(monkeypatch) -> None:
+    from core import prototyp_bestellung as pb
+    argumente = pb.mit_schluessel({"bubble_id": "bub1"})
+    fremd, _b, executor = _bestellen(monkeypatch, {**argumente, "bubble_id": "bub2"})
+    assert fremd.error == pb.NUR_GETIPPT and executor.calls == []
+
+    argumente = pb.mit_schluessel({"bubble_id": "bub1"})
+    assert _bestellen(monkeypatch, argumente)[0].ok is True
+    noch_mal, _b, executor = _bestellen(monkeypatch, argumente)
+    assert noch_mal.error == pb.NUR_GETIPPT and executor.calls == []
+
+    argumente = pb.mit_schluessel({"bubble_id": "bub1"})
+    spaeter = time.time() + pb.SCHLUESSEL_GILT_S + 1
+    monkeypatch.setattr(pb, "_jetzt", lambda: spaeter)
+    abgelaufen, _b, executor = _bestellen(monkeypatch, argumente)
+    assert abgelaufen.error == pb.NUR_GETIPPT and executor.calls == []
+
+
+def test_ohne_beleg_schluessel_im_gehirn_geht_nichts_hinaus(monkeypatch) -> None:
+    from core import ideen_abkuerzung as abk
+    from core.prototyp_bestellung import mit_schluessel
+    monkeypatch.setattr("core.config.get_secret", lambda name, *a, **k: None)
+    result, _built, executor = _bestellen(monkeypatch, mit_schluessel({"bubble_id": "bub1"}))
+    assert result.ok is False and "herkunft_unbelegt: schluessel_fehlt" in result.error
+    assert executor.calls == []
+    assert abk.fehlersatz(result.error, "idea.prototyp") == "Der Auftrag kam ohne gültigen Beleg an; geändert ist nichts."
+
+
+def test_eine_gescheiterte_bestellung_wird_nicht_wiederholt(monkeypatch) -> None:
+    from core.prototyp_bestellung import mit_schluessel
+
+    class Scheitert(_Executor):
+        def call_with_arg(self, arg, arg_kwarg=None, extra_params=None):
+            self.calls.append(arg)
+            return {"ok": False, "error": "timed out"}
+
+    result, _built, executor = _bestellen(monkeypatch, mit_schluessel({"bubble_id": "bub1"}), executor=Scheitert())
+    assert result.ok is False and len(executor.calls) == 1
 
 
 @pytest.mark.parametrize("event_id, argumente", [
@@ -291,7 +396,7 @@ def test_plan_started_nennt_den_space_des_ersten_schritts() -> None:
 
 def test_ausfuehrer_haengt_die_plan_kennung_an_die_neuen_schreibenden_werkzeuge() -> None:
     for werkzeug in ("idea_format", "idea_arrange", "idea_auto_link", "idea_rate", "bewertung_begruenden",
-                     "bubble_einordnung"):
+                     "bubble_einordnung", "idea_prototyp", "idea_verweis"):
         executor = McpExecutor(f"mcp:brain-ideas:spaces-ideas:{werkzeug}")
         assert executor._mit_aenderung_id({"id": "n1"}, "plan_7")["aenderung_id"] == "plan_7"
     assert "aenderung_id" not in McpExecutor("mcp:brain-ideas:spaces-ideas:idea_list")._mit_aenderung_id({}, "plan_7")

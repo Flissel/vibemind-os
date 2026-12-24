@@ -45,6 +45,8 @@ def test_einordnung_hat_einen_eigenen_namen() -> None:
     from core.ideen_standzeile import schrittname
 
     assert schrittname("idea.einordnen") == schrittname("idea_einordnen") == "Einordnung setzen"
+    assert schrittname("idea.prototyp") == "Prototyp bestellen"
+    assert schrittname("idea.verweis") == "Verweis anlegen"
 
 
 def test_ergebnis_ist_ein_satz_statt_repr() -> None:

@@ -482,19 +482,20 @@ def schwelle_pruefen(bubble: Mapping[str, Any], karten: Sequence[Mapping[str, An
 # durch "agent") schreibt nur der feste Rueckweg im Gehirn. Das Gehirn haengt dafuer einen Beleg an:
 # HMAC-SHA256 mit einem Geheimnis, das nur Gehirn und Ideen-Server kennen (nie OpenFang, nie das
 # Modell), ueber Werkzeug, alle Argumente, die aenderung_id und den Ablauf. Der Server schreibt ohne
-# gueltigen Beleg nicht. Beide lesen den Schluessel aus BELEG_EINSTELLUNG (Wert mit strip()). Der Name endet auf
+# gueltigen Beleg nicht. Ebenso idea_prototyp: Eine Bestellung verbraucht einen Lauf des Tages und kommt
+# nur aus dem festen Satz des Betreibers (core/prototyp_bestellung), nie von einem Agenten. Beide lesen den Schluessel aus BELEG_EINSTELLUNG (Wert mit strip()). Der Name endet auf
 # _SECRET, weil der Claude-Code-Treiber von OpenFang solche Namen nicht an Agenten-Prozesse vererbt.
 
 BELEG_EINSTELLUNG = "VIBEMIND_RUECKWEG_SECRET"
 BELEG_GILT_S = 300
 BELEG_SPIEL_S = 60
 BELEG_MUSTER = re.compile(r"^v1\.(\d{1,12})\.([0-9a-f]{64})$")
-BELEG_WERKZEUGE = ("bubble_bewertung", "bewertung_todo")
+BELEG_WERKZEUGE = ("bubble_bewertung", "bewertung_todo", "idea_prototyp")
 
 
 def beleg_noetig(werkzeug: str, argumente: Mapping[str, Any]) -> bool:
-    """Braucht dieser Aufruf einen Beleg? Der Lauf immer, das Abhaken nur durch den Agenten."""
-    if werkzeug == "bubble_bewertung":
+    """Braucht dieser Aufruf einen Beleg? Der Lauf und die Bestellung immer, das Abhaken nur durch den Agenten."""
+    if werkzeug in ("bubble_bewertung", "idea_prototyp"):
         return True
     return werkzeug == "bewertung_todo" and argumente.get("durch") != "hand"
 

@@ -3241,6 +3241,18 @@ def _try_ideen_abkuerzung(intent: str, kontext: Any, kg: Any = None):
             # Recherche zu einer Bubble: erst die Vorschau (kein Lauf), "Ja, recherchieren" startet.
             from core import recherche_bubble as _rb
             return None, _rb.vorschau(treffer["recherche"]), ""
+        if treffer.get("ereignis") == "idea.prototyp":
+            # Bestellen: nur dieser feste Satz stellt den Schluessel aus (core/prototyp_bestellung). Eine
+            # andere Marke als die Vorgabe reist mit; ohne sie gilt die Vorgabe des Entwurfsdienstes.
+            from core.custom_spaces import ORG_VORGABE, anfrage_org
+            from core.prototyp_bestellung import mit_schluessel
+            marke = anfrage_org()
+            if marke is None:
+                return None, "Zu welcher Marke der Prototyp gehört, ist unklar; bestellt ist nichts.", ""
+            argumente = dict(treffer["argumente"])
+            if marke != ORG_VORGABE:
+                argumente["marke"] = marke
+            treffer = {**treffer, "argumente": mit_schluessel(argumente)}
         if isinstance(treffer.get("lies"), dict) and isinstance(kontext, dict):
             # "Was steht bei X?": die Antwort zeigt nur diese Karte (antwort_fuer_schritt).
             kontext["_lies_karte"] = treffer["lies"]

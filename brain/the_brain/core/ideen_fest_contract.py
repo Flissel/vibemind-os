@@ -37,6 +37,12 @@ WURZEL_ARTEN = ("setzen", "dazu", "weg")
 # Wie BUBBLE_CATEGORIES im Ideen-Server; "" nimmt die Einordnung weg.
 EINORDNUNGEN = ("", "marketing", "crowdfunding", "code_project", "research", "general")
 
+# Wie REFERENCE_KINDS und REFERENCE_STATES im Ideen-Server.
+VERWEIS_DIENSTE = {"konzept": "rowboat", "video": "werkbank"}
+VERWEIS_STAENDE = ("laeuft", "wartet", "fertig", "abgebrochen", "fehler", "unbekannt")
+_MARKE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_AUFTRAG = re.compile(r"^(?:[a-z0-9]{16})?$")   # "" heisst: die Karte traegt keinen gueltigen Auftrag
+
 FESTE_EREIGNISSE: dict[str, dict[str, Any]] = {
     "idea.create": {
         "werkzeug": "idea_create",
@@ -180,6 +186,21 @@ FESTE_EREIGNISSE: dict[str, dict[str, Any]] = {
         "pflicht": {"bubble_id": _K, "nr": ("zahl", 1, 25), "durch": ("wahl", ("hand", "agent"))},
         "wahl": {},
     },
+    # Prototyp beim Entwurfsdienst bestellen (verbraucht einen Lauf des Tages). Laeuft nur mit dem
+    # Schluessel des festen Satzes (core/prototyp_bestellung) und nur getippt (required_origin im Verzeichnis).
+    "idea.prototyp": {
+        "werkzeug": "idea_prototyp",
+        "pflicht": {"bubble_id": _K},
+        "wahl": {"marke": ("marke",)},
+    },
+    # Karte, die auf ein Ergebnis in einem anderen Dienst zeigt; bestellt nichts.
+    "idea.verweis": {
+        "werkzeug": "idea_verweis",
+        "pflicht": {"bubble_id": _K, "art": ("wahl", tuple(VERWEIS_DIENSTE)),
+                    "dienst": ("wahl", tuple(VERWEIS_DIENSTE.values())), "kennung": ("text", 400, False),
+                    "stand": ("wahl", VERWEIS_STAENDE), "titel": ("text", 200, False)},
+        "wahl": {"fassung": ("zahl", 1, 9999)},
+    },
 }
 
 # Schreibende Werkzeuge dieser Tabelle; der Ausfuehrer haengt ihnen die Plan-Kennung an.
@@ -187,8 +208,8 @@ SCHREIBENDE_WERKZEUGE = frozenset(
     spec["werkzeug"] for spec in FESTE_EREIGNISSE.values() if not spec.get("liest_nur")
 )
 ALLE_WERKZEUGE = frozenset(spec["werkzeug"] for spec in FESTE_EREIGNISSE.values())
-# Ein zweiter Versuch waere eine zweite Aenderung (neuer Eintrag, neues Projekt).
-EINMAL_EREIGNISSE = frozenset({"idea.rate_reason", "idea.rate_reason_delete", "bubble.promote"})
+# Ein zweiter Versuch waere eine zweite Aenderung (neuer Eintrag, neues Projekt, zweite Bestellung).
+EINMAL_EREIGNISSE = frozenset({"idea.rate_reason", "idea.rate_reason_delete", "bubble.promote", "idea.prototyp"})
 
 
 def ist_festes_ereignis(event_id: Any) -> bool:
@@ -232,6 +253,8 @@ def _feld_gueltig(art: tuple, wert: Any) -> bool:
         return isinstance(wert, str) and wert in art[1]
     if art[0] == "ja_nein":
         return isinstance(wert, bool)
+    if art[0] == "marke":
+        return isinstance(wert, str) and _MARKE.fullmatch(wert) is not None
     if art[0] == "gruppen":
         if not isinstance(wert, list) or not 1 <= len(wert) <= art[1]:
             return False
@@ -488,6 +511,23 @@ def nachpruefung(event_id: str, argumente: Any, raw_result: Any) -> tuple[Option
             return None, ungueltig
         return {"art": "zeile", "tabelle": "ideas", "id": argumente["bubble_id"],
                 "felder": {"category": argumente["einordnung"] or None}}, ""
+    if event_id == "idea.prototyp":
+        auftrag = inhalt.get("auftrag")
+        if (inhalt.get("bubble_id") != argumente["bubble_id"] or not ist_kennung(inhalt.get("karte"))
+                or not isinstance(auftrag, str) or _AUFTRAG.fullmatch(auftrag) is None):
+            return None, ungueltig
+        # Ohne den Stand: das Oeffnen der Idee kann ihn schon weitergeschrieben haben.
+        return {"art": "zeile", "tabelle": "canvas_nodes", "id": inhalt["karte"], "felder": {
+            "node_type": "dokument", "linked_idea_id": argumente["bubble_id"],
+            "metadata.art": "prototyp", "metadata.auftrag": auftrag}}, ""
+    if event_id == "idea.verweis":
+        if (inhalt.get("bubble_id") != argumente["bubble_id"] or not ist_kennung(inhalt.get("karte"))
+                or any(inhalt.get(feld) != argumente[feld] for feld in ("art", "stand"))):
+            return None, ungueltig
+        felder = {f"metadata.{feld}": argumente[feld]
+                  for feld in ("art", "dienst", "kennung", "stand", "fassung") if feld in argumente}
+        return {"art": "zeile", "tabelle": "canvas_nodes", "id": inhalt["karte"], "felder": {
+            "node_type": "dokument", "linked_idea_id": argumente["bubble_id"], **felder}}, ""
     if event_id == "idea.rate_reason":
         eintrag = inhalt.get("bewertung")
         if (inhalt.get("bubble_id") != argumente["bubble_id"] or not isinstance(eintrag, dict)

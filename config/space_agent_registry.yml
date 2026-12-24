@@ -111,7 +111,9 @@ spaces:
         - idea_group
         - bubble_bewertung
         - bewertung_todo
+        - idea_prototyp
         - idea_prototyp_stand
+        - idea_verweis
     default_context: [current_space, current_bubble, idea_titles]
     events:
       # Feste Aufrufe (ohne Modell) ueber den Ideen-Server, nur mit Kennungen;
@@ -228,6 +230,20 @@ spaces:
       idea.einordnen:
         tool: bubble_einordnung
         required_params: [bubble_id, einordnung]
+        required_provenance: [approval_ref, cost_ref]
+        execution: { kind: mcp, server: spaces-ideas }
+      # Bestellt einen Lauf beim Entwurfsdienst (hoechstens zehn am Tag): nur aus einem getippten Satz
+      # und nur mit dem Schluessel des festen Satzes (core/prototyp_bestellung).
+      idea.prototyp:
+        tool: idea_prototyp
+        required_params: [bubble_id]
+        required_provenance: [approval_ref, cost_ref]
+        required_origin: betreiber
+        execution: { kind: mcp, server: spaces-ideas }
+      # Karte, die auf ein Ergebnis in einem anderen Dienst zeigt; bestellt nichts.
+      idea.verweis:
+        tool: idea_verweis
+        required_params: [bubble_id, art, dienst, kennung, stand, titel]
         required_provenance: [approval_ref, cost_ref]
         execution: { kind: mcp, server: spaces-ideas }
       # Bewertungslauf (Stufe 1, 25.11.2026): "Bewerte diese Bubble" ist ein Lauf mit fuenf Sichten

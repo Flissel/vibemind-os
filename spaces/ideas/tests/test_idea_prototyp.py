@@ -177,8 +177,54 @@ def mit(server, monkeypatch):
     return setzen
 
 
+AENDERUNG = "ideen_1795000000000"
+BELEG_SCHLUESSEL = "testschluessel-stadtfest"
+
+
+@pytest.fixture(autouse=True)
+def beleg_schluessel(monkeypatch):
+    monkeypatch.delenv("VIBEMIND_RUECKWEG_SECRET_FILE", raising=False)
+    monkeypatch.setenv("VIBEMIND_RUECKWEG_SECRET", BELEG_SCHLUESSEL)
+
+
+def belegt(server, aenderung_id=AENDERUNG, **argumente):
+    """Die Argumente, wie das Gehirn sie schickt: mit Kennung der Aenderung und Herkunftsbeleg."""
+    argumente = {"bubble_id": BUBBLE, **argumente}
+    beleg = server._kartenregeln().beleg_bauen(BELEG_SCHLUESSEL, "idea_prototyp", argumente, aenderung_id,
+                                               int(time.time()) + 120)
+    return {**argumente, "aenderung_id": aenderung_id, "beleg": beleg}
+
+
 def rufen(server, **argumente):
-    return server.call_tool("idea_prototyp", {"bubble_id": BUBBLE, **argumente})
+    return server.call_tool("idea_prototyp", belegt(server, **argumente))
+
+
+# --- Herkunft: bestellt wird nur mit dem Beleg des Gehirns ---
+
+@pytest.mark.parametrize("aendern, grund", [
+    (lambda a: a.pop("beleg"), "beleg_fehlt"),
+    (lambda a: a.update(beleg="v1.kaputt"), "beleg_form"),
+    (lambda a: a.update(marke="stadtfest"), "beleg_falsch"),          # nach dem Beleg geaendert
+    (lambda a: a.update(bubble_id="b0b1e002"), "beleg_falsch"),
+    (lambda a: a.update(aenderung_id="ideen_1795000000001"), "beleg_falsch"),
+])
+def test_ohne_gueltigen_beleg_wird_weder_gelesen_noch_bestellt(server, entwurf, mit, monkeypatch, aendern, grund):
+    mit(papier())
+    monkeypatch.setattr(server, "_request", lambda *a, **k: pytest.fail("gelesen"))
+    argumente = belegt(server)
+    aendern(argumente)
+    with pytest.raises(server.ToolError, match=f"^herkunft_unbelegt: {grund}$"):
+        server.call_tool("idea_prototyp", argumente)
+    assert entwurf.rufe == []
+
+
+def test_ohne_schluessel_auf_dem_ideen_dienst_wird_nicht_bestellt(server, entwurf, mit, monkeypatch):
+    mit(papier())
+    argumente = belegt(server)
+    monkeypatch.delenv("VIBEMIND_RUECKWEG_SECRET")
+    with pytest.raises(server.ToolError, match="^herkunft_unbelegt: schluessel_fehlt$"):
+        server.call_tool("idea_prototyp", argumente)
+    assert entwurf.rufe == []
 
 
 # --- Bestellen ---
@@ -937,7 +983,7 @@ def test_werkzeug_ist_angemeldet(server):
     [werkzeug] = [t for t in server.TOOLS if t["name"] == "idea_prototyp"]
     schema = werkzeug["inputSchema"]
     assert schema["required"] == ["bubble_id"] and schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {"bubble_id", "marke", "aenderung_id"}
+    assert set(schema["properties"]) == {"bubble_id", "marke", "beleg", "aenderung_id"}
     assert schema["properties"]["marke"]["pattern"] == "^[a-z0-9][a-z0-9_-]{0,63}$"
     assert all(wort in werkzeug["description"] for wort in ("white paper", "bewertung_veraltet", "hinweise"))
 

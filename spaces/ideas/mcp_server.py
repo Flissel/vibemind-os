@@ -441,13 +441,15 @@ TOOLS: list[dict[str, Any]] = [
             "only after a failed or cancelled build does it order a new one. 'marke' only counts when an order "
             "is placed. In the answer, 'bewertung_veraltet' true means this call created the card or changed its "
             "text, so an earlier evaluation of the bubble is outdated; a new state alone never does that. "
-            "'hinweise' is the number of notes on the build, for example files left out."
+            "'hinweise' is the number of notes on the build, for example files left out. Needs a proof of origin "
+            "('beleg') that only the brain can attach, for a sentence the operator typed."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "bubble_id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": _ID_SCHEMA_PATTERN},
                 "marke": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"},
+                "beleg": {"type": "string", "maxLength": 120},
             },
             "required": ["bubble_id"],
             "additionalProperties": False,
@@ -2152,11 +2154,13 @@ def _rueckweg_schluessel() -> str:
 
 def _herkunft_pruefen(werkzeug: str, arguments: Mapping[str, Any]) -> None:
     """Ohne gueltigen Beleg vom festen Rueckweg kein Schreiben: ``herkunft_unbelegt: <grund>``."""
-    regeln = _kartenregeln()
-    if not regeln.beleg_noetig(werkzeug, arguments):
-        return
-    grund = regeln.beleg_pruefen(_rueckweg_schluessel(), arguments.get("beleg"), werkzeug, arguments,
-                                 _CHANGE_ID.get(), time.time())
+    if _kartenregeln().beleg_noetig(werkzeug, arguments):
+        _beleg_verlangen(werkzeug, arguments)
+
+
+def _beleg_verlangen(werkzeug: str, arguments: Mapping[str, Any]) -> None:
+    grund = _kartenregeln().beleg_pruefen(_rueckweg_schluessel(), arguments.get("beleg"), werkzeug, arguments,
+                                          _CHANGE_ID.get(), time.time())
     if grund:
         raise ToolError(f"herkunft_unbelegt: {grund}")
 
@@ -2732,11 +2736,13 @@ def _prototyp_inhalt(karte: Mapping[str, Any] | None, titel: str, auftrag: str, 
 
 def _idea_prototyp(arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Order the prototype of a bubble, or bring its card up to date when an order is on it."""
-    _only_arguments(arguments, {"bubble_id", "marke"})
+    _only_arguments(arguments, {"bubble_id", "marke", "beleg"})
     bubble_id = _durable_id(arguments, "bubble_id")
     marke = arguments.get("marke")
     if "marke" in arguments and (not isinstance(marke, str) or _ENTWURF_MARKE.fullmatch(marke) is None):
         raise ToolError("invalid_arguments: 'marke' must be a brand id (a-z, 0-9, '_', '-')")
+    # Vor dem ersten Lesen: ein Agent darf nie bestellen. Immer, auch neben aelteren Kartenregeln.
+    _beleg_verlangen("idea_prototyp", arguments)
     bubble = _first_row(_request("GET", "ideas", params={
         "select": "id,title", "id": f"eq.{bubble_id}", "parent_id": "is.null", "limit": "1"}))
     if bubble is None:

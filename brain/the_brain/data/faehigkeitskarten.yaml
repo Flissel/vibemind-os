@@ -203,6 +203,12 @@ bereiche:
         beispiele:
           - Schreib ein White Paper aus dieser Bubble
           - Mach aus den Notizen ein Dokument
+      - id: idea.prototyp
+        beschreibung: einen klickbaren Prototyp zu einer Bubble bestellen
+        beispiele:
+          - Bestelle einen Prototyp
+          - Baue einen klickbaren Prototyp zu dieser Bubble
+          - Erstelle einen Prototyp aus dieser Idee
       - id: recherche_bubble
         beschreibung: zu einer Bubble recherchieren lassen
         beispiele:
