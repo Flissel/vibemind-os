@@ -1136,7 +1136,7 @@ def test_die_erlaubten_gruende_sind_vereinbart():
 def test_ein_erlaubter_grund_kommt_durch(echt, bauen, grund):  # noqa: F811
     ergebnis, buch = fahren(echt, bauen(antwort={"zustand": "fehlgeschlagen", "grund": grund, "ergebnis": ""}))
     assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == ("fehlgeschlagen", grund, "fehlgeschlagen")
-    assert buch["ergebnis"] == ergebnis["ergebnis"] == grund_satz(grund)
+    assert buch["ergebnis"] == ergebnis["ergebnis"] == grund_satz(grund, ZWEITER)
 
 
 @pytest.mark.parametrize("grund", FREMDE_GRUENDE, ids=repr)
@@ -1224,3 +1224,39 @@ def test_jeder_grund_des_starters_ist_bekannt_und_hat_einen_satz():
     assert {"ziel_app_nicht_offen", "zweiter_port_belegt", "zweiter_unvollstaendig", "gestoppt"} <= gefunden
     assert gefunden <= GRUENDE | {"zweiter_gescheitert", "zweiter_meldet_fertig"}
     assert [g for g in GRUENDE | {"zweiter_gescheitert"} if grund_satz(g).startswith(GRUND_UNBEKANNT)] == []
+
+
+# --- Lebenszeichen und Fehler mit Grund ------------------------------------------------------
+
+
+@pytest.mark.parametrize("antwort", [{"zustand": "fehlgeschlagen", "grund": "zeitgrenze"}, {"zustand": "fertig"}, None])
+def test_lebenszeichen_einer_verbindung_sind_nie_schritte(echt, angeschlossen, antwort):  # noqa: F811
+    verbindung = Anschluss()
+    verbindung.antwort = antwort
+    ergebnis, _ = fahren(echt, angeschlossen(verbindung))
+    assert ergebnis["aufrufe"] == 0
+
+
+@pytest.mark.parametrize(("angabe", "erwartet"), [
+    ("zweiter_abgebrochen", "zweiter_abgebrochen"), ("nur_lokal", "zweiter_gescheitert"),
+    (None, "zweiter_gescheitert"), (5, "zweiter_gescheitert")])
+def test_ein_fehler_kann_einen_erlaubten_grund_tragen(echt, bauen, angabe, erwartet):  # noqa: F811
+    class MitGrund(RuntimeError):
+        grund = angabe
+
+    attrappe = bauen()
+
+    def fuehre(auftrag, *, melden, halt):
+        raise MitGrund("geheimer Satz")
+
+    attrappe.fuehre = fuehre
+    ergebnis, buch = fahren(echt, attrappe)
+    assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == ("fehlgeschlagen", erwartet, "fehlgeschlagen")
+    assert attrappe.gestoppt == 1 and "geheim" not in str(ergebnis) + str(buch)
+
+
+def test_ein_gesperrtes_fenster_heisst_beim_zweiten_anders(echt, bauen, angeschlossen):  # noqa: F811
+    satz = "Ein Fenster der App steht auf der Sperrliste."
+    antwort = {"zustand": "fehlgeschlagen", "grund": "fenster_gesperrt", "ergebnis": ""}
+    for ausfuehrer in (bauen(antwort=antwort), angeschlossen(Anschluss(grund="fenster_gesperrt"))):
+        assert fahren(echt, ausfuehrer)[1]["ergebnis"] == satz

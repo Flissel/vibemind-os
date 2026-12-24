@@ -4,7 +4,9 @@
 
 - ``VIBEMIND_DESKTOP_AUSFUEHRER``: ``schleife`` (Vorgabe) oder ``zweiter``. Ein Auftrag an die Leitstelle kann es
   für sich anders wünschen, eine getippte Aufgabe nicht.
-- ``VIBEMIND_DESKTOP_ZWEITER_URL``: seine Adresse auf diesem Rechner, vorgesehen ist ``http://127.0.0.1:8183``.
+- ``VIBEMIND_DESKTOP_ZWEITER_URL``: die Adresse seines Starters auf diesem Rechner, vorgesehen ist
+  ``http://127.0.0.1:8183``, aus einem Container ``http://host.docker.internal:8183``.
+- ``VIBEMIND_SPRACHE_SCHLUESSEL`` oder ``..._FILE``: der gemeinsame Schlüssel mit dem Starter (``desktop_sprache``).
 
 Keiner springt für den anderen ein: Kann der gewählte nicht, endet die Aufgabe mit Grund.
 
@@ -20,21 +22,20 @@ dem Aufgabenbuch (``trocken``); steht dort nicht klar "nein", gilt es als Trocke
 
 **Fremder Text.** Was das Programm meldet und antwortet, wird gekürzt und von Steuerzeichen befreit. Es landet in der
 Spur und im Ergebnis, nie im Log. Aus seiner Antwort zählt, ob ``zustand`` genau "fertig" ist, sonst sein Grund, wenn
-er in ``GRUENDE_DES_ZWEITEN`` steht, und die Zahl seiner Schritte.
+er in ``GRUENDE_DES_ZWEITEN`` steht, und die Zahl seiner Schritte. Auch ein Fehler kann so einen Grund tragen.
 
-Angebunden ist noch nichts: ``ZweiterAusfuehrer`` ist ein Platzhalter, der sagt, warum er nicht fährt. Offen, bevor
-ein echtes Programm als ``verbindung`` dahinterkommt:
+Hinter ``ZweiterAusfuehrer`` steht bei zulässiger Adresse der Starter am PC (``desktop_freefall``). Was dabei gilt:
 
-- Die Sperrliste (Kennwortmanager, Bank, private Fenster) und der Vertrag je Schritt gelten für ein fremdes Programm
-  NICHT. Es klickt, was es will.
-- ``auftrag`` darf erst zurückkehren, auch mit einem Fehler, wenn das Programm die Maus wirklich losgelassen hat.
+- Die Sperrliste (Kennwortmanager, Bank, private Fenster) prüft der Starter nur vor dem Start, für die Fenster der
+  Ziel-App. Der Vertrag je Schritt gilt für ein fremdes Programm NICHT: Es klickt, was es will.
+- ``auftrag`` darf erst zurückkehren, wenn das Programm die Maus wirklich losgelassen hat. Wirft es, wird angehalten.
 - ``stoppen`` muss auch dann ohne Fehler zurückkehren, wenn das Programm gar nicht mehr läuft, etwa weil es jemand von
   Hand beendet hat. Sonst bleibt der Platz belegt.
 - Esc und Tasten, die ein fremdes Programm sendet, sieht auch der Tastenfaden des Sprachdienstes: Zwei Esc in 0,6 s
   zählen dort als Stopp.
 - Ob Trockenlauf ist, wird nur beim Start gelesen. Wer ihn unterwegs einschaltet, hält das Programm damit nicht an.
-- Startet das Gehirn neu, weiß es nichts mehr von einer Fahrt; das Programm arbeitet womöglich weiter. ``bereit``
-  muss das dann erkennen.
+- Startet das Gehirn neu, weiß es nichts mehr von einer Fahrt. Der Starter beendet sie, wenn ihn niemand mehr nach
+  dem Stand fragt; bis dahin sagt ``bereit``, dass er beschäftigt ist.
 """
 from __future__ import annotations
 
@@ -89,6 +90,7 @@ class Ausfuehrer(Protocol):
     # True nur, wenn er im Trockenlauf nichts anfasst. Dass es einer ist, sagt ihm ``fuehre`` nur, wenn er dazu
     # ``nimmt_trocken = True`` trägt (darf fehlen); dann bekommt es zusätzlich ``trocken: bool``.
     kann_trocken: bool
+    # ``meldungen_sind_schritte = False`` (darf fehlen): Ohne ``schritte`` in der Antwort ist die Zahl dann 0.
 
     def bereit(self) -> Optional[str]:
         """None heißt bereit, sonst ein Grund-Code mit Satz in ``desktop_bericht``. Antwortet in wenigen Sekunden."""
@@ -101,7 +103,7 @@ class Ausfuehrer(Protocol):
         """Sofort anhalten. Aus jedem Faden, auch mehrfach und auch, wenn nichts mehr läuft."""
 
 
-# --- Der Platzhalter -----------------------------------------------------------------------
+# --- Der zweite ----------------------------------------------------------------------------
 
 
 class ZweiterAusfuehrer:
@@ -109,6 +111,7 @@ class ZweiterAusfuehrer:
     und, wenn es das gibt, ``bereit()``. Trägt sie ``kann_trocken = True``, bekommt ``auftrag`` dazu ``trocken=``."""
 
     name = ZWEITER
+    meldungen_sind_schritte = False               # Sein Starter meldet nur, dass der Lauf noch lebt.
 
     def __init__(self, adresse: Optional[str], *, verbindung: Any = None, zeit_s: float = 2.0) -> None:
         self._adresse = (adresse or "").strip()
@@ -191,8 +194,14 @@ def fahrer(wunsch: Optional[str] = None, umgebung: Optional[Mapping[str, str]] =
     if wahl == SCHLEIFE:
         return None
     if wahl == ZWEITER:
-        werte = os.environ if umgebung is None else umgebung
-        return fremd_fahren(ZweiterAusfuehrer(werte.get(ADRESSE)))
+        adresse = (os.environ if umgebung is None else umgebung).get(ADRESSE)
+        ziel = _ziel((adresse or "").strip())
+        if ziel is None:
+            return fremd_fahren(ZweiterAusfuehrer(adresse))       # sagt, warum er nicht fährt
+        from . import desktop_sprache
+        from .desktop_freefall import StarterAnschluss  # erst hier: Das Modul braucht dieses
+        verbindung = StarterAnschluss(ziel, schluessel=lambda: desktop_sprache._schluessel(umgebung))
+        return fremd_fahren(ZweiterAusfuehrer(adresse, verbindung=verbindung))
     return _niemand_fahren
 
 
@@ -359,9 +368,11 @@ def _sauber(text: Any, hoechstens: int) -> str:
 
 
 def _schritte(fahrt: _Fahrt) -> int:
-    """Die Schritte, die das Programm in seiner Antwort nennt, sonst die Zahl seiner Meldungen."""
+    """Die Schritte, die das Programm in seiner Antwort nennt, sonst die Zahl seiner Meldungen, wenn es welche sind."""
     genannt = fahrt.antwort.get("schritte") if isinstance(fahrt.antwort, Mapping) else None
-    return genannt if type(genannt) is int and genannt >= 0 else fahrt.meldungen
+    if type(genannt) is int and genannt >= 0:
+        return genannt
+    return 0 if getattr(fahrt.ausfuehrer, "meldungen_sind_schritte", None) is False else fahrt.meldungen
 
 
 def _buch_aus_datei(task_id: str) -> Optional[dict[str, Any]]:
@@ -460,7 +471,7 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
                                  grund_satz("trockenlauf_nicht_moeglich"))
             grund = ausfuehrer.bereit()
             if grund is not None:
-                return abschluss("fehlgeschlagen", grund, grund_satz(grund))
+                return abschluss("fehlgeschlagen", grund, grund_satz(grund, ausfuehrer.name))
             ende = waechter.ende()                # ``bereit`` kann Sekunden gedauert haben
             if ende is not None:
                 return abschluss(*ende)
@@ -486,7 +497,8 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
                 if grund == "zweiter_gescheitert":
                     text = text or _sauber(antwort.get("grund"), MAX_ERGEBNIS_ZEICHEN)
                 angehalten = antwort.get("zustand") == "abgebrochen" and grund in ("gestoppt", "not_aus")
-                return abschluss("abgebrochen" if angehalten else "fehlgeschlagen", grund, text or grund_satz(grund))
+                return abschluss("abgebrochen" if angehalten else "fehlgeschlagen", grund,
+                                 text or grund_satz(grund, ausfuehrer.name))
             text = text or "Der zweite Ausführer meldet die Aufgabe als fertig."
             return abschluss("fertig", "zweiter_meldet_fertig",
                              f"Trockenlauf – nichts ausgeführt. {text}" if trocken is not False else text)
@@ -530,6 +542,7 @@ def _losfahren(fahrt: _Fahrt, auftrag: str, spur: Optional[Callable[[str], None]
             fahrt.zurueck = True
         except Exception as fehler:  # noqa: BLE001 - ohne Antwort ist die Aufgabe gescheitert
             logger.warning("[desktop] %s: zweiter Ausführer: %s", fahrt.task_id, type(fehler).__name__)
+            fahrt.antwort = {"grund": getattr(fehler, "grund", None)}
 
     faden = threading.Thread(target=lauf, name=f"desktop-zweiter-{fahrt.task_id}", daemon=True)
     with _SPERRE:

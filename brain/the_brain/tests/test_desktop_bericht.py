@@ -245,3 +245,14 @@ def test_unbekannter_grund_nennt_den_code():
 ])
 def test_die_saetze_des_zweiten_sind_woertlich_vereinbart(code, satz):
     assert grund_satz(code) == satz
+
+
+def test_beim_zweiten_genuegt_irgendein_gesperrtes_fenster_der_app():
+    alt, neu = "Das aktive Fenster steht auf der Sperrliste.", "Ein Fenster der App steht auf der Sperrliste."
+    assert [grund_satz("fenster_gesperrt", a) for a in (None, "schleife", "drittes", "zweiter")] == [alt, alt, alt, neu]
+    assert grund_satz("fenster_gesperrt") == alt
+    assert grund_satz("zeitgrenze", "zweiter") == grund_satz("zeitgrenze")
+    gesperrt = eintrag(zustand="fehlgeschlagen", grund="fenster_gesperrt")
+    assert alt in einzelbericht(gesperrt) and alt in sammelbericht([gesperrt])
+    zweiter = {**gesperrt, "ausfuehrer": "zweiter"}
+    assert neu in einzelbericht(zweiter) and neu in sammelbericht([zweiter]) and alt not in einzelbericht(zweiter)

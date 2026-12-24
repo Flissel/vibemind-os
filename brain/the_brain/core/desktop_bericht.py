@@ -93,10 +93,13 @@ _GRUND = {
     "maus_nicht_frei": "Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.",
 }
 
+# Fährt ein fremdes Programm, genügt irgendein gesperrtes Fenster der App.
+_GRUND_FREMD = {"fenster_gesperrt": "Ein Fenster der App steht auf der Sperrliste."}
 
-def grund_satz(grund: Optional[str]) -> str:
+
+def grund_satz(grund: Optional[str], ausfuehrer: Optional[str] = None) -> str:
     """Der Grund als Satz; ein unbekannter Code steht in Klammern dahinter."""
-    satz = _GRUND.get(str(grund or ""))
+    satz = (_GRUND_FREMD.get(str(grund)) if ausfuehrer in _FREMD else None) or _GRUND.get(str(grund or ""))
     if satz:
         return satz
     code = _zitat(grund, MAX_GRUND_ZEICHEN)
@@ -178,7 +181,7 @@ def _teile(eintrag: Mapping[str, Any]) -> tuple[str, str]:
         return vorsatz, " ".join(teil for teil in (titel, _ergebnis(eintrag), umfang) if teil)
     if eintrag.get("zustand") == "abgebrochen" and eintrag.get("grund") in ANGEHALTEN:
         return "Angehalten: ", f"{titel} Bis dahin: {schritte}{f' ({fremd})' if fremd else ''}."
-    return _NICHT_GESCHAFFT, f"{titel} {grund_satz(eintrag.get('grund'))} {umfang}"
+    return _NICHT_GESCHAFFT, f"{titel} {grund_satz(eintrag.get('grund'), eintrag.get('ausfuehrer'))} {umfang}"
 
 
 def einzelbericht(eintrag: Mapping[str, Any]) -> str:
