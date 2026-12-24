@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from core import desktop_ausfuehrer, desktop_freefall as modul, desktop_zielapp
+from core import desktop_ausfuehrer, desktop_freefall as modul, desktop_leitstelle, desktop_zielapp
 from core.desktop_ausfuehrer import ADRESSE, ZweiterAusfuehrer, fahrer, fremd_fahren, haengt, halt_setzen
 from core.desktop_bericht import einzelbericht, eintrag_aus_abschluss
 from core.desktop_freefall import KOPF, StarterAnschluss, StarterFehler, zeichen
@@ -1072,3 +1072,99 @@ def test_echt_stirbt_der_starter_wie_im_container_gemessen_wird_der_platz_frei(d
         assert "Der zweite Ausführer brach unerwartet ab." in einzelbericht(eintrag_aus_abschluss(ergebnis))
     finally:
         lebt.set()                                          # sonst hielte die Nachwache den Platz über den Test hinaus
+
+
+# --- Ein Lauf, den ein früheres Gehirn begonnen hat -------------------------------------------
+
+
+@pytest.fixture
+def rest(d, monkeypatch):
+    """Der Stopp eines Gehirns, das von keiner Fahrt weiß, an den echten Starter."""
+    monkeypatch.setenv(ADRESSE, f"http://127.0.0.1:{d.port}")
+    monkeypatch.setenv(SCHLUESSEL_NAME, SCHLUESSEL)
+    return desktop_ausfuehrer.rest_anhalten
+
+
+def test_ein_vergessener_lauf_wird_angehalten(d, rest):
+    faden, _ = im_faden(lambda: d.anschluss().auftrag(AUFTRAG, print, threading.Event(), trocken=False))
+    [programm] = bis(lambda: d.programme)
+    assert rest() is True
+    assert programm.beendet and d.starter.stand()["lauf"]["zustand"] == "beendet"
+    assert rest() is None                                   # beendet ist nichts mehr, das liefe
+    faden.join(5)
+
+
+def test_zwei_stopps_zugleich_stoeren_sich_nicht(d, rest):
+    """In derselben Sekunde trügen beide dasselbe Zeichen, und das gilt nur einmal."""
+    faden, _ = im_faden(lambda: d.anschluss().auftrag(AUFTRAG, print, threading.Event()))
+    bis(lambda: d.programme)
+    beide = [im_faden(rest) for _ in range(2)]
+    for einer, _ in beide:
+        einer.join(10)
+    assert sorted(str(e[0]) for _, e in beide) == ["None", "True"]
+    faden.join(5)
+
+
+def test_ohne_lauf_gibt_es_nichts_anzuhalten(rest):
+    assert rest() is None
+
+
+def test_nimmt_der_starter_den_schluessel_nicht_ist_nichts_bestaetigt(d, rest, monkeypatch):
+    monkeypatch.setenv(SCHLUESSEL_NAME, "ein-anderer-erfundener-schluessel-0123456789")
+    assert rest() is False
+
+
+def test_bestaetigt_der_starter_das_anhalten_nicht_ist_es_offen(d, rest, monkeypatch):
+    faden, _ = im_faden(lambda: d.anschluss().auftrag(AUFTRAG, print, threading.Event()))
+    bis(lambda: d.programme)
+    monkeypatch.setattr(d.starter, "stoppen", lambda kennung: False)
+    assert rest() is False
+    monkeypatch.undo()
+    d.starter.schliessen()
+    faden.join(5)
+
+
+@pytest.mark.parametrize("adresse", [None, "", "http://192.0.2.1:8183", "http://127.0.0.1:8765"])
+def test_ohne_zulaessige_adresse_wird_niemand_gefragt(monkeypatch, adresse):
+    if adresse is None:
+        monkeypatch.delenv(ADRESSE, raising=False)
+    else:
+        monkeypatch.setenv(ADRESSE, adresse)
+    monkeypatch.setattr(socket, "socket", None)             # jeder Versuch würfe
+    assert desktop_ausfuehrer.rest_anhalten() is None
+
+
+def test_laeuft_kein_starter_dauert_der_stopp_nicht_laenger(monkeypatch):
+    """Unter Windows weist ein Port ohne Dienst erst nach 2 s ab."""
+    with socket.socket() as einer:
+        einer.bind(("127.0.0.1", 0))
+        port = einer.getsockname()[1]
+    monkeypatch.setenv(ADRESSE, f"http://127.0.0.1:{port}")
+    monkeypatch.setenv(SCHLUESSEL_NAME, SCHLUESSEL)
+    beginn = time.monotonic()
+    assert desktop_ausfuehrer.rest_anhalten() is None
+    assert time.monotonic() - beginn < 0.5
+
+
+def test_auch_wer_erst_beim_rufen_abweist_ist_weg():
+    def senden(*_):
+        raise ConnectionRefusedError
+
+    assert StarterAnschluss(ZIEL, schluessel=lambda: SCHLUESSEL, senden=senden).rest_anhalten() is None
+
+
+@pytest.mark.parametrize("antwort", [
+    (200, b"{}"), (200, b'{"ok": true, "lauf": 7}'), (404, b'{"ok": false, "grund": "unbekannt"}'), (500, b""),
+    TimeoutError()])
+def test_eine_unlesbare_antwort_ist_kein_nein(antwort):
+    def senden(*_):
+        if isinstance(antwort, Exception):
+            raise antwort
+        return antwort
+
+    assert StarterAnschluss(ZIEL, schluessel=lambda: SCHLUESSEL, senden=senden).rest_anhalten() is False
+
+
+def test_die_leitstelle_im_betrieb_fragt_den_starter(monkeypatch):
+    monkeypatch.setattr(desktop_leitstelle, "_EINZIGE", None)
+    assert desktop_leitstelle.leitstelle()._rest_anhalten is desktop_ausfuehrer.rest_anhalten

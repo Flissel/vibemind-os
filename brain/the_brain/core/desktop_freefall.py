@@ -218,6 +218,23 @@ class StarterAnschluss:
             raise StarterFehler("Der Starter hat das Anhalten nicht bestätigt.")
         self._steht.set()
 
+    def rest_anhalten(self) -> Optional[bool]:
+        """Hält an, was beim Starter noch läuft, gleich wer es begann. ``None``: Dort läuft nichts, oder er ist weg.
+        ``False``: Ob noch etwas läuft, ist offen."""
+        try:
+            da, lauf = self._stand_fragen()
+            if da and (lauf is None or lauf["zustand"] == "beendet"):
+                return None
+            if not da:
+                return False
+            self._kennung = lauf["id"]
+            self.stopp()
+            return True
+        except ConnectionRefusedError:
+            return None
+        except Exception:  # noqa: BLE001 - was auch immer es ist: Bestätigt ist nichts
+            return False
+
     def _begleiten(self, begonnen: bool, beginn: float, melden: Callable[[str], None]) -> dict[str, Any]:
         """Fragt nach dem Stand, bis nichts mehr läuft. ``begonnen``: Der Starter hat den Lauf zugesagt."""
         geantwortet, naechste = beginn, MELDEN_S
@@ -245,11 +262,15 @@ class StarterAnschluss:
             self._schlafen(TAKT_S)
 
     def _stand(self) -> tuple[bool, Optional[Mapping[str, Any]]]:
-        """Ob der Starter brauchbar geantwortet hat, und sein letzter Lauf."""
+        """Wie ``_stand_fragen``, aber jeder Fehler zählt als Schweigen."""
         try:
-            status, antwort = self._rufe("GET", "/stand")
-        except Exception:  # noqa: BLE001 - zählt als Schweigen
+            return self._stand_fragen()
+        except Exception:  # noqa: BLE001
             return False, None
+
+    def _stand_fragen(self) -> tuple[bool, Optional[Mapping[str, Any]]]:
+        """Ob der Starter brauchbar geantwortet hat, und sein letzter Lauf."""
+        status, antwort = self._rufe("GET", "/stand")
         lauf = antwort.get("lauf", "fehlt")
         if status != 200 or antwort.get("ok") is not True:
             return False, None

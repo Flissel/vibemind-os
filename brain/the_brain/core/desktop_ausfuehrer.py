@@ -36,7 +36,7 @@ Hinter ``ZweiterAusfuehrer`` steht bei zulässiger Adresse der Starter am PC (``
 - Ob Trockenlauf ist, steht mit dem Start fest. Wer echte Klicks unterwegs ausschaltet, hält einen echten Lauf an, sobald
   der Werkzeug-Dienst "aus" meldet, also nach dessen Neustart. Wer sie einschaltet, ändert an einem Trockenlauf nichts.
 - Startet das Gehirn neu, weiß es nichts mehr von einer Fahrt. Der Starter beendet sie, wenn ihn niemand mehr nach
-  dem Stand fragt; bis dahin sagt ``bereit``, dass er beschäftigt ist.
+  dem Stand fragt; bis dahin sagt ``bereit``, dass er beschäftigt ist, und ein Stopp fragt ihn selbst (``rest_anhalten``).
 """
 from __future__ import annotations
 
@@ -199,11 +199,39 @@ def fahrer(wunsch: Optional[str] = None, umgebung: Optional[Mapping[str, str]] =
         ziel = _ziel((adresse or "").strip())
         if ziel is None:
             return fremd_fahren(ZweiterAusfuehrer(adresse))       # sagt, warum er nicht fährt
-        from . import desktop_sprache
-        from .desktop_freefall import StarterAnschluss  # erst hier: Das Modul braucht dieses
-        verbindung = StarterAnschluss(ziel, schluessel=lambda: desktop_sprache._schluessel(umgebung))
-        return fremd_fahren(ZweiterAusfuehrer(adresse, verbindung=verbindung))
+        return fremd_fahren(ZweiterAusfuehrer(adresse, verbindung=_anschluss(ziel, umgebung)))
     return _niemand_fahren
+
+
+def _anschluss(ziel: tuple[str, int], umgebung: Optional[Mapping[str, str]] = None) -> Any:
+    from . import desktop_sprache
+    from .desktop_freefall import StarterAnschluss  # erst hier: Das Modul braucht dieses
+    return StarterAnschluss(ziel, schluessel=lambda: desktop_sprache._schluessel(umgebung))
+
+
+def rest_anhalten() -> Optional[bool]:
+    """Hält einen Lauf an, von dem dieses Gehirn nichts weiß, etwa nach seinem Neustart. Wirft nie.
+
+    ``True`` nur, wenn der Starter es bestätigt, ``None``, wenn es keinen gibt oder dort nichts läuft.
+    """
+    ziel = _ziel((os.environ.get(ADRESSE) or "").strip())
+    if ziel is None or _niemand_da(ziel):
+        return None
+    with _REST_SPERRE:                            # Zwei in derselben Sekunde trügen dasselbe Zeichen; es gilt einmal.
+        return _anschluss(ziel).rest_anhalten()
+
+
+def _niemand_da(ziel: tuple[str, int]) -> bool:
+    """Ob auf diesem Port sicher keiner hört. Nur unter Windows: Dort dauert schon das Abweisen 2 s, Binden nicht."""
+    if os.name != "nt" or ziel[0] not in ("127.0.0.1", "::1"):
+        return False
+    try:
+        with socket.socket(socket.AF_INET6 if ":" in ziel[0] else socket.AF_INET) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            probe.bind(ziel)
+        return True
+    except OSError:
+        return False
 
 
 def _niemand_fahren(task_id: str, auftrag: str, *, werkzeug: Callable[[str, dict], Any], **_: Any) -> dict[str, Any]:
@@ -251,6 +279,7 @@ class _Fahrt:
 
 
 _SPERRE = threading.Lock()
+_REST_SPERRE = threading.Lock()
 _FAHRT: Optional[_Fahrt] = None
 
 

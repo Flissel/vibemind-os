@@ -324,7 +324,9 @@ geklappt hat.
 
 ## Anhalten
 
-- **Über das Gehirn,** hält alle Desktop-Aufträge an, auch wartende. `ok` ist nur `True`, wenn das Anhalten bestätigt ist:
+- **Über das Gehirn,** hält alle Desktop-Aufträge an, auch wartende, und auch einen Auftrag, den Freefall noch von vor einem
+  Neustart des Gehirns fährt: Dazu fragt es den Starter. `ok` ist nur `True`, wenn das Anhalten bestätigt ist. Sonst sofort den
+  Not-Aus setzen:
 
   ```powershell
   Invoke-RestMethod -Method Post http://127.0.0.1:5000/api/desktop/stopp

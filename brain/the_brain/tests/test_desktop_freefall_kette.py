@@ -16,7 +16,7 @@ import sys
 import psutil
 import pytest
 
-from core import desktop_ausfuehrer, desktop_freefall
+from core import desktop_ausfuehrer, desktop_freefall, desktop_leitstelle
 from core.desktop_ausfuehrer import ADRESSE, haengt
 from core.desktop_bericht import grund_satz
 from core.desktop_schleife import laufende_schleife
@@ -241,6 +241,23 @@ def test_ein_stopp_mitten_im_lauf_raeumt_alles_ab(brain, echt, werkstatt):  # no
 
     werkstatt.programm(ausgabe=FERTIG)
     assert ende(brain, auftrag(brain))["zustand"] == "fertig"
+
+
+def test_auch_ein_neues_gehirn_haelt_den_lauf_an(brain, echt, werkstatt, monkeypatch):  # noqa: F811
+    """Nach einem Neustart kennt es die Fahrt nicht mehr, das Programm klickt aber noch."""
+    werkstatt.programm(kind_port=werkstatt.gehirn_port, dauer_s=60)
+    werkstatt.starten()
+    kennung = auftrag(brain)
+    pids = werkstatt.protokoll()
+    with monkeypatch.context() as vergessen:
+        vergessen.setattr(desktop_ausfuehrer, "_FAHRT", None)
+        neu = desktop_leitstelle.Leitstelle(starten=None, anhalten=None, laufende=lambda: None,
+                                            rest_anhalten=desktop_ausfuehrer.rest_anhalten, mit_faden=False)
+        antwort = neu.stopp()
+        assert not psutil.pid_exists(pids["pid"]) and not psutil.pid_exists(pids["kind_pid"])
+    assert (antwort["ok"], antwort["text"]) == (True, "Angehalten, es folgt kein weiterer Schritt.")
+    assert ende(brain, kennung)["zustand"] == "abgebrochen"
+    warte_bis(lambda: not haengt())
 
 
 def test_nimmt_ein_fremder_den_port_waehrend_des_laufs_bleibt_der_desktop_nicht_gesperrt(  # noqa: F811
