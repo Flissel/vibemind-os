@@ -238,9 +238,10 @@ Ordner-Aufraeumer laufen auch, wenn die Liste der Personen nicht lesbar ist.
 Widerruf an der Markenseite: Lag der Clip nicht in der Ablage dieser `marketing-api`, sagt die Seite das statt
 „geloescht“ (`m_widerrufen_anderswo`), und das Log warnt ohne Kennung und Namen. Lag er hier und liess sich nicht
 entfernen (auch: eine Verknuepfung an seiner Stelle), sagt sie `m_widerrufen_blieb`, und `video_setup` loggt einen
-Fehler mit der Klasse der Ausnahme (`figur_loeschen_mit_ordner` gibt `ORDNER_ENTFERNT`, `ORDNER_NICHT_HIER` oder
-`ORDNER_BLIEB`). Der Satz am Widerruf sagt, dass fertige Videos bleiben und Videos in Arbeit die schon gebauten
-Szenen mit der Person behalten.
+Fehler (`figur_loeschen_mit_ordner` gibt `ORDNER_ENTFERNT`, `ORDNER_NICHT_HIER` oder `ORDNER_BLIEB`). Die Klasse der
+Ausnahme steht nur dabei, wenn das Entfernen eine Ausnahme warf; bei einer Verknuepfung an der Stelle des Ordners und
+bei einem Ordner, der ohne Ausnahme liegen blieb, steht ein fester Satz ohne Klasse. Der Satz am Widerruf sagt, dass
+fertige Videos bleiben und Videos in Arbeit die schon gebauten Szenen mit der Person behalten.
 
 Vor der Meldung jedes Clips mit Person vermerkt der Arbeiter Kennung und Fassung im Ordner des Auftrags
 (`<aid8>\personen.json`, `werkbank_ablage.person_vermerken`); scheitert das, wird die Szene trotzdem gemeldet und
@@ -251,9 +252,14 @@ der gueltigen Personen (dieselbe Abfrage und Regel wie das stuendliche Aufraeume
 unvollstaendigem Vermerken. Ein Hinweis, der nicht ankommt, geht in `meldungen_offen` und wird in jedem Durchlauf
 nachgeholt, bis der Server antwortet. Das ist nur ein Hinweis, das Video wird trotzdem gemeldet. Jeder Durchlauf
 frischt den Vermerk der Auftraege aus `arbeit()` auf (`werkbank_ablage.personen_benutzt`); das taegliche Aufraeumen
-nimmt ihn erst, wenn 14 Tage lang kein Durchlauf den Auftrag hatte. Kein Hinweis: bei einem Widerruf nach dem
-Zusammenfuegen und wenn der Arbeiter nach einem gescheiterten Vermerken vor dem Zusammenfuegen neu startet. Das
-Formular fuer Personen zeigt die Seite erst, wenn es die Funktion aus Migration 121 gibt
+nimmt ihn erst, wenn 14 Tage lang kein Durchlauf den Auftrag hatte.
+
+Kein Hinweis kommt in vier Faellen: bei einem Widerruf nach dem Zusammenfuegen; wenn der Arbeiter nach einem
+gescheiterten Vermerken vor dem Zusammenfuegen neu startet (`vermerk_unvollstaendig` liegt nur im Speicher); wenn ein
+Hinweis noch in `meldungen_offen` wartet und der Arbeiter neu startet (auch diese Liste liegt nur im Speicher); und
+bei einem Auftrag, den 14 Tage lang kein Durchlauf hatte und der danach zusammengefuegt wird (sein Vermerk ist weg).
+
+Das Formular fuer Personen zeigt die Seite erst, wenn es die Funktion aus Migration 121 gibt
 (`video_setup.personen_eingerichtet`).
 Zeiten und Rueckweg: `docs/operations/2026-12-24-avatar-lippen-ausrollen.md`.
 

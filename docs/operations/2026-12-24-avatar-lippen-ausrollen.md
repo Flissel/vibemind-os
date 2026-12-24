@@ -379,9 +379,11 @@ entfernt dann der Betreiber an der API, über die hochgeladen wurde (eigenes Ja)
 Liegt der Ordner an diesem Zugang, lässt sich aber nicht entfernen (gesperrte Datei, fehlendes Recht, eine
 Verknüpfung an seiner Stelle), sagt die Markenseite: „Die Einwilligung ist widerrufen und der Eintrag ist gelöscht.
 Der hochgeladene Clip liegt aber noch an diesem Zugang: Er ließ sich nicht entfernen. Der Betreiber muss ihn von Hand
-entfernen.“ Im Log steht ein Fehler mit der Art der Störung (Klasse der Ausnahme),
-ohne Kennung, Marke und Pfad. Ein zweiter Widerruf findet den Eintrag nicht mehr; den Ordner
-`<Ablage>\_figuren\<kennung>` entfernt dann der Betreiber an dieser API von Hand (eigenes Ja).
+entfernen.“ Im Log steht ein Fehler ohne Kennung, Marke und Pfad. Die Art der Störung (Klasse der Ausnahme) steht
+nur dabei, wenn das Entfernen mit einer Ausnahme scheiterte. Bei einer Verknüpfung an der Stelle des Ordners und bei
+einem Ordner, der ohne Ausnahme liegen blieb, steht ein fester Satz ohne Klasse. Ein zweiter Widerruf findet den
+Eintrag nicht mehr; den Ordner `<Ablage>\_figuren\<kennung>` entfernt dann der Betreiber an dieser API von Hand
+(eigenes Ja).
 
 Am Rechner des Arbeiters liegen Kopien an vier Stellen:
 
@@ -509,6 +511,13 @@ Je Schritt mit eigenem Ja.
 - Der Hinweis am fertigen Video prüft nur beim Zusammenfügen und kann nach einer neu gebauten Szene zu viel melden.
   Kein Hinweis nach einem Widerruf, der erst nach dem Zusammenfügen kommt, und keiner, wenn das Vermerken scheiterte
   und der Arbeiter vor dem Zusammenfügen neu startete (Abschnitt 5 d).
+- Offen, klein: Ist der Arbeitsordner `%LOCALAPPDATA%\VibeMind\werkbank` selbst eine Verknüpfung, bekommt jedes Video
+  den Hinweis „ließ sich gerade nicht prüfen“, auch eines ohne Person, und der Hinweis „widerrufen“ kommt dort nie
+  (`werkbank_ablage.vermerk_lesen` prüft die Verknüpfung, bevor es nachsieht, ob es den Vermerk gibt). Behebung:
+  zuerst nachsehen, ob der Vermerk da ist. Am Rechner des Arbeiters ist der Ordner heute keine Verknüpfung.
+- Offen, klein: Ein Hinweis, der auf das Nachholen wartet, hält den ganzen Durchlauf im Speicher fest, bis der Server
+  ihn nimmt (`werkbank_arbeiter._hinweis_nachholbar`). Es genügt, nur den Zugang zur API festzuhalten. Am Verhalten
+  ändert das nichts.
 - Ein Clip, der beim Widerruf an diesem Zugang liegen blieb, bleibt, bis der Betreiber ihn von Hand entfernt; die
   Markenseite bietet keinen zweiten Versuch an, denn der Eintrag ist schon gelöscht (Abschnitt 5 d).
 - Die Hinweise zu Szenen ohne Lippen-Bewegung oder ohne Figur stehen nur am Tag des Hinweises auf der Prüfseite und
