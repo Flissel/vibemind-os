@@ -223,6 +223,252 @@ def test_aufraeumen_ohne_basis(tmp_path):
     assert werkbank_ablage.aufraeumen(2_000_000_000.0) == 0
 
 
+# --- Vermerk der Personen eines Auftrags (Schlusswelle F19) ------------------------------------------------------
+
+KENNUNG_P = "sprecherin"
+FASSUNG_P = "d" * 64
+
+
+def test_person_vermerken_und_lesen(lokal):
+    assert werkbank_ablage.personen_vermerkt(AID) is None                           # noch kein Vermerk
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is True
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is True       # doppelt: einmal vermerkt
+    assert werkbank_ablage.person_vermerken(AID, "zweite", "e" * 64) is True
+    datei = lokal / "VibeMind" / "werkbank" / AID8 / werkbank_ablage.PERSONEN_DATEI
+    assert werkbank_ablage.personen_datei(AID) == datei
+    assert json.loads(datei.read_text(encoding="utf-8")) == [["sprecherin", FASSUNG_P], ["zweite", "e" * 64]]
+    assert werkbank_ablage.personen_vermerkt(AID) == frozenset({(KENNUNG_P, FASSUNG_P), ("zweite", "e" * 64)})
+    assert [p.name for p in datei.parent.iterdir()] == [werkbank_ablage.PERSONEN_DATEI]   # kein Rest daneben
+
+
+@pytest.mark.parametrize("kennung, fassung", [("", FASSUNG_P), ("A b", FASSUNG_P), ("../x", FASSUNG_P),
+                                              (KENNUNG_P, "x" * 64), (KENNUNG_P, "d" * 63), (None, FASSUNG_P),
+                                              (KENNUNG_P, None)])
+def test_person_vermerken_nur_kennung_und_fassung(lokal, kennung, fassung):
+    assert werkbank_ablage.person_vermerken(AID, kennung, fassung) is False
+    assert not werkbank_ablage.personen_datei(AID).exists()
+
+
+def test_kein_vermerk_heisst_fehlt(lokal):
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_FEHLT, frozenset())
+    werkbank_ablage.personen_datei(AID).parent.mkdir(parents=True)                # Ordner da, Vermerk nicht
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_FEHLT, frozenset())
+    datei = werkbank_ablage.personen_datei(AID)
+    datei.write_text("[]", encoding="utf-8")
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_DA, frozenset())
+
+
+@pytest.mark.parametrize("inhalt", [b"", b"kaputt", b"{}", b"[[\"sprecherin\"]]", b"[[\"sprecherin\", 3]]",
+                                    b"[[\"Sprecherin x\", \"" + b"d" * 64 + b"\"]]", b"\xff\xfe",
+                                    pytest.param(b"[" + b" " * (64 * 1024) + b"]", id="zu_gross")])
+def test_kaputter_vermerk_heisst_unlesbar_und_bleibt(lokal, inhalt):
+    """Schluss-Fix B2: ein Vermerk, den es gibt, der sich aber nicht lesen laesst, ist nicht "keiner". Er wird auch
+    nicht ersetzt: sonst waeren die Personen vergessen, die er nannte."""
+    datei = werkbank_ablage.personen_datei(AID)
+    datei.parent.mkdir(parents=True)
+    datei.write_bytes(inhalt)
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_UNLESBAR, frozenset())
+    assert werkbank_ablage.personen_vermerkt(AID) is None
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is False
+    assert datei.read_bytes() == inhalt
+
+
+def test_ordner_an_stelle_des_vermerks_heisst_unlesbar(lokal):
+    ordner = werkbank_ablage.personen_datei(AID)
+    ordner.mkdir(parents=True)
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_UNLESBAR, frozenset())
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is False
+    assert werkbank_ablage.personen_benutzt(AID) is False and ordner.is_dir()
+
+
+def test_vermerk_hinter_verknuepfung_wird_nie_geschrieben_noch_gelesen(lokal, tmp_path):
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    (fremd / werkbank_ablage.PERSONEN_DATEI).write_text(json.dumps([[KENNUNG_P, FASSUNG_P]]), encoding="utf-8")
+    basis = werkbank_ablage.wurzel()
+    basis.mkdir(parents=True)
+    try:
+        os.symlink(fremd, basis / AID8, target_is_directory=True)
+    except OSError:
+        pytest.skip("Verknuepfungen sind hier nicht erlaubt")
+    assert werkbank_ablage.personen_vermerkt(AID) is None
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_UNLESBAR, frozenset())
+    assert werkbank_ablage.person_vermerken(AID, "zweite", "e" * 64) is False
+    assert werkbank_ablage.personen_benutzt(AID, 1_000.0) is False
+    assert json.loads((fremd / werkbank_ablage.PERSONEN_DATEI).read_text(encoding="utf-8")) == [[KENNUNG_P,
+                                                                                                FASSUNG_P]]
+    assert os.stat(fremd / werkbank_ablage.PERSONEN_DATEI).st_mtime != 1_000.0
+
+
+def test_vermerk_ungueltige_kennung_des_auftrags():
+    assert werkbank_ablage.personen_vermerkt("../x") is None
+    assert werkbank_ablage.vermerk_lesen("../x") == (werkbank_ablage.VERMERK_FEHLT, frozenset())
+    assert werkbank_ablage.person_vermerken("../x", KENNUNG_P, FASSUNG_P) is False
+    assert werkbank_ablage.personen_benutzt("../x") is False
+
+
+def test_personen_benutzt_legt_nichts_an_und_setzt_nur_die_zeit(lokal):
+    assert werkbank_ablage.personen_benutzt(AID, 1_000.0) is False
+    assert not (werkbank_ablage.wurzel() / AID8).exists()
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is True
+    datei = werkbank_ablage.personen_datei(AID)
+    inhalt = datei.read_bytes()
+    assert werkbank_ablage.personen_benutzt(AID, 1_000.0) is True
+    assert datei.stat().st_mtime == 1_000.0 and datei.read_bytes() == inhalt
+    assert werkbank_ablage.personen_benutzt(AID, float("nan")) is False
+
+
+def test_aufraeumen_nimmt_den_vermerk_mit_dem_behaltenen_material():
+    """Der Vermerk geht im taeglichen Aufraeumen nach derselben Frist wie Ton und Ordner des Auftrags; ein junger
+    oder einer in der Zukunft bleibt. Nicht mitgezaehlt (die Zahl nennt Ordner)."""
+    jetzt = 2_000_000_000.0
+    basis = werkbank_ablage.wurzel()
+    alt = "aaaa1111-0000-0000-0000-000000000000"
+    jung = "bbbb2222-0000-0000-0000-000000000000"
+    zukunft = "cccc3333-0000-0000-0000-000000000000"
+    for aid in (alt, jung, zukunft):
+        assert werkbank_ablage.person_vermerken(aid, KENNUNG_P, FASSUNG_P) is True
+    (basis / "aaaa1111" / "ton" / "s01").mkdir(parents=True)
+    (basis / "aaaa1111" / "ton" / "s01" / "ton.json").write_text("{}", encoding="utf-8")
+    _alt_machen(basis / "aaaa1111", jetzt - 15 * TAG)
+    _alt_machen(basis / "bbbb2222", jetzt - 13 * TAG)
+    os.utime(werkbank_ablage.personen_datei(zukunft), (jetzt + TAG, jetzt + TAG))
+    assert werkbank_ablage.aufraeumen(jetzt) == 1                                   # nur der Ordner ton
+    assert not werkbank_ablage.personen_datei(alt).exists()
+    assert werkbank_ablage.personen_vermerkt(jung) is not None
+    assert werkbank_ablage.personen_vermerkt(zukunft) is not None
+
+
+def test_aufraeumen_laesst_vermerk_hinter_verknuepfung(tmp_path):
+    jetzt = 2_000_000_000.0
+    fremd = tmp_path / "fremd_vermerk"
+    fremd.write_text("[]", encoding="utf-8")
+    os.utime(fremd, (jetzt - 30 * TAG, jetzt - 30 * TAG))
+    ordner = werkbank_ablage.wurzel() / AID8
+    ordner.mkdir(parents=True)
+    try:
+        os.symlink(fremd, ordner / werkbank_ablage.PERSONEN_DATEI)
+    except OSError:
+        pytest.skip("Verknuepfungen sind hier nicht erlaubt")
+    werkbank_ablage.aufraeumen(jetzt)
+    assert fremd.is_file() and os.path.lexists(ordner / werkbank_ablage.PERSONEN_DATEI)
+
+
+def test_ton_benutzt_zaehlt_die_frist_ab_jetzt(tmp_path):
+    jetzt = 2_000_000_000.0
+    ziel = werkbank_ablage.ton_ordner(AID, 1)
+    werkbank_ablage.ton_sichern(tmp_path / "a", ziel, _szene(tmp_path / "a"), {"lauf": 1})
+    inhalt = {p.name: p.read_bytes() for p in ziel.iterdir()}
+    _alt_machen(ziel.parent, jetzt - 15 * TAG)                                   # behalten vor 15 Tagen
+    assert werkbank_ablage.ton_benutzt(ziel, jetzt - TAG) is True                 # gewartet vor einem Tag
+    assert werkbank_ablage.aufraeumen(jetzt) == 0 and ziel.is_dir()
+    assert {p.name: p.read_bytes() for p in ziel.iterdir()} == inhalt            # nur die Zeit, nie der Inhalt
+    assert werkbank_ablage.aufraeumen(jetzt + 14 * TAG) == 1                      # 15 Tage nach dem Warten
+
+
+def test_ton_benutzt_ohne_zeit_nimmt_die_uhr(tmp_path):
+    import time
+    ziel = werkbank_ablage.ton_ordner(AID, 1)
+    werkbank_ablage.ton_sichern(tmp_path / "a", ziel, _szene(tmp_path / "a"), {})
+    _alt_machen(ziel.parent, time.time() - 15 * TAG)
+    assert werkbank_ablage.ton_benutzt(ziel) is True
+    assert werkbank_ablage.aufraeumen(time.time() + TAG) == 0
+
+
+def test_ton_benutzt_legt_nichts_an(tmp_path, lokal):
+    ziel = werkbank_ablage.ton_ordner(AID, 1)
+    assert werkbank_ablage.ton_benutzt(ziel, 1.0) is False                        # kein Ordner
+    assert not lokal.exists()
+    ziel.mkdir(parents=True)
+    (ziel / "stimme.wav").write_bytes(b"RIFF")
+    assert werkbank_ablage.ton_benutzt(ziel, 1.0) is False                        # ohne ton.json kein behaltener Ton
+    assert sorted(p.name for p in ziel.iterdir()) == ["stimme.wav"]
+    (ziel / "ton.json").mkdir()
+    assert werkbank_ablage.ton_benutzt(ziel, 1.0) is False                        # keine Datei
+    assert werkbank_ablage.ton_benutzt(None, 1.0) is False                        # wirft nie
+    (ziel / "ton.json").rmdir()
+    (ziel / "ton.json").write_text("{}", encoding="utf-8")
+    assert werkbank_ablage.ton_benutzt(ziel, "spaet") is False                    # keine Zeit: nichts geaendert
+
+
+def test_auftrag_benutzt_zaehlt_die_frist_ab_jetzt():
+    jetzt = 2_000_000_000.0
+    ordner = werkbank_ablage.auftrag_ordner(AID)
+    ordner.mkdir(parents=True)
+    for name in ("m01-0-1-1.jpg", "m02-1-1-1.jpg"):
+        (ordner / name).write_bytes(b"jpg-" + name.encode())
+    inhalt = {p.name: p.read_bytes() for p in ordner.iterdir()}
+    _alt_machen(ordner, jetzt - 15 * TAG)
+    assert werkbank_ablage.auftrag_benutzt(AID, jetzt - TAG) is True
+    assert werkbank_ablage.aufraeumen(jetzt) == 0 and ordner.is_dir()
+    assert {p.name: p.read_bytes() for p in ordner.iterdir()} == inhalt
+    assert werkbank_ablage.aufraeumen(jetzt + 14 * TAG) == 1
+
+
+def test_auftrag_benutzt_leerer_ordner_zaehlt_den_ordner():
+    jetzt = 2_000_000_000.0
+    ordner = werkbank_ablage.auftrag_ordner(AID)
+    ordner.mkdir(parents=True)
+    _alt_machen(ordner, jetzt - 15 * TAG)
+    assert werkbank_ablage.auftrag_benutzt(AID, jetzt - TAG) is True
+    assert werkbank_ablage.aufraeumen(jetzt) == 0 and list(ordner.iterdir()) == []
+
+
+def test_auftrag_benutzt_legt_nichts_an_und_wirft_nie(tmp_path, lokal):
+    assert werkbank_ablage.auftrag_benutzt(AID, 1.0) is False                    # kein Ordner
+    assert not lokal.exists()
+    assert werkbank_ablage.auftrag_benutzt("../x", 1.0) is False                 # ungueltige Kennung
+    assert werkbank_ablage.auftrag_benutzt(None, 1.0) is False
+    ordner = werkbank_ablage.auftrag_ordner(AID)
+    ordner.mkdir(parents=True)
+    assert werkbank_ablage.auftrag_benutzt(AID, "spaet") is False
+    assert list(ordner.iterdir()) == []
+
+
+def test_auftrag_benutzt_folgt_keiner_verknuepfung(tmp_path):
+    aussen = tmp_path / "aussen"
+    aussen.mkdir()
+    (aussen / "m01-0-1-1.jpg").write_bytes(b"x")
+    os.utime(aussen / "m01-0-1-1.jpg", (1000.0, 1000.0))
+    os.utime(aussen, (1000.0, 1000.0))
+    ordner = werkbank_ablage.auftrag_ordner(AID)
+    ordner.parent.mkdir(parents=True)
+    try:
+        import _winapi
+        _winapi.CreateJunction(str(aussen), str(ordner))
+    except (ImportError, AttributeError, OSError):
+        try:
+            os.symlink(aussen, ordner, target_is_directory=True)
+        except OSError:
+            pytest.skip("weder Junction noch Symlink moeglich")
+    try:
+        assert werkbank_ablage.auftrag_benutzt(AID, 2_000_000_000.0) is False
+        assert (aussen / "m01-0-1-1.jpg").stat().st_mtime == 1000.0
+    finally:
+        os.rmdir(ordner)
+
+
+def test_ton_benutzt_folgt_keiner_verknuepfung(tmp_path):
+    aussen = tmp_path / "aussen"
+    werkbank_ablage.ton_sichern(tmp_path / "a", aussen, _szene(tmp_path / "a"), {})
+    os.utime(aussen / "ton.json", (1000.0, 1000.0))
+    ziel = werkbank_ablage.ton_ordner(AID, 1)
+    ziel.parent.mkdir(parents=True)
+    try:
+        import _winapi
+        _winapi.CreateJunction(str(aussen), str(ziel))
+    except (ImportError, AttributeError, OSError):
+        try:
+            os.symlink(aussen, ziel, target_is_directory=True)
+        except OSError:
+            pytest.skip("weder Junction noch Symlink moeglich")
+    try:
+        assert werkbank_ablage.ton_benutzt(ziel, 2_000_000_000.0) is False
+        assert (aussen / "ton.json").stat().st_mtime == 1000.0
+    finally:
+        os.rmdir(ziel)
+
+
 # --- Bilder aus Motiven -----------------------------------------------------------------------------------------
 
 def test_motiv_datei_hoechste_fassung(tmp_path, monkeypatch):

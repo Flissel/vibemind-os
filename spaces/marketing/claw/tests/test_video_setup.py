@@ -98,7 +98,8 @@ def test_ohne_setup_wie_heute(eingabe, umgebung, rahmen, figur):
     w = werte({"mandant": "acme", "eingabe": eingabe}, umgebung)
     assert w == Werte(foliensatz="", foliensatz_art="vorgabe", rahmen=rahmen, figur=figur,
                       figur_name=figur.capitalize(), schild="KI-Figur", nennung="", figur_fassung="",
-                      figur_quelle="haus", stimme=None, bild_ordner=None, code_ordner=None, skills={}, hinweise=())
+                      figur_quelle="haus", figur_art="mundbilder", figur_ausschnitt="mitte", stimme=None,
+                      bild_ordner=None, code_ordner=None, skills={}, hinweise=())
 
 
 def test_ohne_setup_liest_die_umgebung_des_prozesses(monkeypatch):
@@ -269,6 +270,53 @@ def test_gesperrte_figuren_falsche_form_schliesst(kaputt):
     assert werte({"setup": setup(figuren_gesperrt=[None, 3, "tux"])}, {}).figur is None
 
 
+# --- Art und Ausschnitt der Figur (Avatar mit Lippen-Bewegung) -----------------------------------------------------
+
+def test_werte_tragen_art_und_ausschnitt():
+    setup = {"figur": {"kennung": "sprecherin", "name": "Sprecherin", "schild": "KI-generiert", "nennung": "",
+                       "quelle": "ablage", "fassung": "a" * 64, "art": "person", "ausschnitt": "ende"}}
+    w = video_setup.werte({"setup": setup}, {})
+    assert (w.figur, w.figur_art, w.figur_ausschnitt) == ("sprecherin", "person", "ende")
+    # jeder gueltige Ausschnitt geht durch, auch an einer Bildfigur
+    for ausschnitt in ("anfang", "mitte", "ende"):
+        w = werte({"setup": {"figur": figur("eule", art="mundbilder", ausschnitt=ausschnitt)}}, {})
+        assert (w.figur_art, w.figur_ausschnitt) == ("mundbilder", ausschnitt)
+
+
+def test_werte_figur_des_hauses_erbt_art_der_person_nicht():
+    """Gilt tux aus dem Auftrag statt der Person des Setups, ist tux eine Bildfigur mit Ausschnitt mitte."""
+    person = setup(figur=figur("sprecherin", art="person", ausschnitt="anfang"))
+    w = werte({"eingabe": {"figur": "tux"}, "setup": person}, {})
+    assert (w.figur, w.figur_art, w.figur_ausschnitt) == ("tux", "mundbilder", "mitte")
+
+
+@pytest.mark.parametrize("art,ausschnitt", [(None, None), ("hologramm", "oben"), (7, []), ("Person", "Ende"),
+                                            ("fehlt", "fehlt")])
+def test_werte_unbekannte_art_ist_bildfigur(art, ausschnitt):
+    f = figur("eule", art=art, ausschnitt=ausschnitt)
+    for feld, wert in (("art", art), ("ausschnitt", ausschnitt)):
+        if wert == "fehlt":
+            del f[feld]
+    w = werte({"setup": setup(figur=f)}, {})
+    assert (w.figur, w.figur_art, w.figur_ausschnitt) == ("eule", "mundbilder", "mitte")
+
+
+def test_werte_ohne_figur_leer():
+    person = figur("sprecherin", art="person", ausschnitt="ende")
+    w = werte({"eingabe": {"figur": "sprecherin"}, "setup": setup(ohne_figur=True, figur=person)}, {})
+    assert (w.figur, w.figur_art, w.figur_ausschnitt) == (None, "", "")
+    # ebenso, wenn die Figur nicht mehr erlaubt ist und wenn das Setup nicht lesbar ist
+    w = werte({"setup": setup(hinweise=["figur_nicht_mehr_erlaubt"])}, {})
+    assert (w.figur, w.figur_art, w.figur_ausschnitt) == (None, "", "")
+    w = werte({"setup": {"nicht_lesbar": True}}, {})
+    assert (w.figur, w.figur_art, w.figur_ausschnitt) == (None, "", "")
+
+
+def test_werte_ohne_setup_wie_heute():
+    w = video_setup.werte({"eingabe": {}}, {})
+    assert (w.figur, w.figur_art, w.figur_ausschnitt) == ("tux", "mundbilder", "mitte")
+
+
 # --- Setup nicht lesbar (Fix-Welle W1) ------------------------------------------------------------------------------
 
 NICHT_LESBAR = {"nicht_lesbar": True}
@@ -282,7 +330,8 @@ def test_nicht_lesbar_schliesst():
     w = werte({"eingabe": {"figur": "tux", "stil": "erklaer"}, "setup": dict(NICHT_LESBAR), "stimme": "anna"},
               umgebung)
     assert w == Werte(foliensatz="", foliensatz_art="vorgabe", rahmen=True, figur=None, figur_name="", schild="",
-                      nennung="", figur_fassung="", figur_quelle="", stimme=None, bild_ordner=frozenset(),
+                      nennung="", figur_fassung="", figur_quelle="", figur_art="", figur_ausschnitt="", stimme=None,
+                      bild_ordner=frozenset(),
                       code_ordner=frozenset(), skills={}, hinweise=("setup_nicht_lesbar",))
     assert werte({"setup": dict(NICHT_LESBAR)}, {}).rahmen is False
     # was sonst noch im Zeichen stuende, gilt nicht
@@ -538,6 +587,89 @@ def test_figur_bild_holen_fehler_none():
     assert video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "zu", oeffnen=Netz(b"")) is None
     assert video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "zu",
                                         oeffnen=Netz(fehler=urllib.error.URLError("weg"))) is None
+
+
+# --- Clip einer Person und Liste der Personen (Avatar mit Lippen-Bewegung) ------------------------------------------
+
+CLIP = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+FASSUNG = "f" * 64
+
+
+def test_clip_und_personen_feste_werte():
+    assert video_setup.PFAD_FIGUR_CLIP == video_setup.PRAEFIX + "/figuren/{kennung}/clip"
+    assert video_setup.PFAD_PERSONEN == video_setup.PRAEFIX + "/personen"
+    assert video_setup.CLIP_BYTES_MAX == 48 * 1024 * 1024
+    assert video_setup.CLIP_ZEIT_S == 300
+
+
+def test_figur_clip_holen(caplog):
+    caplog.set_level(logging.DEBUG)
+    netz = Netz(CLIP)
+    assert video_setup.figur_clip_holen(API + "/", f" {SCHLUESSEL}\n", "sprecherin_2", oeffnen=netz) == CLIP
+    g = netz.gesehen[0]
+    assert (g["methode"], g["adresse"], g["schluessel"], g["zeit"]) == (
+        "GET", BASIS + "/figuren/sprecherin_2/clip", SCHLUESSEL, video_setup.CLIP_ZEIT_S)
+    # die anderen Abrufe behalten ihr Zeitlimit
+    bild = Netz(PNG)
+    video_setup.figur_bild_holen(API, SCHLUESSEL, "eule", "zu", oeffnen=bild)
+    assert bild.gesehen[0]["zeit"] == video_setup.ZEIT_S == 60
+    # Kennung ausserhalb des Musters: None ohne Anfrage
+    for kennung in ("../eule", "Eule", "eule/clip", "a" * 31, "", None, 7):
+        assert video_setup.figur_clip_holen(API, SCHLUESSEL, kennung, oeffnen=netz) is None
+    assert len(netz.gesehen) == 1
+    # Status 404 (auch als HTTPError), leerer Rumpf, mehr als CLIP_BYTES_MAX, Netzfehler: None
+    for fehler in (Netz(CLIP, status=404), Netz(b""), Netz(CLIP + b"\x00" * video_setup.CLIP_BYTES_MAX),
+                   Netz(fehler=urllib.error.HTTPError(f"{BASIS}?k={SCHLUESSEL}", 404, SCHLUESSEL, {}, None)),
+                   Netz(fehler=urllib.error.URLError(SCHLUESSEL)), Netz(fehler=TimeoutError(SCHLUESSEL))):
+        assert video_setup.figur_clip_holen(API, SCHLUESSEL, "eule", oeffnen=fehler) is None
+    assert caplog.records, "Fehler sollen eine Logzeile hinterlassen"
+    assert SCHLUESSEL not in caplog.text and "sprecherin_2" not in caplog.text and "eule" not in caplog.text
+
+
+def test_personen_holen():
+    liste = {"personen": [{"kennung": "a", "fassung": FASSUNG}, {"kennung": "b_2", "fassung": "0" * 64}]}
+    netz = Netz(liste)
+    menge = video_setup.personen_holen(API, SCHLUESSEL, oeffnen=netz)
+    assert menge == frozenset({("a", FASSUNG), ("b_2", "0" * 64)})
+    g = netz.gesehen[0]
+    assert (g["methode"], g["adresse"], g["schluessel"]) == ("GET", BASIS + "/personen", SCHLUESSEL)
+    # doppelte Eintraege ergeben eine Menge
+    doppelt = Netz({"personen": [{"kennung": "a", "fassung": FASSUNG}, {"kennung": "a", "fassung": FASSUNG}]})
+    gleich = video_setup.personen_holen(API, SCHLUESSEL, oeffnen=doppelt)
+    assert gleich == frozenset({("a", FASSUNG)}) and isinstance(gleich, frozenset)
+    # die Liste sagt: keine Personen -> leere Menge, nicht None
+    leer = video_setup.personen_holen(API, SCHLUESSEL, oeffnen=Netz({"personen": []}))
+    assert leer == frozenset() and leer is not None
+
+
+@pytest.mark.parametrize("eintrag", [
+    "a", None, ["a", FASSUNG], {"fassung": FASSUNG}, {"kennung": "a"}, {"kennung": 7, "fassung": FASSUNG},
+    {"kennung": "A", "fassung": FASSUNG}, {"kennung": "../a", "fassung": FASSUNG},
+    {"kennung": "a" * 31, "fassung": FASSUNG}, {"kennung": "", "fassung": FASSUNG},
+    {"kennung": "a", "fassung": "F" * 64}, {"kennung": "a", "fassung": "f" * 63},
+    {"kennung": "a", "fassung": None}, {"kennung": "a", "fassung": "f" * 64 + "\n"},
+])
+def test_personen_holen_ein_falscher_eintrag_macht_die_liste_unlesbar(eintrag, caplog):
+    """Ein Eintrag mit falscher Form oder falschem Muster: die ganze Liste ist nicht lesbar (None), nie eine gekuerzte
+    Menge, denn das Aufraeumen loescht jede Person, die nicht in der Menge steht."""
+    caplog.set_level(logging.DEBUG)
+    roh = {"personen": [{"kennung": "a", "fassung": FASSUNG}, eintrag]}
+    assert video_setup.personen_holen(API, SCHLUESSEL, oeffnen=Netz(roh)) is None
+    assert caplog.records and SCHLUESSEL not in caplog.text
+
+
+@pytest.mark.parametrize("netz", [
+    Netz({"personen": []}, status=503), Netz({"personen": []}, status=404), Netz({"personen": []}, status=204),
+    Netz(fehler=urllib.error.HTTPError(BASIS, 503, "weg", {}, None)), Netz(fehler=urllib.error.URLError("weg")),
+    Netz(fehler=OSError("weg")), Netz(b"<html>"), Netz(b""), Netz(b"[]"), Netz({}), Netz({"personen": None}),
+    Netz({"personen": {"kennung": "a", "fassung": FASSUNG}}), Netz({"personen": "a"}),
+    Netz({"personen": [{"kennung": "a", "fassung": FASSUNG}]}, status=500),
+    Netz(b'{"personen": []}' + b" " * video_setup.ANTWORT_MAX),
+])
+def test_personen_holen_nicht_lesbar_none(netz, caplog):
+    caplog.set_level(logging.DEBUG)
+    assert video_setup.personen_holen(API, SCHLUESSEL, oeffnen=netz) is None
+    assert caplog.records and SCHLUESSEL not in caplog.text
 
 
 def test_schluessel_nie_im_log(caplog):

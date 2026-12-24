@@ -106,6 +106,7 @@ router.add_api_route("/marke/unterlagen/stil_neu", marke_unterlagen.stil_neu, me
 # Video-Setup je Marke (117, 16.12.): Foliensatz, Figur, Stimme; eigene Figuren; Hoerprobe ueber signierte Adresse
 router.add_api_route("/marke/video", marke_video.speichern, methods=["POST"])
 router.add_api_route("/marke/video/figur", marke_video.figur_hochladen, methods=["POST"])
+router.add_api_route("/marke/video/person", marke_video.person_hochladen, methods=["POST"])   # Person (121, 24.12.)
 router.add_api_route("/marke/video/figur/freigabe", marke_video.figur_freigabe, methods=["POST"])
 router.add_api_route("/marke/video/figur/loeschen", marke_video.figur_loeschen, methods=["POST"])
 router.add_api_route("/marke/video/vorschlag", marke_video.vorschlag, methods=["POST"])

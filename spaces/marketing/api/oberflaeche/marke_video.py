@@ -4,12 +4,19 @@ fuer die Videos der Marke einstellen, Stimmen probehoeren, die zugeteilten Ordne
 Im Reiter "Diese Marke" einer aktiven Marke unter "Unterlagen" (marke.bauen); nie auf der Seite einer Einrichtung und
 nie in "Alle Marken". Ohne Skript; ein <audio> zeigt nur auf die eigene Route der Hoerprobe.
 Daten: die Funktionen von api/video_setup.py, direkt im Prozess (keine HTTP-Route, kein Pult-Schluessel). Gelesen wird
-ueber setup_lesen (EIN Aufruf video_setup.lesen je Seite; die Tests der Markenseite ersetzen nur diese Stelle).
-Geschrieben wird nur ueber video_setup (speichern, figur_anlegen, figur_freigabe, figur_loeschen, vorschlag_stand);
-geprueft wird dort und in der Datenbank (117). Deren Ablehnungen (HTTPException 422 mit ganzem Satz) zeigt die
-deutsche Seite woertlich, die englische ueber grund; jede andere Stoerung ist eine Seite ohne Text der API.
+ueber setup_lesen (EIN Aufruf video_setup.lesen je Seite, mit 117 dazu die Probe video_setup.personen_eingerichtet;
+die Tests der Markenseite ersetzen nur diese Stelle).
+Geschrieben wird nur ueber video_setup (speichern, figur_anlegen, person_anlegen, figur_freigabe, figur_loeschen,
+figur_loeschen_mit_ordner, vorschlag_stand); geprueft wird dort und in der Datenbank (117, fuer Personen 121).
+Deren Ablehnungen (HTTPException
+422 mit ganzem Satz) zeigt die deutsche Seite woertlich, die englische ueber grund; jede andere Stoerung ist eine Seite
+ohne Text der API.
 
 - Fehlt 117 (eingerichtet False): nur ein Satz, kein Formular. Nicht lesbar: ein Satz, die Markenseite bleibt (200).
+  Fehlt 121 (personen nicht True): kein Formular fuer Personen.
+- Widerruf einer Person: lag ihr Clip nicht in der Ablage dieses Zugangs, sagt die Seite das (widerrufen_anderswo)
+  statt "geloescht", dazu eine Warnung im Log; lag er hier und liess sich nicht entfernen, sagt sie das
+  (widerrufen_blieb), den Fehler loggt video_setup. Logzeilen ohne Kennung, Marke und Namen.
 - Marken sehen einander nicht: an einer waehlbaren fremden Figur steht nur "freigegeben", nie ein Besitzer; an einer
   eigenen, freigegebenen die Zahl der anderen Marken, die sie gewaehlt haben (wie viele, nicht welche).
 - Ordner teilt der Betreiber zu: die Seite zeigt sie nur an, das Formular schickt keine.
@@ -20,9 +27,10 @@ deutsche Seite woertlich, die englische ueber grund; jede andere Stoerung ist ei
   geschrieben wird nur in die Marke der Anfrage (Einlass, sonst Cookie), und nur wenn beide gleich sind.
 
 In die Adresse geht nach einem POST nur ein festes Kennwort (MELDUNGEN), nie ein Name, eine Zahl oder ein Satz der
-API. Hier wird nichts protokolliert."""
+API. Protokolliert wird nur die Warnung zum Widerruf (feste Worte)."""
 from __future__ import annotations
 
+import logging
 import time
 import urllib.parse
 
@@ -34,14 +42,24 @@ from spaces.marketing.api import medienablage, pult, video_setup
 from spaces.marketing.api.oberflaeche import huelle, marke, marke_unterlagen, medien, sprache
 from spaces.marketing.api.oberflaeche.huelle import Kontext, e
 
+log = logging.getLogger(__name__)
+
 ANKER = "video"
 WEG = f"{marke.SEITE}/video"
 OHNE = "-"                          # Wert "keine Figur" in der Auswahl; keine Kennung einer Figur sieht so aus
-MELDUNGEN = ("gespeichert", "figur_neu", "freigegeben", "zurueckgenommen", "geloescht", "verworfen")
+MELDUNGEN = ("gespeichert", "figur_neu", "freigegeben", "zurueckgenommen", "geloescht", "verworfen", "person_neu",
+             "widerrufen_anderswo", "widerrufen_blieb")
+# Meldungen, die als Warnung (class fehler) erscheinen, nicht als Erfolg
+WARNUNGEN = ("widerrufen_anderswo", "widerrufen_blieb")
 HINWEISE = ("figur_nicht_mehr_erlaubt", "foliensatz_nicht_gemeldet", "skill_nicht_gemeldet", "stimme_nicht_gemeldet")
 FIGUR_ANNEHMEN = "image/png,image/jpeg"
 # Drei Bilder zu FIGUR_BYTES_MAX und Platz fuer Kopfzeilen und Felder; was darueber geht, wird nicht gelesen
 FIGUR_KOERPER_MAX = len(video_setup.FIGUR_BILDER) * video_setup.FIGUR_BYTES_MAX + 64 * 1024
+# Person als Figur (Plan 2026-12-24-avatar-lippen, Aufgabe 3): ein Clip und Platz fuer Kopfzeilen und Felder
+PERSON_ANNEHMEN = "video/mp4,video/quicktime"
+PERSON_KOERPER_MAX = video_setup.PERSON_BYTES_MAX + 64 * 1024
+PERSON_AUSSCHNITT_VORGABE = "mitte"
+PERSON_MB = video_setup.PERSON_BYTES_MAX // (1024 * 1024)      # die Zahl in den Saetzen, nie eine zweite Grenze
 PROBE_CACHE = "private, max-age=86400"
 # bis der Hoerprobe abgerundet auf dieses Fenster: dieselbe Adresse ueber Seitenaufrufe (Cache des Browsers), gueltig
 # noch mindestens GUELTIG_S minus das Fenster, nie laenger als GUELTIG_S
@@ -117,6 +135,36 @@ TEXTE = {
         "m_geloescht": "Die Figur ist gelöscht.",
         "m_verworfen": "Der Vorschlag ist verworfen.",
         "zurueck": "Zurück zum Video-Setup",
+        # Person als Figur (Plan 2026-12-24-avatar-lippen, Aufgabe 3)
+        "figur_person": "{name} (eigene Person)",
+        "p_titel": "Neue Person als Figur",
+        "p_hinweis": f"Ein kurzer Clip der Person, MP4 oder MOV, bis {PERSON_MB} MB. Eine Person gilt nur für diese "
+                     "Marke und lässt sich nicht für andere Marken freigeben. Videos mit ihr tragen das Kennzeichen "
+                     "„KI-generiert“.",
+        "p_name": "Name der Figur",
+        "p_person": "Name der Person",
+        "p_clip": "Clip (MP4 oder MOV)",
+        "p_ausschnitt": "Welcher Teil des Clips",
+        "a_anfang": "Anfang", "a_mitte": "Mitte", "a_ende": "Ende",
+        "p_einwilligung": "Einwilligung",
+        "e_eigene": "Das bin ich selbst.",
+        "e_schriftlich": "Die Person hat schriftlich eingewilligt.",
+        "p_bestaetigt": "Ich bestätige: Diese Person hat der Nutzung ihres Bildes für KI-erzeugte Videos zugestimmt.",
+        "m_person_neu": "Die Person ist als Figur angelegt. Sie gilt nur für diese Marke.",
+        "l_person": "Person: {person}",
+        "l_eigene": "Eigene Einwilligung am {datum}",
+        "l_schriftlich": "Schriftliche Einwilligung am {datum}",
+        "widerrufen": "Einwilligung widerrufen und löschen",
+        "videos_bleiben": "Fertige Videos mit dieser Person bleiben bestehen. Videos, die gerade in Arbeit sind, "
+                          "behalten die schon gebauten Szenen mit der Person und werden damit fertig. Wer das nicht "
+                          "will, verwirft solche Videos vorher.",
+        "m_widerrufen_anderswo": "Die Einwilligung ist widerrufen und der Eintrag ist gelöscht. Der hochgeladene Clip "
+                                 "liegt aber nicht an diesem Zugang und muss am anderen Zugang gelöscht werden. Bitte "
+                                 "gib dem Betreiber Bescheid.",
+        "m_widerrufen_blieb": "Die Einwilligung ist widerrufen und der Eintrag ist gelöscht. Der hochgeladene Clip "
+                              "liegt aber noch an diesem Zugang: Er ließ sich nicht entfernen. Der Betreiber muss "
+                              "ihn von Hand entfernen.",
+        "f_person_zu_gross": f"Der Clip ist zu groß. Erlaubt sind bis zu {PERSON_MB} MB. Hochgeladen wurde nichts.",
         "f_firma": "Die Marke wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal versuchen. "
                    "Geändert wurde nichts.",
         "f_bestaetigen": "Bitte bestätige das Löschen mit dem Kästchen. Gelöscht wurde nichts.",
@@ -140,6 +188,12 @@ TEXTE = {
         "g_ablage": video_setup.FIGUR_ABLAGE,
         "g_vorschlag": video_setup.VORSCHLAG_UNBEKANNT,
         "g_nicht_waehlbar": video_setup.FIGUR_NICHT_WAEHLBAR,
+        "g_p_leer": video_setup.PERSON_LEER,
+        "g_p_zu_gross": video_setup.PERSON_ZU_GROSS,
+        "g_p_kein_video": video_setup.PERSON_KEIN_VIDEO,
+        "g_p_name": video_setup.PERSON_NAME,
+        "g_p_einwilligung": video_setup.PERSON_EINWILLIGUNG,
+        "g_p_ausschnitt": video_setup.PERSON_AUSSCHNITT,
         "g_foliensatz": "Video-Setup: Unbekannter Foliensatz.",
         "g_entweder": "Video-Setup: Entweder eine Figur oder ohne Figur.",
         "g_stimme": "Video-Setup: Unbekannte Stimme.",
@@ -216,6 +270,35 @@ TEXTE = {
         "m_geloescht": "The figure is deleted.",
         "m_verworfen": "The suggestion is discarded.",
         "zurueck": "Back to the video setup",
+        "figur_person": "{name} (own person)",
+        "p_titel": "Add a person as a figure",
+        "p_hinweis": f"A short clip of the person, MP4 or MOV, up to {PERSON_MB} MB. A person is for this brand only "
+                     "and cannot be shared with other brands. Videos with them carry the label “KI-generiert” "
+                     "(AI-generated).",
+        "p_name": "Figure name",
+        "p_person": "Name of the person",
+        "p_clip": "Clip (MP4 or MOV)",
+        "p_ausschnitt": "Which part of the clip",
+        "a_anfang": "Beginning", "a_mitte": "Middle", "a_ende": "End",
+        "p_einwilligung": "Consent",
+        "e_eigene": "This is me.",
+        "e_schriftlich": "The person has given written consent.",
+        "p_bestaetigt": "I confirm: this person has agreed to the use of their image for AI-generated videos.",
+        "m_person_neu": "The person is added as a figure. It is for this brand only.",
+        "l_person": "Person: {person}",
+        "l_eigene": "Own consent on {datum}",
+        "l_schriftlich": "Written consent on {datum}",
+        "widerrufen": "Withdraw consent and delete",
+        "videos_bleiben": "Finished videos with this person stay as they are. Videos still in progress keep the "
+                          "scenes already built with the person and are finished with them. If you do not want that, "
+                          "discard such videos first.",
+        "m_widerrufen_anderswo": "The consent is withdrawn and the entry is deleted. The uploaded clip, however, is "
+                                 "not stored at this access point and must be deleted at the other one. Please let "
+                                 "the operator know.",
+        "m_widerrufen_blieb": "The consent is withdrawn and the entry is deleted. The uploaded clip, however, is "
+                              "still stored at this access point: it could not be removed. The operator has to "
+                              "remove it by hand.",
+        "f_person_zu_gross": f"The clip is too large. Up to {PERSON_MB} MB is allowed. Nothing was uploaded.",
         "f_firma": "The brand was switched in the meantime. Please reload the page and try again. Nothing was "
                    "changed.",
         "f_bestaetigen": "Please confirm the deletion with the box. Nothing was deleted.",
@@ -237,6 +320,12 @@ TEXTE = {
         "g_ablage": "Figures: The store for figures is not ready.",
         "g_vorschlag": "Figures: Unknown suggestion.",
         "g_nicht_waehlbar": "Video setup: This figure cannot be chosen for the brand.",
+        "g_p_leer": "Figures: The clip is empty.",
+        "g_p_zu_gross": "Figures: The clip is larger than 48 MB.",
+        "g_p_kein_video": "Figures: Only MP4 or MOV.",
+        "g_p_name": "Figures: The name of the person needs 1 to 80 characters.",
+        "g_p_einwilligung": "Figures: Without confirmed consent, no person is saved.",
+        "g_p_ausschnitt": "Figures: Unknown part of the clip.",
         "g_foliensatz": "Video setup: Unknown slide set.",
         "g_entweder": "Video setup: Either a figure or no figure.",
         "g_stimme": "Video setup: Unknown voice.",
@@ -262,8 +351,15 @@ def grund(s: str, satz: str) -> str:
 
 
 def setup_lesen(mandant: str) -> dict:
-    """Das Setup der Marke fuer die Seite (video_setup.lesen): {setup, figuren, auswahl, eingerichtet}."""
-    return video_setup.lesen(mandant)
+    """Das Setup der Marke fuer die Seite (video_setup.lesen): {setup, figuren, auswahl, eingerichtet}; mit 117 dazu
+    personen (gibt es 121? video_setup.personen_eingerichtet; jeder Fehler heisst nein)."""
+    stand = video_setup.lesen(mandant)
+    if isinstance(stand, dict) and stand.get("eingerichtet") is True:
+        try:
+            stand["personen"] = video_setup.personen_eingerichtet() is True
+        except Exception:  # noqa: BLE001 - die Seite bleibt, nur ohne Formular fuer Personen
+            stand["personen"] = False
+    return stand
 
 
 def _dict(wert) -> dict:
@@ -356,7 +452,8 @@ def _meldung(k: Kontext) -> str:
     code = k.request.query_params.get(ANKER)
     if code not in MELDUNGEN:
         return ""
-    return f'<p class="erfolg">{e(k.t(TEXTE, "m_" + code))}</p>'
+    klasse = "fehler" if code in WARNUNGEN else "erfolg"
+    return f'<p class="{klasse}">{e(k.t(TEXTE, "m_" + code))}</p>'
 
 
 def _hinweise(k: Kontext, setup: dict) -> str:
@@ -382,13 +479,19 @@ def _foliensatz(k: Kontext, setup: dict, auswahl: dict) -> str:
             f'</select></label>{satz}')
 
 
+def _person(f: dict) -> bool:
+    return f.get("art") == "person"
+
+
 def _figur(k: Kontext, setup: dict, figuren: dict) -> str:
-    """Auswahl: Vorgabe des Rechners, keine, die eigenen, die waehlbaren fremden (nur "freigegeben", nie wessen)."""
+    """Auswahl: Vorgabe des Rechners, keine, die eigenen (eine Person als solche benannt), die waehlbaren fremden (nur
+    "freigegeben", nie wessen; eine Person steht dort nie, die Datenbank gibt sie nicht frei)."""
     gewaehlt = _dict(setup.get("figur"))
     aktuell = OHNE if setup.get("ohne_figur") is True else _text(gewaehlt.get("kennung"))
     optionen = [_option("", k.t(TEXTE, "figur_vorgabe"), aktuell), _option(OHNE, k.t(TEXTE, "figur_keine"), aktuell)]
     for gruppe, schluessel in (("eigene", "figur_eigene"), ("waehlbar", "figur_freigegeben")):
-        optionen += [_option(f["kennung"], k.t(TEXTE, schluessel, name=_text(f.get("name")) or f["kennung"]), aktuell)
+        optionen += [_option(f["kennung"], k.t(TEXTE, "figur_person" if gruppe == "eigene" and _person(f)
+                                               else schluessel, name=_text(f.get("name")) or f["kennung"]), aktuell)
                      for f in _liste(figuren.get(gruppe)) if _text(f.get("kennung"))]
     return (f'<label><span>{e(k.t(TEXTE, "figur"))}</span> <select name="figur">{"".join(optionen)}</select>'
             f'</label>')
@@ -461,7 +564,10 @@ def _formular(k: Kontext, kopf: str, ziel: str, felder: str, knopf: str) -> str:
 
 def _eigene_figur(k: Kontext, kopf: str, f: dict) -> str:
     """Eine eigene Figur: Name, Schild, Zahl der anderen Marken (wenn freigegeben oder gewaehlt), Freigabe-Schalter
-    (angehakt + Speichern) und Loeschen mit Bestaetigungs-Kaestchen (nur hochgeladene; die des Hauses nicht)."""
+    (angehakt + Speichern) und Loeschen mit Bestaetigungs-Kaestchen (nur hochgeladene; die des Hauses nicht). Eine
+    Person zeigt _eigene_person."""
+    if _person(f):
+        return _eigene_person(k, kopf, f)
     kennung = f["kennung"]
     schild = _text(f.get("schild"))
     teile = [k.t(TEXTE, "schild", schild=schild) if schild else k.t(TEXTE, "ohne_schild")]
@@ -481,6 +587,28 @@ def _eigene_figur(k: Kontext, kopf: str, f: dict) -> str:
                                   f'{e(k.t(TEXTE, "loeschen_ja"))}</label> ', "loeschen"))
     return (f'<li class="figur"><p class="titel">{e(_text(f.get("name")) or kennung)}</p>'
             f'<p class="meta">{e(" · ".join(teile))}</p><div class="marke-aktionen">{"".join(aktionen)}</div></li>')
+
+
+def _eigene_person(k: Kontext, kopf: str, f: dict) -> str:
+    """Eine eigene Person: Name der Figur, Schild, Name der Person, Art und Tag der Einwilligung. Kein Schalter zur
+    Freigabe (eine Person wird nie freigegeben); Loeschen heisst hier Widerrufen, ueber dieselbe Route wie bei den
+    Bildern (mit dem Feld art=person, damit die Route sagen kann, wo der Clip liegt), mit dem Satz, was mit fertigen
+    Videos und Videos in Arbeit geschieht."""
+    kennung = f["kennung"]
+    schild = _text(f.get("schild"))
+    teile = [k.t(TEXTE, "schild", schild=schild) if schild else k.t(TEXTE, "ohne_schild"),
+             k.t(TEXTE, "l_person", person=_text(f.get("person")))]
+    art = f.get("einwilligung_art")
+    if art in video_setup.PERSON_ARTEN:
+        teile.append(k.t(TEXTE, "l_" + art, datum=k.datum(f.get("einwilligung_am"))))
+    feld = (f'<input type="hidden" name="kennung" value="{e(kennung)}">'
+            '<input type="hidden" name="art" value="person">')
+    widerrufen = _formular(k, kopf, f"{WEG}/figur/loeschen",
+                           f'{feld}<label><input type="checkbox" name="bestaetigt" value="an" required> '
+                           f'{e(k.t(TEXTE, "loeschen_ja"))}</label> ', "widerrufen")
+    return (f'<li class="figur"><p class="titel">{e(_text(f.get("name")) or kennung)}</p>'
+            f'<p class="meta">{e(" · ".join(teile))}</p><div class="marke-aktionen">{widerrufen}'
+            f'<p class="meta">{e(k.t(TEXTE, "videos_bleiben"))}</p></div></li>')
 
 
 def _vorschlag(k: Kontext, kopf: str, v: dict) -> str:
@@ -522,9 +650,32 @@ def _hochladen_formular(k: Kontext, kopf: str) -> str:
             f'<p class="knoepfe"><button type="submit">{e(k.t(TEXTE, "hochladen"))}</button></p></form>')
 
 
+def _person_formular(k: Kontext, kopf: str) -> str:
+    """Neue Person: Name der Figur, Name der Person, Clip, Ausschnitt (immer einer, vorgewaehlt mitte), Art der
+    Einwilligung (keine vorgewaehlt) und das Pflicht-Kaestchen der Bestaetigung."""
+    ausschnitte = "".join(_option(a, k.t(TEXTE, "a_" + a), PERSON_AUSSCHNITT_VORGABE) for a in video_setup.AUSSCHNITTE)
+    arten = "".join(f'<label><input type="radio" name="einwilligung_art" value="{e(a)}" required> '
+                    f'{e(k.t(TEXTE, "e_" + a))}</label>' for a in video_setup.PERSON_ARTEN)
+    return (f'<h3>{e(k.t(TEXTE, "p_titel"))}</h3>'
+            f'<form method="post" action="{WEG}/person" enctype="multipart/form-data" class="editor">{kopf}'
+            f'<p class="meta">{e(k.t(TEXTE, "p_hinweis"))}</p>'
+            f'<label><span>{e(k.t(TEXTE, "p_name"))}</span> '
+            f'<input type="text" name="name" maxlength="{video_setup.NAME_MAX}" required></label>'
+            f'<label><span>{e(k.t(TEXTE, "p_person"))}</span> '
+            f'<input type="text" name="person" maxlength="{video_setup.PERSON_NAME_MAX}" required></label>'
+            f'<label><span>{e(k.t(TEXTE, "p_clip"))}</span> '
+            f'<input type="file" name="clip" accept="{PERSON_ANNEHMEN}" required></label>'
+            f'<label><span>{e(k.t(TEXTE, "p_ausschnitt"))}</span> <select name="ausschnitt">{ausschnitte}</select>'
+            f'</label>'
+            f'<fieldset><legend>{e(k.t(TEXTE, "p_einwilligung"))}</legend>{arten}</fieldset>'
+            f'<label><input type="checkbox" name="bestaetigt" value="an" required> '
+            f'{e(k.t(TEXTE, "p_bestaetigt"))}</label>'
+            f'<p class="knoepfe"><button type="submit">{e(k.t(TEXTE, "hochladen"))}</button></p></form>')
+
+
 async def abschnitt_html(k: Kontext) -> str:
     """Der Abschnitt fuer die gewaehlte Marke (k.firma). Fehlt 117: ein Satz ohne Formular. Nicht lesbar: ein Satz,
-    die Seite bleibt (200)."""
+    die Seite bleibt (200). Das Formular fuer Personen nur, wenn es 121 gibt (stand["personen"] genau True)."""
     teile = [f'<h2>{e(k.t(TEXTE, "titel"))}</h2>', _meldung(k), f'<p class="meta">{e(k.t(TEXTE, "wozu"))}</p>']
     try:
         stand = await run_in_threadpool(setup_lesen, str(k.firma))
@@ -538,6 +689,8 @@ async def abschnitt_html(k: Kontext) -> str:
     teile += [_hinweise(k, _dict(stand.get("setup"))), _setup_formular(k, kopf, stand),
               _ordner(k, _dict(stand.get("setup"))), _figuren(k, kopf, _dict(stand.get("figuren"))),
               _hochladen_formular(k, kopf)]
+    if stand.get("personen") is True:
+        teile.append(_person_formular(k, kopf))
     return _abschnitt(teile)
 
 
@@ -618,6 +771,38 @@ async def figur_hochladen(request: Request) -> Response:
     return RedirectResponse(_adresse("figur_neu"), status_code=303)
 
 
+async def person_hochladen(request: Request) -> Response:
+    """POST /oberflaeche/marke/video/person (mehrteilig): Felder name, person, einwilligung_art, bestaetigt,
+    ausschnitt, Datei clip. Gelesen wie figur_hochladen (Groesse vor dem Lesen, harte Grenze PERSON_KOERPER_MAX, CSRF,
+    Marke der Seite); zu gross sagt die Seite mit dem eigenen Satz f_person_zu_gross, nicht mit dem der Bilder. Ohne
+    Clip sagt sie es mit dem Satz PERSON_LEER, ohne die API zu fragen. bestaetigt ist nur True, wenn das Kaestchen
+    angehakt ankam (ein nicht angehaktes schickt der Browser gar nicht); was fehlt, geht leer an person_anlegen, die
+    es mit ihrem Satz ablehnt. Geprueft wird dort und in der Datenbank (121)."""
+    fehler, s, stuecke, felder = await marke_unterlagen.mehrteilig_lesen(request, PERSON_KOERPER_MAX)
+    if isinstance(fehler, Response):
+        return fehler
+    if fehler == marke_unterlagen.ZU_GROSS:
+        return _abgelehnt(s, tx(s, "f_person_zu_gross"), status=413)
+    if fehler == marke_unterlagen.KAPUTT:
+        return _abgelehnt(s, tx(s, "f_kaputt"))
+    fehler, firma = await marke_unterlagen.firma_lesen(request, s, felder)
+    if fehler is None:
+        fehler = _marke_der_seite(s, felder, firma)
+    if fehler is not None:
+        return fehler
+    clip = next((t.inhalt for t in stuecke if t.name == "clip" and t.dateiname is not None
+                 and not (t.dateiname == "" and not t.inhalt)), None)   # leeres Dateifeld: keine Datei gewaehlt
+    if clip is None:
+        return _abgelehnt(s, grund(s, video_setup.PERSON_LEER))
+    try:
+        await run_in_threadpool(video_setup.person_anlegen, str(firma), felder.get("name", ""), clip,
+                                felder.get("person", ""), felder.get("einwilligung_art", ""),
+                                felder.get("bestaetigt") == "an", felder.get("ausschnitt", ""), marke.VON)
+    except HTTPException as f:
+        return _absage(s, f)
+    return RedirectResponse(_adresse("person_neu"), status_code=303)
+
+
 async def figur_freigabe(request: Request) -> Response:
     """Schalter einer eigenen Figur: angehakt (freigegeben=an) gibt frei, sonst zurueck (ein nicht angehaktes
     Kaestchen schickt der Browser gar nicht). Ob die Figur der Marke gehoert, prueft die Datenbank."""
@@ -633,16 +818,30 @@ async def figur_freigabe(request: Request) -> Response:
 
 
 async def figur_loeschen(request: Request) -> Response:
-    """Eigene Figur loeschen, nur mit angehaktem Bestaetigungs-Kaestchen."""
+    """Eigene Figur loeschen, nur mit angehaktem Bestaetigungs-Kaestchen. Der Widerruf einer Person (Feld art=person)
+    geht ueber figur_loeschen_mit_ordner: lag ihr Clip nicht in der Ablage dieses Zugangs, sagt die Seite das
+    (widerrufen_anderswo) und das Log warnt (feste Worte); lag er hier und liess sich nicht entfernen, sagt sie das
+    (widerrufen_blieb; den Fehler mit Klasse loggt video_setup). Das Feld waehlt nur den Satz; geloescht wird in
+    jedem Fall gleich (die Datenbank prueft Besitz und Art)."""
     fehler, s, form, firma = await _formular_lesen(request)
     if fehler is not None:
         return fehler
     if form.get("bestaetigt") != "an":
         return _abgelehnt(s, tx(s, "f_bestaetigen"))
+    kennung = str(form.get("kennung") or "")
+    zustand = video_setup.ORDNER_ENTFERNT
     try:
-        await run_in_threadpool(video_setup.figur_loeschen, firma, str(form.get("kennung") or ""), marke.VON)
+        if form.get("art") == "person":
+            _, zustand = await run_in_threadpool(video_setup.figur_loeschen_mit_ordner, firma, kennung, marke.VON)
+        else:
+            await run_in_threadpool(video_setup.figur_loeschen, firma, kennung, marke.VON)
     except HTTPException as f:
         return _absage(s, f)
+    if zustand == video_setup.ORDNER_BLIEB:
+        return RedirectResponse(_adresse("widerrufen_blieb"), status_code=303)
+    if zustand != video_setup.ORDNER_ENTFERNT:
+        log.warning("Figuren: Einwilligung widerrufen, der Clip liegt nicht in der Ablage dieses Zugangs")
+        return RedirectResponse(_adresse("widerrufen_anderswo"), status_code=303)
     return RedirectResponse(_adresse("geloescht"), status_code=303)
 
 

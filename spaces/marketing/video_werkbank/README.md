@@ -151,6 +151,112 @@ Wo eine Szene im Video liegt, rechnet die Pruefung aus den Dauern der Ablaeufe: 
 jede weitere beginnt eine Szenenblende vor dem Ende der vorigen. Rueckgabe der Probe: 0 bestanden, 1 durchgefallen
 oder Bau gescheitert, 2 Abbruch vor dem Sprechen.
 
+## Personen-Figur mit Lippen-Bewegung (Stand 24.12.2026)
+
+Eine Personen-Figur ist eine Figur der Art `person` (Migration 121): ein hochgeladener Clip einer Person mit
+dokumentierter Einwilligung. Sie gehoert nur ihrer Marke und wird nie freigegeben. Der Arbeiter nimmt sie, wenn das
+Video-Setup der Marke sie als Figur nennt und der Erklaer-Rahmen an ist. Wo die Figur gross steht, bewegt die Person die
+Lippen zum Ton der Szene: in der ganzen Szene, wenn die Figur des Rahmens gross ist, und in jedem Schritt der Vorlage
+`avatar` (`video_slides.figur_fenster`; jedes Fenster ein eigener Lauf). Der kleine Kreis zeigt ein Standbild. Jede
+Szene mit Person zeigt das Kennzeichen „KI-generiert“: quer unten rechts (`erklaer.css`), hochkant oben rechts in der
+sicheren Zone, in der Zeile des Schilds der Stufe (`hoch.css`, x bis 940, y 252-300).
+
+**Zwischenspeicher am Rechner des Arbeiters** (`claw/video_figuren.py`; Ordner `WERKBANK_FIGUREN_ABLAGE`, sonst
+`<MARKETING_STIL_ABLAGE>/_figuren`, sonst `vibemind_werkbank_figuren` im Temp-Verzeichnis), je Person
+`<kennung>/<fassung>/`, die Fassung ist die SHA-256 des Clips:
+
+- `clip.mp4`: der geholte Clip, gegen die Fassung geprueft, hoechstens 48 MiB (50 331 648 Bytes, wie
+  `api/video_setup.PERSON_BYTES_MAX` beim Hochladen).
+- `bereit.mp4`: die ersten 10 Sekunden, quadratisch aus der Mitte, dem Anfang oder dem Ende der laengeren Kante,
+  480 x 480, 25 Bilder je Sekunde, ohne Ton und Metadaten (`lippen.vorbereiten`). Unter 3 Sekunden gilt der Clip als
+  nicht vorbereitbar.
+- `zu.png`, `halb.png`, `offen.png`: dreimal dasselbe Standbild (640 x 640) aus dem ersten Bild von `bereit.mp4`.
+- `ausschnitt.txt`: fuer welchen Ausschnitt `bereit.mp4` und die Standbilder gelten. Der Ausschnitt steht nicht im
+  Pfad. Aendert er sich, wird aus dem `clip.mp4` im Speicher neu vorbereitet, ohne neu zu holen, und die Lippen-Clips
+  dieser Fassung gehen mit.
+- `lippen/<sha256 des Tonstuecks>.mp4`: angenommene Ergebnisse. Derselbe Ton derselben Fassung loest keinen zweiten
+  Lauf aus. Es bleiben die 40 zuletzt genutzten (`video_figuren.LIPPEN_BEHALTEN`).
+- In der Wurzel `lippen.sperre` (und kurz `lippen.sperre.uebernahme`): die Sperre der Laeufe, siehe unten.
+
+**Zwei Einstellungen** in der Umgebung des Arbeiters:
+
+- `WERKBANK_LIPPEN_URL`: Adresse der Lippen-Laufzeit, nur `http://127.0.0.1:<port>`. Fehlt sie oder ist sie anders,
+  ist der Baustein aus (eine andere Adresse meldet das Log). Im Startskript steht die Zeile auskommentiert.
+- `WERKBANK_LIPPEN_MAX_S`: Sekunden Lippen-Bewegung je Szene, Vorgabe 40 (`lippen.max_s`). Ein Wert ueber 600 gilt
+  als 600; keine Zahl, keine endliche Zahl, 0 oder weniger gibt 40. Ein Fenster, das nicht mehr in den Rest passt,
+  bekommt ganz das Standbild. Treffer im Speicher zaehlen nicht mit.
+
+**Ein Lauf** (`lippen.Lippen.clip`): „laeuft“ heisst, `GET /healthz` antwortet in 5 Sekunden mit 200. Das Tonstueck des
+Fensters (WAV, ohne Neukodierung geschnitten) geht mit `bereit.mp4` an `POST /lipsync`, mit einer Gesamtfrist von
+900 Sekunden (`lippen.ZEIT_S`). Angenommen wird die Antwort nur als Video mit Bildspur, hoechstens 200 MiB, mit einer
+Dauer, die hoechstens 0,5 Sekunden vom Tonstueck abweicht. Es laeuft immer nur ein Lauf zur Zeit, auch ueber Prozesse:
+Die Sperrdatei wird exklusiv angelegt und alle 60 Sekunden aufgefrischt. Liegen geblieben ist sie erst nach 960
+Sekunden ohne Auffrischen (`lippen.SPERRE_S`). Auf die Sperre wird insgesamt hoechstens 1920 Sekunden gewartet
+(`lippen.WARTEN_MAX_S`). Nach einem Zeitlimit oder einem aufgegebenen Warten bekommt der Rest der Szene das Standbild,
+ohne weiteren Lauf und ohne weiteres Warten (`Lippen.eingestellt` ist dann True). Nach einem Zeitlimit bleibt die
+Sperrdatei liegen, bis sie verfaellt: Die Laufzeit rechnet vielleicht noch. Der Arbeiter haelt die Laufzeit danach
+`lippen.SPERRE_S` (960 s) lang fuer nicht bereit, ohne sie zu fragen; Videos mit Personen warten so lange vor dem
+Sprechen. `clip` liefert aus drei Gruenden nichts: Obergrenze erreicht (`gekappt`), Lauf gescheitert (`ausfaelle`),
+eingestellt nach Zeitlimit oder aufgegebenem Warten (`ausfaelle` und `eingestellt`). Der Zwischenspeicher muss auf
+einem lokalen Laufwerk liegen, das weder synchronisiert noch gesichert wird; temporaere Ordner eines Laufs (`.lippen-*`)
+raeumt er bei einer gueltigen Person erst nach `video_figuren.LIPPEN_REST_SEKUNDEN_MAX` (3600 s).
+
+**Warten und Scheitern** (`workers/werkbank_arbeiter.py`; jeder Hinweis einmal je Werk und Tag):
+
+| Lage | Verhalten |
+| --- | --- |
+| Figur der Marke ist eine Person; `WERKBANK_LIPPEN_URL` fehlt oder `/healthz` antwortet nicht | Das Video wartet vor dem Sprechen, Hinweis `SATZ_LIPPEN_WARTET` |
+| Eine Szene endete mit Zeitlimit oder aufgegebenem Warten auf die Sperre | `lippen.SPERRE_S` lang wie oben, ohne `/healthz` zu fragen, auch fuer das naechste Werk im selben Durchlauf |
+| Clip der Person laesst sich nicht holen oder nicht vorbereiten | Das Video wartet vor dem Sprechen, Hinweis `SATZ_PERSON_NICHT_BEREIT`; neuer Versuch fuer diese Kennung, Fassung und diesen Ausschnitt erst nach `PERSON_NICHT_BEREIT_S` (600 s) |
+| Bilder einer hochgeladenen Bildfigur lassen sich nicht holen | Die Szene entsteht ohne Figur, ohne Warten, Hinweis `SATZ_FIGUR_NICHT_BEREIT` |
+| Ton ist gesprochen, ein Lauf scheitert, laeuft ins Zeitlimit oder das Warten auf die Sperre wird aufgegeben | Das Fenster zeigt das Standbild, Hinweis `SATZ_LIPPEN_AUSGEFALLEN`; nichts wird neu gesprochen |
+| Fenster ueber dem Rest von `WERKBANK_LIPPEN_MAX_S` | Standbild, Hinweis `SATZ_LIPPEN_GEKAPPT` |
+| Szene aus behaltenem Ton („Bild neu“ im Reel mit Motiven) | Wartet nur bei nicht lesbarem Setup oder nicht bereitem Clip. Sonst Lippen-Clips aus dem Speicher; fehlt einer, ein neuer Lauf, scheitert er: Standbild mit Hinweis. Ohne `WERKBANK_LIPPEN_URL` jedes Fenster Standbild, auch mit Clip im Speicher |
+
+Wartet eine Szene mit behaltenem Ton, gelten ihr Ton und der Ordner des Auftrags als benutzt
+(`werkbank_ablage.ton_benutzt`, `auftrag_benutzt`): Die Frist des taeglichen Aufraeumens zaehlt ab dem Warten.
+
+Die Hinweise dieser Tabelle legt der Arbeiter am Werk ab, die Pruefseite zeigt den gespeicherten Satz
+(`api/oberflaeche/werkbank_pruefen.gespeicherte_hinweise`): `lippen_wartet_*` und `person_nicht_bereit_*` am Tag des
+Hinweises, solange eine Szene wartet; `lippen_ausgefallen_*`, `lippen_gekappt_*` und `figur_nicht_bereit_*` nur am Tag
+des Hinweises; `person_widerrufen_f<n>` und `person_ungeprueft_f<n>` (unten) solange das Video die Fassung `n` ist.
+
+**Kopien einer Person und Widerruf.** Der Arbeiter liest beim Start und danach hoechstens stuendlich die Liste der
+Personen und entfernt jede, die nicht mehr darin steht, aus dem Zwischenspeicher; eine nicht lesbare Liste loescht
+nichts. Im Ordner einer Szene liegt waehrend des Baus die Marke `person.marke`, ebenso im Spiegel des Renderers
+(`renders/szene-*`, Marke zuerst angelegt, zuletzt entfernt). Nach dem Bau einer Szene mit Person bleibt dort nur der
+Ton; liess sich eine Datei der Person nicht entfernen, bleiben Marke und Ordner fuer das naechste Aufraeumen. Nach
+einem Absturz raeumt das stuendliche Aufraeumen markierte Ordner und Spiegel, die aelter als 3600 Sekunden sind. An
+einer vierten Stelle: Beim Zusammenfuegen holt der Arbeiter jeden Szenen-Clip (er zeigt die Person) nach
+`%LOCALAPPDATA%\VibeMind\werkbank\<aid8>\video` (`video_zusammen.arbeitsordner`). `video_zusammen.fertigstellen`
+entfernt im `finally` die Dateien, die es dort angelegt hat. Nach einem Absturz mitten im Zusammenfuegen bleiben sie
+liegen, ohne Marke; das stuendliche Aufraeumen (`werkbank_arbeiter._zusammen_reste_aufraeumen`) leert den Ordner, wenn
+seine neueste echte Datei aelter als `ZUSAMMEN_RESTE_S` (24 Stunden) ist, und entfernt ihn, wenn er dann leer ist;
+eine Datei mit Zeitstempel in der Zukunft haelt ihn, Verknuepfungen und Unterordner bleiben unberuehrt. Die drei
+Ordner-Aufraeumer laufen auch, wenn die Liste der Personen nicht lesbar ist.
+
+Widerruf an der Markenseite: Lag der Clip nicht in der Ablage dieser `marketing-api`, sagt die Seite das statt
+„geloescht“ (`m_widerrufen_anderswo`), und das Log warnt ohne Kennung und Namen. Lag er hier und liess sich nicht
+entfernen (auch: eine Verknuepfung an seiner Stelle), sagt sie `m_widerrufen_blieb`, und `video_setup` loggt einen
+Fehler mit der Klasse der Ausnahme (`figur_loeschen_mit_ordner` gibt `ORDNER_ENTFERNT`, `ORDNER_NICHT_HIER` oder
+`ORDNER_BLIEB`). Der Satz am Widerruf sagt, dass fertige Videos bleiben und Videos in Arbeit die schon gebauten
+Szenen mit der Person behalten.
+
+Vor der Meldung jedes Clips mit Person vermerkt der Arbeiter Kennung und Fassung im Ordner des Auftrags
+(`<aid8>\personen.json`, `werkbank_ablage.person_vermerken`); scheitert das, wird die Szene trotzdem gemeldet und
+der Auftrag im Gedaechtnis gemerkt (`vermerk_unvollstaendig`, nur bis zum Neustart). Direkt vor dem Zusammenfuegen
+vergleicht `_personen_pruefen` den Vermerk (`werkbank_ablage.vermerk_lesen`: fehlt, da oder unlesbar) mit der Liste
+der gueltigen Personen (dieselbe Abfrage und Regel wie das stuendliche Aufraeumen) und gibt
+`person_widerrufen_f<n>`, sonst `person_ungeprueft_f<n>` bei nicht lesbarer Liste, unlesbarem Vermerk oder
+unvollstaendigem Vermerken. Ein Hinweis, der nicht ankommt, geht in `meldungen_offen` und wird in jedem Durchlauf
+nachgeholt, bis der Server antwortet. Das ist nur ein Hinweis, das Video wird trotzdem gemeldet. Jeder Durchlauf
+frischt den Vermerk der Auftraege aus `arbeit()` auf (`werkbank_ablage.personen_benutzt`); das taegliche Aufraeumen
+nimmt ihn erst, wenn 14 Tage lang kein Durchlauf den Auftrag hatte. Kein Hinweis: bei einem Widerruf nach dem
+Zusammenfuegen und wenn der Arbeiter nach einem gescheiterten Vermerken vor dem Zusammenfuegen neu startet. Das
+Formular fuer Personen zeigt die Seite erst, wenn es die Funktion aus Migration 121 gibt
+(`video_setup.personen_eingerichtet`).
+Zeiten und Rueckweg: `docs/operations/2026-12-24-avatar-lippen-ausrollen.md`.
+
 ## Probe nachspielen
 
 ```

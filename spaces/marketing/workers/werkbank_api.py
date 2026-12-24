@@ -121,6 +121,20 @@ class WerkbankApi:
         Video-Setups melden, mit Adresse und Schluessel dieses Zugangs. Wirft nie; False bei einem Fehler."""
         return video_setup.konto_stimmen_melden(self.basis, self.schluessel, list(stimmen), oeffnen=oeffnen)
 
+    def figur_bild(self, kennung: str, bild: str, oeffnen=None) -> bytes | None:
+        """Ein Bild (zu, halb, offen) einer hochgeladenen Figur ueber video_setup.figur_bild_holen, mit Adresse und
+        Schluessel dieses Zugangs. Wirft nie; None bei einem Fehler."""
+        return video_setup.figur_bild_holen(self.basis, self.schluessel, kennung, bild, oeffnen=oeffnen)
+
+    def figur_clip(self, kennung: str, oeffnen=None) -> bytes | None:
+        """Der Clip einer Person ueber video_setup.figur_clip_holen. Wirft nie; None bei einem Fehler."""
+        return video_setup.figur_clip_holen(self.basis, self.schluessel, kennung, oeffnen=oeffnen)
+
+    def personen(self, oeffnen=None) -> frozenset[tuple[str, str]] | None:
+        """Die Personen-Figuren als Menge von (kennung, fassung) ueber video_setup.personen_holen; None heisst nicht
+        lesbar (dann nichts aufraeumen), nie eine leere oder gekuerzte Menge. Wirft nie."""
+        return video_setup.personen_holen(self.basis, self.schluessel, oeffnen=oeffnen)
+
     def aufruf(self, aid: str) -> int:
         return int(self._anfrage("POST", f"/{aid}/aufruf").get("aufrufe") or 0)
 

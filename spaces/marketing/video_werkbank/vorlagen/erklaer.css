@@ -140,3 +140,15 @@
 .erklaer .mit-bild.v1 .inhalt { width: 1220px; }                                        /* x 150-1370 */
 .erklaer .mit-bild.v1 .agenda { width: 100%; }
 .erklaer .mit-bild.v2 .inhalt { width: 1060px; }                                        /* Inhalt x 420-1340 */
+/* @person: Figur einer Person (24.12.2026, Avatar mit Lippen-Bewegung). Dieser Teil kommt nur in eine Szene mit
+   Kennzeichen oder Lippen-Clip (video_slides._person_stil); jede andere Szene bleibt byte-gleich. Der Lippen-Clip
+   liegt als stummes Video nach den drei Mundbildern in der wippenden Ebene, fuellt die Figur, erbt ihre Rundung und
+   wird nicht gespiegelt. Das Kennzeichen steht unten rechts zwischen Leuchtlinie (y 1013-1016) und
+   Fortschrittsbalken (ab y 1074), y 1018-1070, ueber allem (Vollbild-Schritte, Untertitel, Blende): 40 px, also
+   22 px auf 1080 px Bildbreite, weiss auf halb deckendem Schwarz, lesbar auf hellem und dunklem Grund. */
+.erklaer .figur .wippe { border-radius: inherit; }
+.erklaer .figur .figurclip { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  border-radius: inherit; }
+.erklaer .kennzeichen { position: absolute; right: 24px; bottom: 10px; z-index: 30; padding: 6px 16px;
+  font-size: 40px; line-height: 40px; letter-spacing: .02em; white-space: nowrap; color: #FFFFFF;
+  background: rgba(0,0,0,.6); border: 1px solid rgba(255,255,255,.35); border-radius: 10px; pointer-events: none; }

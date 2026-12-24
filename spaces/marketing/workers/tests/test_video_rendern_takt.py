@@ -224,6 +224,34 @@ def test_szene_rendern_normalisiert_im_takt_mit_kennung(request, monkeypatch, tm
     assert ("-metadata" in laeufe[-1]) is kennung and laeufe[-1][-1].endswith("c.mp4")
 
 
+def test_takt_je_avatar_schritt(tmp_path, gesprochen_takt, bilder):
+    """Lippen-Clips (24.12.2026): hochkant im Takt mit zwei avatar-Schritten wird `lippen` je Fenster aus
+    figur_fenster einmal gerufen; der Clip liegt als lippen-<Schritt>.mp4 daneben, ablauf.json bleibt gleich."""
+    erklaer = {"firma": "Acme", "titel": "Thema", "figur": "tux", "figur_name": "Tux", "figur_gross": False}
+    bild = B({"vorlage": "avatar", "ab_satz": 0, "schlagwort": "EINS"},
+             {"vorlage": "avatar", "ab_satz": 1, "schlagwort": "ZWEI"})
+    szene = {"format": "hoch", "bild": bild, "erklaer": erklaer}
+    ergebnis = tmp_path / "speicher" / "ergebnis.mp4"
+    ergebnis.parent.mkdir()
+    ergebnis.write_bytes(b"lippen-video")
+    aufrufe = []
+    lippen = lambda wav, ab_s, dauer_s: (aufrufe.append((wav, ab_s, dauer_s)), ergebnis)[1]
+    video_rendern.szene_rendern(szene, gesprochen_takt, {}, tmp_path / "ohne", tmp_path / "ohne" / "c.mp4")
+    video_rendern.szene_rendern(szene, gesprochen_takt, {}, tmp_path / "s", tmp_path / "s" / "c.mp4", lippen=lippen)
+    plan = video_slides.zeitplan(bild, gesprochen_takt.saetze, DAUER_S, takt=True)
+    fenster = video_slides.figur_fenster(plan, DAUER_S, erklaer, szene)
+    assert [i for i, _, _ in fenster] == [1, 2]
+    assert aufrufe == [(gesprochen_takt.wav, start, dauer) for _, start, dauer in fenster]
+    html = (tmp_path / "s" / "index.html").read_text(encoding="utf-8")
+    for i, start, dauer in fenster:
+        assert (tmp_path / "s" / f"lippen-{i}.mp4").read_bytes() == b"lippen-video"
+        assert (f'<video class="figurclip" muted playsinline src="lippen-{i}.mp4" data-start="{start:.3f}" '
+                f'data-duration="{dauer:.3f}"') in html
+    assert not (tmp_path / "s" / "lippen-0.mp4").exists()
+    assert ((tmp_path / "s" / "ablauf.json").read_bytes() == (tmp_path / "ohne" / "ablauf.json").read_bytes())
+    assert "figurclip" not in (tmp_path / "ohne" / "index.html").read_text(encoding="utf-8")
+
+
 def test_alte_ablauf_datei_geht_auf_dem_weg_ohne_takt(tmp_path, gesprochen_alt, bilder):
     (tmp_path / "s").mkdir()
     (tmp_path / "s" / "ablauf.json").write_text("{}", encoding="utf-8")

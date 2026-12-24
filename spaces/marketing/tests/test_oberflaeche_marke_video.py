@@ -85,7 +85,7 @@ def v(monkeypatch):
     monkeypatch.setattr(marke_video, "setup_lesen", ECHT_LESEN)
     g = {"stand": stand(), "je_marke": {}, "gelesen": [], "lese_fehler": None, "gespeichert": [], "angelegt": [],
          "freigabe": [], "geloescht": [], "stand_gesetzt": [], "proben": [], "fehler": None, "n": 2,
-         "offen": True, "probe_fehler": None}
+         "offen": True, "probe_fehler": None, "person": []}
 
     def _lesen(m):
         g["gelesen"].append(m)
@@ -107,6 +107,24 @@ def v(monkeypatch):
     monkeypatch.setattr(video_setup, "figur_freigabe", _schreibend("freigabe", lambda: g["n"]))
     monkeypatch.setattr(video_setup, "figur_loeschen", _schreibend("geloescht", lambda: g["n"]))
     monkeypatch.setattr(video_setup, "vorschlag_stand", _schreibend("stand_gesetzt", lambda: g["offen"]))
+    # Schluss-Fix F3: Widerruf einer Person sagt, ob der Ordner hier lag und weg ist
+    g["ordner_weg"], g["widerrufen"] = video_setup.ORDNER_ENTFERNT, []
+    monkeypatch.setattr(video_setup, "figur_loeschen_mit_ordner",
+                        _schreibend("widerrufen", lambda: (g["n"], g["ordner_weg"])), raising=False)
+    # Schluss-Fix F12: das Formular fuer Personen erst mit 121
+    g["personen_da"] = True
+    monkeypatch.setattr(video_setup, "personen_eingerichtet", lambda: g["personen_da"], raising=False)
+
+    def _person(*werte, **benannt):
+        """Wie person_anlegen: ohne bestaetigt genau True der Satz PERSON_EINWILLIGUNG."""
+        g["person"].append(werte + tuple(benannt.items()))
+        if g["fehler"] is not None:
+            raise g["fehler"]
+        if len(werte) < 6 or werte[5] is not True:
+            raise HTTPException(422, video_setup.PERSON_EINWILLIGUNG)
+        return {"kennung": "gesicht", "name": werte[1], "fassung": "b" * 64, "art": "person"}
+
+    monkeypatch.setattr(video_setup, "person_anlegen", _person)
 
     def _probe(*werte, **benannt):
         g["proben"].append((werte, benannt))
@@ -184,9 +202,9 @@ def test_abschnitt_zeigt_gewaehlte_werte(c, v):
     for feld in ("zu", "halb", "offen"):
         assert f'<input type="file" name="{feld}" accept="image/png,image/jpeg"' in a
     assert 'name="name"' in a
-    # jedes Formular mit CSRF und der Marke der Seite
+    # jedes Formular mit CSRF und der Marke der Seite (seit Plan 2026-12-24-avatar-lippen dazu: Person hochladen)
     formulare = a.count("<form")
-    assert formulare == 5
+    assert formulare == 6
     assert a.count('name="csrf"') == formulare
     assert a.count('<input type="hidden" name="firma" value="vibemind">') == formulare
 
@@ -207,7 +225,8 @@ def _gewaehlt(a: str) -> list[str]:
 def test_stimme_ist_eine_auswahlliste(c, v):
     a = _abschnitt(c.get(SEITE, headers=H).text)
     assert a.count('<select name="stimme">') == 1
-    assert 'type="radio"' not in a
+    # Auswahlknoepfe gibt es nur im Formular einer Person (Einwilligung, Plan 2026-12-24-avatar-lippen)
+    assert 'type="radio"' not in a.split(f'action="{WEG}/person"', 1)[0]
     feld = _stimmen_feld(a)
     # gebaut wie Foliensatz und Figur: Beschriftung mit Auswahlliste, kein eigener Rahmen, "Stimme" nur einmal
     assert feld.startswith('<label><span>Stimme</span> <select name="stimme">')
@@ -575,6 +594,316 @@ def test_vorschlag_verwerfen(c, v):
     v["offen"] = False
     r = _post(c, f"{WEG}/vorschlag", {"id": VID})
     assert r.status_code == 422 and "Diesen Vorschlag gibt es nicht mehr offen." in r.text
+
+
+# --- Person als Figur (Plan 2026-12-24-avatar-lippen, Aufgabe 3) -----------------------------------------------
+
+CLIP = b"\x00\x00\x00\x18ftypmp42erfunden"
+PERSON_FELDER = {"name": "Gesicht", "person": "Erfundene Person", "einwilligung_art": "schriftlich",
+                 "bestaetigt": "an", "ausschnitt": "anfang"}
+BESTAETIGUNG = "Ich bestätige: Diese Person hat der Nutzung ihres Bildes für KI-erzeugte Videos zugestimmt."
+
+
+def person(**werte) -> dict:
+    """Eigene Figur der Art person, wie video_figuren_fuer (121) sie liefert."""
+    return {"kennung": "gesicht", "name": "Gesicht", "schild": "KI-generiert", "nennung": "", "quelle": "ablage",
+            "fassung": "b" * 64, "bilder": 0, "eigen": True, "freigegeben": False, "art": "person",
+            "gewaehlt_von": 0, "person": "Erfundene Person", "einwilligung_art": "schriftlich",
+            "einwilligung_am": "2026-12-24T09:30:00.123456+00:00", **werte}
+
+
+def _person_hochladen(c, dateien, felder=None, firma="vibemind", csrf=True):
+    f = {"firma": firma, **({"csrf": huelle.csrf_marke()} if csrf else {}), **(felder or {})}
+    body, ct = _mehrteilig(f, dateien)
+    return c.post(f"{WEG}/person", headers={**H, "content-type": ct}, content=body, follow_redirects=False)
+
+
+def _person_formular(a: str) -> str:
+    return a.split(f'action="{WEG}/person"', 1)[1].split("</form>", 1)[0]
+
+
+def _eintrag(a: str, kennung: str) -> str:
+    """Der Listeneintrag einer eigenen Figur (an ihrem Feld kennung im ersten Formular)."""
+    for li in a.split('<li class="figur">')[1:]:
+        li = li.split("</li>", 1)[0]
+        if f'name="kennung" value="{kennung}"' in li:
+            return li
+    raise AssertionError(kennung)
+
+
+def test_formular_person_steht_da(c, v):
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert f'<form method="post" action="{WEG}/person" enctype="multipart/form-data"' in a
+    # unter dem Formular zum Hochladen von Bildern
+    assert a.index(f'action="{WEG}/figur"') < a.index(f'action="{WEG}/person"')
+    f = _person_formular(a)
+    assert f.count('name="csrf"') == 1 and '<input type="hidden" name="firma" value="vibemind">' in f
+    assert '<input type="text" name="name" maxlength="60" required>' in f
+    assert '<input type="text" name="person" maxlength="80" required>' in f
+    assert '<input type="file" name="clip" accept="video/mp4,video/quicktime" required>' in f
+    # zwei Auswahlknoepfe, keiner vorgewaehlt
+    knoepfe = re.findall(r'<input type="radio" name="einwilligung_art" value="([^"]*)"([^>]*)>', f)
+    assert [w for w, _ in knoepfe] == ["eigene", "schriftlich"]
+    assert all("checked" not in rest for _, rest in knoepfe)
+    # Pflicht-Kaestchen mit dem Satz der Bestaetigung
+    assert f'<input type="checkbox" name="bestaetigt" value="an" required> {BESTAETIGUNG}</label>' in f
+    # Ausschnitt: immer einer der drei, vorgewaehlt mitte
+    wahl = f.split('<select name="ausschnitt">', 1)[1].split("</select>", 1)[0]
+    assert re.findall(r'<option value="([^"]*)"', wahl) == ["anfang", "mitte", "ende"]
+    assert re.findall(r'<option value="([^"]*)" selected>', wahl) == ["mitte"]
+    assert "48 MB" in f and ">Hochladen</button>" in f
+
+
+def test_person_hochladen_ruft_api(c, v):
+    r = _person_hochladen(c, [("clip", "clip.mp4", CLIP)], PERSON_FELDER)
+    assert r.status_code == 303 and r.headers["location"] == _ziel("person_neu")
+    assert v["person"] == [("vibemind", "Gesicht", CLIP, "Erfundene Person", "schriftlich", True, "anfang",
+                            marke.VON)]
+    a = _abschnitt(c.get(f"{SEITE}?video=person_neu", headers=H).text)
+    assert '<p class="erfolg">Die Person ist als Figur angelegt. Sie gilt nur für diese Marke.</p>' in a
+    # ein Satz der API kommt auf die Seite (422), nichts weiter
+    v["fehler"] = HTTPException(422, video_setup.PERSON_KEIN_VIDEO)
+    r = _person_hochladen(c, [("clip", "bild.mp4", PNG)], PERSON_FELDER)
+    assert r.status_code == 422 and video_setup.PERSON_KEIN_VIDEO in r.text and f'href="{SEITE}#video"' in r.text
+
+
+def test_person_ohne_kaestchen(c, v):
+    felder = {k: w for k, w in PERSON_FELDER.items() if k != "bestaetigt"}
+    r = _person_hochladen(c, [("clip", "clip.mp4", CLIP)], felder)
+    assert r.status_code == 422 and video_setup.PERSON_EINWILLIGUNG in r.text
+    assert v["person"] == [("vibemind", "Gesicht", CLIP, "Erfundene Person", "schriftlich", False, "anfang",
+                            marke.VON)]
+    # ein anderer Wert als "an" ist ebenso nicht bestaetigt
+    r = _person_hochladen(c, [("clip", "clip.mp4", CLIP)], {**felder, "bestaetigt": "ja"})
+    assert r.status_code == 422 and v["person"][-1][5] is False
+
+
+def test_person_ohne_datei(c, v):
+    r = _person_hochladen(c, [], PERSON_FELDER)
+    assert r.status_code == 422 and video_setup.PERSON_LEER in r.text
+    # ein leeres Dateifeld schickt der Browser trotzdem mit: ebenso keine Datei
+    r = _person_hochladen(c, [("clip", "", b"")], PERSON_FELDER)
+    assert r.status_code == 422 and video_setup.PERSON_LEER in r.text
+    assert v["person"] == []
+
+
+def test_person_zu_gross(c, v, monkeypatch):
+    assert marke_video.PERSON_KOERPER_MAX == video_setup.PERSON_BYTES_MAX + 64 * 1024
+    gelesen = []
+
+    async def _nie(self):          # der Koerper darf gar nicht erst gelesen werden
+        gelesen.append(1)
+        yield b""
+    body, ct = _mehrteilig({"firma": "vibemind", "csrf": huelle.csrf_marke(), **PERSON_FELDER},
+                           [("clip", "clip.mp4", CLIP)])
+    monkeypatch.setattr("starlette.requests.Request.stream", _nie)
+    r = c.post(f"{WEG}/person", headers={**H, "content-type": ct,
+                                         "content-length": str(marke_video.PERSON_KOERPER_MAX + 1)},
+               content=body, follow_redirects=False)
+    assert r.status_code == 413 and gelesen == [] and v["person"] == []
+    # der eigene Satz zum Clip (die Zahl aus der Grenze der API), nicht der Satz der Bilder
+    assert marke_video.TEXTE["de"]["f_person_zu_gross"] in r.text
+    assert "Der Clip ist zu groß. Erlaubt sind bis zu 48 MB. Hochgeladen wurde nichts." in r.text
+    assert marke_video.TEXTE["de"]["f_zu_gross"] not in r.text
+    c.cookies.set("sprache", "en")
+    r = c.post(f"{WEG}/person", headers={**H, "content-type": ct,
+                                         "content-length": str(marke_video.PERSON_KOERPER_MAX + 1)},
+               content=body, follow_redirects=False)
+    assert r.status_code == 413 and "The clip is too large. Up to 48 MB is allowed. Nothing was uploaded." in r.text
+    # das Hochladen von Bildern bleibt beim Satz der Bilder
+    c.cookies.set("sprache", "de")
+    r = c.post(f"{WEG}/figur", headers={**H, "content-type": ct,
+                                        "content-length": str(marke_video.FIGUR_KOERPER_MAX + 1)},
+               content=body, follow_redirects=False)
+    assert r.status_code == 413 and marke_video.TEXTE["de"]["f_zu_gross"] in r.text
+    assert marke_video.TEXTE["de"]["f_person_zu_gross"] not in r.text
+    assert gelesen == [] and v["person"] == [] and v["angelegt"] == []
+
+
+def test_person_fremde_marke(c, v):
+    r = _person_hochladen(c, [("clip", "clip.mp4", CLIP)], PERSON_FELDER, csrf=False)
+    assert r.status_code == 403
+    r = _person_hochladen(c, [("clip", "clip.mp4", CLIP)], PERSON_FELDER, firma="markeb")
+    assert r.status_code == 422 and marke_video.TEXTE["de"]["f_firma"] in r.text
+    assert v["person"] == []
+
+
+def test_liste_zeigt_person(c, v):
+    v["stand"]["figuren"]["eigene"].append(person())
+    li = _eintrag(_abschnitt(c.get(SEITE, headers=H).text), "gesicht")
+    assert '<p class="titel">Gesicht</p>' in li
+    assert "Person: Erfundene Person" in li and "Schriftliche Einwilligung am 24.12.2026" in li
+    # kein Schalter zur Freigabe; Loeschen heisst Widerrufen, daneben der Satz zu fertigen Videos
+    assert 'name="freigegeben"' not in li and "/figur/freigabe" not in li
+    assert f'action="{WEG}/figur/loeschen"' in li and 'name="bestaetigt" value="an" required' in li
+    assert ">Einwilligung widerrufen und löschen</button>" in li
+    assert "Fertige Videos mit dieser Person bleiben bestehen." in li
+    # die andere Art der Einwilligung
+    v["stand"]["figuren"]["eigene"][-1]["einwilligung_art"] = "eigene"
+    li = _eintrag(_abschnitt(c.get(SEITE, headers=H).text), "gesicht")
+    assert "Eigene Einwilligung am 24.12.2026" in li and "Schriftliche" not in li
+
+
+def test_liste_bildfigur_unveraendert(c, v):
+    """Der Eintrag einer Bildfigur, wie er vor Aufgabe 3 aussah, Zeichen fuer Zeichen; mit Feld art (121) wie ohne."""
+    kopf = f'{marke.csrf_feld()}<input type="hidden" name="firma" value="vibemind">'
+    feld = '<input type="hidden" name="kennung" value="eule">'
+    vorher = ('<p class="titel">Eule</p><p class="meta">Schild: KI-Figur · von 2 anderen Marken gewählt</p>'
+              f'<div class="marke-aktionen"><form method="post" action="{WEG}/figur/freigabe" class="anlegen">'
+              f'{kopf}{feld}<label><input type="checkbox" name="freigegeben" value="an" checked> Für andere Marken '
+              'freigegeben</label> <button type="submit" class="leise">Speichern</button></form>'
+              f'<form method="post" action="{WEG}/figur/loeschen" class="anlegen">{kopf}{feld}<label>'
+              '<input type="checkbox" name="bestaetigt" value="an" required> Ja, löschen</label> '
+              '<button type="submit" class="leise">Löschen</button></form></div>')
+    assert _eintrag(_abschnitt(c.get(SEITE, headers=H).text), "eule") == vorher
+    v["stand"]["figuren"]["eigene"][0]["art"] = "mundbilder"
+    v["stand"]["figuren"]["eigene"].append(person())
+    assert _eintrag(_abschnitt(c.get(SEITE, headers=H).text), "eule") == vorher
+
+
+def test_auswahl_nennt_person(c, v):
+    v["stand"]["figuren"]["eigene"].append(person(name="<b>", person="<i>x</i>"))
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    wahl = a.split('<select name="figur">', 1)[1].split("</select>", 1)[0]
+    assert re.findall(r'<option value="([^"]*)"', wahl) == ["", "-", "eule", "gesicht", "tux"]
+    assert '<option value="gesicht">&lt;b&gt; (eigene Person)</option>' in wahl
+    assert '<option value="eule" selected>Eule (eigene)</option>' in wahl
+    li = _eintrag(a, "gesicht")
+    assert '<p class="titel">&lt;b&gt;</p>' in li and "Person: &lt;i&gt;x&lt;/i&gt;" in li
+    assert "<b>" not in a and "<i>" not in a
+
+
+def test_texte_zweisprachig(c, v):
+    neu = ("figur_person", "p_titel", "p_hinweis", "p_name", "p_person", "p_clip", "p_ausschnitt", "a_anfang",
+           "a_mitte", "a_ende", "p_einwilligung", "e_eigene", "e_schriftlich", "p_bestaetigt", "m_person_neu",
+           "l_person", "l_eigene", "l_schriftlich", "widerrufen", "videos_bleiben", "f_person_zu_gross", "g_p_leer",
+           "g_p_zu_gross", "g_p_kein_video", "g_p_name", "g_p_einwilligung", "g_p_ausschnitt")
+    for schluessel in neu:
+        assert schluessel in marke_video.TEXTE["de"] and schluessel in marke_video.TEXTE["en"], schluessel
+    assert set(marke_video.TEXTE["de"]) == set(marke_video.TEXTE["en"])
+    # die englische Seite: Formular, Liste und Satz der API auf Englisch, ohne die deutschen Saetze
+    c.cookies.set("sprache", "en")
+    v["stand"]["figuren"]["eigene"].append(person())
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    for schluessel in neu:
+        if not schluessel.startswith(("g_", "m_", "f_")) and "{" not in marke_video.TEXTE["en"][schluessel]:
+            assert marke_video.TEXTE["en"][schluessel] in a, schluessel
+    assert "Written consent on 24 Dec 2026" in a and "Gesicht (own person)" in a
+    for schluessel in neu:
+        if not schluessel.startswith("g_") and "{" not in marke_video.TEXTE["de"][schluessel]:
+            assert marke_video.TEXTE["de"][schluessel] not in a or marke_video.TEXTE["de"][schluessel] == \
+                marke_video.TEXTE["en"][schluessel], schluessel
+    r = _person_hochladen(c, [], PERSON_FELDER)
+    assert r.status_code == 422 and marke_video.TEXTE["en"]["g_p_leer"] in r.text
+    assert video_setup.PERSON_LEER not in r.text
+
+
+# --- Schluss-Fix F3, F4, F12 -------------------------------------------------------------------------------------
+
+def test_widerruf_person_ordner_weg(c, v, caplog):
+    v["stand"]["figuren"]["eigene"].append(person())
+    li = _eintrag(_abschnitt(c.get(SEITE, headers=H).text), "gesicht")
+    assert '<input type="hidden" name="art" value="person">' in li
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person", "bestaetigt": "an"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("geloescht")
+    assert v["widerrufen"] == [("vibemind", "gesicht", marke.VON)] and v["geloescht"] == []
+    assert not caplog.records
+
+
+def test_widerruf_person_clip_liegt_anderswo(c, v, caplog):
+    caplog.set_level("WARNING")
+    v["ordner_weg"] = video_setup.ORDNER_NICHT_HIER
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person", "bestaetigt": "an"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("widerrufen_anderswo")
+    assert "widerrufen_anderswo" in marke_video.MELDUNGEN
+    # eine Warnung ohne Kennung, ohne Marke und ohne Namen
+    assert caplog.records and all(r.levelname == "WARNING" for r in caplog.records)
+    assert "gesicht" not in caplog.text and "vibemind" not in caplog.text
+    a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_anderswo", headers=H).text)
+    satz = marke_video.TEXTE["de"]["m_widerrufen_anderswo"]
+    assert f'<p class="fehler">{satz}</p>' in a and '<p class="erfolg">' not in a
+    for teil in ("Einwilligung ist widerrufen", "Eintrag ist gelöscht", "hochgeladene Clip",
+                 "anderen Zugang", "Betreiber"):
+        assert teil in satz, teil
+    assert "Die Figur ist gelöscht." not in a
+    c.cookies.set("sprache", "en")
+    a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_anderswo", headers=H).text)
+    assert marke_video.TEXTE["en"]["m_widerrufen_anderswo"] in a and satz not in a
+
+
+def test_widerruf_person_clip_blieb_hier_liegen(c, v, caplog):
+    """Schluss-Fix B5: lag der Ordner hier und liess sich nicht entfernen, sagt die Seite genau das - nicht, der Clip
+    liege anderswo. Den Fehler samt Klasse loggt video_setup; die Route fuegt keine Zeile hinzu."""
+    caplog.set_level("WARNING")
+    v["ordner_weg"] = video_setup.ORDNER_BLIEB
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person", "bestaetigt": "an"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("widerrufen_blieb")
+    assert "widerrufen_blieb" in marke_video.MELDUNGEN and "widerrufen_blieb" in marke_video.WARNUNGEN
+    assert v["widerrufen"] == [("vibemind", "gesicht", marke.VON)] and not caplog.records
+    a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_blieb", headers=H).text)
+    satz = marke_video.TEXTE["de"]["m_widerrufen_blieb"]
+    assert f'<p class="fehler">{satz}</p>' in a and '<p class="erfolg">' not in a
+    for teil in ("Einwilligung ist widerrufen", "Eintrag ist gelöscht", "liegt aber noch an diesem Zugang",
+                 "nicht entfernen", "Betreiber muss ihn von Hand entfernen"):
+        assert teil in satz, teil
+    # ein zweiter Widerruf geht ueber die Seite nicht (der Eintrag ist geloescht): kein "noch einmal"
+    assert "noch einmal" not in satz and "versuch" not in satz.lower()
+    assert marke_video.TEXTE["de"]["m_widerrufen_anderswo"] not in a and "anderen Zugang" not in satz
+    c.cookies.set("sprache", "en")
+    a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_blieb", headers=H).text)
+    en = marke_video.TEXTE["en"]["m_widerrufen_blieb"]
+    assert en in a and satz not in a
+    for teil in ("still stored at this access point", "could not be removed", "operator has to remove it by hand"):
+        assert teil in en, teil
+    assert not re.search(r"\b(again|try)\b", en, re.IGNORECASE)
+
+
+def test_loeschen_bildfigur_bleibt_beim_alten_weg(c, v):
+    """Eine Bildfigur (auch mit einem Feld art, das nicht person ist) geht wie bisher ueber figur_loeschen."""
+    for art in (None, "mundbilder", "Person"):
+        felder = {"kennung": "eule", "bestaetigt": "an", **({"art": art} if art else {})}
+        r = _post(c, f"{WEG}/figur/loeschen", felder)
+        assert r.status_code == 303 and r.headers["location"] == _ziel("geloescht")
+    assert v["geloescht"] == [("vibemind", "eule", marke.VON)] * 3 and v["widerrufen"] == []
+
+
+def test_widerruf_person_ohne_bestaetigung_und_mit_absage(c, v):
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person"})
+    assert r.status_code == 422 and v["widerrufen"] == []
+    v["fehler"] = HTTPException(422, "Figuren: Unbekannte Figur oder nicht die eigene.")
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person", "bestaetigt": "an"})
+    assert r.status_code == 422 and "Figuren: Unbekannte Figur oder nicht die eigene." in r.text
+
+
+def test_satz_am_widerruf_nennt_videos_in_arbeit(c, v):
+    """Schluss-Fix F4: fertige Videos bleiben; Videos in Arbeit behalten die schon gebauten Szenen mit der Person
+    und werden damit fertig; wer das nicht will, verwirft sie vorher."""
+    de, en = marke_video.TEXTE["de"]["videos_bleiben"], marke_video.TEXTE["en"]["videos_bleiben"]
+    for teil in ("Fertige Videos", "in Arbeit", "schon gebauten Szenen", "verwirf"):
+        assert teil in de, teil
+    for teil in ("Finished videos", "in progress", "already built", "discard"):
+        assert teil in en, teil
+    v["stand"]["figuren"]["eigene"].append(person())
+    li = _eintrag(_abschnitt(c.get(SEITE, headers=H).text), "gesicht")
+    assert de in li
+
+
+def test_person_formular_erst_mit_121(c, v):
+    v["personen_da"] = False
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert f'action="{WEG}/person"' not in a and marke_video.TEXTE["de"]["p_titel"] not in a
+    assert f'action="{WEG}/figur"' in a                       # das Hochladen von Bildern bleibt
+    v["personen_da"] = True
+    assert f'action="{WEG}/person"' in _abschnitt(c.get(SEITE, headers=H).text)
+
+
+def test_person_formular_probe_scheitert(c, v, monkeypatch):
+    def kaputt():
+        raise RuntimeError("psql failed")
+    monkeypatch.setattr(video_setup, "personen_eingerichtet", kaputt)
+    r = c.get(SEITE, headers=H)
+    assert r.status_code == 200 and f'action="{WEG}/person"' not in _abschnitt(r.text)
+    assert f'action="{WEG}/figur"' in _abschnitt(r.text)
 
 
 # --- Hoerprobe --------------------------------------------------------------------------------------------------

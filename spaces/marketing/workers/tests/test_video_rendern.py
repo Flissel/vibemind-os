@@ -1,6 +1,9 @@
 """Render-Huelle fuer die Video-Werkbank: Argumente und Fehler ohne HyperFrames, Probe-Render nur wenn eingerichtet."""
+import os
 import re
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -422,3 +425,327 @@ def test_clip_im_ersten_schritt_heisst_clip_1(monkeypatch, tmp_path):
     assert clip[-1] == str(tmp_path / "o" / "clip-1.mp4")
     assert clip[clip.index("-t") + 1] == f"{dauer:.3f}" and clip[clip.index("-ss") + 1] == "0.000"
     assert 'src="clip-1.mp4" data-start="0.000"' in (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+
+
+# --- Lippen-Clips der grossen Figur (24.12.2026) ----------------------------------------------------------------------
+
+ERKLAER = {"firma": "Acme", "titel": "Thema", "stufe": "", "stufe_nr": None, "stufen": 0,
+           "figur": "tux", "figur_name": "Tux", "figur_gross": True}
+FIGUR_BILDER = ("figur_zu.png", "figur_halb.png", "figur_offen.png")
+
+
+def _renderer_ersetzt(monkeypatch, dauer_s):
+    """Renderer, ffmpeg und ffprobe ersetzt; ffprobe meldet die Dauer der Sprache, die Szene wird also fertig."""
+    monkeypatch.setattr(video_rendern, "rendern", lambda k, z, ton=None, zeitlimit_s=900: Path(z).write_bytes(b"x"))
+    monkeypatch.setattr(video_rendern, "_lauf", lambda args, *a, **k: (Path(args[-1]).write_bytes(b"x"), 0)[1])
+    monkeypatch.setattr(video_rendern, "pruefen", lambda p: {"dauer_s": dauer_s})
+
+
+class _Lippen:
+    """Ersetzt lippen.Lippen(...).clip: merkt sich jeden Aufruf und liefert `ergebnis` (Pfad, None oder Ausnahme)."""
+
+    def __init__(self, ergebnis):
+        self.ergebnis, self.aufrufe = ergebnis, []
+
+    def __call__(self, wav, ab_s, dauer_s):
+        self.aufrufe.append((wav, ab_s, dauer_s))
+        if isinstance(self.ergebnis, BaseException):
+            raise self.ergebnis
+        return self.ergebnis
+
+
+def _lippen_datei(tmp_path, inhalt=b"lippen-video"):
+    pfad = tmp_path / "speicher" / "ergebnis.mp4"
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_bytes(inhalt)
+    return pfad
+
+
+def _erklaer_szene(**erklaer):
+    return {"bild": _bild("titel", "zahl"), "erklaer": {**ERKLAER, **erklaer}}
+
+
+def test_ohne_lippen_wie_bisher(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "alt", tmp_path / "alt.mp4")
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "neu", tmp_path / "neu.mp4", lippen=None)
+    alt = (tmp_path / "alt" / "index.html").read_bytes()
+    assert alt == (tmp_path / "neu" / "index.html").read_bytes()
+    assert b"figurclip" not in alt and b"kennzeichen" not in alt
+    assert b'<div class="figur gross">' in alt                     # die grosse Figur ist da, nur ohne Clip
+
+
+def test_lippen_fuer_grosse_figur(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    lippen = _Lippen(_lippen_datei(tmp_path))
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4", lippen=lippen)
+    assert lippen.aufrufe == [(sprache.wav, 0.0, sprache.dauer_s)]
+    assert (tmp_path / "o" / "lippen-0.mp4").read_bytes() == b"lippen-video"
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert '<video class="figurclip" muted playsinline src="lippen-0.mp4"' in html
+    assert str(tmp_path) not in html
+
+
+def test_keine_grosse_figur_kein_lauf(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    lippen = _Lippen(_lippen_datei(tmp_path))
+    video_rendern.szene_rendern(_erklaer_szene(figur_gross=False), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                lippen=lippen)
+    assert lippen.aufrufe == []
+    assert not list((tmp_path / "o").glob("lippen-*.mp4"))
+    assert "figurclip" not in (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+
+
+def test_lippen_none_baut_mit_bildern(monkeypatch, tmp_path):
+    """Kein Clip: das Fenster zeigt das Standbild, die Szene wird trotzdem fertig."""
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    lippen = _Lippen(None)
+    dauer = video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                        lippen=lippen)
+    assert len(lippen.aufrufe) == 1
+    assert dauer == sprache.dauer_s and (tmp_path / "z.mp4").is_file()
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert "figurclip" not in html and '<div class="figur gross">' in html
+    for name in FIGUR_BILDER:
+        assert (tmp_path / "o" / name).is_file() and f'src="{name}"' in html
+    assert not list((tmp_path / "o").glob("lippen-*.mp4"))
+
+
+def test_lippen_wirft_nicht_durch(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    lippen = _Lippen(RuntimeError("Lauf gescheitert"))
+    ohne = video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "ohne", tmp_path / "ohne.mp4",
+                                       lippen=_Lippen(None))
+    dauer = video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                        lippen=lippen)                 # kein RenderFehler, keine Ausnahme
+    assert len(lippen.aufrufe) == 1 and dauer == ohne and (tmp_path / "z.mp4").is_file()
+    assert (tmp_path / "o" / "index.html").read_bytes() == (tmp_path / "ohne" / "index.html").read_bytes()
+
+
+def test_wert_aus_der_szene_zaehlt_nie(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    szene = _erklaer_szene(figur_clip="lippen-9.mp4")
+    szene["bild"]["schritte"][1]["figur_clip"] = "lippen-8.mp4"
+    (tmp_path / "o").mkdir()
+    (tmp_path / "o" / "lippen-9.mp4").write_bytes(b"alt")
+    video_rendern.szene_rendern(szene, sprache, {}, tmp_path / "o", tmp_path / "z.mp4")
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert "figurclip" not in html and "lippen-9" not in html and "lippen-8" not in html
+    assert szene["erklaer"]["figur_clip"] == "lippen-9.mp4"            # die Szene selbst bleibt unberuehrt
+    assert szene["bild"]["schritte"][1]["figur_clip"] == "lippen-8.mp4"
+
+
+def test_alter_lippen_clip_im_ordner_wird_ersetzt(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    (tmp_path / "o").mkdir()
+    (tmp_path / "o" / "lippen-0.mp4").write_bytes(b"alt")
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                lippen=_Lippen(None))
+    assert not (tmp_path / "o" / "lippen-0.mp4").exists()            # kein alter Clip zaehlt als neuer
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                lippen=_Lippen(_lippen_datei(tmp_path, b"neu")))
+    assert (tmp_path / "o" / "lippen-0.mp4").read_bytes() == b"neu"
+
+
+def test_lippen_clip_der_sich_nicht_kopieren_laesst(monkeypatch, tmp_path):
+    """Der gelieferte Pfad ist inzwischen weg: das Fenster zeigt das Standbild, die Szene wird fertig."""
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                lippen=_Lippen(tmp_path / "gibt_es_nicht.mp4"))
+    assert "figurclip" not in (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert not (tmp_path / "o" / "lippen-0.mp4").exists() and (tmp_path / "z.mp4").is_file()
+
+
+def test_fehler_beim_bestimmen_der_fenster_heisst_keine_fenster(monkeypatch, tmp_path):
+    """Wirft figur_fenster, gibt es keine Fenster: kein Lauf, Standbild, die Szene wird fertig wie ohne `lippen`."""
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "ohne", tmp_path / "ohne.mp4")
+
+    def kaputt(*a, **k):
+        raise ValueError("kaputt")
+
+    monkeypatch.setattr(video_rendern.video_slides, "figur_fenster", kaputt)
+    lippen = _Lippen(_lippen_datei(tmp_path))
+    szene = _erklaer_szene(figur_clip="lippen-0.mp4")
+    dauer = video_rendern.szene_rendern(szene, sprache, {}, tmp_path / "o", tmp_path / "z.mp4", lippen=lippen)
+    assert lippen.aufrufe == [] and dauer == sprache.dauer_s and (tmp_path / "z.mp4").is_file()
+    html = (tmp_path / "o" / "index.html").read_bytes()
+    assert b"figurclip" not in html and html == (tmp_path / "ohne" / "index.html").read_bytes()
+    assert all((tmp_path / "o" / name).is_file() for name in FIGUR_BILDER)
+
+
+def test_figur_der_ablage_wird_kopiert(monkeypatch, tmp_path):
+    fassung = "a" * 64
+    ablage = tmp_path / "ablage"
+    (ablage / "eule" / fassung).mkdir(parents=True)
+    for name in ("zu", "halb", "offen"):
+        (ablage / "eule" / fassung / f"{name}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    szene = _erklaer_szene(figur="eule", figur_ablage=str(ablage), figur_fassung=fassung)
+    video_rendern.szene_rendern(szene, sprache, {}, tmp_path / "o", tmp_path / "z.mp4")
+    for name in ("zu", "halb", "offen"):
+        assert (tmp_path / "o" / f"figur_{name}.png").read_bytes() == b"\x89PNG\r\n\x1a\n" + name.encode()
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert '<div class="figur gross">' in html and str(ablage) not in html
+
+
+def _ffmpeg(*args):
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True, stdin=subprocess.DEVNULL, timeout=120)
+
+
+def _ausschnitt(video, zeit_s, crop):
+    """Rohe RGB-Bytes eines Ausschnitts (`crop` = w:h:x:y) aus dem Bild bei `zeit_s`."""
+    r = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", f"{zeit_s:.2f}", "-i", str(video), "-frames:v", "1",
+                        "-vf", f"crop={crop}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                       capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
+    return r.stdout
+
+
+def _abweichung(a: bytes, b: bytes) -> float:
+    assert a and len(a) == len(b)
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+# Innerer Bereich der grossen Figur quer (erklaer.css: 380 x 380, rechts 120, unten 170 -> x 1420-1800, y 530-910);
+# 200 x 200 um die Mitte, weg vom Rand und von der Rundung
+FIGUR_INNEN = "200:200:1510:620"
+
+
+@pytest.mark.skipif(not video_rendern.eingerichtet(), reason="HyperFrames nicht installiert")
+def test_echter_render_zeigt_clip(tmp_path):
+    """Der Renderer zeichnet den Lippen-Clip wirklich in die Figur und spielt ihn ab. Zwei Renders derselben Szene,
+    jeweils mit einem Clip: A kehrt nach einer Sekunde die Farben um, B ist dasselbe Testbild ohne Umkehr. Die Figur
+    bewegt sich in beiden gleich, verglichen wird darum A mit B zur selben Zeit: bei 0,5 s fast gleich, bei 1,5 s
+    deutlich verschieden. Ein Standbild statt des Videos und ein Video, das auf dem ersten Bild steht, gaeben bei
+    1,5 s fast keinen Unterschied."""
+    (tmp_path / "speicher").mkdir()
+    ziele = {}
+    for art, filter_ in (("a", ["-vf", "negate=enable='gte(t,1)'"]), ("b", [])):
+        clip = tmp_path / "speicher" / f"testclip-{art}.mp4"
+        _ffmpeg("-f", "lavfi", "-i", "testsrc=duration=2:size=480x480:rate=25", *filter_,
+                "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip))
+        sprache = _sprache(tmp_path / art, (1.0, 1.0))         # 2,15 s
+        lippen = _Lippen(clip)
+        ziele[art] = tmp_path / f"{art}.mp4"
+        video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / art / "szene", ziele[art], lippen=lippen)
+        if art == "a":
+            assert lippen.aufrufe == [(sprache.wav, 0.0, sprache.dauer_s)]
+            assert 'class="figurclip"' in (tmp_path / art / "szene" / "index.html").read_text(encoding="utf-8")
+    frueh, spaet = (_abweichung(_ausschnitt(ziele["a"], t, FIGUR_INNEN), _ausschnitt(ziele["b"], t, FIGUR_INNEN))
+                    for t in (0.5, 1.5))
+    text = f"mittlere Abweichung A gegen B im Bereich der Figur: frueh {frueh:.1f}, spaet {spaet:.1f}"
+    assert spaet > 10, text
+    assert spaet > 3 * frueh, text
+    print(text)
+
+
+# --- Spiegel einer Szene mit Marke einer Person (Plan 2026-12-24, Aufgabe 9) ------------------------------------------
+# Ohne Render: _spiegeln und _spiegel_entfernen mit eingespritztem Kopieren und ersetztem Entfernen.
+
+def _szene_fuer_spiegel(ordner: Path, marke: bool = True) -> Path:
+    ordner.mkdir(parents=True)
+    for name in ("figur_zu.png", "figur_halb.png", "index.html", "ton.wav"):
+        (ordner / name).write_bytes(b"x")
+    (ordner / "schriften").mkdir()
+    (ordner / "schriften" / "a.woff2").write_bytes(b"x")
+    if marke:
+        (ordner / video_rendern.PERSON_MARKE).write_bytes(b"")
+        os.utime(ordner / video_rendern.PERSON_MARKE, (1000.0, 1000.0))     # alt: der Spiegel bekommt eine frische
+    return ordner
+
+
+def _inhalt(ordner: Path) -> list[str]:
+    return sorted(p.relative_to(ordner).as_posix() for p in ordner.rglob("*"))
+
+
+def test_spiegel_marke_kommt_zuerst_und_frisch(tmp_path):
+    ordner = _szene_fuer_spiegel(tmp_path / "szene")
+    spiegel = tmp_path / "renders" / "szene-0123abcd"
+    gesehen = []
+
+    def kopieren(quelle, ziel, *a, **k):
+        gesehen.append((Path(quelle).name, (spiegel / video_rendern.PERSON_MARKE).is_file()))
+        return shutil.copy2(quelle, ziel, *a, **k)
+    vorher = time.time()
+    video_rendern._spiegeln(ordner, spiegel, kopieren=kopieren)
+    assert gesehen and all(da for _, da in gesehen)                       # vor jeder Kopie liegt die Marke schon
+    assert video_rendern.PERSON_MARKE not in [n for n, _ in gesehen]     # sie selbst wird nicht kopiert
+    assert (spiegel / video_rendern.PERSON_MARKE).stat().st_mtime >= vorher - 2
+    assert _inhalt(spiegel) == _inhalt(ordner)
+
+
+def test_spiegel_kopie_bricht_ab_marke_bleibt(tmp_path):
+    ordner = _szene_fuer_spiegel(tmp_path / "szene")
+    spiegel = tmp_path / "renders" / "szene-0123abcd"
+    zahl = []
+
+    def kopieren(quelle, ziel, *a, **k):
+        zahl.append(1)
+        if len(zahl) == 2:
+            raise OSError("Absturz mitten in der Kopie")
+        return shutil.copy2(quelle, ziel, *a, **k)
+    with pytest.raises(OSError):
+        video_rendern._spiegeln(ordner, spiegel, kopieren=kopieren)
+    assert (spiegel / video_rendern.PERSON_MARKE).is_file() and len(_inhalt(spiegel)) >= 2
+
+
+def test_spiegel_entfernen_marke_zuletzt(tmp_path, monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.WARNING)
+    spiegel = tmp_path / "renders" / "szene-0123abcd"
+    video_rendern._spiegeln(_szene_fuer_spiegel(tmp_path / "szene"), spiegel)
+    echt = os.remove
+
+    def remove(pfad, *a, **k):
+        if Path(pfad).name == "figur_halb.png":
+            raise PermissionError(13, "gesperrt")
+        return echt(pfad, *a, **k)
+    monkeypatch.setattr(video_rendern.os, "remove", remove)
+    video_rendern._spiegel_entfernen(spiegel)                           # wirft nie
+    assert _inhalt(spiegel) == ["figur_halb.png", video_rendern.PERSON_MARKE]
+    assert "PermissionError" in caplog.text and str(spiegel) not in caplog.text and spiegel.name not in caplog.text
+    monkeypatch.setattr(video_rendern.os, "remove", echt)
+    video_rendern._spiegel_entfernen(spiegel)
+    assert not spiegel.exists()
+
+
+def test_spiegel_ohne_marke_wie_bisher(tmp_path, monkeypatch):
+    ordner = _szene_fuer_spiegel(tmp_path / "szene", marke=False)
+    spiegel = tmp_path / "renders" / "szene-0123abcd"
+    gerufen = []
+    echt_copytree = shutil.copytree
+
+    def copytree(quelle, ziel, *a, **k):
+        gerufen.append((Path(quelle), Path(ziel), k.get("dirs_exist_ok", False)))
+        return echt_copytree(quelle, ziel, *a, **k)
+    monkeypatch.setattr(video_rendern.shutil, "copytree", copytree)
+    video_rendern._spiegeln(ordner, spiegel)
+    # eine Kopie wie bisher (copytree ruft sich fuer Unterordner selbst auf: nur der erste Aufruf ist unserer)
+    assert gerufen[0] == (ordner, spiegel, False) and not any(z == spiegel for _, z, _ in gerufen[1:])
+    assert _inhalt(spiegel) == _inhalt(ordner) and video_rendern.PERSON_MARKE not in _inhalt(spiegel)
+    entfernt = []
+    monkeypatch.setattr(video_rendern.shutil, "rmtree", lambda p, ignore_errors=False: entfernt.append(
+        (Path(p), ignore_errors)))
+    video_rendern._spiegel_entfernen(spiegel)
+    assert entfernt == [(spiegel, True)]                                 # wie bisher: rmtree(ignore_errors=True)
+
+
+def test_spiegel_entfernen_ohne_ordner_wirft_nie(tmp_path):
+    video_rendern._spiegel_entfernen(tmp_path / "fehlt")
+
+
+def test_szene_rendern_benutzt_spiegeln_und_entfernen():
+    import inspect
+    quelle = inspect.getsource(video_rendern.szene_rendern)
+    assert "_spiegeln(ordner, spiegel)" in quelle and "_spiegel_entfernen(spiegel)" in quelle
+    assert "copytree" not in quelle and "rmtree(spiegel" not in quelle

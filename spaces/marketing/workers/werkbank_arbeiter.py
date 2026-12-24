@@ -21,6 +21,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 import urllib.error
@@ -30,11 +31,12 @@ from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_kontext, video_setup,
-                                   video_slides, video_texte)
+from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_figuren, video_kontext,
+                                   video_setup, video_slides, video_texte)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import konto_stimmen as konto_liste
-from spaces.marketing.workers import kurzform_probe, video_stimme, video_takt, werkbank_ablage, werkbank_kurzform
+from spaces.marketing.workers import (kurzform_probe, lippen, video_rendern, video_stimme, video_takt,
+                                      werkbank_ablage, werkbank_kurzform)
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
@@ -89,6 +91,33 @@ SATZ_KURZFORM_ABGELEHNT = "Die Werkbank nahm das Reel nicht an: {grund}"     # 4
 SATZ_KURZFORM_DATENBANK = "Die Datenbank nimmt das Reel gerade nicht an. Die Werkbank versucht es weiter."   # 5xx
 # 5xx beim Schreiben der Bildauftraege (anlegen, erledigt, abschliessen, einsetzen): einmal je Auftrag
 SATZ_MOTIVE_DATENBANK = "Die Datenbank nimmt die Bilder gerade nicht an. Die Werkbank versucht es weiter."
+# Figur der Marke aus dem Setup (Plan 2026-12-24, Aufgabe 9): eine Person spricht mit bewegten Lippen
+SATZ_LIPPEN_WARTET = "Die Lippen-Bewegung für die Figur der Marke läuft gerade nicht. Das Video wartet."
+SATZ_PERSON_NICHT_BEREIT = ("Der Clip der Figur lässt sich gerade nicht holen oder nicht vorbereiten. Das Video "
+                            "wartet.")
+SATZ_LIPPEN_AUSGEFALLEN = "Eine Szene zeigt die Figur ohne Lippen-Bewegung, weil der Lauf scheiterte."
+SATZ_LIPPEN_GEKAPPT = ("Eine Szene zeigt die Figur teils ohne Lippen-Bewegung, weil die Obergrenze je Szene erreicht "
+                       "war.")
+SATZ_FIGUR_NICHT_BEREIT = "Die Figur der Marke ließ sich gerade nicht holen. Dieses Video entsteht ohne sie."
+# am fertigen Video (Schlusswelle F19): eine Person darin ist nicht mehr gueltig, oder das liess sich nicht pruefen
+SATZ_PERSON_WIDERRUFEN = ("Dieses Video zeigt eine Person, deren Einwilligung inzwischen widerrufen ist. Prüfe es vor "
+                          "der Freigabe oder verwirf es.")
+SATZ_PERSON_UNGEPRUEFT = ("Ob die Person in diesem Video noch eingewilligt hat, ließ sich gerade nicht prüfen. Prüfe "
+                          "es vor der Freigabe.")
+PERSONEN_ABSTAND_S = 3600        # die Liste der Personen hoechstens einmal je Stunde lesen und aufraeumen
+PERSONEN_FEHLER_ABSTAND_S = 600  # nach einer nicht lesbaren Liste der naechste Versuch
+# eine Person, deren Clip sich nicht holen oder vorbereiten liess, so lange nicht neu versuchen (je Kennung, Fassung
+# und Ausschnitt; eine neue Fassung oder ein neuer Ausschnitt wird sofort versucht)
+PERSON_NICHT_BEREIT_S = 600
+LIPPEN_RESTE_S = 3600            # so alt: ein Lippen-Clip in einem Arbeitsordner ist ein Rest (Absturz)
+# Ordner zum Zusammenfuegen (video_zusammen.arbeitsordner: <wurzel>/<aid8>/video) nach einem Absturz: so alt (die
+# neueste echte Datei darin) ist er ein Rest und wird geleert
+ZUSAMMEN_RESTE_S = 24 * 3600
+ZUSAMMEN_ORDNER = "video"
+LIPPEN_CLIPS = "lippen-*.mp4"    # Kopien der Lippen-Clips im Ordner einer Szene (video_rendern._lippen_einsetzen)
+PERSON_MARKE = video_rendern.PERSON_MARKE   # leere Datei: der Ordner dieser Szene wird fuer eine Person gerendert
+SPIEGEL_WURZEL: Path | None = None  # None: video_rendern.WERKBANK (die Spiegel des Renderers); Tests lenken es um
+SZENE_TON = ("*.wav", werkbank_ablage.ABLAUF_DATEI)   # bleibt beim Leeren des Ordners einer Szene (Ton der Szene)
 
 
 class BudgetErschoepft(Exception):
@@ -215,8 +244,16 @@ class _Lauf:
     """Alles, was ein Durchlauf braucht (die einspritzbaren Teile und das Gedaechtnis des Arbeiters)."""
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-                 stimme_bereit=None, tageszaehler=None, stimmen=None, konto_stimmen=None):
+                 stimme_bereit=None, tageszaehler=None, stimmen=None, konto_stimmen=None, lippen_bereit=None,
+                 figur_felder=None, personen=None):
         self.stimme_bereit = stimme_bereit
+        # Figur der Marke (Aufgabe 9): Vorgaben sind die echten Funktionen, Tests spritzen sie ein
+        self.lippen_pruefen = lippen_bereit if lippen_bereit is not None else lippen_laufzeit_bereit
+        self.figur_felder = figur_felder if figur_felder is not None else lippen.figur_felder
+        self.personen_quelle = personen if personen is not None else (lambda: api.personen())
+        self.figuren: dict[str, dict | None] = {}  # Figur je Auftrag in diesem Durchlauf (_figur)
+        self.personen_felder: dict[tuple, dict] = {}   # bereite Person je (Kennung, Fassung, Ausschnitt) im Durchlauf
+        self.lippen_ok: bool | None = None          # Laufzeit bereit? einmal je Durchlauf gefragt (_lippen_bereit)
         # Stimmwahl (Brief 9): im Betrieb (echtes szene_sprechen) die Namen dieses Sprech-Rechners; mit eingespritztem
         # `sprechen` ohne eingespritzte Liste (Tests) nicht feststellbar und nichts gemeldet.
         if stimmen is None and sprechen is szene_sprechen:
@@ -346,7 +383,12 @@ def _gedaechtnis(api) -> dict:
     """Merkzettel je Api-Objekt: geparkte Aufgaben (bis neuer Wunsch), noch nicht gemeldete Aufgaben und Videos
     (meldungen_offen, N1), Szenenfehler zum Nachmelden, die Budget-Pause und der Stand der Stimmenliste des Kontos
     (konto_*: Kennungen, None = nie gelesen; naechster Zeitpunkt zum Lesen; die gelesene, noch nicht gemeldete Liste
-    und der naechste Zeitpunkt zum Melden; letzte Fehler und die letzten Zahlen des Filters nach Art fuers Log)."""
+    und der naechste Zeitpunkt zum Melden; letzte Fehler und die letzten Zahlen des Filters nach Art fuers Log) und
+    der naechste Zeitpunkt, die Personen aufzuraeumen (personen_naechst, None = beim naechsten Durchlauf), Personen,
+    deren Clip nicht bereit war, mit dem Zeitpunkt des naechsten Versuchs (person_nicht_bereit, Schluessel Kennung,
+    Fassung, Ausschnitt), das Ende der Pause nach einem Zeitlimit der Lippen-Laufzeit (lippen_pause_bis, None =
+    keine) und die Auftraege, deren Vermerk der Personen eine Person fehlen kann, weil das Vermerken scheiterte
+    (vermerk_unvollstaendig; geht mit einem Neustart verloren). Alle Zeitpunkte ueber c.jetzt."""
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
@@ -355,7 +397,9 @@ def _gedaechtnis(api) -> dict:
              "konto_kennungen": None, "konto_naechst": None, "konto_fehler": None, "konto_melden_fehler": None,
              "konto_offen": None, "konto_melden_naechst": None, "konto_arten_zahlen": None,
              "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
-             "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set()}
+             "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set(),
+             "personen_naechst": None, "person_nicht_bereit": {}, "lippen_pause_bis": None,
+             "vermerk_unvollstaendig": set()}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -558,12 +602,13 @@ def _ist_reel(werk: dict) -> bool:
     return isinstance(eingabe, dict) and "kurzvideo" in eingabe
 
 
-def _figur_gross_fuer(werk: dict) -> Callable[[int, int], bool]:
+def _figur_gross_fuer(werk: dict, figur: dict | None = None) -> Callable[[int, int], bool]:
     """figur_gross(nr, anzahl) fuer die Pruefung der Kurzform: dieselbe Figur wie spaeter der Render (hochkant, mit
-    `anzahl` Szenen im Werk, Bildart slide)."""
+    `anzahl` Szenen im Werk, Bildart slide). figur: die Figur der Marke (_figur), None wie bisher."""
     def gross(nr: int, anzahl: int) -> bool:
         probe = {**werk, "szenen": [{"nr": i} for i in range(1, anzahl + 1)]}
-        return _format_und_figur(probe, {"nr": nr, "format": "hoch", "bildart": "slide"}, {"bildart": "slide"})[1]
+        return _format_und_figur(probe, {"nr": nr, "format": "hoch", "bildart": "slide"}, {"bildart": "slide"},
+                                 figur)[1]
     return gross
 
 
@@ -573,7 +618,7 @@ def _kurzform_bauen(c: _Lauf, werk: dict) -> werkbank_kurzform.Kurzform | None:
     aid = str(werk["auftrag"])
     wunsch = str(werk.get("gliederung_wunsch") or "").strip()
     try:
-        return werkbank_kurzform.kurzform(aid, werk["eingabe"]["kurzvideo"], _figur_gross_fuer(werk))
+        return werkbank_kurzform.kurzform(aid, werk["eingabe"]["kurzvideo"], _figur_gross_fuer(werk, _figur(c, werk)))
     except (KurzformFehler, ValueError) as f:
         # ValueError: bauen und Pruefung widersprechen sich; der Text ist intern und geht nicht hinaus
         grund = f.satz if isinstance(f, KurzformFehler) else SATZ_UNBAUBAR
@@ -585,9 +630,9 @@ def _kurzform_bauen(c: _Lauf, werk: dict) -> werkbank_kurzform.Kurzform | None:
 def _kurzform(c: _Lauf, werk: dict) -> str | None:
     """Reel bauen und abgeben: "gliederung" (angenommen), "fehler" (aufgegeben mit Grund am Server, bis ein neuer
     Wunsch oder eine neue Fassung kommt) oder None (409: das Reel ist gerade nicht dran; oder es wartet auf die Bilder
-    seiner Motive). Ein Fund der Pruefung und ein 422 der API werden aufgegeben (SATZ_KURZFORM_ABGELEHNT); andere
-    Fehler der API gehen an _schritt (der naechste Durchlauf versucht es), bei 5xx (die Datenbank nahm das Reel nicht
-    an) mit einmal je Auftrag dem Hinweis kurzform_datenbank.
+    seiner Motive oder auf die Person, die seine Figur ist). Ein Fund der Pruefung und ein 422 der API werden
+    aufgegeben (SATZ_KURZFORM_ABGELEHNT); andere Fehler der API gehen an _schritt (der naechste Durchlauf versucht
+    es), bei 5xx (die Datenbank nahm das Reel nicht an) mit einmal je Auftrag dem Hinweis kurzform_datenbank.
 
     Nennt das Konzept Motive (Stufe C), werden sie vor dem Bauen bestellt und entschieden (_motive_entscheiden):
     solange eines offen ist und die Frist der Datenbank nicht um ist, gibt der Durchlauf None zurueck, ohne zu schlafen
@@ -597,6 +642,14 @@ def _kurzform(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     wunsch = str(werk.get("gliederung_wunsch") or "").strip()
     schluessel = _gliederung_schluessel(werk)
+    if _person_nicht_bereit(_figur(c, werk)):
+        # der Plan wird nur einmal gebaut: nicht gegen eine andere Figur als die spaeter gerenderte. Der naechste
+        # Durchlauf versucht es (ohne eigenen Hinweis). Schon bestellte Motive laufen weiter (Frist, Holen), damit
+        # kein bezahltes Bild ungenutzt verfaellt; bestellt wird dabei nichts
+        if _motiv_reel(werk):
+            c.lease(aid)
+            _motive_verfolgen(c, werk)
+        return None
     k = _kurzform_bauen(c, werk)
     if k is None:
         return "fehler"
@@ -736,6 +789,14 @@ def _motive_entscheiden(c: _Lauf, werk: dict, liste: list[dict]) -> list[str] | 
             return "fehler"
         _motive_datenbank(c, aid, e)      # 5xx: an _schritt, der naechste Durchlauf bestellt wieder
         raise
+    return _motive_verfolgen(c, werk)
+
+
+def _motive_verfolgen(c: _Lauf, werk: dict) -> list[str] | None:
+    """Die schon bestellten Motive weiterverfolgen, ohne etwas zu bestellen: Stand lesen, nach der Frist die offenen
+    beenden, fertige Bilder holen. Rueckgabe wie _motive_entscheiden (None: warten; sonst die ids). Ohne bestellte
+    Motive liest es nur den Stand. Andere Fehler der API gehen an _schritt."""
+    aid = str(werk["auftrag"])
     stand = c.api.motive(aid)
     zeilen = _motiv_zeilen(stand)
     abgelaufen = stand.get("frist_abgelaufen") is True
@@ -1037,7 +1098,7 @@ def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: 
 
 
 def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str = "",
-              werk: dict | None = None) -> list[str]:
+              werk: dict | None = None, figur: dict | None = None) -> list[str]:
     if szene is None:
         return ["Die Szene fehlt in der Antwort oder ist nicht lesbar."]
     if zeile.get("rueckgabe_von") == "clip" and szene.get("aendert_text") is False:
@@ -1045,18 +1106,19 @@ def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str =
     # Code-Folien: die Zeilen kommen aus der Datei, nicht vom Modell (vor der Pruefung, damit die Form stimmt);
     # Bildschirm-Folien: das genannte Bild muss es in einem freigegebenen Bildordner geben
     return (video_code.aufloesen(szene) + video_bild.aufloesen(szene)
-            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept, *_format_und_figur(werk, zeile, szene)))
+            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept, *_format_und_figur(werk, zeile, szene, figur)))
 
 
-def _format_und_figur(werk: dict | None, zeile: dict, szene: dict) -> tuple[str, bool]:
-    """Format und grosse Figur, mit denen die Szene spaeter gerendert wird (wie in _szene_erzeugen): das Format der
-    Zeile, die Figur aus erklaer_rahmen mit der Bildart der Antwort; gross nur, wenn es ihre Bilder gibt (komposition).
-    Quer zaehlt die Figur fuer die Pruefung nicht, darum wird der Rahmen nur hochkant bestimmt."""
+def _format_und_figur(werk: dict | None, zeile: dict, szene: dict, figur: dict | None = None) -> tuple[str, bool]:
+    """Format und grosse Figur, mit denen die Szene spaeter gerendert wird (wie in _erzeugen): das Format der
+    Zeile, die Figur aus erklaer_rahmen (mit der Figur der Marke `figur`, siehe _figur) mit der Bildart der Antwort;
+    gross nur, wenn es ihre Bilder gibt (video_slides.figur_von, wie der Render). Quer zaehlt die Figur fuer die
+    Pruefung nicht, darum wird der Rahmen nur hochkant bestimmt."""
     format_ = video_slides.format_von(zeile)
     if format_ != "hoch" or not isinstance(werk, dict):
         return format_, False
-    rahmen = erklaer_rahmen(werk, {**zeile, "bildart": szene.get("bildart")})
-    return format_, bool(rahmen and rahmen.get("figur_gross") and video_slides.figur_dateien(rahmen.get("figur")))
+    rahmen = erklaer_rahmen(werk, {**zeile, "bildart": szene.get("bildart")}, figur)
+    return format_, bool(rahmen and rahmen.get("figur_gross") and video_slides.figur_von(rahmen))
 
 
 def _abgeben(c: _Lauf, aid: str, zeile: dict, szene: dict) -> bool | list[str]:
@@ -1148,6 +1210,9 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
               and ("szene", str(s.get("id")), str(s.get("wunsch") or "")) not in c.gedaechtnis["aufgegeben"]]
     if not zeilen:
         return None
+    if _person_nicht_bereit(_figur(c, werk)):
+        # gegen welche Figur die Texte zu pruefen sind, steht noch nicht fest: der naechste Durchlauf versucht es
+        return None
     if c.budget:
         _budget_melden(c, werk)
         return "budget"
@@ -1167,9 +1232,11 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
         neu = [s for s in zeilen if not s.get("rueckgabe_von")]
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
+        figur = _figur(c, werk)                            # dieselbe Figur wie spaeter der Render
         for gruppe in gruppen:
             antworten = _szenen_fragen(c, werk, ktx, gruppe, None, ziel)
-            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk) for z in gruppe}
+            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk, figur)
+                         for z in gruppe}
             bestanden = {nr: antworten[nr] for nr, f in fehler_je.items() if not f}
             if bestanden:                                  # nur in der ersten Runde: Abwechslung und Laenge
                 fehler_je.update(video_texte.video_pruefen(bestanden, vorher=folgen.get(min(bestanden) - 1),
@@ -1191,7 +1258,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
             antworten = _szenen_fragen(c, werk, ktx, [z for z, _ in stapel], {z["nr"]: f for z, f in stapel}, ziel)
             for zeile, _alt in stapel:
                 szene = antworten.get(zeile["nr"])
-                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk)
+                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk, figur)
                 versuch: list[tuple[dict, list[str]]] = []
                 if not fehler:
                     abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, szene, versuch)
@@ -1560,15 +1627,544 @@ def _stimme_fehlt(c: _Lauf, aid: str, name: str) -> str:
     return "stimme_fehlt"
 
 
-def _setup_wartet(c: _Lauf, werk: dict) -> bool:
+def _setup_wartet(c: _Lauf, werk: dict, szene: dict | None = None) -> bool:
     """Das Setup der Marke liess sich nicht lesen: das Werk wartet (Hinweis einmal je Werk und Tag), nie still mit
-    einer anderen Stimme. Vor und nach dem Nehmen derselbe Schluessel."""
+    einer anderen Stimme. Ebenso wartet es, wenn die Figur der Marke eine Person ist, die sich jetzt nicht bauen
+    laesst (_figur_wartet). Vor und nach dem Nehmen dieselben Schluessel. Eine Szene aus dem behaltenen Ton prueft
+    nur Setup und Person (_erzeugen), nie die Lippen-Laufzeit. Wartet `szene` (ein Reel mit Motiven, ton_aus_variante
+    und nr ganze Zahlen), gelten ihr behaltener Ton und der Ordner des Auftrags als benutzt (_ton_auffrischen): auch
+    ein Warten auf dem gewoehnlichen Weg laesst nichts Bezahltes verfallen."""
+    if not (_setup_nicht_lesbar_wartet(c, werk) or _figur_wartet(c, werk)):
+        return False
+    if (isinstance(szene, dict) and _motiv_reel(werk) and _ganzzahl(szene.get("ton_aus_variante"))
+            and _ganzzahl(szene.get("nr"))):
+        _ton_auffrischen(werk, szene)
+    return True
+
+
+def _setup_nicht_lesbar_wartet(c: _Lauf, werk: dict) -> bool:
+    """Liess sich das Setup der Marke nicht lesen: Hinweis setup_nicht_lesbar_<Tag> (einmal je Werk und Tag), True.
+    Gilt auch fuer eine Szene aus dem behaltenen Ton: sie entstuende sonst mit einer anderen Figur als gewaehlt."""
     setup = werk.get("setup")
     if not (isinstance(setup, dict) and setup.get("nicht_lesbar") is True):
         return False
     _tag_hinweis(c, str(werk["auftrag"]), f"{video_setup.SETUP_NICHT_LESBAR}_{c.heute():%Y_%m_%d}",
                  SATZ_SETUP_NICHT_LESBAR)
     return True
+
+
+# --- Figur der Marke aus dem Setup (Plan 2026-12-24, Aufgabe 9) ------------------------------------------------------
+# Die Figur eines Werks stellt lippen.figur_felder fest, je Durchlauf hoechstens einmal (am Lauf gemerkt). Ohne Setup,
+# mit einem nicht lesbaren Setup oder ohne Erklaer-Rahmen bleibt alles wie heute. Eine Person, deren Clip nicht bereit
+# ist oder fuer die die Lippen-Laufzeit nicht antwortet, laesst das Werk vor jedem Sprechen warten (Sprechen kostet).
+# Ist der Ton gesprochen, laesst ein gescheiterter Lippen-Lauf die Szene nie scheitern oder warten: sie entsteht mit
+# dem Standbild und das Werk bekommt einen Hinweis. Logzeilen nennen nie Kennung oder Namen einer Figur.
+
+def lippen_laufzeit_bereit() -> bool:
+    """Ist eine Lippen-Laufzeit eingestellt (lippen.adresse) und antwortet sie (lippen.erreichbar)? Wirft nie."""
+    try:
+        url = lippen.adresse()
+        return url is not None and lippen.erreichbar(url)
+    except Exception as e:  # noqa: BLE001 - nicht feststellbar heisst nicht bereit
+        LOG.warning("Lippen-Laufzeit nicht pruefbar: %s", type(e).__name__)
+        return False
+
+
+def _ist_person(figur: dict | None) -> bool:
+    return isinstance(figur, dict) and figur.get("figur_art") == "person" and isinstance(figur.get("figur"), str)
+
+
+def _figur(c: _Lauf, werk: dict) -> dict | None:
+    """Die Figur der Marke fuer dieses Werk, je Durchlauf hoechstens einmal festgestellt (Schluessel: der Auftrag).
+    None = wie heute (kein Setup, ein nicht lesbares Setup oder der Erklaer-Rahmen aus); sonst das Ergebnis von
+    lippen.figur_felder mit den Werten aus video_setup.werte: {} ohne Figur, ein Feld "grund", wenn sie nicht bereit
+    ist, sonst die Felder der Figur. Scheitert die Feststellung, gilt sie als nicht bereit. Eine Person stellt
+    _person_felder fest (nicht bereit wird gemerkt, bereit je Durchlauf einmal). Wirft nie."""
+    aid = str(werk.get("auftrag"))
+    if aid in c.figuren:
+        return c.figuren[aid]
+    figur = None
+    setup = werk.get("setup")
+    if isinstance(setup, dict) and setup.get("nicht_lesbar") is not True and erklaer_an(werk):
+        person = False
+        try:
+            w = video_setup.werte(werk)
+            person = w.figur_art == "person"
+            if person:
+                figur = _person_felder(c, w)
+            else:
+                figur = c.figur_felder(w, lambda k, b: c.api.figur_bild(k, b), lambda k: c.api.figur_clip(k))
+            if not isinstance(figur, dict):
+                raise TypeError("keine Felder")
+        except Exception as e:  # noqa: BLE001 - nie der Text: er koennte Kennung oder Namen tragen
+            LOG.warning("Figur der Marke nicht feststellbar: %s", type(e).__name__)
+            figur = {"grund": lippen.PERSON_NICHT_BEREIT if person else lippen.FIGUR_NICHT_BEREIT}
+    c.figuren[aid] = figur
+    return figur
+
+
+def _person_felder(c: _Lauf, w) -> dict:
+    """Die Felder einer Person (lippen.figur_felder), Schluessel (Kennung, Fassung, Ausschnitt). War sie nicht bereit,
+    gilt das PERSON_NICHT_BEREIT_S lang (im Gedaechtnis, ueber c.jetzt), ohne den Clip noch einmal zu holen oder
+    vorzubereiten; eine neue Fassung oder ein neuer Ausschnitt ist ein neuer Schluessel und wird sofort versucht. Eine
+    bereite Person wird je Durchlauf einmal festgestellt, nicht je Werk (der Clip im Zwischenspeicher wird sonst je
+    Werk neu geprueft). Scheitert die Feststellung, gilt sie als nicht bereit."""
+    schluessel = (str(w.figur), str(w.figur_fassung), str(w.figur_ausschnitt))
+    gemerkt = c.gedaechtnis["person_nicht_bereit"]
+    jetzt = c.jetzt()
+    for k in [k for k, bis in gemerkt.items() if bis <= jetzt]:
+        del gemerkt[k]
+    if schluessel in gemerkt:
+        return {"grund": lippen.PERSON_NICHT_BEREIT}
+    if schluessel in c.personen_felder:
+        return dict(c.personen_felder[schluessel])
+    try:
+        felder = c.figur_felder(w, lambda k, b: c.api.figur_bild(k, b), lambda k: c.api.figur_clip(k))
+        if not isinstance(felder, dict):
+            raise TypeError("keine Felder")
+    except Exception as e:  # noqa: BLE001 - nie der Text: er koennte Kennung oder Namen tragen
+        LOG.warning("Figur der Marke nicht feststellbar: %s", type(e).__name__)
+        felder = {"grund": lippen.PERSON_NICHT_BEREIT}
+    if felder.get("grund") == lippen.PERSON_NICHT_BEREIT:
+        gemerkt[schluessel] = jetzt + PERSON_NICHT_BEREIT_S
+    else:
+        c.personen_felder[schluessel] = dict(felder)
+    return dict(felder)
+
+
+def _lippen_bereit(c: _Lauf) -> bool:
+    """Antwortet die Lippen-Laufzeit? Einmal je Durchlauf gefragt. Bis zum Ende einer Pause nach einem Zeitlimit
+    (lippen_pause_bis, _lippen_pause_merken) nicht bereit, ohne zu fragen: eine Laufzeit, die auf die Probe antwortet,
+    aber am Auftrag haengt, liesse sonst jede weitere Szene sprechen (bezahlt) und dann am Zeitlimit enden.
+    Wirft nie."""
+    try:
+        bis = c.gedaechtnis.get("lippen_pause_bis")
+        if bis is not None and c.jetzt() < bis:
+            return False
+    except Exception as e:  # noqa: BLE001 - nicht feststellbar heisst nicht bereit
+        LOG.warning("Pause der Lippen-Laufzeit nicht pruefbar: %s", type(e).__name__)
+        return False
+    if c.lippen_ok is None:
+        try:
+            c.lippen_ok = bool(c.lippen_pruefen())
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("Lippen-Laufzeit nicht pruefbar: %s", type(e).__name__)
+            c.lippen_ok = False
+    return c.lippen_ok
+
+
+def _figur_wartet(c: _Lauf, werk: dict) -> bool:
+    """Vor jedem Weg zum Sprechen: ist die Figur der Marke eine Person, deren Clip nicht bereit ist (Hinweis
+    person_nicht_bereit_<Tag>), oder antwortet die Lippen-Laufzeit nicht (Hinweis lippen_wartet_<Tag>), wartet das
+    Werk; je Hinweis einmal je Werk und Tag. Eine Bildfigur, die nicht bereit ist, wartet nie (die Szene entsteht ohne
+    Figur)."""
+    if _person_wartet(c, werk):
+        return True
+    if _ist_person(_figur(c, werk)) and not _lippen_bereit(c):
+        _tag_hinweis(c, str(werk["auftrag"]), f"lippen_wartet_{c.heute():%Y_%m_%d}", SATZ_LIPPEN_WARTET)
+        return True
+    return False
+
+
+def _person_nicht_bereit(figur: dict | None) -> bool:
+    return isinstance(figur, dict) and figur.get("grund") == lippen.PERSON_NICHT_BEREIT
+
+
+def _person_wartet(c: _Lauf, werk: dict) -> bool:
+    """Die Figur der Marke ist eine Person, deren Clip nicht bereit ist: Hinweis person_nicht_bereit_<Tag> (einmal je
+    Werk und Tag) und True. Gilt auch fuer eine Szene aus dem behaltenen Ton: sie zeigte sonst keine Figur, waehrend
+    die anderen Szenen desselben Videos die Person zeigen."""
+    if not _person_nicht_bereit(_figur(c, werk)):
+        return False
+    _tag_hinweis(c, str(werk["auftrag"]), f"person_nicht_bereit_{c.heute():%Y_%m_%d}", SATZ_PERSON_NICHT_BEREIT)
+    return True
+
+
+def _lippen_fuer(figur: dict) -> lippen.Lippen:
+    """Die Lippen-Laeufe der Person fuer eine Szene (lippen.Lippen, Adresse und Obergrenze aus der Umgebung). Ohne
+    erlaubte Adresse zaehlt jedes Fenster als Ausfall und bekommt das Standbild."""
+    ablage = figur.get("figur_ablage")
+    return lippen.Lippen(lippen.adresse() or "", figur["figur"], str(figur.get("figur_fassung") or ""),
+                         Path(str(figur.get("figur_bereit") or "")), lippen.max_s(),
+                         wurzel=Path(ablage) if isinstance(ablage, str) and ablage else None)
+
+
+def _lippen_melden(c: _Lauf, aid: str, nr: int, lp: lippen.Lippen) -> None:
+    """Nach dem Rendern: Fenster ohne Lippen-Bewegung als Hinweis (einmal je Werk und Tag), die Szene bleibt fertig."""
+    if lp.ausfaelle:
+        LOG.warning("Lippen-Lauf scheiterte (Szene %d, %d Fenster) - Standbild", nr, lp.ausfaelle)
+        _tag_hinweis(c, aid, f"lippen_ausgefallen_{c.heute():%Y_%m_%d}", SATZ_LIPPEN_AUSGEFALLEN)
+    if lp.gekappt:
+        LOG.info("Lippen-Obergrenze erreicht (Szene %d, %d Fenster) - Standbild", nr, lp.gekappt)
+        _tag_hinweis(c, aid, f"lippen_gekappt_{c.heute():%Y_%m_%d}", SATZ_LIPPEN_GEKAPPT)
+
+
+def _lippen_pause_merken(c: _Lauf, lp) -> None:
+    """Nach einer Szene: hat ihr Lippen-Objekt die Laeufe nach einem Zeitlimit oder einem aufgegebenen Warten auf die
+    Sperre eingestellt (lippen.Lippen.eingestellt), pausieren die Personen bis jetzt + lippen.SPERRE_S
+    (_lippen_bereit sagt bis dahin nicht bereit; die Werke warten vor dem Sprechen). Wirft nie."""
+    try:
+        if lp is None or getattr(lp, "eingestellt", False) is not True:
+            return
+        c.gedaechtnis["lippen_pause_bis"] = c.jetzt() + lippen.SPERRE_S
+        LOG.warning("Lippen-Laufzeit eingestellt (Zeitlimit) - Personen warten %d s", lippen.SPERRE_S)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Pause der Lippen-Laufzeit nicht gemerkt: %s", type(e).__name__)
+
+
+def _lippen_clips_weg(ordner: Path) -> None:
+    """Lippen-Clips (LIPPEN_CLIPS, Daten einer Person) direkt im Ordner einer Szene entfernen, auf jedem Weg aus dem
+    Bau der Szene. Keine andere Datei, kein Ordner. Wirft nie."""
+    try:
+        with os.scandir(ordner) as eintraege:
+            namen = [e.name for e in eintraege
+                     if fnmatch.fnmatch(e.name, LIPPEN_CLIPS) and not e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    for name in namen:
+        try:
+            os.remove(Path(ordner) / name)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            LOG.warning("Lippen-Clip der Szene nicht entfernt: %s", type(e).__name__)
+
+
+def _marke_auffrischen(ordner: Path) -> None:
+    """Die Marke einer Person im Ordner der Szene auf jetzt setzen (fehlt sie, neu anlegen): solange die Szene
+    arbeitet, haelt das stuendliche Aufraeumen eines anderen Prozesses sie nie fuer einen Rest. Wirft nie."""
+    try:
+        _person_marke_setzen(ordner)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Marke der Szene nicht aufgefrischt: %s", type(e).__name__)
+
+
+class _LippenMitMarke:
+    """Das `lippen=` fuer den Renderer bei einer Person: ruft lippen.Lippen.clip und frischt danach die Marke im
+    Ordner der Szene auf, auch wenn der Lauf nichts liefert. Wirft nie (eine Ausnahme zaehlt als Ausfall und gibt
+    None, das Standbild). Die Zaehler bleiben die des Lippen-Objekts (ausfaelle, gekappt)."""
+
+    def __init__(self, lp, ordner: Path):
+        self.lp, self.ordner = lp, Path(ordner)
+
+    @property
+    def ausfaelle(self) -> int:
+        return self.lp.ausfaelle
+
+    @property
+    def gekappt(self) -> int:
+        return self.lp.gekappt
+
+    def __call__(self, wav: Path, ab_s: float, dauer_s: float) -> Path | None:
+        try:
+            return self.lp.clip(wav, ab_s, dauer_s)
+        except Exception as e:  # noqa: BLE001 - ein Lippen-Lauf laesst die Szene nie scheitern
+            LOG.warning("Lippen-Lauf scheiterte: %s", type(e).__name__)
+            try:
+                self.lp.ausfaelle += 1
+            except Exception:  # noqa: BLE001
+                pass
+            return None
+        finally:
+            _marke_auffrischen(self.ordner)
+
+
+def _person_marke_setzen(ordner: Path) -> None:
+    """Vor dem Sprechen fuer eine Person: die leere Datei PERSON_MARKE in den Ordner der Szene (frischer Zeitstempel).
+    Nach einem Absturz leert das stuendliche Aufraeumen einen so markierten Ordner (_lippen_reste_aufraeumen) und
+    entfernt einen so markierten Spiegel des Renderers (_spiegel_aufraeumen; der Renderer legt dort eine frische
+    Marke zuerst an). Wirft OSError, wenn sie sich nicht schreiben laesst."""
+    pfad = Path(ordner) / PERSON_MARKE
+    pfad.write_bytes(b"")
+    os.utime(pfad)
+
+
+def _ist_szenen_ton(name: str) -> bool:
+    return any(fnmatch.fnmatch(name, muster) for muster in SZENE_TON)
+
+
+def _szene_leeren(ordner: Path, jetzt: float | None = None) -> int:
+    """Alle echten Dateien direkt in `ordner` entfernen, ausser dem Ton der Szene (SZENE_TON: *.wav, ablauf.json).
+    Bilder und Videos einer Person (Standbilder, Clips, Roh- und fertiges Video, Seite) sind danach weg. Echte
+    Unterordner bleiben (der Renderer legt nur schriften/ an: Schriftdateien). Mit `jetzt` bleibt jede Datei, deren
+    Zeitstempel nach `jetzt` liegt. PERSON_MARKE geht zuletzt und nur, wenn keine andere Datei bleiben musste (nicht
+    entfernbar, Zeitstempel in der Zukunft, Verknuepfung oder keine echte Datei); sonst bleibt sie, und das naechste
+    stuendliche Aufraeumen versucht es wieder. Gibt die Zahl der entfernten Dateien. Wirft nie."""
+    entfernt, geblieben = 0, False
+    try:
+        with os.scandir(ordner) as eintraege:
+            namen = [e.name for e in eintraege if not _ist_szenen_ton(e.name) and e.name != PERSON_MARKE]
+    except OSError:
+        return 0
+    for name in namen:
+        pfad = Path(ordner) / name
+        try:
+            st = os.lstat(pfad)
+            link = video_figuren.verknuepfung(pfad)
+            if stat.S_ISDIR(st.st_mode) and not link:
+                continue                          # echter Unterordner: Schriften, nichts von der Person
+            if not stat.S_ISREG(st.st_mode) or link or (jetzt is not None and st.st_mtime > jetzt):
+                geblieben = True
+                continue
+            os.remove(pfad)
+            entfernt += 1
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            geblieben = True
+            LOG.warning("Datei der Szene nicht entfernt: %s", type(e).__name__)
+    if not geblieben:
+        marke = Path(ordner) / PERSON_MARKE
+        try:
+            if stat.S_ISREG(os.lstat(marke).st_mode) and not video_figuren.verknuepfung(marke):
+                os.remove(marke)
+                entfernt += 1
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            LOG.warning("Marke der Szene nicht entfernt: %s", type(e).__name__)
+    return entfernt
+
+
+def _marke_alt(ordner: Path, jetzt: float) -> bool:
+    """Ist `ordner` ein alter markierter Ordner? Er traegt eine echte Datei PERSON_MARKE, und die Marke UND jede echte
+    Datei direkt darin sind aelter als LIPPEN_RESTE_S (gemessen an der neuesten von ihnen): ein laufender Render
+    schreibt noch Dateien, und der Arbeiter frischt die Marke waehrend der Szene auf. Eine Datei oder Marke mit
+    Zeitstempel in der Zukunft haelt den Ordner. Nicht lesbar heisst nicht alt. Wirft nie."""
+    pfad = Path(ordner) / PERSON_MARKE
+    try:
+        st = os.lstat(pfad)
+        if not stat.S_ISREG(st.st_mode) or video_figuren.verknuepfung(pfad):
+            return False
+        neueste = st.st_mtime
+        with os.scandir(ordner) as eintraege:
+            for e in eintraege:
+                if e.is_file(follow_symlinks=False):
+                    neueste = max(neueste, e.stat(follow_symlinks=False).st_mtime)
+    except OSError:
+        return False
+    return neueste <= jetzt and jetzt - neueste > LIPPEN_RESTE_S
+
+
+_AID8 = re.compile(r"[0-9a-fA-F]{8}")          # Ordner eines Auftrags (arbeitsordner)
+_SZENE_ORDNER = re.compile(r"s[0-9]{1,4}")      # Ordner einer Szene darin
+
+
+def _echte_unterordner(eltern: Path, muster: re.Pattern) -> list[Path]:
+    """Unterordner mit passendem Namen, ohne Verknuepfungen (Symlink, Junction): nichts ausserhalb wird betreten."""
+    try:
+        with os.scandir(eltern) as eintraege:
+            namen = [e.name for e in eintraege if muster.fullmatch(e.name)]
+    except OSError:
+        return []
+    return [eltern / n for n in namen if not video_figuren.verknuepfung(eltern / n) and (eltern / n).is_dir()]
+
+
+def _lippen_reste_aufraeumen(wurzel: Path, jetzt: float) -> int:
+    """Reste nach einem Absturz in den Ordnern der Szenen <wurzel>/<aid8>/s<nr>: ein Ordner mit einer Marke
+    PERSON_MARKE, die mehr als LIPPEN_RESTE_S vor `jetzt` liegt, wird geleert bis auf den Ton der Szene
+    (_szene_leeren, Dateien mit Zeitstempel nach `jetzt` bleiben); dazu geht in jedem Ordner jede Datei LIPPEN_CLIPS,
+    deren Zeitstempel mehr als LIPPEN_RESTE_S vor `jetzt` liegt. Nur echte Dateien; keine Verknuepfung wird betreten
+    oder entfernt. Ordner ohne Marke behalten alles ausser alten Lippen-Clips. Unabhaengig von der Liste der Personen
+    (es sind nur Kopien fuers Rendern). Der behaltene Ton liegt in <aid8>/ton/ und passt nicht auf das Muster der
+    Szenen-Ordner. Gibt die Zahl der entfernten Dateien. Wirft nie."""
+    entfernt = 0
+    try:
+        for auftrag in _echte_unterordner(Path(wurzel), _AID8):
+            for szene in _echte_unterordner(auftrag, _SZENE_ORDNER):
+                if _marke_alt(szene, jetzt):
+                    entfernt += _szene_leeren(szene, jetzt)
+                try:
+                    with os.scandir(szene) as eintraege:
+                        namen = [e.name for e in eintraege if fnmatch.fnmatch(e.name, LIPPEN_CLIPS)]
+                except OSError:
+                    continue
+                for name in namen:
+                    pfad = szene / name
+                    try:
+                        st = os.lstat(pfad)
+                        if (not stat.S_ISREG(st.st_mode) or video_figuren.verknuepfung(pfad)
+                                or jetzt - st.st_mtime <= LIPPEN_RESTE_S):
+                            continue
+                        os.remove(pfad)
+                        entfernt += 1
+                    except FileNotFoundError:
+                        continue
+                    except OSError as e:
+                        LOG.warning("Alten Lippen-Clip nicht entfernt: %s", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 - das Aufraeumen haelt die Werkbank nie auf
+        LOG.warning("Alte Lippen-Clips aufraeumen scheiterte: %s", type(e).__name__)
+    return entfernt
+
+
+def _szene_ordner_weg(ordner: Path, person: bool) -> None:
+    """Den Ordner einer Szene am Ende entfernen. Bei einer Person nur, wenn nach dem Leeren (_szene_leeren) keine Marke
+    PERSON_MARKE mehr darin liegt: liegt sie noch, blieb eine Datei der Person (etwa gesperrt), und der Ordner bleibt
+    fuer das stuendliche Aufraeumen (_lippen_reste_aufraeumen findet ihn an der Marke). Ohne Person wie bisher. Wirft
+    nie."""
+    if person and os.path.lexists(Path(ordner) / PERSON_MARKE):
+        LOG.warning("Ordner der Szene bleibt fuer das Aufraeumen: eine Datei der Person liess sich nicht entfernen")
+        return
+    shutil.rmtree(ordner, ignore_errors=True)
+
+
+def _zusammen_reste_aufraeumen(wurzel: Path, jetzt: float) -> int:
+    """Reste nach einem Absturz beim Zusammenfuegen: video_zusammen legt die Clips der Szenen in
+    <wurzel>/<aid8>/ZUSAMMEN_ORDNER und raeumt ihn nur auf einem geordneten Weg. In jedem echten Ordner eines Auftrags
+    (Muster wie die Szenen, keine Verknuepfung) wird ein echter Unterordner ZUSAMMEN_ORDNER (keine Verknuepfung),
+    dessen neueste echte Datei mehr als ZUSAMMEN_RESTE_S vor `jetzt` liegt, von seinen echten Dateien geleert und dann
+    entfernt, wenn er leer ist. Ohne echte Datei bleibt er; eine Datei mit Zeitstempel in der Zukunft haelt ihn. Keine
+    Marke: das Alter genuegt (ein Zusammenfuegen dauert Minuten). Unterordner und Verknuepfungen darin werden weder
+    betreten noch entfernt. Unabhaengig von der Liste der Personen. Gibt die Zahl der entfernten Dateien. Wirft nie."""
+    entfernt = 0
+    try:
+        for auftrag in _echte_unterordner(Path(wurzel), _AID8):
+            ordner = auftrag / ZUSAMMEN_ORDNER
+            try:
+                if video_figuren.verknuepfung(ordner) or not stat.S_ISDIR(os.lstat(ordner).st_mode):
+                    continue
+                with os.scandir(ordner) as eintraege:
+                    dateien = [(e.name, e.stat(follow_symlinks=False).st_mtime) for e in eintraege
+                               if e.is_file(follow_symlinks=False) and not video_figuren.verknuepfung(ordner / e.name)]
+            except OSError:
+                continue
+            if not dateien:
+                continue
+            neueste = max(t for _, t in dateien)
+            if neueste > jetzt or jetzt - neueste <= ZUSAMMEN_RESTE_S:
+                continue
+            for name, _ in dateien:
+                try:
+                    os.remove(ordner / name)
+                    entfernt += 1
+                except FileNotFoundError:
+                    continue
+                except OSError as e:
+                    LOG.warning("Datei zum Zusammenfuegen nicht entfernt: %s", type(e).__name__)
+            try:
+                os.rmdir(ordner)
+            except OSError:
+                pass                              # nicht leer (Unterordner, gesperrte Datei): bleibt
+    except Exception as e:  # noqa: BLE001 - das Aufraeumen haelt die Werkbank nie auf
+        LOG.warning("Reste zum Zusammenfuegen aufraeumen scheiterte: %s", type(e).__name__)
+    return entfernt
+
+
+def _spiegel_ort() -> tuple[Path, re.Pattern] | None:
+    """Ordner und Namensmuster der Spiegel, die video_rendern.szene_rendern fuer einen Ordner ausserhalb von WERKBANK
+    anlegt (WERKBANK / SPIEGEL_NAME.format(uuid4().hex), eine Kopie des Ordners der Szene). Beides aus video_rendern
+    gelesen: der Text vor dem Feld ist Unterordner und Vorsilbe, die Laenge des Felds die Zahl der Hex-Zeichen. Statt
+    WERKBANK gilt SPIEGEL_WURZEL, wenn gesetzt (Tests). Passt der Name nicht in diese Form, None (nichts geraeumt)."""
+    vorlage = video_rendern.SPIEGEL_NAME
+    leer = vorlage.format("")
+    laenge = len(vorlage.format("0" * 64)) - len(leer)
+    teile = leer.replace("\\", "/").split("/")
+    if not 0 < laenge < 64 or len(teile) < 2 or not teile[-1] or any(t in ("", ".", "..") for t in teile[:-1]):
+        return None
+    basis = video_rendern.WERKBANK if SPIEGEL_WURZEL is None else SPIEGEL_WURZEL
+    return (Path(basis).joinpath(*teile[:-1]),
+            re.compile(re.escape(teile[-1]) + f"[0-9a-f]{{{laenge}}}"))
+
+
+def _spiegel_weg(spiegel: Path) -> None:
+    """Einen Spiegel ganz entfernen, PERSON_MARKE zuletzt: scheitert vorher etwas, bleibt die Marke (und das naechste
+    Aufraeumen versucht es wieder). Eine Verknuepfung darin wird nur selbst entfernt, nie betreten. Wirft OSError."""
+    with os.scandir(spiegel) as eintraege:
+        namen = [e.name for e in eintraege if e.name != PERSON_MARKE]
+    for name in namen:
+        pfad = spiegel / name
+        if video_figuren.verknuepfung(pfad):
+            try:
+                os.remove(pfad)
+            except (IsADirectoryError, PermissionError):
+                os.rmdir(pfad)                    # Verknuepfung auf einen Ordner: nur sie selbst
+        elif stat.S_ISDIR(os.lstat(pfad).st_mode):
+            shutil.rmtree(pfad)
+        else:
+            os.remove(pfad)
+    marke = spiegel / PERSON_MARKE
+    if os.path.lexists(marke):
+        os.remove(marke)
+    os.rmdir(spiegel)
+
+
+def _spiegel_aufraeumen(jetzt: float) -> int:
+    """Reste nach einem Absturz waehrend des Renderns: jeder echte Ordner (keine Verknuepfung) unter dem Ort der
+    Spiegel (_spiegel_ort), dessen Name ganz auf das Muster passt und der eine Marke PERSON_MARKE aelter als
+    LIPPEN_RESTE_S traegt (_marke_alt; eine Marke in der Zukunft ist nicht alt), wird ganz entfernt. Die Marke kommt
+    mit, weil der Spiegel eine Kopie des Ordners der Szene ist und sie vor dem Rendern dort liegt. Ordner ohne Marke
+    bleiben. Ein gescheitertes Entfernen wird gemeldet (nur die Art des Fehlers). Gibt die Zahl der entfernten
+    Spiegel. Wirft nie."""
+    entfernt = 0
+    try:
+        ort = _spiegel_ort()
+        if ort is None:
+            LOG.warning("Ort der Spiegel nicht bestimmbar - nichts geraeumt")
+            return 0
+        wurzel, muster = ort
+        if not os.path.isdir(wurzel) or video_figuren.verknuepfung(wurzel):
+            return 0
+        for spiegel in _echte_unterordner(wurzel, muster):
+            if not _marke_alt(spiegel, jetzt):
+                continue
+            try:
+                _spiegel_weg(spiegel)
+                entfernt += 1
+            except OSError as e:
+                LOG.warning("Spiegel einer Szene nicht entfernt: %s", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 - das Aufraeumen haelt die Werkbank nie auf
+        LOG.warning("Spiegel aufraeumen scheiterte: %s", type(e).__name__)
+    return entfernt
+
+
+def _arbeitswurzel(c: _Lauf) -> Path:
+    """Wurzel der Arbeitsordner: eine Szene liegt unter <wurzel>/<aid8>/s<nr> (arbeitsordner)."""
+    return Path(c.ordner("0" * 8, 1)).parent.parent
+
+
+def _personen_aufraeumen(c: _Lauf) -> None:
+    """Am Anfang eines Durchlaufs, hoechstens einmal je PERSONEN_ABSTAND_S (Zeitstempel im Gedaechtnis, ueber
+    c.jetzt): alte Lippen-Clips und alte markierte Ordner in den Arbeitsordnern leeren (_lippen_reste_aufraeumen),
+    alte markierte Spiegel des Renderers entfernen (_spiegel_aufraeumen), alte Ordner zum Zusammenfuegen leeren
+    (_zusammen_reste_aufraeumen) und die Liste der
+    Personen lesen. Ist sie eine frozenset, raeumt video_figuren.personen_aufraeumen den Zwischenspeicher danach auf
+    (Personen, deren Einwilligung zurueckgenommen ist). None, jede andere Antwort und jede Ausnahme heissen nicht
+    lesbar: nichts wird geloescht, neuer Versuch nach PERSONEN_FEHLER_ABSTAND_S. Wirft nie."""
+    g = c.gedaechtnis
+    try:
+        jetzt = c.jetzt()
+        if g.get("personen_naechst") is not None and jetzt < g["personen_naechst"]:
+            return
+        try:
+            reste = _lippen_reste_aufraeumen(_arbeitswurzel(c), time.time())
+            if reste:
+                LOG.info("Alte Lippen-Clips entfernt: %d", reste)
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("Alte Lippen-Clips aufraeumen scheiterte: %s", type(e).__name__)
+        spiegel = _spiegel_aufraeumen(time.time())
+        if spiegel:
+            LOG.info("Alte Spiegel einer Szene entfernt: %d", spiegel)
+        try:
+            zusammen = _zusammen_reste_aufraeumen(_arbeitswurzel(c), time.time())
+            if zusammen:
+                LOG.info("Alte Dateien zum Zusammenfuegen entfernt: %d", zusammen)
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("Reste zum Zusammenfuegen aufraeumen scheiterte: %s", type(e).__name__)
+        try:
+            gueltig = c.personen_quelle()
+            fehler = None if isinstance(gueltig, frozenset) else "nicht_lesbar"
+        except Exception as e:  # noqa: BLE001 - auch RecursionError: nie loeschen, was nicht sicher gelesen ist
+            gueltig, fehler = None, type(e).__name__
+        if fehler:
+            g["personen_naechst"] = jetzt + PERSONEN_FEHLER_ABSTAND_S
+            LOG.warning("Liste der Personen nicht lesbar (%s) - nichts aufgeraeumt", fehler)
+            return
+        g["personen_naechst"] = jetzt + PERSONEN_ABSTAND_S
+        entfernt = video_figuren.personen_aufraeumen(gueltig)
+        if entfernt:
+            LOG.info("Personen aufgeraeumt: %d Fassungen", entfernt)
+    except Exception as e:  # noqa: BLE001 - das Aufraeumen haelt die Werkbank nie auf
+        LOG.warning("Personen aufraeumen scheiterte: %s", type(e).__name__)
 
 
 def _buchen(c: _Lauf, art: str, aid8: str, nr: int, weg: str, ergebnis: str) -> bool:
@@ -1679,11 +2275,29 @@ def erklaer_an(werk: dict) -> bool:
         return False
 
 
-def erklaer_rahmen(werk: dict, zeile: dict) -> dict | None:
+_FIGUR_ZUSATZ = ("figur_ablage", "figur_fassung", "figur_art", "kennzeichen")
+
+
+def erklaer_rahmen(werk: dict, zeile: dict, figur: dict | None = None) -> dict | None:
     """Rahmen des Erklaervideos fuer eine Szene ({firma, titel, stufe, stufe_nr, stufen, figur, ...}) oder None.
     Eingeschaltet wie in `erklaer_an`.
-    Die Figur kommt aus eingabe.figur, sonst WERKBANK_FIGUR, sonst "tux"; in der ersten und letzten Szene
-    und in Szenen mit der Bildart "avatar_gross" ist sie gross."""
+    Ohne `figur` kommt die Figur aus eingabe.figur, sonst WERKBANK_FIGUR, sonst "tux"; in der ersten und letzten
+    Szene und in Szenen mit der Bildart "avatar_gross" ist sie gross. Mit `figur` (Ergebnis von
+    lippen.figur_felder, siehe _figur) kommen figur, figur_name, schild und, wenn vorhanden, figur_ablage,
+    figur_fassung, figur_art und kennzeichen daraus; ein Woerterbuch ohne den Schluessel "figur" heisst: keine
+    Figur (figur None)."""
+    rahmen = _erklaer_rahmen_heute(werk, zeile)
+    if rahmen is None or figur is None:
+        return rahmen
+    if "figur" not in figur:
+        return {**rahmen, "figur": None, "figur_name": ""}
+    rahmen.update(figur=figur["figur"], figur_name=figur.get("figur_name") or "")
+    rahmen.update({k: figur[k] for k in ("schild", *_FIGUR_ZUSATZ) if k in figur})
+    return rahmen
+
+
+def _erklaer_rahmen_heute(werk: dict, zeile: dict) -> dict | None:
+    """erklaer_rahmen ohne Figur der Marke (wie bis zum 24.12.2026)."""
     if not erklaer_an(werk):
         return None
     eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
@@ -1764,6 +2378,20 @@ def _ton_schluessel(aid: str, zeile: dict) -> tuple:
     return aid, zeile.get("nr"), zeile.get("ton_aus_variante")
 
 
+def _ton_auffrischen(werk: dict, naechste: dict) -> None:
+    """Die Szene wartet mit behaltenem Ton: ihn als benutzt vermerken (werkbank_ablage.ton_benutzt) und ebenso den
+    Ordner des Auftrags mit den Bildern der Motive (werkbank_ablage.auftrag_benutzt), damit die Frist des taeglichen
+    Aufraeumens ab diesem Warten zaehlt. Legt nichts an. Wirft nie."""
+    try:
+        aid = str(werk["auftrag"])
+        if not werkbank_ablage.ton_benutzt(werkbank_ablage.ton_ordner(aid, naechste["nr"])):
+            LOG.warning("Behaltener Ton beim Warten nicht als benutzt vermerkt")
+        if not werkbank_ablage.auftrag_benutzt(aid):
+            LOG.warning("Ordner des Auftrags beim Warten nicht als benutzt vermerkt")
+    except Exception as e:  # noqa: BLE001 - das Warten haelt den Durchlauf nie auf
+        LOG.warning("Behaltenen Ton auffrischen scheiterte: %s", type(e).__name__)
+
+
 def _ton_vorab(c: _Lauf, werk: dict, naechste: dict) -> bool:
     """Vor den Pruefungen zum Sprechen: wird die naechste Szene aus dem behaltenen Ton gerendert? Nur ein Reel mit
     Motiven, ton_aus_variante eine ganze Zahl, und der Ton fuer genau diese Variante laedt und passt - dieselbe
@@ -1809,6 +2437,12 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     # "Bild neu" (Stufe C): wird die naechste Szene aus dem behaltenen Ton gerendert, gibt es keinen Weg zum Sprechen,
     # also auch keine der vier Pruefungen davor (keine Anfrage an den Sprech-Dienst, keine Tagesgrenze)
     wieder = naechste is not None and _ton_vorab(c, werk, naechste)
+    if wieder and (_setup_nicht_lesbar_wartet(c, werk) or _person_wartet(c, werk)):
+        # Setup nicht lesbar oder die Person nicht bereit: die Szene entstuende mit einer anderen Figur als die
+        # anderen des Videos. Vor dem Nehmen: keine Leihe, nichts gesprochen; der behaltene Ton bleibt in der Ablage
+        # und gilt als benutzt (die Frist des taeglichen Aufraeumens zaehlt ab diesem Warten)
+        _ton_auffrischen(werk, naechste)
+        return "wartet"
     weg = None
     if not wieder:
         # Sperre nur lokal vor der Bereitschaftspruefung: mit Schalter und fremdem Sprech-Dienst geht keine Anfrage
@@ -1821,7 +2455,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         if not _stimme_bereit(c):   # Szene bleibt liegen, kein Fehler, kein Hinweis: der Durchlauf in 30 s fragt erneut
             return None
         if naechste is not None:    # Stimmwahl (Brief 9): vor Tagesgrenze und Nehmen, also nichts gezaehlt
-            if _setup_wartet(c, werk):
+            if _setup_wartet(c, werk, naechste):
                 return "wartet"
             name, wartet = stimme_bestimmen(werk, naechste, c.stimmen, c.konto)
             if wartet:
@@ -1836,7 +2470,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     sid, nr = str(zeile["id"]), int(zeile["nr"])
     if sid in c.gedaechtnis["fehler_offen"]:        # der Server kennt ihren Fehler noch nicht: nicht noch einmal rendern
         return "fehler"
-    if not wieder and _setup_wartet(c, werk):       # auch ohne Kandidat vor dem Nehmen: weder sprechen noch buchen
+    if not wieder and _setup_wartet(c, werk, zeile):    # auch ohne Kandidat vor dem Nehmen: weder sprechen noch buchen
         return "wartet"
     stimme, wartet = stimme_bestimmen(werk, zeile, c.stimmen, c.konto)     # die frisch genommene Zeile zaehlt
     if wartet and not wieder:
@@ -1854,6 +2488,19 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         # Leihe laeuft ab; _ton_vorab sagt fuer diese Szene und Variante ab jetzt nein, gesprochen wird mit Pruefungen.
         _ton_nicht_nutzbar(c, aid, zeile)
         return None
+    try:
+        # eine Person: die Marke liegt, bevor irgendetwas bezahlt oder gebucht wird. Laesst sie sich nicht schreiben,
+        # endet die Szene hier, ohne Sprechen (wie andere Fehler vor dem Sprechen)
+        figur = _figur(c, werk)
+        person = _ist_person(figur) and erklaer_rahmen(werk, zeile, figur) is not None
+        if person:
+            ordner.mkdir(parents=True, exist_ok=True)
+            _person_marke_setzen(ordner)
+    except Exception as e:  # noqa: BLE001
+        return _szene_scheitert(c, sid, "vorbereiten", e)
+    if isinstance(figur, dict) and figur.get("grund") == lippen.FIGUR_NICHT_BEREIT:
+        # eine Bildfigur, die sich nicht holen laesst: die Szene entsteht ohne sie (kein Warten); das Werk erfaehrt es
+        _tag_hinweis(c, aid, f"figur_nicht_bereit_{c.heute():%Y_%m_%d}", SATZ_FIGUR_NICHT_BEREIT)
     if gesprochen is None and weg == "direkt" and not _buchen(c, "sprechen", aid8, nr, weg, "begonnen"):
         # fail-closed: ohne gebuchte Zeile kein Sprechen. Die Szene wartet; ihre Leihe laeuft ab und sie wird neu
         # vergeben (kein Fehler, den erst "Nochmal versuchen" loest).
@@ -1861,51 +2508,73 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         _zaehler_hinweis(c, aid)
         return None
     phase = "sprechen"
+    lp = None
     try:
-        ordner.mkdir(parents=True, exist_ok=True)
-        takt = _takt_fuer(werk, zeile, nr)
-        if gesprochen is None:
-            gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner,
-                                            firmen_aussprache(werk), takt)
-            if getattr(gesprochen, "worte_quelle", "") == "geschaetzt":     # Untertitel ungenauer; Szene laeuft weiter
-                LOG.warning("Wort-Zeiten geschaetzt (Szene %d)", nr)
-        phase = "rendern"
-        ziel = ordner / name
-        rahmen = erklaer_rahmen(werk, zeile)
-        szene = {**zeile, "variante": _layout_variante(zeile, variante)}     # nur fuers Layout (115)
-        if rahmen is not None:
-            szene["erklaer"] = rahmen
-        eigene = erklaer_marke(werk) if rahmen is not None else None      # Aussehen einer anderen Firma
-        marke = c.marke(eigene[0] if eigene else str(werk.get("mandant") or ""))
-        if eigene and eigene[2] and os.path.isfile(eigene[2]):
-            marke = {**(marke if isinstance(marke, dict) else {}), "logo": eigene[2]}
-        if isinstance(marke, dict) and not marke.get("grund_art"):   # Grund aus dem Stilprofil (stil_mandant)
-            grund = stil_werkbank.grund_art(stil_mandant(werk))
-            marke = {**marke, "grund_art": grund} if grund else marke
-        if motiv_reel:                    # Bilder aus Motiven liegen im Ordner des Auftrags (auftrag/...)
-            dauer = c.rendern(szene, gesprochen, marke, ordner, ziel, werkbank_ablage.auftrag_ordner(aid))
-        else:
-            dauer = c.rendern(szene, gesprochen, marke, ordner, ziel)
-        if not isinstance(dauer, (int, float)) or isinstance(dauer, bool):
-            dauer = gesprochen.dauer_s
-        phase = "hochladen"
-        c.api.hochladen(aid, name, ziel)
-        phase = "melden"
-        engine = "chatterbox" if gesprochen.rueckfall else str(gesprochen.engine)
-        c.api.szene_clip(sid, variante, name, round(float(dauer), 2), stimme, engine)
-        c.selbst(aid)                     # Selbstlauf (112): der Clip-Vorschlag wird sofort entschieden
-    except ApiFehler as e:
-        if phase == "melden" and e.code == 409 and STALE_CLIP in e.grund:
-            # die Szene nimmt keinen Clip mehr an (neue Variante, anderer Stand): der Clip wird nicht mehr gebraucht
-            LOG.warning("Clip nicht mehr gebraucht (409)")
-            shutil.rmtree(ordner, ignore_errors=True)
-            return None
-        return _szene_scheitert(c, sid, phase, e)
-    except Exception as e:  # noqa: BLE001 - jede Ausnahme gehoert dieser einen Szene (auch HTTPException)
-        return _szene_scheitert(c, sid, phase, e)
+        try:
+            ordner.mkdir(parents=True, exist_ok=True)
+            takt = _takt_fuer(werk, zeile, nr)
+            if gesprochen is None:
+                gesprochen = _sprechen_gezaehlt(c, weg, aid8, nr, str(zeile.get("sprechtext") or ""), stimme, ordner,
+                                                firmen_aussprache(werk), takt)
+                if getattr(gesprochen, "worte_quelle", "") == "geschaetzt":   # Untertitel ungenauer, Szene geht weiter
+                    LOG.warning("Wort-Zeiten geschaetzt (Szene %d)", nr)
+            phase = "rendern"
+            ziel = ordner / name
+            figur = _figur(c, werk)       # dieselbe wie vor dem Sprechen (am Lauf gemerkt)
+            rahmen = erklaer_rahmen(werk, zeile, figur)
+            szene = {**zeile, "variante": _layout_variante(zeile, variante)}     # nur fuers Layout (115)
+            if rahmen is not None:
+                szene["erklaer"] = rahmen
+            eigene = erklaer_marke(werk) if rahmen is not None else None      # Aussehen einer anderen Firma
+            marke = c.marke(eigene[0] if eigene else str(werk.get("mandant") or ""))
+            if eigene and eigene[2] and os.path.isfile(eigene[2]):
+                marke = {**(marke if isinstance(marke, dict) else {}), "logo": eigene[2]}
+            if isinstance(marke, dict) and not marke.get("grund_art"):   # Grund aus dem Stilprofil (stil_mandant)
+                grund = stil_werkbank.grund_art(stil_mandant(werk))
+                marke = {**marke, "grund_art": grund} if grund else marke
+            # nur eine Person bekommt lippen=; jeder andere Aufruf bleibt wie bisher. Ein gescheiterter Lippen-Lauf
+            # laesst die Szene beim Standbild (der Ton ist schon bezahlt), er wird nur als Hinweis gemeldet
+            lp = _lippen_fuer(figur) if person and rahmen is not None else None
+            weiter = {"lippen": _LippenMitMarke(lp, ordner)} if lp is not None else {}
+            if person:                    # das Sprechen kann lange dauern: die Marke direkt vor dem Render frisch
+                _marke_auffrischen(ordner)
+            if motiv_reel:                    # Bilder aus Motiven liegen im Ordner des Auftrags (auftrag/...)
+                dauer = c.rendern(szene, gesprochen, marke, ordner, ziel, werkbank_ablage.auftrag_ordner(aid), **weiter)
+            else:
+                dauer = c.rendern(szene, gesprochen, marke, ordner, ziel, **weiter)
+            if lp is not None:
+                _lippen_melden(c, aid, nr, lp)
+            if not isinstance(dauer, (int, float)) or isinstance(dauer, bool):
+                dauer = gesprochen.dauer_s
+            phase = "hochladen"
+            c.api.hochladen(aid, name, ziel)
+            phase = "melden"
+            engine = "chatterbox" if gesprochen.rueckfall else str(gesprochen.engine)
+            if person:      # VOR der Meldung: geht die Antwort verloren, steht die Person doch im Vermerk (wirft nie)
+                _person_vermerken(c, aid, figur)
+            c.api.szene_clip(sid, variante, name, round(float(dauer), 2), stimme, engine)
+            c.selbst(aid)                     # Selbstlauf (112): der Clip-Vorschlag wird sofort entschieden
+        except ApiFehler as e:
+            if phase == "melden" and e.code == 409 and STALE_CLIP in e.grund:
+                # die Szene nimmt keinen Clip mehr an (neue Variante, anderer Stand): der Clip wird nicht mehr gebraucht
+                LOG.warning("Clip nicht mehr gebraucht (409)")
+                if person:                # zuerst leeren: bleibt eine Datei der Person, bleibt auch die Marke
+                    _szene_leeren(ordner)
+                _szene_ordner_weg(ordner, person)
+                return None
+            return _szene_scheitert(c, sid, phase, e)
+        except Exception as e:  # noqa: BLE001 - jede Ausnahme gehoert dieser einen Szene (auch HTTPException)
+            return _szene_scheitert(c, sid, phase, e)
+    finally:
+        _lippen_clips_weg(ordner)         # Daten einer Person: auf keinem Weg bleiben sie im Ordner der Szene
+        if person:
+            # auch Standbilder, Seite und Videos der Person nicht; der Ton der Szene bleibt (_ton_behalten liest ihn
+            # gleich danach, und ein neuer Versuch leert den Ordner ohnehin zuerst)
+            _szene_leeren(ordner)
+        _lippen_pause_merken(c, lp)       # nach einem Zeitlimit warten die Personen vor dem Sprechen
     if motiv_reel:                        # unter der neuen Variante: ein weiteres "Bild neu" findet ihn wieder
         _ton_behalten(aid, nr, ordner, gesprochen, _ton_meta(variante, zeile, stimme, takt))
-    shutil.rmtree(ordner, ignore_errors=True)
+    _szene_ordner_weg(ordner, person)
     return "clip"
 
 
@@ -1934,6 +2603,83 @@ def _schritt(werk: dict, schritt, c: _Lauf) -> str | None:
         return "fehler"
 
 
+def _person_vermerken(c: _Lauf, aid: str, figur: object) -> None:
+    """Die Person einer Szene im Vermerk des Auftrags (werkbank_ablage.person_vermerken), VOR der Meldung des Clips:
+    nur Kennung und Fassung. Scheitert das, wird die Szene trotzdem gemeldet (ihr Ton ist bezahlt), und das
+    Gedaechtnis merkt den Auftrag als unvollstaendig vermerkt (vermerk_unvollstaendig): _personen_pruefen gibt dann
+    person_ungeprueft. Das Gedaechtnis geht mit einem Neustart verloren. Wirft nie."""
+    try:
+        if isinstance(figur, dict) and werkbank_ablage.person_vermerken(aid, figur.get("figur"),
+                                                                         figur.get("figur_fassung")):
+            return
+        LOG.warning("Person der Szene nicht vermerkt")
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Person der Szene nicht vermerkt (%s)", type(e).__name__)
+    try:
+        c.gedaechtnis["vermerk_unvollstaendig"].add(aid)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Unvollstaendigen Vermerk nicht gemerkt (%s)", type(e).__name__)
+
+
+def _vermerke_auffrischen(werke: list) -> None:
+    """Je Auftrag dieses Durchlaufs (arbeit()) die Zeit seines Vermerks der Personen auffrischen
+    (werkbank_ablage.personen_benutzt): solange der Arbeiter den Auftrag hat, loescht ihn das taegliche Aufraeumen
+    nicht. Legt nie etwas an. Wirft nie."""
+    for werk in werke if isinstance(werke, list) else []:
+        try:
+            werkbank_ablage.personen_benutzt(str(werk["auftrag"]))
+        except Exception as e:  # noqa: BLE001
+            LOG.info("Vermerk nicht aufgefrischt (%s)", type(e).__name__)
+
+
+def _hinweis_nachholbar(c: _Lauf, aid: str, key: str, satz: str) -> None:
+    """Ein Hinweis, der nicht verloren gehen darf: scheitert er (Netz, Zeitlimit, 5xx), kommt er in die Meldungen zum
+    Nachholen (meldungen_offen, N1) und wird in jedem weiteren Durchlauf neu geschickt, bis der Server antwortet. Eine
+    Ablehnung (4xx) aendert sich durch Wiederholen nicht und steht nur im Log. Wirft nie."""
+    melden = lambda: c.api.hinweis(aid, key, satz)   # noqa: E731
+    try:
+        melden()
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Hinweis am Video scheiterte: %s", type(e).__name__)
+        if not _endgueltig(e):
+            c.gedaechtnis["meldungen_offen"][("hinweis", aid, key)] = melden
+
+
+def _personen_pruefen(c: _Lauf, werk: dict) -> None:
+    """Vor dem Zusammenfuegen (Schlusswelle F19): sind die vermerkten Personen des Auftrags noch gueltig? Dieselbe
+    Regel wie _personen_aufraeumen: c.personen_quelle() als frozenset ist lesbar; None, jede andere Antwort und jede
+    Ausnahme heissen nicht lesbar. n = die Fassung des Videos, das gleich entsteht (die Pruefseite zeigt den Hinweis,
+    solange das Video diese Fassung ist).
+    - Eine vermerkte Person, die nicht mehr gueltig ist (auch eine andere Fassung): person_widerrufen_f<n>.
+    - Sonst person_ungeprueft_f<n>, wenn die Liste nicht lesbar ist, der Vermerk da, aber nicht lesbar ist
+      (werkbank_ablage.VERMERK_UNLESBAR; nie "widerrufen", denn niemand weiss, wer darin stand) oder das Vermerken
+      einer Szene scheiterte (vermerk_unvollstaendig).
+    Ohne Vermerk und ohne gescheitertes Vermerken wird nichts gefragt. Die Hinweise gehen ueber _hinweis_nachholbar.
+    Nur ein Hinweis: das Video wird trotzdem zusammengefuegt und gemeldet. Wirft nie."""
+    try:
+        aid = str(werk["auftrag"])
+        stand, vermerkt = werkbank_ablage.vermerk_lesen(aid)
+        unsicher = stand == werkbank_ablage.VERMERK_UNLESBAR or aid in c.gedaechtnis["vermerk_unvollstaendig"]
+        if not vermerkt and not unsicher:
+            return
+        n = int(werk.get("video_fassung") or 0) + 1
+        gueltig = None
+        if vermerkt:
+            try:
+                gueltig = c.personen_quelle()
+            except Exception as e:  # noqa: BLE001 - auch RecursionError: nicht lesbar
+                LOG.warning("Liste der Personen vor dem Video nicht lesbar (%s)", type(e).__name__)
+        lesbar = isinstance(gueltig, frozenset)
+        if lesbar and vermerkt - gueltig:
+            LOG.warning("Video zeigt eine Person, die nicht mehr gueltig ist")
+            _hinweis_nachholbar(c, aid, f"person_widerrufen_f{n}", SATZ_PERSON_WIDERRUFEN)
+        elif unsicher or not lesbar:
+            LOG.warning("Personen im Video nicht pruefbar")
+            _hinweis_nachholbar(c, aid, f"person_ungeprueft_f{n}", SATZ_PERSON_UNGEPRUEFT)
+    except Exception as e:  # noqa: BLE001 - die Pruefung haelt das Video nie auf
+        LOG.warning("Personen vor dem Video nicht geprueft (%s)", type(e).__name__)
+
+
 def _fertig(c: _Lauf, werk: dict) -> str | None:
     if c.fertigstellen is None or not werk.get("alle_fertig"):
         return None
@@ -1955,6 +2701,7 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
                   tuple(str(u.get("datei")) for u in werk.get("hf_uebergaenge") or [] if isinstance(u, dict)))
     if schluessel in c.gedaechtnis["aufgegeben"]:
         return None
+    _personen_pruefen(c, werk)            # nur ein Hinweis, haelt nichts auf (wirft nie)
     try:
         ergebnis = c.fertigstellen(_MeldeApi(c.api, c.gedaechtnis["meldungen_offen"]), werk)
     except Exception:
@@ -1971,7 +2718,7 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
 def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen=szene_sprechen, rendern=szene_rendern,
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
-                  stimmen=None, konto_stimmen=None) -> str:
+                  stimmen=None, konto_stimmen=None, lippen_bereit=None, figur_felder=None, personen=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, neue Bilder eines Reels einsetzen (_motive), hoechstens eine Szene erzeugen, fertigstellen.
     Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, motiv, clip, video, wartet, deckel, tagesgrenze,
@@ -1980,9 +2727,12 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     fuers Sprechen; stimme_fehlt = die gewaehlte Stimme ist am Sprech-Rechner nicht eingetragen). Am Deckel haelt nur
     das Werk seine Modell-Schritte an; Rendern und Zusammenfuegen laufen. `stimmen`: liefert die bekannten
     Stimmnamen (Brief 9; im Betrieb bekannte_stimmen). `konto_stimmen`: liefert die Stimmen des Kontos (im Betrieb
-    konto_stimmen.liste, siehe _konto_feststellen)."""
+    konto_stimmen.liste, siehe _konto_feststellen). Figur der Marke (Aufgabe 9), einspritzbar fuer Tests:
+    `lippen_bereit()` -> bool (Vorgabe lippen_laufzeit_bereit), `figur_felder(werte, holen_bild, holen_clip)` (Vorgabe
+    lippen.figur_felder) und `personen()` -> frozenset oder None (Vorgabe api.personen, siehe _personen_aufraeumen)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-              stimme_bereit, tageszaehler, stimmen, konto_stimmen)
+              stimme_bereit, tageszaehler, stimmen, konto_stimmen, lippen_bereit, figur_felder, personen)
+    _personen_aufraeumen(c)          # vor jedem Schritt eines Auftrags; hoechstens stuendlich, wirft nie
     _stimmen_feststellen(c)
     _konto_feststellen(c)
     _meldungen_nachholen(c)          # N1: vor dem Lesen, damit arbeit() den gemeldeten Grund schon zeigt
@@ -1990,6 +2740,7 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     # Selbstlauf (112): Vorschlaege, die ein Absturz offen liess, vor dem ersten Modellaufruf entscheiden
     if sum(c.selbst(str(werk["auftrag"])) for werk in werke) > 0:
         werke = api.arbeit()
+    _vermerke_auffrischen(werke)     # B1: der Vermerk der Personen geht nicht, solange der Auftrag in Arbeit ist
     for werk in werke:       # erst alle Leases, dann naechster: ein abgelaufener Auftrag wuerde sonst neu vergeben
         if (werk.get("gliederung_stand") == "geplant" and not werk.get("gliederung")
                 and not _gliederung_geparkt(c, werk)):                                  # in_arbeit = vor der ersten Gliederung
@@ -2040,7 +2791,8 @@ _AUFGERAEUMT: dict = {"tag": None}
 
 
 def _taeglich_aufraeumen(heute: date, jetzt: float) -> None:
-    """Einmal am Tag je Prozess alte Ordner `ton` und `auftrag` der Ablage loeschen (werkbank_ablage.aufraeumen).
+    """Einmal am Tag je Prozess alte Ordner `ton` und `auftrag` der Ablage und den Vermerk der Personen, den seit der
+    Frist kein Durchlauf aufgefrischt hat (_vermerke_auffrischen), loeschen (werkbank_ablage.aufraeumen).
     Nur zwischen zwei Durchlaeufen gerufen, also nie mitten im Schritt eines Auftrags. Ein Fehler steht nur im Log;
     versucht wird es erst am naechsten Tag wieder."""
     if _AUFGERAEUMT["tag"] == heute:

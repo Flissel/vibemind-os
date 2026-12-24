@@ -7,11 +7,13 @@ Pipe (ein Kindprozess, der die Pipe erbt, haengt sonst den Aufrufer). Fehlertext
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -22,6 +24,8 @@ from spaces.marketing.claw import video_bild, video_mund, video_slides, video_un
 LOG = logging.getLogger("video_rendern")
 
 WERKBANK = Path(__file__).resolve().parent.parent / "video_werkbank"
+SPIEGEL_NAME = "renders/szene-{:.8}"  # Spiegel einer Szene unter WERKBANK; .format(uuid4().hex) kuerzt auf 8 Zeichen
+PERSON_MARKE = "person.marke"         # leere Datei: der Ordner zeigt eine Person (gesetzt vom Werkbank-Arbeiter)
 FPS = 30
 
 
@@ -215,8 +219,105 @@ def ablauf(gesprochen, plan: list, bloecke: list, einblendungen: list) -> dict:
     }
 
 
+def _lippen_einsetzen(lippen, szene: dict, plan: list, erklaer: dict | None, gesprochen, ordner: Path) -> dict | None:
+    """Fuellt die Fenster der grossen Figur (video_slides.figur_fenster, mit der Szene) mit Lippen-Clips: je Fenster
+    ein Aufruf lippen(wav, start_s, dauer_s); ein gelieferter Pfad liegt danach als lippen-<i>.mp4 im `ordner` (i =
+    Index des Schritts, 0 fuer den Rahmen) und steht als `figur_clip` im Rahmen bzw. in den Feldern des Schritts.
+    None, eine Ausnahme oder eine Datei, die sich nicht kopieren laesst, lassen das Fenster beim Standbild: der Ton der
+    Szene ist schon bezahlt, ein gescheiterter Lippen-Lauf bricht sie nie ab; ebenso heisst ein Fehler beim Bestimmen
+    der Fenster: keine Fenster. Gibt den (kopierten) Rahmen zurueck."""
+    try:
+        fenster = video_slides.figur_fenster(plan, gesprochen.dauer_s, erklaer, szene)
+    except Exception as e:  # noqa: BLE001 - die Fenster brechen die Szene nie ab
+        LOG.warning("Fenster der Figur nicht bestimmt (%s), Standbild", type(e).__name__)
+        return erklaer
+    for i, start_s, dauer_s in fenster:
+        name = f"lippen-{0 if i is None else i}.mp4"
+        ziel = ordner / name
+        with contextlib.suppress(OSError):               # kein alter Clip zaehlt als neuer (gesetzt wird er nur unten)
+            ziel.unlink(missing_ok=True)
+        try:
+            quelle = lippen(gesprochen.wav, start_s, dauer_s)
+        except Exception as e:  # noqa: BLE001 - ein Lippen-Lauf bricht die Szene nie ab
+            LOG.warning("Lippen-Clip gescheitert (%s), Standbild", type(e).__name__)
+            quelle = None
+        if quelle is None:
+            continue
+        try:
+            shutil.copyfile(quelle, ziel)
+        except (OSError, TypeError) as e:
+            with contextlib.suppress(OSError):
+                ziel.unlink(missing_ok=True)
+            LOG.warning("Lippen-Clip liess sich nicht uebernehmen (%s), Standbild", type(e).__name__)
+            continue
+        if i is None:
+            erklaer = {**erklaer, "figur_clip": name}
+        else:
+            schritt = plan[i - 1]
+            schritt.felder = {**schritt.felder, "figur_clip": name}
+    return erklaer
+
+
+def _spiegeln(ordner: Path, spiegel: Path, kopieren=shutil.copy2) -> None:
+    """Spiegel des Ordners einer Szene unter WERKBANK fuer den Render. Traegt `ordner` die Marke einer Person
+    (PERSON_MARKE), entsteht zuerst der leere Spiegel mit einer frischen Marke, erst danach kommt der Rest (ohne die
+    Marke selbst): ein Absturz mitten in der Kopie laesst nie Bilder der Person ohne Marke liegen. Ohne Marke wie
+    bisher eine einzige Kopie. Wirft wie shutil.copytree."""
+    if not os.path.isfile(ordner / PERSON_MARKE):
+        shutil.copytree(ordner, spiegel, copy_function=kopieren)
+        return
+    spiegel.mkdir(parents=True)
+    marke = spiegel / PERSON_MARKE
+    marke.write_bytes(b"")
+    os.utime(marke)
+    shutil.copytree(ordner, spiegel, copy_function=kopieren, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(PERSON_MARKE))
+
+
+def _spiegel_entfernen(spiegel: Path) -> None:
+    """Spiegel nach dem Render entfernen. Ohne Marke wie bisher (rmtree, Fehler uebergangen). Mit Marke erst alles
+    andere, die Marke zuletzt und nur, wenn sonst nichts blieb; scheitert etwas, bleibt sie fuer das stuendliche
+    Aufraeumen des Arbeiters, und eine Logzeile nennt nur die Art des Fehlers. Wirft nie."""
+    try:
+        marke = spiegel / PERSON_MARKE
+        if not os.path.lexists(marke):
+            shutil.rmtree(spiegel, ignore_errors=True)
+            return
+        fehler = None
+        with os.scandir(spiegel) as eintraege:
+            namen = [e.name for e in eintraege if e.name != PERSON_MARKE]
+        for name in namen:
+            pfad = spiegel / name
+            try:
+                if pfad.is_dir() and not pfad.is_symlink() and not _verknuepfung(pfad):
+                    shutil.rmtree(pfad)
+                else:
+                    try:
+                        os.remove(pfad)
+                    except IsADirectoryError:
+                        os.rmdir(pfad)            # Verknuepfung auf einen Ordner: nur sie selbst
+            except OSError as e:
+                fehler = fehler or e
+        if fehler is not None:
+            LOG.warning("Spiegel einer Person nicht ganz entfernt (%s); die Marke bleibt", type(fehler).__name__)
+            return
+        os.remove(marke)
+        os.rmdir(spiegel)
+    except Exception as e:  # noqa: BLE001 - das Entfernen darf den Fehler des Renders nie verdecken
+        LOG.warning("Spiegel nicht entfernt (%s)", type(e).__name__)
+
+
+def _verknuepfung(pfad: Path) -> bool:
+    """Symlink oder Junction (Abzweig), ohne ihr zu folgen."""
+    try:
+        st = os.lstat(pfad)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path,
-                  auftrag_ordner: Path | None = None) -> float:
+                  auftrag_ordner: Path | None = None, lippen=None) -> float:
     """Eine gesprochene Szene -> ein Clip im Einheitsformat von `normal_argumente` (H.264 yuv420p, 30 fps,
     1920x1080 oder bei szene["format"] == "hoch" 1080x1920, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter
     ohne Neukodierung verbinden lassen. Das Format liest `video_slides.format_von`; hochkant gibt es nur die
@@ -236,6 +337,14 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
 
     Ordner des Auftrags (23.12.2026): `auftrag_ordner` geht an `video_bild.finden`; nur damit gibt es Bilder
     "auftrag/<rel>" (Bilder aus Motiven dieses einen Auftrags). Ohne ihn bleibt jeder Aufruf wie zuvor.
+
+    Figur einer Person (24.12.2026): die Mundbilder kommen aus video_slides.figur_von (mit figur_ablage und
+    figur_fassung aus dem Zwischenspeicher). `lippen(wav, ab_s, dauer_s) -> Path | None` (etwa lippen.Lippen(...).clip)
+    wird nach dem Zeitplan, nach allen Bildern und Clips und vor dem Schreiben der Komposition je Fenster aus
+    video_slides.figur_fenster einmal gerufen (_lippen_einsetzen); None oder ein Fehler laesst das Fenster beim
+    Standbild, die Szene entsteht trotzdem. Ein `figur_clip` aus der Szene (im Rahmen oder in einem Schritt) zaehlt nie:
+    er wird immer zuerst entfernt, die Szene selbst bleibt unveraendert. Ohne `lippen` und ohne einen solchen Wert ist
+    die Seite wie zuvor.
     """
     ordner, ziel = Path(ordner), Path(ziel)
     (ordner / "ablauf.json").unlink(missing_ok=True)       # kein alter Ablauf zaehlt als neuer, auch nach Fehlern
@@ -262,6 +371,9 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             raise RenderFehler("Die Szene ist zu kurz fuer die Zahl ihrer Schritte im Takt.") from None
     else:
         plan = video_slides.zeitplan(bild, gesprochen.saetze, gesprochen.dauer_s)
+    for p in plan:                                       # ein figur_clip aus der Szene zaehlt nie (wie clip_name)
+        if "figur_clip" in p.felder:
+            p.felder = {k: v for k, v in p.felder.items() if k != "figur_clip"}
     shutil.copyfile(gesprochen.wav, ordner / "ton.wav")
     (ordner / "schriften").mkdir(exist_ok=True)
     for name in video_slides.schrift_dateien(marke):
@@ -270,10 +382,13 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     if logo:
         shutil.copyfile(marke["logo"], ordner / logo)
     # Erklaervideo (szene["erklaer"], vom Arbeiter gesetzt): Rahmen und Figur; der Mund folgt der Tonspur der Szene
+    # Kopie des Rahmens ohne `figur_clip`: den setzt allein _lippen_einsetzen, ein Wert aus der Szene zaehlt nie
     erklaer = szene.get("erklaer") if isinstance(szene.get("erklaer"), dict) else None
+    if erklaer is not None:
+        erklaer = {k: v for k, v in erklaer.items() if k != "figur_clip"}
     mund_css = ""
     if erklaer is not None:
-        bilder = video_slides.figur_dateien(erklaer.get("figur"))
+        bilder = video_slides.figur_von(erklaer)
         for name, quelle in bilder.items():
             shutil.copyfile(quelle, ordner / name)
         if bilder:
@@ -309,6 +424,10 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
                 or not (ordner / name).exists():
             raise RenderFehler(f"Der Clip liess sich nicht vorbereiten (Schritt {i}).")
         p.felder = {**p.felder, "clip_name": name}
+    # Lippen-Clips der grossen Figur: erst jetzt, da kein Bild und kein Clip der Szene mehr scheitern kann (ein Lauf
+    # kostet Minuten); ohne `lippen` bleibt die Seite wie zuvor
+    if lippen is not None:
+        erklaer = _lippen_einsetzen(lippen, szene, plan, erklaer, gesprochen, ordner)
     komposition, roh = ordner / "index.html", ordner / "roh.mp4"
     if takt:
         komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
@@ -317,7 +436,7 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
         # vor dem Rendern geschrieben: auch ein gescheiterter Render laesst den Ablauf fuer P3 und die Fehlersuche da
         # dieselbe Anzeigeschrift und dieselbe Figur wie die Komposition: Groesse und Zeilen der Bloecke stimmen mit
         # der Seite ueberein
-        mit_figur = erklaer is not None and bool(video_slides.figur_dateien(erklaer.get("figur")))
+        mit_figur = erklaer is not None and bool(video_slides.figur_von(erklaer))
         a = ablauf(gesprochen, plan,
                    video_untertitel.bloecke(gesprochen.saetze, plan, video_untertitel.familie_der_marke(marke),
                                             mit_figur),
@@ -333,8 +452,8 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
         try:
             ordner.resolve().relative_to(WERKBANK.resolve())
         except ValueError:
-            spiegel = WERKBANK / "renders" / f"szene-{uuid.uuid4().hex[:8]}"
-            shutil.copytree(ordner, spiegel)
+            spiegel = WERKBANK / SPIEGEL_NAME.format(uuid.uuid4().hex)
+            _spiegeln(ordner, spiegel)
             komposition, roh = spiegel / "index.html", spiegel / "roh.mp4"
         rendern(komposition, roh)
         ziel.parent.mkdir(parents=True, exist_ok=True)
@@ -346,7 +465,7 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     finally:
         roh.unlink(missing_ok=True)
         if spiegel is not None:
-            shutil.rmtree(spiegel, ignore_errors=True)
+            _spiegel_entfernen(spiegel)
     dauer = pruefen(ziel)["dauer_s"]
     if abs(dauer - gesprochen.dauer_s) > DAUER_TOLERANZ_S:
         ziel.unlink(missing_ok=True)   # kein falscher Clip bleibt liegen

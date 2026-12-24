@@ -5,7 +5,7 @@ hochladen, Hoerprobe durchreichen.
   /api/marke/arbeiter/video-setup/...        Arbeiter am PC (X-Bild-Key, bilder._bild_schluessel): was es beim Rechner
                                              gibt (Stimmen des Kontos, Ordner, Foliensaetze), Setup einer Marke ohne
                                              Werk, Standard-Skill je Format, Vorschlag fuer eine Figur, Bilder einer
-                                             hochgeladenen Figur
+                                             hochgeladenen Figur, Clip einer Person und Liste der Personen (121)
 Eingehaengt ueber die Router von marke.py (server.py bindet sie schon ein und bleibt unberuehrt): marke.py importiert
 dieses Modul an seinem Ende, dieses Modul haengt seine Router an seinem Ende an die von marke.py.
 Die Markenseite ruft die Figuren-Funktionen und stimmprobe_holen direkt (Aufgabe 4), ohne eigene Route hier.
@@ -14,8 +14,8 @@ Weitergabe. Geschrieben wird ausschliesslich ueber diese Funktionen. Fehlervertr
 mit einem ganzen Satz, die Klasse vorn ("Video-Setup: ...", "Meldung: ...", "Figuren: ...", dazu "Unbekannte oder
 inaktive Marke" und "Ohne Namen kein Speichern"); nur diese Saetze gehen als 422 nach aussen, nie ein roher Fehler der
 Datenbank. Die Adresse einer Hoerprobe verlaesst die API nie; stimmprobe_holen ist der einzige Abruf nach aussen und
-nimmt die Adresse nur aus der Datenbank. Bilder einer Figur liegen in der Firmen-Ablage unter _figuren/<kennung>/
-(nie im Repository).
+nimmt die Adresse nur aus der Datenbank. Bilder einer Figur und der Clip einer Person (clip.mp4) liegen in der
+Firmen-Ablage unter _figuren/<kennung>/ (nie im Repository).
 Marken sehen einander nicht (Aufgabe 3b): die Auswahl zeigt nur die fuer die Marke sichtbaren Foliensaetze, keine
 gemeldeten Ordner. Ordner teilt der Betreiber zu (video_setup_ordner_zuteilen, beim Ausrollen von Hand); dafuer gibt
 es keine Route, und speichern nimmt sie nicht an.
@@ -73,6 +73,8 @@ FIGUR_NICHT_WAEHLBAR = "Video-Setup: Diese Figur ist für die Marke nicht wählb
 # psql zeigt kein SQLSTATE; 23503 der Figur erkennt man am Namen des Fremdschluessels (gleich in jeder Sprache)
 FIGUR_FREMDSCHLUESSEL = "video_setup_figur_fkey"
 LESEN_FUNKTION = "marketing.video_setup_lesen(text)"
+# Person als Figur (121): gibt es diese Funktion nicht, zeigt die Markenseite nichts zu Personen (personen_eingerichtet)
+PERSON_FUNKTION = "marketing.video_figur_person_anlegen(text, text, text, text, text, text, text, text)"
 # Setup einer Marke, das sich nicht lesen liess (fuer_arbeit); der PC laesst das Werk warten
 NICHT_LESBAR = {"nicht_lesbar": True}
 
@@ -99,6 +101,22 @@ FIGUR_VERGEBEN = "Figuren: Diese Kennung ist schon vergeben."
 FIGUR_ANGABEN = "Figuren: Ungültige Angaben."
 FIGUR_ABLAGE = "Figuren: Die Ablage für Figuren ist nicht bereit."
 VORSCHLAG_UNBEKANNT = "Figuren: Unbekannter Vorschlag."
+
+# Personen (121: Art person, ein Clip mit dokumentierter Einwilligung, gehoert nur der eigenen Marke). Der Clip liegt
+# neben den Bildfiguren unter _figuren/<kennung>/clip.mp4; erkannt wird er an "ftyp" in den Bytes 4 bis 7.
+PERSON_BYTES_MAX = 48 * 1024 * 1024
+PERSON_DATEI = "clip.mp4"
+PERSON_ARTEN = ("eigene", "schriftlich")
+AUSSCHNITTE = ("anfang", "mitte", "ende")
+PERSON_NAME_MAX = 80
+PERSON_KENNZEICHEN = b"ftyp"
+PERSON_LEER = "Figuren: Der Clip ist leer."
+PERSON_ZU_GROSS = "Figuren: Der Clip ist größer als 48 MB."
+PERSON_KEIN_VIDEO = "Figuren: Nur MP4 oder MOV."
+PERSON_NAME = "Figuren: Der Name der Person braucht 1 bis 80 Zeichen."
+PERSON_EINWILLIGUNG = "Figuren: Ohne bestätigte Einwilligung wird keine Person gespeichert."
+PERSON_AUSSCHNITT = "Figuren: Unbekannter Ausschnitt."
+FASSUNG_MUSTER = re.compile(r"[0-9a-f]{64}")
 _UMLAUTE = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
 
 # Hoerprobe: die fertige Vorschau des Sprachdienstes, durchgereicht (die Markenseite laedt nur von der eigenen Adresse)
@@ -231,6 +249,17 @@ def lesen(mandant: str) -> dict:
               for f in _liste(z.get("foliensaetze"))]
     return {"setup": z["setup"], "figuren": z["figuren"],
             "auswahl": {"stimmen": stimmen, "foliensaetze": saetze}, "eingerichtet": True}
+
+
+def personen_eingerichtet() -> bool:
+    """Gibt es die Funktion aus 121 (PERSON_FUNKTION)? Dieselbe Probe wie in `lesen`. Nur genau True heisst ja; jede
+    andere Antwort und jeder Fehler heissen nein (die Seite zeigt dann nichts zu Personen). Wirft nie."""
+    try:
+        probe = _lesen_einer(lambda: f"SELECT to_regprocedure({lit(PERSON_FUNKTION)}) IS NOT NULL AS da")
+        return (probe or {}).get("da") is True
+    except Exception as e:  # noqa: BLE001
+        log.warning("Figuren: Probe auf 121 gescheitert (%s)", type(e).__name__)
+        return False
 
 
 def speichern(mandant: str, werte: dict, von: str) -> dict:
@@ -544,30 +573,71 @@ def figur_anlegen(mandant: str, name: str, bilder: list[bytes], von: str) -> dic
     dateien = [png for png, _ in geprueft] * (3 if len(geprueft) == 1 else 1)
     fassung = hashlib.sha256(b"".join(dateien)).hexdigest()
     kennung, ordner = _ordner_belegen(_figuren_wurzel(), _figur_kandidaten(name))
+    _ablegen_und_eintragen(ordner, [(f"{teil}.png", png) for teil, png in zip(FIGUR_BILDER, dateien)], kennung,
+                           lambda: f"SELECT marketing.video_figur_anlegen({lit(kennung)}, {lit(name)}, {lit(m)}, "
+                                   f"{len(bilder)}::smallint, {lit(fassung)}, NULL, {lit(v)}) AS k", "Bilder")
+    return {"kennung": kennung, "name": name, "fassung": fassung, "bilder": len(bilder)}
+
+
+def _ablegen_und_eintragen(ordner: str, dateien: list[tuple[str, bytes]], kennung: str, bauen, was: str) -> None:
+    """Die Dateien atomar in den eben belegten Ordner, dann die Zeile ueber die Funktion der Datenbank (bauen: SQL mit
+    "... AS k", Antwort muss die Kennung sein). Scheitert etwas, ist der Ordner wieder weg. was: festes Wort fuer die
+    Logzeile ("Bilder", "Clip"), nie ein Inhalt der Marke."""
     db_gerufen = False
     try:
         try:
-            for teil, png in zip(FIGUR_BILDER, dateien):
-                medienablage._atomar(os.path.join(ordner, f"{teil}.png"),
-                                     lambda pfad, png=png: _datei_schreiben(pfad, png))
+            for datei, roh in dateien:
+                medienablage._atomar(os.path.join(ordner, datei), lambda pfad, roh=roh: _datei_schreiben(pfad, roh))
         except OSError as f:
-            log.warning("Figuren: Bilder nicht abgelegt (%s)", type(f).__name__)
+            log.warning("Figuren: %s nicht abgelegt (%s)", was, type(f).__name__)
             raise HTTPException(503, FIGUR_ABLAGE)
         db_gerufen = True
-        zeile = _schreiben_117(lambda:
-            f"SELECT marketing.video_figur_anlegen({lit(kennung)}, {lit(name)}, {lit(m)}, {len(bilder)}::smallint, "
-            f"{lit(fassung)}, NULL, {lit(v)}) AS k")
+        zeile = _schreiben_117(bauen)
         if zeile.get("k") != kennung:
             raise HTTPException(503, _NICHT_ERREICHBAR)
     except BaseException as f:
         # Eine 503 der Datenbank ist mehrdeutig: das Anlegen kann trotzdem committet sein. Die Dateien gehen dennoch
-        # (kein Nachlesen); dann bleibt eine Figur ohne Bilder stehen, bis der Betreiber sie loescht.
+        # (kein Nachlesen); dann bleibt eine Figur ohne Dateien stehen, bis der Betreiber sie loescht.
         if db_gerufen and isinstance(f, HTTPException) and f.status_code == 503:
-            log.warning("Figuren: Anlegen mit unklarem Ausgang, Bilder entfernt; eine Figur ohne Bilder kann stehen "
-                        "bleiben")
+            log.warning("Figuren: Anlegen mit unklarem Ausgang, %s entfernt; eine Figur ohne %s kann stehen bleiben",
+                        was, was)
         shutil.rmtree(ordner, ignore_errors=True)    # der Ordner ist eben hier angelegt worden, also der eigene
         raise
-    return {"kennung": kennung, "name": name, "fassung": fassung, "bilder": len(bilder)}
+
+
+def person_anlegen(mandant: str, name: str, clip: bytes, person: str, einwilligung_art: str, bestaetigt: bool,
+                   ausschnitt: str, von: str) -> dict:
+    """Eigene Person der Marke als Figur (video_figur_person_anlegen, Quelle ablage, nie freigegeben). clip: MP4 oder
+    MOV, hoechstens PERSON_BYTES_MAX; person: Name der Person (1 bis 80 Zeichen); einwilligung_art eigene oder
+    schriftlich und bestaetigt genau True; ausschnitt anfang, mitte oder ende. Geprueft in der Reihenfolge leer, zu
+    gross, kein Video, Name der Figur, Name der Person, Einwilligung, Ausschnitt; jede Ablehnung 422 mit Satz, ohne
+    Datei und ohne Abfrage. Dann wie figur_anlegen: Ordner belegen, Clip atomar ablegen, Datenbank; scheitert sie,
+    ist der Ordner wieder weg. fassung = SHA-256 des Clips. -> {kennung, name, fassung, art}"""
+    m = _marke_kennung(mandant)
+    v = _von({"von": von})
+    if not isinstance(clip, bytes) or not clip:
+        raise HTTPException(422, PERSON_LEER)
+    if len(clip) > PERSON_BYTES_MAX:
+        raise HTTPException(422, PERSON_ZU_GROSS)
+    if clip[4:8] != PERSON_KENNZEICHEN:
+        raise HTTPException(422, PERSON_KEIN_VIDEO)
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= NAME_MAX:
+        raise HTTPException(422, FIGUR_NAME)
+    name = name.strip()
+    if not isinstance(person, str) or not 1 <= len(person.strip()) <= PERSON_NAME_MAX:
+        raise HTTPException(422, PERSON_NAME)
+    person = person.strip()
+    if bestaetigt is not True or einwilligung_art not in PERSON_ARTEN:
+        raise HTTPException(422, PERSON_EINWILLIGUNG)
+    if ausschnitt not in AUSSCHNITTE:
+        raise HTTPException(422, PERSON_AUSSCHNITT)
+    fassung = hashlib.sha256(clip).hexdigest()
+    kennung, ordner = _ordner_belegen(_figuren_wurzel(), _figur_kandidaten(name))
+    _ablegen_und_eintragen(ordner, [(PERSON_DATEI, clip)], kennung,
+                           lambda: f"SELECT marketing.video_figur_person_anlegen({lit(kennung)}, {lit(name)}, "
+                                   f"{lit(m)}, {lit(fassung)}, {lit(person)}, {lit(einwilligung_art)}, "
+                                   f"{lit(ausschnitt)}, {lit(v)}) AS k", "Clip")
+    return {"kennung": kennung, "name": name, "fassung": fassung, "art": "person"}
 
 
 def figur_freigabe(mandant: str, kennung: str, freigegeben: bool, von: str) -> int:
@@ -584,7 +654,23 @@ def figur_freigabe(mandant: str, kennung: str, freigegeben: bool, von: str) -> i
 
 def figur_loeschen(mandant: str, kennung: str, von: str) -> int:
     """Eigene Figur loeschen (nur der Besitzer, nur Quelle ablage). Der Ordner geht erst, wenn die Datenbank geloescht
-    hat. -> Zahl der anderen Marken, die sie gewaehlt hatten."""
+    hat. -> Zahl der anderen Marken, die sie gewaehlt hatten. Ob der Ordner hier lag und weg ist, sagt
+    figur_loeschen_mit_ordner."""
+    return figur_loeschen_mit_ordner(mandant, kennung, von)[0]
+
+
+ORDNER_ENTFERNT = "entfernt"        # der Ordner der Figur lag in der Ablage dieses Zugangs und ist weg
+ORDNER_NICHT_HIER = "nicht_hier"    # keine Ablage eingestellt oder kein Ordner hier (hochgeladen am anderen Zugang)
+ORDNER_BLIEB = "blieb"              # der Ordner liegt hier und liess sich nicht entfernen (auch: eine Verknuepfung)
+
+
+def figur_loeschen_mit_ordner(mandant: str, kennung: str, von: str) -> tuple[int, str]:
+    """Wie figur_loeschen -> (Zahl der anderen Marken, Zustand des Ordners): ORDNER_ENTFERNT, wenn der Ordner der Figur
+    in der Ablage DIESES Zugangs lag und jetzt weg ist; ORDNER_NICHT_HIER ohne Ablage oder ohne Ordner hier (die beiden
+    Zugaenge teilen die Datenbank, nicht die Ablage; hochgeladen wurde dann am anderen); ORDNER_BLIEB, wenn er hier
+    liegt und das Entfernen scheiterte oder an seiner Stelle eine Verknuepfung steht (nie betreten, nie entfernt), mit
+    einem Fehler im Log (Klasse der Ausnahme, ohne Kennung, Marke und Pfad). Die Datenbank hat in jedem Fall geloescht
+    (sonst HTTPException wie figur_loeschen)."""
     m = _marke_kennung(mandant)
     v = _von({"von": von})
     k = _figur_kennung(kennung)
@@ -592,11 +678,22 @@ def figur_loeschen(mandant: str, kennung: str, von: str) -> int:
         f"SELECT marketing.video_figur_loeschen({lit(k)}, {lit(m)}, {lit(v)}) AS n"), "n")
     wurzel = medienablage.wurzel()
     ordner = os.path.join(wurzel, FIGUREN_ORDNER, k) if wurzel is not None else None
-    if ordner is not None and os.path.isdir(ordner) and not os.path.islink(ordner):
-        shutil.rmtree(ordner, ignore_errors=True)
-        if os.path.exists(ordner):
-            log.warning("Figuren: Ordner einer geloeschten Figur blieb liegen")
-    return n
+    if ordner is None or not os.path.lexists(ordner):
+        return n, ORDNER_NICHT_HIER
+    try:
+        if _verknuepfung(ordner):
+            log.error("Figuren: an der Stelle des Ordners einer geloeschten Figur steht eine Verknuepfung, sie bleibt")
+            return n, ORDNER_BLIEB
+        if not os.path.isdir(ordner):
+            return n, ORDNER_NICHT_HIER
+        shutil.rmtree(ordner)
+    except OSError as e:
+        log.error("Figuren: Ordner einer geloeschten Figur liess sich nicht entfernen (%s)", type(e).__name__)
+        return n, ORDNER_BLIEB
+    if os.path.lexists(ordner):
+        log.error("Figuren: Ordner einer geloeschten Figur blieb liegen")
+        return n, ORDNER_BLIEB
+    return n, ORDNER_ENTFERNT
 
 
 # ─── Figur-Ordner einer geloeschten Marke (marke.marke_loeschen) ─────────
@@ -681,19 +778,37 @@ def vorschlag_stand(mandant: str, vid: str, stand: str, von: str) -> bool:
 
 @arbeiter_router.get("/figuren/{kennung}/{bild}")
 def figur_bild(kennung: str, bild: str, x_bild_key: str | None = Header(None)):
-    """Ein Bild (zu, halb, offen) einer hochgeladenen Figur fuer den Zwischenspeicher am PC. Figuren des Hauses liegen
-    im Repository und kommen nie hierueber. Alles andere 404."""
+    """Ein Bild (zu, halb, offen) einer hochgeladenen Bildfigur oder der Clip ("clip") einer hochgeladenen Person fuer
+    den Zwischenspeicher am PC. Ein Bild einer Person und der Clip einer Bildfigur gibt es nicht. Figuren des Hauses
+    liegen im Repository und kommen nie hierueber. Alles andere 404."""
     _bild_schluessel(x_bild_key)
-    if not isinstance(kennung, str) or not FIGUR_MUSTER.fullmatch(kennung) or bild not in FIGUR_BILDER:
+    clip = bild == "clip"
+    if not isinstance(kennung, str) or not FIGUR_MUSTER.fullmatch(kennung) or not (clip or bild in FIGUR_BILDER):
         raise HTTPException(404, "Unbekannte Figur")
-    zeile = _lesen_einer(lambda: f"SELECT quelle FROM marketing.video_figuren WHERE kennung = {lit(kennung)}")
+    zeile = _lesen_einer(lambda: f"SELECT quelle, art FROM marketing.video_figuren WHERE kennung = {lit(kennung)}")
     wurzel = medienablage.wurzel()
     pfad = None
-    if zeile and zeile.get("quelle") == "ablage" and wurzel is not None:
-        pfad = medienablage._datei(os.path.join(wurzel, FIGUREN_ORDNER, kennung), f"{bild}.png")
+    if zeile and zeile.get("quelle") == "ablage" and (zeile.get("art") == "person") == clip and wurzel is not None:
+        pfad = medienablage._datei(os.path.join(wurzel, FIGUREN_ORDNER, kennung),
+                                   PERSON_DATEI if clip else f"{bild}.png")
     if pfad is None:
         raise HTTPException(404, "Unbekannte Figur")
-    return FileResponse(pfad, media_type="image/png")
+    return FileResponse(pfad, media_type="video/mp4" if clip else "image/png")
+
+
+@arbeiter_router.get("/personen")
+def personen(x_bild_key: str | None = Header(None)):
+    """Die Personen-Figuren aller Marken (video_figuren_personen) fuer den Zwischenspeicher am PC: welche Clips er
+    halten darf. -> {personen: [{kennung, fassung}]}. Nicht lesbar oder eine Antwort, die nicht ganz dieser Form
+    entspricht: 503, nie eine leere oder gekuerzte Liste (der Arbeiter raeumte sonst Clips weg, die noch gelten)."""
+    _bild_schluessel(x_bild_key)
+    liste = (_lesen_einer(lambda: "SELECT marketing.video_figuren_personen() AS personen") or {}).get("personen")
+    if not isinstance(liste, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("kennung"), str) and FIGUR_MUSTER.fullmatch(p["kennung"])
+            and isinstance(p.get("fassung"), str) and FASSUNG_MUSTER.fullmatch(p["fassung"]) for p in liste):
+        log.warning("Figuren: Liste der Personen nicht lesbar")
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    return {"personen": [{"kennung": p["kennung"], "fassung": p["fassung"]} for p in liste]}
 
 
 # ─── Hoerprobe ───────────────────────────────────────────────────────────
