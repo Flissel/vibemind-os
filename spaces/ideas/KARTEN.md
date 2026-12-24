@@ -249,7 +249,7 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
 - Eigene Dokument-Karten gehen nicht wieder in ein Dokument ein.
 
 **Prototyp** (`metadata.art: "prototyp"`): die Karte zu einem klickbaren Prototyp, den der Entwurfsdienst
-(`spaces/entwurf`) baut. Nur das Werkzeug `idea_prototyp` schreibt sie.
+(`spaces/entwurf`) baut. Nur die Werkzeuge `idea_prototyp` und `idea_prototyp_stand` schreiben sie.
 
 - **Bestellen:** Der erste Aufruf braucht ein White Paper mit Text (sonst `prototyp_kein_white_paper`). Eine Bewertung
   ist nicht nötig. Er schickt White Paper und übrige Karten, höchstens 300 000 Zeichen; was nicht hineinpasst, zählt
@@ -258,15 +258,22 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
   auf `fehler` oder `abgebrochen`, bestellt er neu, auf derselben Karte. `hinweise` in der Antwort ist die Zahl der
   Vermerke des Dienstes, etwa zu ausgelassenen Dateien. Ihr Wortlaut bleibt beim Dienst, denn darin stehen
   Dateinamen, die das Entwurfswerkzeug vergeben hat.
+- **Beim Öffnen der Idee:** Die App meldet dem Gehirn die Karte (`POST /api/ideas/prototyp-stand` mit `{"karte": …}`),
+  und dieses ruft `idea_prototyp_stand(id)`. Das Werkzeug bestellt nie, verbraucht also keinen Lauf des Tages. Es holt
+  den Stand und schreibt nur bei einer Änderung, und dann nur `metadata`; der Text bleibt. Antwortet der Dienst nicht,
+  heißt der Stand `unbekannt`, und `stand_am`, `auftrag` und `fassung` bleiben stehen; beim nächsten Öffnen wird wieder
+  gefragt. `fehler` und `abgebrochen` sind endgültig, dort fragt es nicht. Ohne Schlüssel oder Adresse kommt
+  `configuration_error`, und nichts wird geschrieben. „Zurück“ zählt das Nachsehen nicht als Änderung. Antwort:
+  `{karte, stand, stand_am, geschrieben}`.
 - **Marke:** `marke` zählt nur, wenn wirklich bestellt wird. Gibt es schon einen Auftrag, bleibt es bei dessen Marke.
 - **Zurücknehmen:** „zurück“ oder das Löschen der Karte hält den Auftrag beim Dienst nicht an. Ist er beim nächsten
   Aufruf noch offen, kommt er wieder auf die Karte; sonst bestellt der Aufruf neu und verbraucht einen weiteren Lauf
   des Tages.
 - **Felder in `metadata`:** `auftrag` (Kennung beim Dienst, 16 Zeichen), `stand` (`wartet`, `baut`, `fertig`,
-  `fehler`, `abgebrochen`), `stand_am` (ISO-Zeit in UTC), `fassung` (ganze Zahl, 0 = noch keine), `fehler` (Grund
+  `fehler`, `abgebrochen`, `unbekannt`), `stand_am` (ISO-Zeit in UTC), `fassung` (ganze Zahl, 0 = noch keine), `fehler` (Grund
   eines Fehlschlags, sonst leer), `ohne_markenaussehen`, dazu `width` und `height`. Das alles steht nur hier, nicht im
   Text der Karte. Eine Adresse steht nirgends; wer den Prototyp öffnet, bildet sie aus `auftrag`.
-- **Zeitpunkt und Fassung:** `stand_am` ändert sich nur mit `auftrag`, `stand` oder `fassung`. Eine Karte von früher
+- **Zeitpunkt und Fassung:** `stand_am` ändert sich nur mit `auftrag`, `stand` oder `fassung`, nie durch `unbekannt`. Eine Karte von früher
   bekommt beide Felder beim nächsten Nachsehen. Nach einer Bestellung ist `fassung` 0, ebenso, wenn der Dienst den
   Auftrag nicht mehr kennt.
 - **Eine Karte je Idee:** Die Kennung der Karte folgt aus der Kennung der Bubble. Gehört sie schon zu etwas anderem,
@@ -292,7 +299,7 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
 
 Ein Ergebnis in einem anderen Dienst ist eine Karte an der Idee, `node_type: "dokument"`: `konzept` (HTML-Konzept in
 Rowboat), `video` (Auftrag der Werkbank) oder `prototyp` (siehe oben). Die ersten beiden schreibt nur das Werkzeug
-`idea_verweis`, die Prototyp-Karte nur `idea_prototyp`.
+`idea_verweis`, die Prototyp-Karte nur `idea_prototyp` und `idea_prototyp_stand`.
 
 **`idea_verweis(bubble_id, art, dienst, kennung, stand, titel, fassung?)`** legt die Karte an oder frischt sie auf.
 Antwort: `{bubble_id, karte, art, stand, angelegt, geschrieben}`. „Zurück“ nimmt es zurück.

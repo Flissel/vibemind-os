@@ -804,7 +804,133 @@ def test_verlorene_kennung_auf_der_karte_ist_kein_anderer_auftrag(server, entwur
     assert entwurf.wege == [BESTELLT]
 
 
+# --- Nur nachsehen (beim Öffnen der Idee) ---
+
+def nachsehen(server, kennung=KARTE):
+    return server.call_tool("idea_prototyp_stand", {"id": kennung})
+
+
+@pytest.mark.parametrize("vorher", ["wartet", "baut", "unbekannt"])
+def test_nachsehen_holt_den_stand_und_laesst_den_rest(server, entwurf, mit, vorher):
+    db = mit(prototyp(vorher, bewertung={"wert": 7}))
+    db.karten[KARTE]["content"] = ALTER_TEXT  # der Text gehört nicht zum Stand, auch ein alter bleibt
+    entwurf.stand("fertig", fassung=1)
+    quittung = nachsehen(server)
+    metadata = db.karten[KARTE]["metadata"]
+    assert entwurf.wege == [gezeigt()]
+    assert quittung == {"karte": KARTE, "stand": "fertig", "stand_am": metadata["stand_am"], "geschrieben": True}
+    assert (metadata["stand"], metadata["fassung"], metadata["auftrag"]) == ("fertig", 1, EINS)
+    assert metadata["bewertung"] == {"wert": 7} and ist_jetzt(metadata["stand_am"])
+    assert db.karten[KARTE]["content"] == ALTER_TEXT
+    assert [set(body) for _, body in db.geschrieben] == [{"metadata"}]
+
+
+def test_nachsehen_ohne_neues_schreibt_nichts(server, entwurf, mit):
+    db = mit(prototyp("baut"))
+    entwurf.stand("baut")
+    assert nachsehen(server) == {"karte": KARTE, "stand": "baut", "stand_am": DAMALS, "geschrieben": False}
+    assert db.geschrieben == []
+
+
+@pytest.mark.parametrize("antwort", [
+    "entwurfsdienst_unreachable", "entwurfsdienst_invalid_response", "entwurfsdienst_error: status=500"])
+def test_dienst_antwortet_nicht_dann_unbekannt_mit_altem_zeitpunkt(server, entwurf, mit, antwort):
+    db = mit(prototyp("fertig", fassung=1))
+    vorher = dict(db.karten[KARTE]["metadata"])
+    entwurf.gezeigt = server.ToolError(antwort)
+    assert nachsehen(server) == {"karte": KARTE, "stand": "unbekannt", "stand_am": DAMALS, "geschrieben": True}
+    assert db.karten[KARTE]["metadata"] == {**vorher, "stand": "unbekannt"}
+    assert nachsehen(server)["geschrieben"] is False  # weiter stumm: nichts Neues
+    assert len(db.geschrieben) == 1
+    entwurf.stand("fertig", fassung=1)
+    assert nachsehen(server)["stand"] == "fertig"
+    assert ABGEBROCHEN not in entwurf.wege and BESTELLT not in entwurf.wege
+
+
+def test_fehlende_einstellung_ist_kein_stand(server, entwurf, mit):
+    db = mit(prototyp("baut"))
+    entwurf.gezeigt = server.ToolError("configuration_error: ENTWURF_SCHLUESSEL must be set")
+    with pytest.raises(server.ToolError, match="^configuration_error"):
+        nachsehen(server)
+    assert db.geschrieben == []
+
+
+@pytest.mark.parametrize("stand", ["fehler", "abgebrochen"])
+def test_nachsehen_bestellt_nie_neu(server, entwurf, mit, stand):
+    """Beide Enden sind endgültig. `idea_prototyp` bestellt dort neu, das Nachsehen fragt nicht einmal."""
+    db = mit(papier(), prototyp(stand))
+    assert nachsehen(server) == {"karte": KARTE, "stand": stand, "stand_am": DAMALS, "geschrieben": False}
+    assert entwurf.wege == [] and db.geschrieben == []
+
+
+@pytest.mark.parametrize("auftrag, wege", [(EINS, [gezeigt()]), ("../health", []), (None, [])])
+def test_nachsehen_bei_verlorenem_auftrag(server, entwurf, mit, auftrag, wege):
+    db = mit(papier(), prototyp("baut", auftrag=auftrag))
+    entwurf.gezeigt = server.ToolError(UNBEKANNT)
+    assert nachsehen(server)["stand"] == "fehler"
+    assert db.karten[KARTE]["metadata"]["fehler"] == KENNT_NICHT
+    assert entwurf.wege == wege
+
+
+def test_nach_unbekannt_bestellt_auch_idea_prototyp_nicht_neu(server, entwurf, mit):
+    mit(papier(), prototyp("unbekannt"))
+    entwurf.stand("baut")
+    assert rufen(server)["neu_bestellt"] is False
+    assert entwurf.wege == [gezeigt()]
+
+
+@pytest.mark.parametrize("karten, fehler", [
+    ([], "^idea_not_found$"), ([_karte(KARTE, "Notiz", "Text")], "^idea_not_a_prototype$")])
+def test_nachsehen_nur_an_einer_prototyp_karte(server, entwurf, mit, karten, fehler):
+    db = mit(*karten)
+    with pytest.raises(server.ToolError, match=fehler):
+        nachsehen(server)
+    assert entwurf.wege == [] and db.geschrieben == []
+
+
+@pytest.mark.parametrize("argumente", [{}, {"id": ""}, {"id": "a b"}, {"id": KARTE, "bubble_id": BUBBLE}])
+def test_nachsehen_unbrauchbare_argumente(server, entwurf, mit, argumente):
+    db = mit(prototyp())
+    with pytest.raises(server.ToolError, match="^invalid_arguments"):
+        server.call_tool("idea_prototyp_stand", argumente)
+    assert entwurf.wege == [] and db.geschrieben == []
+
+
+def test_nachsehen_ueberschreibt_keinen_neueren_stand(server, entwurf, mit):
+    db = mit(prototyp("baut"))
+    andere = prototyp("fertig", fassung=1)["metadata"]
+
+    def antworten():
+        if len(entwurf.rufe) == 1:
+            entwurf.gezeigt = server.ToolError("entwurfsdienst_unreachable")
+            db.karten[KARTE]["metadata"] = andere
+        else:
+            entwurf.stand("fertig", fassung=1)
+
+    entwurf.waehrenddessen = antworten
+    assert nachsehen(server)["stand"] == "fertig"
+    assert db.karten[KARTE]["metadata"] == andere and db.geschrieben == []
+
+
+def test_nachsehen_laesst_einen_neuen_auftrag_in_ruhe(server, entwurf, mit):
+    db = mit(prototyp("baut"))
+    entwurf.stand("fertig", fassung=1)
+    neu = prototyp("wartet", ZWEI)["metadata"]
+    entwurf.waehrenddessen = lambda: db.karten[KARTE].update(metadata=neu)
+    with pytest.raises(server.ToolError, match="^idea_prototyp_conflict: "):
+        nachsehen(server)
+    assert db.karten[KARTE]["metadata"] == neu
+
+
 # --- Werkzeugliste ---
+
+def test_nachsehen_ist_angemeldet_aber_keine_aenderung(server):
+    """Ohne Kennung der Änderung: sonst nähme „Zurück“ den geholten Stand zurück statt der letzten Tat."""
+    assert "idea_prototyp_stand" not in server.CHANGE_WRITE_TOOLS
+    [werkzeug] = [t for t in server.TOOLS if t["name"] == "idea_prototyp_stand"]
+    assert set(werkzeug["inputSchema"]["properties"]) == {"id"} == set(werkzeug["inputSchema"]["required"])
+    assert werkzeug["inputSchema"]["additionalProperties"] is False
+
 
 def test_werkzeug_ist_angemeldet(server):
     assert "idea_prototyp" in server.CHANGE_WRITE_TOOLS
@@ -1061,5 +1187,13 @@ def test_ganzer_weg_mit_echtem_dienst(server, mit, umgebung, monkeypatch, tmp_pa
                 assert antwort.read() == werkzeug.ergebnis["index.html"]
             assert PAPIERTEXT in werkzeug.laeufe["lauf-1"]["text"]
             assert scheitert(server, *gezeigt(ZWEI)) == UNBEKANNT
+
+            laeufe = len(werkzeug.laeufe)
+            karte["metadata"] = {**karte["metadata"], "stand": "baut", "fassung": 0}  # wie seit dem Bestellen
+            assert nachsehen(server)["stand"] == "fertig"
+            assert db.karten[KARTE]["metadata"]["fassung"] == 1
+            assert len(werkzeug.laeufe) == laeufe  # nachgesehen, nicht gebaut
         finally:
             dienst.beenden()
+        zuletzt = db.karten[KARTE]["metadata"]["stand_am"]
+        assert nachsehen(server) == {"karte": KARTE, "stand": "unbekannt", "stand_am": zuletzt, "geschrieben": True}
