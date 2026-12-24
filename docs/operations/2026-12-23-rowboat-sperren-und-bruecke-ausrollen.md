@@ -781,7 +781,7 @@ Zurück: `ssh <Zentrale> 'cp -p ~/rowboat-data/skills/zentrale-werkzeuge.SKILL.m
 sofort, wenn keine Erweiterung verbunden ist; er wartet nur in den ersten zehn Sekunden nach seinem Start oder nach
 dem Trennen einer Erweiterung auf sie. Am ersten Tag kam die Meldung zweimal: einmal in der Lücke zwischen „Allow“
 und dem Neuverbinden der Erweiterung (rund 20 Sekunden), einmal, weil Chrome geschlossen war. Die Brücke startet
-Chrome nicht; der Betreiber öffnet ihn, danach läuft der nächste Aufruf.
+Chrome nicht; der Betreiber öffnet ihn, danach läuft der nächste Aufruf. (Mit 7.10 startet die Brücke ihn selbst.)
 
 **Das Log nennt, woran die Prüfung der Befehle scheiterte** (gebaut, noch nicht am PC). Lehnt die Brücke einen
 Aufruf schon beim Prüfen der Befehle ab, endet die Zeile mit „gescheitert an: …“:
@@ -797,6 +797,62 @@ welche Befehle der Agent vermisst (Entscheidung 8).
 Ausrollen am PC: wie 7.3 und 7.4 (drei Dateien unter `spaces/rowboat/pc_browser`: `pc_browser.py`,
 `pcb_befehle.py`, `pcb_werkzeug.py`; Aufgabe stoppen, auf `Ready` warten, starten; neu anlegen ist nicht nötig).
 Zurück: dieselben drei Dateien auf den Stand davor, Aufgabe neu starten.
+
+#### 7.10 Chrome starten und schließen (gebaut, noch nicht am PC)
+
+Läuft Chrome nicht, startet die Brücke ihn selbst, aber erst nachdem der Betreiber im Fenster „Erlauben“ geklickt
+hat; das Fenster sagt vorher in einer eigenen, hervorgehobenen Zeile, dass Chrome für diesen Aufruf gestartet und
+nach so vielen Minuten Ruhe wieder geschlossen wird. Geschlossen wird nur ein Chrome, den die Brücke selbst gestartet
+hat, und nur, wenn darin kein Tab des Betreibers liegt (sonst gehört er ab dann ihm); geschlossen wird über das
+Fenster wie mit dem Kreuz, nie durch Beenden des Prozesses. „Ruhe“ heißt: so lange kein Aufruf.
+
+Drei Fälle, in denen die Brücke im Zweifel nie schließt:
+
+- Der Chrome hat mehr als ein Fenster. Ein zweites Fenster hat der Betreiber geöffnet, und liegt es in einem anderen
+  Profil oder ist es ein Inkognito-Fenster, zeigt die Tab-Liste des Browser-Programms seine Tabs nicht. Alle Fenster
+  eines Chrome gehören zum selben Prozess (gemessen am PC: je offenem Fenster genau ein sichtbares Hauptfenster).
+  Log: „Chrome bleibt offen (mehr als ein Fenster)“.
+- Mehrere Browser sind mit dem Programm verbunden: dann ist nicht zu sehen, welcher der gestartete ist.
+- Die Tab-Liste lässt sich nicht Zeile für Zeile einordnen. Das Zeilenformat ist im Quelltext des Programms
+  (Fassung 2.5.0) nachgelesen, samt der Zusätze `(yours)`, `(active)` und `(yours, active)`; ändert eine neue Fassung
+  es, bleibt Chrome offen, bis die Brücke nachgezogen ist.
+
+Neue Schlüssel in der Einstellungsdatei aus 7.2 (alle frei wählbar; fehlt einer oder ist er unbrauchbar, gilt die
+Vorgabe; die Brücke liest sie bei jedem Aufruf neu und schreibt die Datei nie):
+
+| Schlüssel | Vorgabe | Bedeutung |
+|---|---|---|
+| `chrome_starten` | `true` | `false`: die Brücke startet Chrome nie (Verhalten wie vor 7.10) |
+| `chrome_schliessen` | `true` | `false`: die Brücke schließt Chrome nie |
+| `chrome_ruhe_minuten` | `5` | Ruhe bis zum Schließen, 1 bis 120 |
+| `chrome_programm` | keiner | voller Pfad zur `chrome.exe`; ohne ihn sucht die Brücke an den üblichen Orten |
+| `chrome_profil` | keiner | Name eines Profilordners (zum Beispiel `Default`), wenn Chrome sonst eine Profilauswahl zeigt |
+
+Ausrollen am PC: wie 7.3 und 7.4, mit fünf Dateien unter `spaces/rowboat/pc_browser`: `pc_browser.py`,
+`pcb_erlaubnis.py`, `pcb_fenster.py`, `pcb_werkzeug.py` geändert, `pcb_chrome.py` neu. Aufgabe stoppen, auf `Ready`
+warten, starten; neu anlegen ist nicht nötig. Erwartet am Ende der Startzeile im Log: „…, Chrome starten: ja,
+schließen: ja“. Je Start steht dort „Chrome von der Brücke gestartet“, nach der Ruhe „Chrome nach Ruhe geschlossen“
+oder „Chrome bleibt offen (…)“; nie eine Adresse oder ein Titel. Neue Meldung an den Agenten: `chrome_startet`
+(„Chrome startet gerade am PC. Den Aufruf gleich noch einmal senden.“), wenn sich die Erweiterung nicht in der Zeit
+des Aufrufs verbunden hat.
+
+Zurück: `"chrome_starten": false` in die Einstellungsdatei (wirkt ab dem nächsten Aufruf, ohne Neustart), oder die
+fünf Dateien auf den Stand davor (`pcb_chrome.py` stört dann nicht) und die Aufgabe neu starten.
+
+Am PC noch ungesehen:
+
+- ob ein Chrome, den die Aufgabe gestartet hat, das Stoppen der Aufgabe überlebt. Die Brücke startet ihn abgelöst
+  und, wo die Aufgabenplanung es erlaubt, außerhalb ihres Auftrags; erlaubt sie das nicht, startet sie ihn innerhalb,
+  und dann könnte `Stop-ScheduledTask` ihn mit beenden. Das Log sagt, welcher Fall vorliegt: steht dort „Chrome
+  startet innerhalb des Auftrags der Aufgabenplanung (Ausbrechen nicht erlaubt): er endet mit dem Stoppen der
+  Brücke“, dann die Brücke nicht stoppen, solange ein von ihr gestarteter Chrome offen ist, in dem der Betreiber
+  arbeitet. Probe ohne diese Zeile: Chrome von der Brücke starten lassen, die Aufgabe stoppen, schauen, ob Chrome
+  noch läuft;
+- ob das Schließen über das Fenster am echten Chrome wirkt (bisher nur gegen Attrappen geprüft; die Fenster des
+  laufenden Chrome sind einmal nur lesend gezählt worden);
+- ob Chrome bei mehreren Profilen zuerst eine Profilauswahl zeigt; dann `chrome_profil` setzen;
+- wie lange das Verbinden der Erweiterung nach einem kalten Start dauert (gemessen bisher ein Lauf: rund 4 Sekunden).
+  Die Brücke wartet im Aufruf höchstens 25 Sekunden.
 
 ## Nicht in dieser Liste
 

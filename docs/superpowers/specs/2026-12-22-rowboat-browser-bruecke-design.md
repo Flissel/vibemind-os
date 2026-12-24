@@ -3,7 +3,8 @@
 Stand: vom Betreiber am 22.12.2026 freigegeben. Schritt 1 (alles ohne das Fremdprogramm) läuft seit dem
 23.12.2026. Schritt 2 (der Anschluss an das Fremdprogramm) ist seit dem 24.12.2026 im Zweig gebaut und nicht
 ausgerollt; das Programm selbst ist am PC geladen und nie gestartet worden. Die zwei Nachträge direkt unten nennen,
-was beim Bau anders wurde.
+was beim Bau anders wurde. Schritt 3 (die Brücke startet Chrome selbst und schließt ihn nach Ruhe) ist im Zweig
+gebaut und nicht ausgerollt; sein Nachtrag folgt auf die beiden anderen.
 
 ## Nachtrag nach dem Bau von Schritt 1 (22.12.2026)
 
@@ -131,6 +132,63 @@ führt ein eigenes Log im Benutzerprofil, in dem Fehlertexte gescheiterter Schri
 Brücke am PC, nicht im Repo. Die Brücke startet das Programm nur, wenn dort genau die festgelegte Version liegt.
 
 **Priorität.** Das Aufgaben-Skript setzt normale Priorität; sie gilt ab dem nächsten Anlegen der Aufgabe.
+
+## Nachtrag „Schritt 3: Chrome starten und schließen“ (24.12.2026)
+
+Gebaut im Zweig, nicht ausgerollt. Alles, was Chrome als Programm betrifft, steht in
+`spaces/rowboat/pc_browser/pcb_chrome.py`; die Tests setzen dort Attrappen ein, kein Test startet oder schließt etwas.
+
+**Die vier Regeln, die der Betreiber freigegeben hat.**
+
+1. Starten erst nach dem Klick am PC. Läuft Chrome nicht, zeigt das Bestätigungsfenster zusätzlich eine
+   hervorgehobene Zeile mit festem Text der Brücke: „Chrome läuft nicht. Mit „Erlauben“ startet die Brücke ihn für
+   diesen Aufruf und schließt ihn nach 5 Minuten Ruhe wieder.“ (ohne den zweiten Halbsatz, wenn das Schließen
+   abgestellt ist). Erst nach „Erlauben“ startet die Brücke ihn. Eine gemerkte Freigabe („15 Minuten erlauben“)
+   gilt für einen solchen Aufruf nicht: Chrome startet nie ohne ein Fenster, das es sagt.
+2. Geschlossen wird nur, was die Brücke selbst gestartet hat. Lief Chrome schon, bleibt er offen.
+3. Geschlossen wird nur, wenn nichts vom Betreiber darin liegt. Hat er in dem Chrome eigene Tabs geöffnet, bleibt
+   er offen und gilt ab dann als seiner. Die Brücke schickt den Fenstern dieses Prozesses die Bitte zum Schließen
+   (wie das Kreuz) und beendet nie den Prozess.
+4. „Fertig“ heißt: fünf Minuten kein Aufruf. Minuten, Starten und Schließen stehen in der Einstellungsdatei am PC
+   (`chrome_ruhe_minuten`, `chrome_starten`, `chrome_schliessen`; dazu `chrome_programm` und `chrome_profil`).
+
+**Ablauf.** Vor der Bestätigung fragt die Brücke, ob sie Chrome starten müsste: Starten ist eingeschaltet, ein
+Programm ist gefunden, und die Prozessliste zeigt sicher keinen Chrome (lässt sie sich nicht lesen, startet sie
+nicht). Nach „Erlauben“ prüft sie das noch einmal und startet genau das Programm, mit Profil nur
+`--profile-directory`, sonst ohne Schalter (nie ein Debug-Port, nie ein anderer Datenordner), abgelöst von sich
+selbst. Danach versucht sie, ihren Tab zu öffnen; meldet das Programm „kein Browser“ oder läuft die Frist ab,
+versucht sie es jede Sekunde erneut, höchstens 25 Sekunden ab dem Start und nur, solange vom Aufruf mindestens
+8 Sekunden bleiben. Reicht es nicht, endet der Aufruf mit `chrome_startet` („Chrome startet gerade am PC. Den Aufruf
+gleich noch einmal senden.“), ohne dass ein Befehl lief. Trifft ein späterer Aufruf in den ersten 60 Sekunden nach
+dem Start auf „kein Browser“, gilt dieselbe Meldung. Schlägt der Start fehl, bleibt es bei der bisherigen Meldung
+„Chrome am PC ist nicht verbunden“.
+
+Nach jedem Aufruf, an dessen Ende ein selbst gestarteter Chrome läuft, stellt die Brücke einen Wecker auf die
+Ruhezeit (ein früherer verfällt). Läuft er ab, während ein Aufruf läuft, stellt sie ihn neu. Sonst fragt sie das
+Programm nach der Tab-Liste (ohne es dafür zu starten) und zählt die Tabs, die nicht ihrer sind und nicht leer
+(`about:blank`, neue Tab-Seite). Null: Chrome wird geschlossen, der Arbeits-Tab gilt als zu. Mehr als null, eine
+Liste, die sich nicht sicher lesen lässt, ein Fehler oder ein Programm, das nicht läuft: Chrome bleibt offen und
+gehört ab dann dem Betreiber. Beim Stoppen der Brücke wird Chrome nicht geschlossen.
+
+**Messwerte.** Ein Lauf am PC: Chrome gestartet, nach rund 4 Sekunden war die Erweiterung verbunden. Das Programm
+wartet nach dem Start seines Hintergrundprozesses oder nach dem Trennen einer Erweiterung selbst bis zu 10 Sekunden
+auf sie, sonst meldet es sofort „kein Browser“; deshalb das Wiederholen im Abstand von einer Sekunde.
+
+**Grenzen.**
+
+- Die Brücke sieht nur die Tabs, nicht, ob der Betreiber in ihrem eigenen Tab etwas eingegeben hat. Ein Formular,
+  das er dort ausfüllt, schützt Regel 3 nicht.
+- Ein Dialog „Seite verlassen?“ kann das Schließen aufhalten; dann bleibt Chrome offen, und die Brücke hat ihn
+  schon vergessen.
+- Ein Chrome im Hintergrundbetrieb ohne Fenster gilt als laufend: die Brücke startet dann keinen, und ein solcher
+  bekommt auch die Bitte zum Schließen nicht.
+- Prozesse anderer Benutzer am PC zählen beim Blick auf „läuft Chrome?“ mit (dann startet die Brücke nicht).
+- Die Tab-Liste markiert mit einem Stern den aktuellen Tab des Programms. Die Brücke zählt nur diesen Tab, und nur
+  mit der Nummer ihres Arbeits-Tabs, als ihren eigenen. Ältere Tabs der Brücke (aus einer früheren Instanz des
+  Hilfsprogramms) zählen deshalb als fremd, und Chrome bleibt offen. Das ist die sichere Seite.
+- Ob ein von der Aufgabe gestarteter Chrome das Stoppen der Aufgabe überlebt, ist am PC noch nicht gesehen: Lässt
+  die Aufgabenplanung das Ausbrechen aus ihrem Auftrag nicht zu, startet die Brücke Chrome darin, und das Stoppen der
+  Aufgabe könnte ihn dann mit beenden.
 
 ## Oben zuerst: was der Betreiber umwerfen kann
 

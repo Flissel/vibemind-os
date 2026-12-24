@@ -7,6 +7,9 @@ einordnen (``pcb_befehle``), Ziele von ``goto`` auflösen, am PC bestätigen las
 Arbeits-Tab über den Kindprozess ausführen (``pcb_kind``), Ergebnisse ausblenden und kürzen. Immer nur ein Aufruf
 zugleich. Das Log nennt je Aufruf nur Zahl, Klassen, Rechnernamen und Ausgang, nie Befehle, Zweck oder Ergebnisse.
 
+Läuft Chrome nicht, startet die Brücke ihn nach der Bestätigung selbst und schließt ihn nach Ruhe wieder, nach den
+vier Regeln in ``pcb_chrome`` (nur einen selbst gestarteten, nur ohne Tabs des Betreibers, nur über die Fenster).
+
 Als Datei starten (nicht per ``-m``: ``spaces/rowboat/__init__.py`` bricht den Paket-Import ab):
     pythonw spaces/rowboat/pc_browser/pc_browser.py --log <VIBEMIND_ROOT>/logs/rowboat/pc_browser.log
 Aufgabe anlegen: ``pc_browser_aufgabe.ps1 -Install`` (nur nach Betreiber-OK).
@@ -37,6 +40,7 @@ if str(_HIER.parent / "pc_suche") not in sys.path:
     sys.path.append(str(_HIER.parent / "pc_suche"))
 
 import pc_suche  # noqa: E402
+import pcb_chrome  # noqa: E402
 from pcb_befehle import (  # noqa: E402
     KLASSEN,
     MAX_AUFRUF_ZEICHEN,
@@ -49,6 +53,7 @@ from pcb_befehle import (  # noqa: E402
     kuerzen,
     ort_aus_adresse,
 )
+from pcb_chrome import Chrome  # noqa: E402
 from pcb_erlaubnis import Erlaubnis, einstellung_handeln, fragen_im_prozess  # noqa: E402
 from pcb_kind import Kind, KindFehler  # noqa: E402
 from pcb_werkzeug import (  # noqa: E402
@@ -60,6 +65,7 @@ from pcb_werkzeug import (  # noqa: E402
     VERSION,
     WERKZEUG,
     fehler_art,
+    fremde_tabs,
     hintergrund_fassung,
     kind_befehl,
     stand,
@@ -85,6 +91,14 @@ HANDLER_TIMEOUT_S = 15     # Lese-Zeitlimit je Verbindung (langsame oder hängen
 LEERER_TAB = "about:blank"
 # So lange liest die Brücke die Version des Hintergrundprozesses erneut, bevor sie „nicht prüfbar“ meldet.
 FASSUNG_WARTEN_S = 1.0
+# Chrome selbst starten (Entwurf, Nachtrag „Schritt 3“). Gemessen am PC: vom Start bis zur verbundenen Erweiterung
+# rund 4 s. Nach einem eigenen Start versucht die Brücke ``TAB_NEU`` im Abstand von ``CHROME_PAUSE_S`` erneut, bis
+# ``CHROME_WARTEN_S`` seit dem Start um sind oder vom Aufruf weniger als ``CHROME_REST_S`` bleiben.
+CHROME_WARTEN_S = 25.0
+CHROME_PAUSE_S = 1.0
+CHROME_REST_S = 8.0
+# So lange nach einem eigenen Start heißt „kein Browser“ auch in einem späteren Aufruf: Chrome startet noch.
+CHROME_NACHLAUF_S = 60.0
 
 # Ungelesene Körper werden bis zu dieser Größe verworfen, damit Windows die Verbindung nicht per RST abbricht.
 _VERWERFEN_HOECHSTENS = 4 * MAX_KOERPER
@@ -93,6 +107,7 @@ _BESCHAEFTIGT = "Der Browser ist beschäftigt – gleich noch einmal versuchen."
 _NICHT_EINGERICHTET = "Browser MCP ist am PC nicht eingerichtet."
 _ADRESSE_NICHT_ERLAUBT = "Diese Adresse ist über die Brücke nicht erlaubt."
 _CHROME_NICHT_VERBUNDEN = "Chrome am PC ist nicht verbunden. Chrome öffnen und die Erweiterung verbinden."
+_CHROME_STARTET = "Chrome startet gerade am PC. Den Aufruf gleich noch einmal senden."
 _ZEIT_UM = "Die Zeit für diesen Aufruf ist um. Weniger Befehle in einen Aufruf legen."
 _TAB_GEWECHSELT = "Der Arbeits-Tab der Brücke ist nicht mehr der aktuelle Tab. Den Aufruf mit goto neu senden."
 _TAB_GESCHLOSSEN = "Der Arbeits-Tab ist geschlossen worden. Den Aufruf mit goto neu senden."
@@ -191,6 +206,18 @@ class _ZeitUm(Exception):
     """Die Frist des Aufrufs ist vor dem nächsten Schritt abgelaufen; der Schritt wird nicht mehr gesendet."""
 
 
+class _ChromeStartet(Exception):
+    """Die Brücke hat Chrome gestartet, aber die Erweiterung hat sich in der Zeit des Aufrufs nicht verbunden."""
+
+
+def _wecker_vorgabe(sekunden: float, fn: Callable[[], None]) -> threading.Timer:
+    """Ruft ``fn`` nach ``sekunden`` in einem eigenen Daemon-Thread; ``cancel()`` verwirft ihn."""
+    wecker = threading.Timer(sekunden, fn)
+    wecker.daemon = True
+    wecker.start()
+    return wecker
+
+
 class Dienst:
     """Führt Aufrufe aus, immer nur einen zugleich; hält fest, ob der eigene Arbeits-Tab offen ist.
 
@@ -204,6 +231,10 @@ class Dienst:
 
     Grenze: Zwischen zwei Abfragen kann der Betreiber dem Programm einen seiner Tabs übergeben; der nächste Befehl
     dieses Aufrufs liefe dann dort, sein Ergebnis bliebe aber zurück (die Abfrage danach sieht den fremden Tab).
+
+    Mit ``chrome`` startet der Dienst Chrome, wenn keiner läuft: erst nach der Bestätigung, die das sagt. Hat er
+    Chrome selbst gestartet, stellt er nach jedem Aufruf einen Wecker auf die Ruhezeit; läuft er ab, schließt er
+    Chrome, wenn darin kein Tab des Betreibers liegt, und gibt ihn sonst auf. Ohne ``chrome`` ist alles wie zuvor.
     """
 
     def __init__(self, *, erlaubnis: Erlaubnis, kind: Kind | None, log: logging.Logger,
@@ -211,7 +242,10 @@ class Dienst:
                  aufloesen: Callable[[str], list[str]] | None = None,
                  aufloesen_zeitlimit_s: float = AUFLOESEN_ZEITLIMIT_S,
                  fassung: Callable[[], str | None] | None = None,
-                 uhr: Callable[[], float] = time.monotonic) -> None:
+                 uhr: Callable[[], float] = time.monotonic,
+                 chrome: Chrome | None = None,
+                 schlafen: Callable[[float], None] = time.sleep,
+                 wecker: Callable[[float, Callable[[], None]], Any] | None = None) -> None:
         self._erlaubnis = erlaubnis
         self._kind = kind
         self._log = log
@@ -219,6 +253,13 @@ class Dienst:
         self._aufloesen = aufloesen or adressen_von
         self._aufloesen_zeitlimit_s = aufloesen_zeitlimit_s
         self._uhr = uhr
+        self._chrome = chrome
+        self._schlafen = schlafen
+        self._wecker_stellen = wecker or _wecker_vorgabe
+        # Der Ruhe-Wecker: ``_wecker_nr`` wächst mit jedem Verwerfen; ein Wecker mit alter Nummer tut nichts.
+        self._wecker_sperre = threading.Lock()
+        self._wecker: Any = None
+        self._wecker_nr = 0
         self._sperre = threading.Lock()
         # Liest die Version des laufenden Hintergrundprozesses des Programms; ``None`` als Rückgabe: unbekannt.
         self._fassung = fassung
@@ -254,11 +295,14 @@ class Dienst:
             self._tab_unbekannt()
             ergebnis = _aus("fehler", f"Interner Fehler im Dienst: {type(e).__name__}.")
         finally:
+            self._ruhe_nachstellen()
             self._sperre.release()
         self._protokollieren(anzahl, eingeordnet, "erlaubt" if ergebnis["ok"] else ergebnis["art"], grund)
         return ergebnis
 
     def stoppen(self) -> None:
+        # Der Wecker geht; ein selbst gestarteter Chrome bleibt beim Stoppen der Brücke offen.
+        self._wecker_verwerfen()
         if self._kind is not None:
             self._kind.stoppen()
         self._tab_offen = False
@@ -275,6 +319,9 @@ class Dienst:
         except _ZeitUm:
             # Der nächste Schritt ging nicht mehr hinaus; der Tab bleibt, wo er ist, das Kind läuft weiter.
             return _aus("zeit_um", _ZEIT_UM, ergebnisse=_ergebnisse(gelesen))
+        except _ChromeStartet:
+            # Kein Befehl des Aufrufers lief; der nächste Aufruf fällt in den laufenden Start.
+            return _aus("chrome_startet", _CHROME_STARTET, ergebnisse=_ergebnisse(gelesen))
 
     def _fassung_lesen(self, ende: float) -> str | None:
         """Version des Hintergrundprozesses; liest kurz erneut, falls seine Datei gerade geschrieben wird."""
@@ -329,9 +376,29 @@ class Dienst:
         gezeigt = {b.ziel for b in liste if b.klasse == "oeffnen" and b.ziel}
         if liste[0].klasse != "oeffnen" and self._tab_offen and self._ort:
             gezeigt.add(self._ort)
-        entscheid = self._erlaubnis.entscheiden(liste, zweck_text)
+        # Regel 1: Läuft Chrome nicht, sagt das Fenster, dass die Brücke ihn für diesen Aufruf startet.
+        start_geplant = False
+        if self._chrome is None:
+            entscheid = self._erlaubnis.entscheiden(liste, zweck_text)
+        else:
+            start_geplant = not self._tab_offen and self._chrome.startbar()
+            ruhe_min = None
+            if start_geplant:
+                einst = self._chrome.einstellung()
+                ruhe_min = einst.ruhe_s / 60.0 if einst.schliessen else None
+            entscheid = self._erlaubnis.entscheiden(liste, zweck_text, chrome_start=start_geplant,
+                                                    chrome_ruhe_min=ruhe_min)
         if not entscheid.erlaubt:
             return _aus(entscheid.art, entscheid.meldung)
+
+        # Erst nach „Erlauben“ startet die Brücke Chrome, und nur, wenn er noch immer nicht läuft.
+        gestartet = False
+        if start_geplant and self._chrome is not None:
+            self._rest(ende)
+            if self._chrome.startbar():
+                if not self._chrome.starten():
+                    return _aus("chrome_nicht_verbunden", _CHROME_NICHT_VERBUNDEN)
+                gestartet = True
 
         wort_jetzt = TAB_NEU.split()[0]
         chrome_frage = True   # Zeitablauf bei ``TAB_NEU`` oder dem ersten Befehl danach heißt: Chrome fehlt.
@@ -349,8 +416,7 @@ class Dienst:
                 self._erlaubnis.tab_unbekannt()
                 # Die Frist gilt für Start und Befehl zusammen (``Kind.rufen``): der Start steckt in der Frist des
                 # Aufrufs.
-                antwort = kind.rufen(WERKZEUG, {ARGUMENT: TAB_NEU}, min(self._befehl_zeitlimit_s, rest),
-                                     neu_starten=True)
+                antwort = self._tab_neu(kind, ende, rest, gestartet)
                 nummer = tab_nummer(antwort)
                 if nummer is None:
                     raise KindFehler("antwort")
@@ -406,9 +472,40 @@ class Dienst:
             programm = fehler_art(e.text) if e.art == "werkzeug" else ("sonst", None)
             if not kind.laeuft() or kind.starts != self._tab_start or programm[0] in ("kein_tab", "dialog"):
                 self._tab_offen = False
+            if programm[0] == "kein_browser" and self._chrome_startet_noch():
+                return _aus("chrome_startet", _CHROME_STARTET, ergebnisse=_ergebnisse(gelesen))
             return self._kindfehler(e.art, wort_jetzt, chrome_frage, _ergebnisse(gelesen), programm)
         ergebnisse = _ergebnisse(gelesen)
         return {"ok": True, "ergebnisse": ergebnisse, "abgeschnitten": any(x["abgeschnitten"] for x in ergebnisse)}
+
+    def _tab_neu(self, kind: Kind, ende: float, rest: float, gestartet: bool) -> str:
+        """``TAB_NEU`` (darf das Kind starten). Hat dieser Aufruf Chrome gestartet, wartet er auf die Erweiterung.
+
+        Meldet das Programm dann „kein Browser“ oder läuft die Frist ab, versucht der Dienst es im Abstand von
+        ``CHROME_PAUSE_S`` erneut, bis ``CHROME_WARTEN_S`` seit dem Start um sind oder vom Aufruf weniger als
+        ``CHROME_REST_S`` bleiben; dann ``_ChromeStartet``. Jeder Versuch bekommt höchstens den Rest der Frist.
+        Andere Fehler und jeder Fehler ohne eigenen Start gehen sofort weiter wie bisher.
+        """
+        while True:
+            try:
+                return kind.rufen(WERKZEUG, {ARGUMENT: TAB_NEU}, min(self._befehl_zeitlimit_s, rest),
+                                  neu_starten=True)
+            except KindFehler as e:
+                wartbar = e.art == "zeit" or (e.art == "werkzeug" and fehler_art(e.text)[0] == "kein_browser")
+                if not gestartet or not wartbar or self._chrome is None:
+                    raise
+            seit = self._chrome.seit_start_s()
+            if seit is None or seit >= CHROME_WARTEN_S or ende - self._uhr() < CHROME_REST_S:
+                raise _ChromeStartet
+            self._schlafen(CHROME_PAUSE_S)
+            rest = self._rest(ende)
+
+    def _chrome_startet_noch(self) -> bool:
+        """Wahr, solange ein selbst gestarteter Chrome jünger als ``CHROME_NACHLAUF_S`` ist."""
+        if self._chrome is None or not self._chrome.selbst_gestartet():
+            return False
+        seit = self._chrome.seit_start_s()
+        return seit is not None and seit < CHROME_NACHLAUF_S
 
     def _ort_vorab(self, kind: Kind, ende: float, *, nur_tab: bool) -> dict | None:
         """Fragt vor der Entscheidung nach dem Arbeits-Tab; ``None``, wenn der Aufruf weitergehen darf.
@@ -430,6 +527,14 @@ class Dienst:
         except KindFehler as e:
             self._tab_unbekannt()
             programm = fehler_art(e.text) if e.art == "werkzeug" else ("sonst", None)
+            if programm[0] == "kein_browser" and self._chrome is not None:
+                if self._chrome_startet_noch():
+                    return _aus("chrome_startet", _CHROME_STARTET, ergebnisse=[])
+                if self._chrome.startbar():
+                    # Chrome ist zu, samt Arbeits-Tab: der Aufruf geht weiter, das Fenster sagt, dass die Brücke ihn
+                    # startet, und danach öffnet sie einen neuen Tab.
+                    self._tab_offen = False
+                    return None
             if programm[0] in ("kein_browser", "kopplung", "pausiert", "version"):
                 return self._kindfehler(e.art, "", False, [], programm)
             self._tab_offen = False
@@ -572,6 +677,98 @@ class Dienst:
         except Exception as e:  # noqa: BLE001 - nur der Typ
             self._log.warning("Erlaubnis-Stelle: tab_unbekannt fehlgeschlagen (%s)", type(e).__name__)
 
+    # --- Ruhe-Wecker: einen selbst gestarteten Chrome nach Ruhe schließen ------------------------------------
+
+    def _wecker_verwerfen(self) -> None:
+        """Verwirft den gestellten Wecker; einer, der gerade abläuft, sieht die neue Nummer und tut nichts."""
+        with self._wecker_sperre:
+            self._wecker_nr += 1
+            wecker, self._wecker = self._wecker, None
+        if wecker is not None:
+            try:
+                wecker.cancel()
+            except Exception as e:  # noqa: BLE001 - nur der Typ
+                self._log.warning("Ruhe-Wecker: Verwerfen gescheitert (%s)", type(e).__name__)
+
+    def _ruhe_nachstellen(self) -> None:
+        """Nach jedem Aufruf (unter der Sperre): Wecker neu stellen, solange Chrome selbst gestartet ist."""
+        chrome = self._chrome
+        if chrome is None:
+            return
+        try:
+            self._wecker_verwerfen()
+            if not chrome.selbst_gestartet():
+                return
+            ruhe_s = chrome.einstellung().ruhe_s
+            with self._wecker_sperre:
+                self._wecker = self._wecker_stellen(ruhe_s, functools.partial(self._ruhe_abgelaufen,
+                                                                              self._wecker_nr))
+        except Exception as e:  # noqa: BLE001 - ein Fehler hier darf den Aufruf nicht stören
+            self._log.warning("Ruhe-Wecker nicht gestellt (%s)", type(e).__name__)
+
+    def _ruhe_abgelaufen(self, nr: int) -> None:
+        """Läuft im Thread des Weckers; eine Ausnahme beendet nie den Dienst."""
+        try:
+            if not self._sperre.acquire(blocking=False):
+                self._ruhe_wiederholen(nr)            # ein Aufruf läuft gerade: später noch einmal
+                return
+            try:
+                with self._wecker_sperre:
+                    if nr != self._wecker_nr:
+                        return                         # inzwischen verworfen
+                    self._wecker = None
+                self._ruhe_pruefen()
+            except Exception as e:  # noqa: BLE001 - nur der Typ; im Zweifel bleibt Chrome offen
+                self._log.warning("Ruhe-Wecker: Fehler (%s), Chrome bleibt offen", type(e).__name__)
+                if self._chrome is not None:
+                    self._chrome.aufgeben()
+            finally:
+                self._sperre.release()
+        except Exception as e:  # noqa: BLE001
+            self._log.warning("Ruhe-Wecker: Fehler (%s)", type(e).__name__)
+
+    def _ruhe_wiederholen(self, nr: int) -> None:
+        chrome = self._chrome
+        if chrome is None:
+            return
+        ruhe_s = chrome.einstellung().ruhe_s
+        with self._wecker_sperre:
+            if nr == self._wecker_nr:
+                self._wecker = self._wecker_stellen(ruhe_s, functools.partial(self._ruhe_abgelaufen, nr))
+
+    def _ruhe_pruefen(self) -> None:
+        """Regeln 2 bis 4: nur der eigene Chrome, nur wenn das Schließen an ist, nur ohne Tabs des Betreibers."""
+        chrome = self._chrome
+        if chrome is None or not chrome.selbst_gestartet() or not chrome.einstellung().schliessen:
+            return
+        kind = self._kind
+        if kind is None or not kind.laeuft():
+            # Ohne laufendes Kind lassen sich die Tabs nicht lesen; für eine Abfrage startet der Wecker es nie.
+            chrome.aufgeben()
+            self._log.info("Chrome bleibt offen (Browser-Werkzeug läuft nicht, Tabs nicht prüfbar)")
+            return
+        try:
+            antwort: str | None = kind.rufen(WERKZEUG, {ARGUMENT: ABFRAGE}, VORAB_ZEITLIMIT_S, neu_starten=False)
+        except KindFehler:
+            antwort = None
+        eigener = self._tab_nr if self._tab_offen and self._tab_nr is not None else -1
+        if fremde_tabs(antwort, eigener=eigener) != 0:
+            chrome.aufgeben()
+            self._log.info("Chrome bleibt offen (Tabs des Betreibers oder Liste nicht lesbar)")
+            return
+        geschlossen = chrome.schliessen()
+        if geschlossen == pcb_chrome.MEHRERE_FENSTER:
+            # Ein zweites Fenster hat der Betreiber geöffnet; die Tab-Liste zeigt es nicht (anderes Profil, Inkognito).
+            self._log.info("Chrome bleibt offen (mehr als ein Fenster)")
+            return
+        self._tab_offen = False
+        self._tab_nr = None
+        self._tab_unbekannt()
+        if geschlossen > 0:
+            self._log.info("Chrome nach Ruhe geschlossen")
+        else:
+            self._log.info("Chrome nach Ruhe: kein Fenster gefunden, nichts geschlossen")
+
     def _protokollieren(self, anzahl: int, eingeordnet: list[Befehl], ausgang: str,
                         grund: list[str] | tuple[str, ...] = ()) -> None:
         klassen = ",".join(dict.fromkeys(b.klasse for b in eingeordnet)) or "-"
@@ -693,8 +890,9 @@ def _log_einrichten(datei: str | None) -> None:
 
 
 def _einstellungsdatei() -> Path:
-    """Einstellung im Benutzerordner des PCs, außerhalb von Repo und Suchwurzeln: der Schalter für ``handeln``
-    und der Ort des Browser-Programms (``node``, ``werkzeug_ordner``). Der Ort wird nur beim Start gelesen."""
+    """Einstellung im Benutzerordner des PCs, außerhalb von Repo und Suchwurzeln: der Schalter für ``handeln``,
+    der Ort des Browser-Programms (``node``, ``werkzeug_ordner``) und die ``chrome_…``-Schlüssel
+    (``pcb_chrome.einstellung_lesen``). Der Ort wird nur beim Start gelesen, die Schalter bei jedem Aufruf."""
     lokal = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(lokal) / "VibeMind" / "pc-browser" / "einstellungen.json"
 
@@ -729,8 +927,10 @@ def main(argv: list[str] | None = None, *, tresor: Callable[[str], str | None] |
     # Das Browser-Programm startet erst beim ersten bestätigten Aufruf, und nur in der festgelegten Version aus dem
     # Ordner, den die Einstellung am PC nennt. Fehlt etwas davon, meldet jeder Aufruf „nicht eingerichtet“.
     befehl, grund = kind_befehl(einstellung)
+    # Chrome: Schalter und Ruhezeit stehen in derselben Einstellungsdatei und werden bei jedem Blick neu gelesen.
+    chrome = Chrome(functools.partial(pcb_chrome.einstellung_lesen, einstellung), log=log)
     dienst = Dienst(erlaubnis=erlaubnis, kind=Kind(befehl) if befehl else None, log=log,
-                    fassung=hintergrund_fassung)
+                    fassung=hintergrund_fassung, chrome=chrome)
     handler = handler_bauen(einst, schluessel, dienst)
     del schluessel
     # Tailscale kann bei der Anmeldung später kommen als dieser Dienst: Bindung bis zu 1 h wiederholen.
@@ -747,8 +947,10 @@ def main(argv: list[str] | None = None, *, tresor: Callable[[str], str | None] |
     if server is None:
         log.error("Bindung an %s:%d gescheitert – beendet.", einst.host, einst.port)
         return 3
-    log.info("PC-Browser gestartet auf %s:%d (nur von %s), Browser MCP eingerichtet: %s", einst.host, einst.port,
-             einst.vm_ip, "ja" if dienst.eingerichtet else f"nein ({grund})")
+    schalter = chrome.einstellung()
+    log.info("PC-Browser gestartet auf %s:%d (nur von %s), Browser MCP eingerichtet: %s, Chrome starten: %s, "
+             "schließen: %s", einst.host, einst.port, einst.vm_ip, "ja" if dienst.eingerichtet else f"nein ({grund})",
+             "ja" if schalter.starten else "nein", "ja" if schalter.schliessen else "nein")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

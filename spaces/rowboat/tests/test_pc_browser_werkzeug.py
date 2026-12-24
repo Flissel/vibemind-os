@@ -273,3 +273,68 @@ def test_hintergrund_fassung_ohne_lesbare_datei_ist_none(tmp_path, monkeypatch):
     (heim / ".browsermcp" / "daemon.json").write_text('{"version": "2.5.0"}', encoding="utf-8")
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: heim))
     assert hintergrund_fassung({}) == "2.5.0"
+
+
+# --- Tabs, die nicht der Brücke gehören (vor dem Schließen nach Ruhe) --------------------------------------------
+
+from pcb_werkzeug import fremde_tabs  # noqa: E402
+
+
+def _liste(*zeilen: str) -> str:
+    return "\n".join([f"{HAKEN} tab list", *zeilen])
+
+
+@pytest.mark.parametrize("antwort, zahl", [
+    (_abfrage(EIGEN), 0),                                                        # nur der eigene Tab
+    (_abfrage(EIGEN, adresse="about:blank"), 0),
+    (_liste(EIGEN), 0),                                                          # nur ``tab list``
+    (_abfrage(f'  3 "Neuer Tab" {STRICH} chrome://newtab/', EIGEN), 0),          # fremder leerer Tab
+    (_abfrage(f'  3 "" {STRICH} about:blank (active)', EIGEN), 0),
+    (_abfrage(f'  3 "Neuer Tab" {STRICH} chrome://new-tab-page (active)', EIGEN), 0),
+    (_abfrage(f'  3 "Neuer Tab" {STRICH} chrome://newtab', EIGEN), 0),
+    (_abfrage(f'  3 "Neuer Tab" {STRICH} chrome://new-tab-page/', EIGEN), 0),
+    (_abfrage(FREMD, EIGEN), 1),                                                 # fremder Tab mit Adresse
+    (_abfrage(EIGEN, f'  3 "Posteingang" {STRICH} https://mail.example/'), 1),   # ohne Zusatz am Ende
+    (_abfrage(FREMD, f'  4 "Bank" {STRICH} https://bank.example/ (yours)', EIGEN), 2),
+    (_abfrage(f'* 12 "Titel" {STRICH} https://example.org/a (yours, active)'), 0),   # beide Zusätze des Programms
+    (_abfrage(f'  3 "Posteingang" {STRICH} https://mail.example/ (yours, active)', EIGEN), 1),
+    (_abfrage(f'  4 [Arbeit] "Bank" {STRICH} https://bank.example/', EIGEN), 1),         # Name des Browsers in Klammern
+    (_abfrage(f'  3 "a " {STRICH} b" {STRICH} chrome://newtab/', EIGEN), 0),     # Titel mit Strich und Anführung
+    (_abfrage(f'  3 "Einstellungen" {STRICH} chrome://settings/', EIGEN), 1),    # Seite des Browsers, nicht leer
+    (_abfrage(EIGEN) + f'\nPage: https://example.org/b {STRICH} "T"', 0),        # Schlusszeile des Programms
+    (_liste("(no tabs)"), 0),
+])
+def test_fremde_tabs_zaehlt(antwort, zahl):
+    assert fremde_tabs(antwort) == zahl
+
+
+@pytest.mark.parametrize("antwort", [
+    None, "", "irgendetwas anderes",
+    "No browser is connected. Install the Browser MCP extension",                 # Fehlerantwort
+    f"{HAKEN} tab list\n{KREUZ} step 2: get url {STRICH} There's no tab yet",
+    _abfrage(EIGEN, "unlesbare Zeile"),                                         # Zeile, die sich nicht einordnen lässt
+    _abfrage(f'3 "Posteingang" {STRICH} https://mail.example/', EIGEN),         # Einzug fehlt
+    _abfrage(f'  x "Posteingang" {STRICH} https://mail.example/', EIGEN),
+    _abfrage(f'  3 "Posteingang" {STRICH} https://mail.example/ (anders)', EIGEN),
+    _abfrage(f'  3 "Posteingang" {STRICH} https://mail.example/ (active, yours)', EIGEN),   # Reihenfolge gibt es nicht
+    # Mehrere Browser verbunden: die Brücke weiß nicht, welcher ihrer ist, und schließt nie.
+    _abfrage(EIGEN, "Several browsers are connected. `browser list`, `browser use \"<name>\"` and "
+                    "`tab new --browser \"<name>\"` choose where"),
+    _abfrage(EIGEN, "Several browsers are connected; your new tabs open in Arbeit. `browser list` choose where"),
+    _abfrage(f'* x "Titel" {STRICH} https://example.org/a'),
+    f"{HAKEN} tab list {STRICH} 1 new console error: x\n{EIGEN}",                 # Kopfzeile mit Zusatz: im Zweifel nie
+    _abfrage(EIGEN) + "\nPage: irgendwas",
+    f"vorweg\n{_abfrage(EIGEN)}",
+    _abfrage(EIGEN) + f"\n{HAKEN} get url\nhttps://example.org/",                 # zweimal die Adresse
+])
+def test_fremde_tabs_unlesbar_ist_none(antwort):
+    assert fremde_tabs(antwort) is None
+
+
+def test_fremde_tabs_mit_nummer_des_eigenen_tabs():
+    """Mit ``eigener`` zählt ein Stern nur als eigener Tab, wenn er die Nummer des Arbeits-Tabs trägt."""
+    assert fremde_tabs(_abfrage(EIGEN), eigener=12) == 0
+    assert fremde_tabs(_abfrage(EIGEN), eigener=13) == 1
+    assert fremde_tabs(_abfrage(EIGEN, adresse="about:blank").replace("https://example.org/a (yours)",
+                                                                       "about:blank (yours)"), eigener=13) == 0
+    assert fremde_tabs(_abfrage(FREMD, EIGEN), eigener=-1) == 2

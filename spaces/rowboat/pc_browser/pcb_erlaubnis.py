@@ -5,7 +5,8 @@
 Öffnen brauchen ebenfalls eine Bestätigung; „15 Minuten erlauben“ gibt sie für diese Zeit frei, je Rechner mit
 eigener Frist, nur für die Rechner, die dabei gezeigt wurden, und nie für ``handeln``. Gefragt wird über
 ``fragen``; im Betrieb ist das ``fragen_im_prozess``, das ``pcb_fenster.py`` als eigenen Prozess startet. Alles,
-was keine klare Antwort ist, gilt als ``keine_antwort`` und erlaubt nichts.
+was keine klare Antwort ist, gilt als ``keine_antwort`` und erlaubt nichts. Will die Brücke für den Aufruf Chrome
+starten, sagt das Fenster es, und eine gemerkte Freigabe gilt für diesen Aufruf nicht.
 """
 from __future__ import annotations
 
@@ -40,6 +41,10 @@ class Anfrage:
     ziele: tuple[str, ...]
     mit_dauer: bool
     tab_unbekannt: bool
+    # Läuft Chrome nicht, sagt das Fenster, dass die Brücke ihn nach „Erlauben“ startet und nach so vielen Minuten
+    # Ruhe wieder schließt (``None``: das Schließen ist abgestellt).
+    chrome_start: bool = False
+    chrome_ruhe_min: float | None = None
 
 
 @dataclass(frozen=True)
@@ -81,7 +86,11 @@ class Erlaubnis:
         with self._sperre:
             self._tab_ziel = None
 
-    def entscheiden(self, befehle: Sequence[Befehl], zweck: str) -> Entscheid:
+    def entscheiden(self, befehle: Sequence[Befehl], zweck: str, *, chrome_start: bool = False,
+                    chrome_ruhe_min: float | None = None) -> Entscheid:
+        """Mit ``chrome_start`` zeigt das Fenster, dass die Brücke Chrome nach „Erlauben“ startet (und nach
+        ``chrome_ruhe_min`` Minuten Ruhe schließt); eine gemerkte Freigabe gilt dann nicht: Chrome startet nie ohne
+        ein Fenster, das es sagt."""
         handeln = any(b.klasse == "handeln" for b in befehle)
         if handeln and not self._handeln_an():
             return _NICHT_ERLAUBT
@@ -95,11 +104,12 @@ class Erlaubnis:
         ziele = tuple(dict.fromkeys([*vorne, *(b.ziel for b in befehle if b.ziel)]))
         # Regel 2: ohne ``handeln``, Ort bekannt und jeder betroffene Rechner hat eine laufende Freigabe. Grenze:
         # Weiterleitungen der Seite selbst (Redirects, Links, Skripte) sieht diese Stelle nicht.
-        if not handeln and not tab_unbekannt and self._alle_freigegeben(ziele):
+        if not handeln and not tab_unbekannt and not chrome_start and self._alle_freigegeben(ziele):
             return _ERLAUBT
         mit_dauer = not handeln and not tab_unbekannt and bool(ziele)
         anfrage = Anfrage(zweck=zweck, befehle=tuple(b.text for b in befehle), ziele=ziele, mit_dauer=mit_dauer,
-                          tab_unbekannt=tab_unbekannt)
+                          tab_unbekannt=tab_unbekannt, chrome_start=bool(chrome_start),
+                          chrome_ruhe_min=chrome_ruhe_min if chrome_start else None)
         try:
             antwort = self._fragen(anfrage)
         except Exception:  # noqa: BLE001 - jede Störung beim Fragen heißt: niemand hat bestätigt
@@ -160,9 +170,12 @@ def fragen_im_prozess(anfrage: Anfrage, *, befehl: Sequence[str], frist_s: float
     Wartet höchstens ``frist_s + nachlauf_s`` Sekunden; danach wird der Prozess samt Kindern beendet. Zeitablauf,
     Exit-Code ungleich 0, Startfehler sowie leere oder unbekannte Ausgabe ergeben ``"keine_antwort"``.
     """
-    zeile = json.dumps({"zweck": anfrage.zweck, "befehle": list(anfrage.befehle), "ziele": list(anfrage.ziele),
-                        "mit_dauer": anfrage.mit_dauer, "tab_unbekannt": anfrage.tab_unbekannt,
-                        "frist_s": float(frist_s)}) + "\n"
+    daten = {"zweck": anfrage.zweck, "befehle": list(anfrage.befehle), "ziele": list(anfrage.ziele),
+             "mit_dauer": anfrage.mit_dauer, "tab_unbekannt": anfrage.tab_unbekannt, "frist_s": float(frist_s)}
+    if anfrage.chrome_start:
+        daten["chrome_start"] = True
+        daten["chrome_ruhe_min"] = anfrage.chrome_ruhe_min
+    zeile = json.dumps(daten) + "\n"
     # Das Fenster braucht eine Oberfläche, aber keine Konsole; eigene Prozessgruppe wie in ``pcb_kind``.
     flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if _WINDOWS else 0
     try:

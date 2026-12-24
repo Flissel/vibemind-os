@@ -1335,3 +1335,473 @@ def test_log_ohne_ablehnung_der_pruefung_bleibt_wie_bisher(tmp_path, caplog):
         d.ausfuehren(["goto https://example.org", "get title"], "z")
         d.ausfuehren(["goto https://nachinnen.example/"], "z")              # Adresse im eigenen Netz, kein Befehlswort
     assert [r.getMessage().split("Ausgang ", 1)[1] for r in caplog.records] == ["erlaubt", "nicht_erlaubt"]
+
+
+# --- Chrome starten und nach Ruhe schließen (nur Attrappen: nichts startet, nichts schließt) ---------------------
+
+import pcb_chrome  # noqa: E402
+from pcb_chrome import Chrome, ChromeEinstellung  # noqa: E402
+
+KEIN_BROWSER = ("No browser is connected. Install the Browser MCP extension, or update it to 2.0: open "
+                "chrome://extensions, turn on Developer mode and click Update")
+CHROME_STARTET = "Chrome startet gerade am PC. Den Aufruf gleich noch einmal senden."
+CHROME_NICHT_VERBUNDEN = "Chrome am PC ist nicht verbunden. Chrome öffnen und die Erweiterung verbinden."
+FREMDER_TAB = '  3 "Posteingang" \u2014 https://mail.example/ (active)'
+
+
+class JaMitChrome(Ja):
+    """Merkt sich zusätzlich, was ``entscheiden`` zum Start von Chrome bekam."""
+
+    def __init__(self, uhr: Uhr | None = None, fenster_s: float = 0.0) -> None:
+        super().__init__()
+        self.chrome: list[tuple[bool, float | None]] = []
+        self.uhr, self.fenster_s = uhr, fenster_s
+
+    def entscheiden(self, befehle, zweck: str, *, chrome_start: bool, chrome_ruhe_min: float | None) -> Entscheid:
+        self.chrome.append((chrome_start, chrome_ruhe_min))
+        if self.uhr is not None:
+            self.uhr.t += self.fenster_s                                       # so lange stand das Fenster offen
+        return super().entscheiden(befehle, zweck)
+
+
+class NeinMitChrome(JaMitChrome):
+    antwort = Nein.antwort
+
+
+class ChromeKind(MerkKind):
+    """``MerkKind`` mit Chrome-Lage: ``kein_browser`` Antworten „kein Browser“ auf ``tab new`` (oder ``alle``);
+    ``abfrage`` ersetzt die Antwort auf die Abfrage (eine Ausnahme wird einmal geworfen); ``laeuft_wert`` stellt der
+    Test."""
+
+    def __init__(self, *, kein_browser: int = 0, alle: bool = False) -> None:
+        super().__init__()
+        self.kein_browser = kein_browser
+        self.alle = alle
+        self.abfrage: object = None
+        self.laeuft_wert = True
+
+    def laeuft(self) -> bool:
+        return self.laeuft_wert
+
+    def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float, *, neu_starten: bool = True) -> str:
+        befehl = argumente[pc_browser.ARGUMENT]
+        if self.alle and befehl in (pc_browser.TAB_NEU, pc_browser.ABFRAGE):
+            (self.gerufen if befehl == pc_browser.TAB_NEU else self.abfragen).append(
+                (befehl, zeitlimit_s, neu_starten) if befehl == pc_browser.TAB_NEU else (zeitlimit_s, neu_starten))
+            raise KindFehler("werkzeug", KEIN_BROWSER)
+        if befehl == pc_browser.TAB_NEU and self.kein_browser > 0:
+            self.kein_browser -= 1
+            self.gerufen.append((befehl, zeitlimit_s, neu_starten))
+            raise KindFehler("werkzeug", KEIN_BROWSER)
+        if befehl == pc_browser.ABFRAGE and self.abfrage is not None:
+            self.abfragen.append((zeitlimit_s, neu_starten))
+            if isinstance(self.abfrage, BaseException):
+                fehler, self.abfrage = self.abfrage, None
+                raise fehler
+            return str(self.abfrage)
+        return super().rufen(werkzeug, argumente, zeitlimit_s, neu_starten=neu_starten)
+
+
+class ChromeProzess:
+    pid = 4242
+
+    def __init__(self) -> None:
+        self.code: int | None = None
+
+    def poll(self) -> int | None:
+        return self.code
+
+
+class ChromeLage:
+    """Ein echtes ``pcb_chrome.Chrome`` auf Attrappen: Starten und Schließen werden nur gemerkt."""
+
+    def __init__(self, uhr: Uhr, *, laeuft: bool = False, starten: bool = True, schliessen: bool = True,
+                 start_fehler: bool = False) -> None:
+        self.einst = ChromeEinstellung(starten=starten, schliessen=schliessen, ruhe_s=300.0)
+        self.laeuft = laeuft
+        self.start_fehler = start_fehler
+        self.starts: list[tuple[str, str | None]] = []
+        self.geschlossen: list[int] = []
+        self.fenster = 1
+        self.prozess = ChromeProzess()
+        self.chrome = Chrome(lambda: self.einst, laeuft=lambda: self.laeuft, starten=self._starten,
+                             fenster_schliessen=self._schliessen, programm_finden=lambda e: "prog/chrome.exe",
+                             log=logging.getLogger("test_pc_browser"), uhr=uhr)
+
+    def _starten(self, programm: str, profil: str | None) -> ChromeProzess:
+        self.starts.append((programm, profil))
+        if self.start_fehler:
+            raise OSError("geht nicht")
+        self.laeuft = True
+        self.prozess = ChromeProzess()
+        return self.prozess
+
+    def _schliessen(self, pid: int) -> int:
+        self.geschlossen.append(pid)
+        return self.fenster
+
+
+class Gestellt:
+    def __init__(self, sekunden: float, fn) -> None:
+        self.sekunden, self.fn, self.verworfen = sekunden, fn, False
+
+    def cancel(self) -> None:
+        self.verworfen = True
+
+
+class Wecker:
+    def __init__(self) -> None:
+        self.gestellt: list[Gestellt] = []
+
+    def __call__(self, sekunden: float, fn) -> Gestellt:
+        self.gestellt.append(Gestellt(sekunden, fn))
+        return self.gestellt[-1]
+
+    def aktiv(self) -> list[Gestellt]:
+        return [w for w in self.gestellt if not w.verworfen]
+
+
+def chrome_dienst(*, erlaubnis: Platz | None = None, kind_: ChromeKind | None = None, uhr: Uhr | None = None,
+                  **lage):
+    uhr = uhr or Uhr()
+    c = ChromeLage(uhr, **lage)
+    k = kind_ or ChromeKind()
+    e = erlaubnis or JaMitChrome()
+    pausen: list[float] = []
+
+    def schlafen(s: float) -> None:
+        pausen.append(s)
+        uhr.t += s
+
+    w = Wecker()
+    d = Dienst(erlaubnis=e, kind=k, log=logging.getLogger("test_pc_browser"), aufloesen=oeffentlich, uhr=uhr,
+               chrome=c.chrome, schlafen=schlafen, wecker=w)
+    _GESTARTET.append(d)
+    return d, c, k, e, w, pausen, uhr
+
+
+def _agent_befehle(k: MerkKind) -> list[str]:
+    return [b for b, _, _ in k.gerufen if b != pc_browser.TAB_NEU]
+
+
+def test_chrome_vorgaben():
+    assert (pc_browser.CHROME_WARTEN_S, pc_browser._CHROME_STARTET) == (25.0, CHROME_STARTET)
+
+
+def test_chrome_laeuft_schon_nichts_aendert_sich():
+    d, c, k, e, w, pausen, _ = chrome_dienst(laeuft=True)
+    assert d.ausfuehren(["goto https://example.org", "get title"], "z")["ok"] is True
+    assert e.chrome == [(False, None)] and c.starts == [] and pausen == []
+    assert w.gestellt == [] and c.geschlossen == []                           # nie ein Wecker, nie schließen
+    assert d.ausfuehren(["get title"], "z")["ok"] is True
+    assert w.gestellt == [] and c.geschlossen == []
+
+
+def test_chrome_laeuft_nicht_hinweis_start_nach_erlauben_und_warten_bis_verbunden():
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(kein_browser=2))
+    r = d.ausfuehren(["goto https://example.org", "get title"], "z")
+    assert r["ok"] is True and [x["befehl"] for x in r["ergebnisse"]] == ["goto https://example.org", "get title"]
+    assert e.chrome == [(True, 5.0)]                                          # das Fenster bekam den Hinweis
+    assert c.starts == [("prog/chrome.exe", None)]                            # genau ein Start
+    assert [b for b, _, _ in k.gerufen] == ["tab new"] * 3 + ["goto https://example.org", "get title"]
+    assert pausen == [1.0, 1.0]                                               # zwischen den Versuchen geschlafen
+
+
+def test_chrome_nein_am_fenster_kein_start():
+    d, c, k, e, w, pausen, _ = chrome_dienst(erlaubnis=NeinMitChrome())
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r["art"] == "abgelehnt" and e.chrome == [(True, 5.0)]
+    assert c.starts == [] and k.gerufen == [] and w.gestellt == []
+
+
+def test_chrome_starten_abgestellt_wie_heute():
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(alle=True), starten=False)
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r == {"ok": False, "art": "chrome_nicht_verbunden", "meldung": CHROME_NICHT_VERBUNDEN, "ergebnisse": []}
+    assert e.chrome == [(False, None)] and c.starts == [] and pausen == [] and w.gestellt == []
+
+
+def test_chrome_schliessen_abgestellt_hinweis_ohne_minuten():
+    d, c, k, e, w, pausen, _ = chrome_dienst(schliessen=False)
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    assert e.chrome == [(True, None)] and len(c.starts) == 1
+
+
+def test_chrome_startet_aber_die_erweiterung_verbindet_sich_nicht_in_der_zeit():
+    d, c, k, e, w, pausen, uhr = chrome_dienst(kind_=ChromeKind(alle=True))
+    r = d.ausfuehren(["goto https://example.org", "get title"], "z")
+    assert r == {"ok": False, "art": "chrome_startet", "meldung": CHROME_STARTET, "ergebnisse": []}
+    assert _agent_befehle(k) == []                                            # kein Befehl des Aufrufers lief
+    assert len(c.starts) == 1 and set(pausen) == {1.0}
+    assert uhr.t == 25.0 and len(k.gerufen) == 26                             # 25 s ab dem Start, Abstand 1 s
+    assert all(f <= pc_browser.BEFEHL_ZEITLIMIT_S for _, f, _ in k.gerufen)
+
+
+def test_chrome_warten_endet_wenn_vom_aufruf_weniger_als_8_sekunden_bleiben():
+    uhr = Uhr()
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(alle=True), uhr=uhr,
+                                             erlaubnis=JaMitChrome(uhr, fenster_s=40.0))
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r["art"] == "chrome_startet" and len(c.starts) == 1
+    assert uhr.t == 43.0 and len(pausen) == 3                                 # bei 7 s Rest ist Schluss
+    assert [f for _, f, _ in k.gerufen] == [10.0, 9.0, 8.0, 7.0]              # jeder Versuch hält die Frist ein
+
+
+def test_chrome_andere_fehlerart_bricht_das_warten_sofort_ab():
+    class Kopplung(ChromeKind):
+        def rufen(self, werkzeug, argumente, zeitlimit_s, *, neu_starten=True):
+            if argumente[pc_browser.ARGUMENT] == pc_browser.TAB_NEU:
+                self.gerufen.append((pc_browser.TAB_NEU, zeitlimit_s, neu_starten))
+                raise KindFehler("werkzeug", "Click Allow in the Browser MCP extension's popup. The code is 123 456")
+            return super().rufen(werkzeug, argumente, zeitlimit_s, neu_starten=neu_starten)
+
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=Kopplung())
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r["art"] == "kopplung" and len(k.gerufen) == 1 and pausen == []
+
+
+def test_chrome_zeitablauf_beim_tab_neu_nach_eigenem_start_wird_wiederholt():
+    class Langsam(ChromeKind):
+        def rufen(self, werkzeug, argumente, zeitlimit_s, *, neu_starten=True):
+            if argumente[pc_browser.ARGUMENT] == pc_browser.TAB_NEU and len(self.gerufen) < 1:
+                self.gerufen.append((pc_browser.TAB_NEU, zeitlimit_s, neu_starten))
+                raise KindFehler("zeit")
+            return super().rufen(werkzeug, argumente, zeitlimit_s, neu_starten=neu_starten)
+
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=Langsam())
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    assert pausen == [1.0] and [b for b, _, _ in k.gerufen] == ["tab new", "tab new", "goto https://example.org"]
+
+
+def test_chrome_ohne_eigenen_start_kein_warten():
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(alle=True), laeuft=None)   # unbekannt: kein Start
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r["art"] == "chrome_nicht_verbunden" and e.chrome == [(False, None)]
+    assert c.starts == [] and pausen == [] and len(k.gerufen) == 1
+
+
+def test_chrome_start_scheitert():
+    d, c, k, e, w, pausen, _ = chrome_dienst(start_fehler=True)
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r == {"ok": False, "art": "chrome_nicht_verbunden", "meldung": CHROME_NICHT_VERBUNDEN}
+    assert len(c.starts) == 1 and k.gerufen == [] and w.gestellt == []
+
+
+def test_chrome_frueherer_start_zweiter_aufruf_innerhalb_von_60_sekunden():
+    d, c, k, e, w, pausen, uhr = chrome_dienst(kind_=ChromeKind(alle=True))
+    assert d.ausfuehren(["goto https://example.org"], "z")["art"] == "chrome_startet"      # bis 25 s gewartet
+    uhr.t = 59.0
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert (r["art"], r["meldung"]) == ("chrome_startet", CHROME_STARTET)
+    assert len(c.starts) == 1 and len(pausen) == 25                           # kein zweiter Start, kein Warten
+    uhr.t = 60.0
+    assert d.ausfuehren(["goto https://example.org"], "z")["art"] == "chrome_nicht_verbunden"
+
+
+def test_chrome_vom_betreiber_geschlossen_waehrend_der_tab_offen_war():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    c.prozess.code = 0                                                        # der Betreiber schließt Chrome
+    c.laeuft = False
+    k.ort = "about:blank"                                                     # ein neuer Tab ist leer
+    k.abfrage = KindFehler("werkzeug", KEIN_BROWSER)
+    k.kein_browser = 1
+    r = d.ausfuehren(["get title"], "z")
+    assert r["ok"] is True and e.chrome == [(True, 5.0), (True, 5.0)] and len(c.starts) == 2
+
+
+def test_wecker_nach_jedem_aufruf_mit_eigenem_chrome_neu_gestellt():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    assert [x.sekunden for x in w.gestellt] == [300.0] and w.aktiv() == w.gestellt
+    d.ausfuehren(["get title"], "z")
+    assert len(w.gestellt) == 2 and w.aktiv() == [w.gestellt[1]]             # der vorige ist verworfen
+    d.ausfuehren(["eval 1"], "z")                                             # auch ein abgelehnter Aufruf
+    assert len(w.gestellt) == 3 and w.aktiv() == [w.gestellt[2]]
+
+
+def test_wecker_mehrere_fenster_chrome_bleibt_offen(caplog):
+    """Ein zweites Fenster (anderes Profil, Inkognito) zeigt die Tab-Liste nicht: dann schließt die Brücke nie."""
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    c.fenster = pcb_chrome.MEHRERE_FENSTER
+    d.ausfuehren(["goto https://example.org"], "z")
+    stand = list(e.tab)
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        w.gestellt[-1].fn()
+    assert c.chrome.selbst_gestartet() is False                               # gehört jetzt dem Betreiber
+    assert "Chrome bleibt offen (mehr als ein Fenster)" in caplog.text
+    assert "Chrome nach Ruhe geschlossen" not in caplog.text
+    assert e.tab == stand                                                     # der Arbeits-Tab gilt weiter als offen
+
+
+def test_wecker_keine_fremden_tabs_chrome_wird_geschlossen(caplog):
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        w.gestellt[-1].fn()
+    assert c.geschlossen == [4242] and c.chrome.selbst_gestartet() is False
+    assert k.abfragen[-1] == (pc_browser.VORAB_ZEITLIMIT_S, False)            # nie ein Start des Kinds
+    assert "Chrome nach Ruhe geschlossen" in caplog.text
+    assert e.tab[-1][0] == "unbekannt"
+    # Der Arbeits-Tab gilt als geschlossen: der nächste Aufruf öffnet einen neuen.
+    c.laeuft = True
+    k.ort = "about:blank"
+    assert d.ausfuehren(["get title"], "z")["ok"] is True
+    assert [b for b, _, _ in k.gerufen] == ["tab new", "goto https://example.org", "tab new", "get title"]
+    assert len(w.gestellt) == 1                                               # ohne eigenen Chrome kein Wecker mehr
+
+
+@pytest.mark.parametrize("abfrage", [
+    f'\u2713 tab list\n{FREMDER_TAB}\n* 1 "T" \u2014 about:blank (yours)\n\u2713 get url\nabout:blank',
+    "irgendetwas anderes",
+    KindFehler("werkzeug", KEIN_BROWSER),
+    KindFehler("zeit"),
+])
+def test_wecker_fremde_tabs_oder_unlesbare_liste_bleibt_offen(caplog, abfrage):
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    k.abfrage = abfrage
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        w.gestellt[-1].fn()
+    assert c.geschlossen == [] and c.chrome.selbst_gestartet() is False      # gehört jetzt dem Betreiber
+    assert "Chrome bleibt offen" in caplog.text
+    d.ausfuehren(["get title"], "z")
+    assert len(w.gestellt) == 1                                               # und bekommt keinen Wecker mehr
+
+
+def test_wecker_kind_laeuft_nicht_kein_start_nicht_geschlossen():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    vorher = (list(k.gerufen), list(k.abfragen))
+    k.laeuft_wert = False
+    w.gestellt[-1].fn()
+    assert (k.gerufen, k.abfragen) == vorher                                  # nichts ans Kind, kein Start
+    assert c.geschlossen == [] and c.chrome.selbst_gestartet() is False
+
+
+def test_wecker_waehrend_eines_aufrufs_neu_gestellt():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    abfragen = len(k.abfragen)
+    assert d._sperre.acquire(blocking=False)                                  # ein Aufruf läuft gerade
+    try:
+        w.gestellt[-1].fn()
+    finally:
+        d._sperre.release()
+    assert len(w.gestellt) == 2 and w.gestellt[1].sekunden == 300.0
+    assert c.geschlossen == [] and len(k.abfragen) == abfragen and c.chrome.selbst_gestartet() is True
+    w.gestellt[1].fn()                                                        # danach läuft er normal ab
+    assert c.geschlossen == [4242]
+
+
+def test_wecker_schliessen_abgestellt_tut_nichts():
+    d, c, k, e, w, pausen, _ = chrome_dienst(schliessen=False)
+    d.ausfuehren(["goto https://example.org"], "z")
+    abfragen = len(k.abfragen)
+    w.gestellt[-1].fn()
+    assert c.geschlossen == [] and len(k.abfragen) == abfragen and c.chrome.selbst_gestartet() is True
+
+
+def test_wecker_ausnahme_beendet_den_dienst_nicht(caplog):
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    k.abfrage = RuntimeError("geheimer Text")
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        w.gestellt[-1].fn()
+    assert c.geschlossen == [] and c.chrome.selbst_gestartet() is False
+    assert "RuntimeError" in caplog.text and "geheim" not in caplog.text
+    k.abfrage = None
+    assert d.ausfuehren(["get title"], "z")["ok"] is True                    # der Dienst arbeitet weiter
+
+
+def test_wecker_verworfener_wecker_tut_nichts():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    d.ausfuehren(["get title"], "z")
+    abfragen = len(k.abfragen)
+    w.gestellt[0].fn()                                                        # lief ab, kurz bevor er verworfen wurde
+    assert c.geschlossen == [] and len(k.abfragen) == abfragen and len(w.gestellt) == 2
+
+
+def test_stoppen_verwirft_den_wecker_und_schliesst_chrome_nicht():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    d.stoppen()
+    assert w.aktiv() == [] and c.geschlossen == []
+    w.gestellt[0].fn()
+    assert c.geschlossen == []
+
+
+def test_wecker_vorgabe_ist_ein_daemon_timer(monkeypatch):
+    gesehen: dict = {}
+
+    class FalscherTimer:
+        def __init__(self, sekunden, fn):
+            gesehen["sekunden"], gesehen["fn"] = sekunden, fn
+            self.daemon = False
+
+        def start(self):
+            gesehen["daemon"] = self.daemon
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(pc_browser.threading, "Timer", FalscherTimer)
+    t = pc_browser._wecker_vorgabe(300.0, print)
+    assert isinstance(t, FalscherTimer) and gesehen == {"sekunden": 300.0, "fn": print, "daemon": True}
+
+
+def test_chrome_log_ohne_adresse_titel_oder_zweck(caplog):
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(kein_browser=1))
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        d.ausfuehren(["goto https://geheim.example/pfad"], "Geheimer Zweck")
+        k.abfrage = f'\u2713 tab list\n{FREMDER_TAB}\n* 1 "Titel" \u2014 https://geheim.example/pfad (yours)\n' \
+                    "\u2713 get url\nhttps://geheim.example/pfad"
+        w.gestellt[-1].fn()
+    neu = [r.getMessage() for r in caplog.records if "Chrome" in r.getMessage()]
+    assert neu == ["Chrome von der Brücke gestartet",
+                   "Chrome bleibt offen (Tabs des Betreibers oder Liste nicht lesbar)"]
+    for zeile in neu:
+        for wort in ("geheim", "Geheimer", "mail.example", "Posteingang", "Titel", "prog"):
+            assert wort not in zeile
+
+
+def test_ohne_chrome_ruft_der_dienst_entscheiden_wie_bisher():
+    e = Ja()                                                                  # kennt kein chrome_start
+    d = Dienst(erlaubnis=e, kind=MerkKind(), log=logging.getLogger("t"), aufloesen=oeffentlich)
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+
+
+def test_main_gibt_dem_dienst_chrome_und_nennt_die_schalter(tmp_path, monkeypatch):
+    gesehen: dict = {}
+
+    class FalscherServer:
+        def __init__(self, adresse, handler):
+            pass
+
+        def serve_forever(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    def dienst_merken(**kw):
+        gesehen.update(kw)
+        return Dienst(**kw)
+
+    monkeypatch.setattr(pc_browser, "Dienst", dienst_merken)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    log = tmp_path / "l.log"
+    assert pc_browser.main(["--log", str(log)], tresor=lambda n: "k", schlafen=lambda s: None,
+                           server_klasse=FalscherServer) == 0
+    chrome = gesehen["chrome"]
+    assert isinstance(chrome, Chrome) and chrome.selbst_gestartet() is False
+    assert chrome.einstellung() == ChromeEinstellung()
+    assert log.read_text(encoding="utf-8").splitlines()[0].endswith("Chrome starten: ja, schließen: ja")
+    # Die Einstellung wird bei jedem Blick neu gelesen.
+    einstellung = tmp_path / "VibeMind" / "pc-browser" / "einstellungen.json"
+    einstellung.parent.mkdir(parents=True)
+    einstellung.write_text('{"chrome_starten": false, "chrome_ruhe_minuten": 9}', encoding="utf-8")
+    assert chrome.einstellung() == ChromeEinstellung(starten=False, ruhe_s=540.0)
+    pc_browser.main(["--log", str(log)], tresor=lambda n: "k", schlafen=lambda s: None, server_klasse=FalscherServer)
+    assert "Chrome starten: nein, schließen: ja" in log.read_text(encoding="utf-8")

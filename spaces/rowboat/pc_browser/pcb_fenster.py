@@ -1,10 +1,12 @@
 """Browser-Brücke am PC: Bestätigungsfenster für die Person am PC (eigener Prozess, nur Standardbibliothek).
 
-Liest eine JSON-Zeile (``zweck``, ``befehle``, ``ziele``, ``mit_dauer``, ``tab_unbekannt``, ``frist_s``), zeigt ein
-Fenster im Vordergrund und schreibt genau ein Wort auf die Ausgabe: ``erlauben``, ``erlauben_15``, ``ablehnen``
-oder ``keine_antwort``; Exit 0. Bei jeder Ausnahme gibt es nichts aus und endet mit Exit 1.
+Liest eine JSON-Zeile (``zweck``, ``befehle``, ``ziele``, ``mit_dauer``, ``tab_unbekannt``, ``frist_s``, und nur
+wenn die Brücke Chrome starten will ``chrome_start`` samt ``chrome_ruhe_min``), zeigt ein Fenster im Vordergrund
+und schreibt genau ein Wort auf die Ausgabe: ``erlauben``, ``erlauben_15``, ``ablehnen`` oder ``keine_antwort``;
+Exit 0. Bei jeder Ausnahme gibt es nichts aus und endet mit Exit 1.
 
-Aufbau: oben eine immer sichtbare Übersicht (Anzahl, Arten, alle Ziel-Rechner), darunter die Befehle in einem
+Aufbau: ganz oben, nur wenn Chrome für den Aufruf gestartet wird, eine hervorgehobene Zeile mit festem Text der
+Brücke; dann eine immer sichtbare Übersicht (Anzahl, Arten, alle Ziel-Rechner), darunter die Befehle in einem
 schreibgeschützten, rollbaren Textfeld, ein nummerierter Eintrag je Befehl mit hängendem Einzug für Folgezeilen.
 Die Knöpfe zum Erlauben werden erst frei, wenn die erste Sekunde vorbei ist und das Ende der Liste zu sehen war;
 „Ablehnen“ ist nie gesperrt. Mehr als ``MAX_ZIELE`` Ziele: nur „Ablehnen“.
@@ -122,6 +124,41 @@ def dauer_hinweis(ziele: list[str]) -> str:
     return "Gilt 15 Minuten für Lesen und Öffnen auf: " + ", ".join(ziele)
 
 
+CHROME_MINUTEN_MIN, CHROME_MINUTEN_MAX = 1, 120
+
+
+def _minuten_text(minuten: float) -> str:
+    zahl = str(int(minuten)) if float(minuten).is_integer() else f"{minuten:g}".replace(".", ",")
+    return f"{zahl} Minute" if zahl == "1" else f"{zahl} Minuten"
+
+
+def chrome_hinweis(anfrage: dict) -> str | None:
+    """Fester Text der Brücke, wenn sie für diesen Aufruf Chrome startet; sonst ``None``. Nie Text des Aufrufers."""
+    if anfrage.get("chrome_start") is not True:
+        return None
+    satz = "Chrome läuft nicht. Mit \u201eErlauben\u201c startet die Brücke ihn für diesen Aufruf"
+    minuten = anfrage.get("chrome_ruhe_min")
+    if minuten is None:
+        return satz + "."
+    return f"{satz} und schließt ihn nach {_minuten_text(minuten)} Ruhe wieder."
+
+
+def _chrome_lesen(anfrage: dict[str, Any]) -> None:
+    """Prüft die Angaben zum Start von Chrome streng und setzt ``chrome_start`` (Vorgabe falsch)."""
+    start = anfrage.get("chrome_start", False)
+    if not isinstance(start, bool):
+        raise ValueError("chrome_start")
+    if start:
+        if "chrome_ruhe_min" not in anfrage:
+            raise ValueError("chrome_ruhe_min")
+        minuten = anfrage["chrome_ruhe_min"]
+        if minuten is not None and (isinstance(minuten, bool) or not isinstance(minuten, (int, float))
+                                    or not math.isfinite(minuten)
+                                    or not CHROME_MINUTEN_MIN <= minuten <= CHROME_MINUTEN_MAX):
+            raise ValueError("chrome_ruhe_min")
+    anfrage["chrome_start"] = start
+
+
 def knoepfe_frei(sperre_vorbei: bool, ende_gesehen: bool) -> bool:
     """Die Knöpfe zum Erlauben werden erst frei, wenn die Sperrzeit vorbei ist UND das Listenende zu sehen war."""
     return sperre_vorbei and ende_gesehen
@@ -142,6 +179,7 @@ def _anfrage_lesen(roh: bytes) -> dict[str, Any]:
             or isinstance(frist_s, bool) or not isinstance(frist_s, (int, float))
             or not math.isfinite(frist_s) or frist_s <= 0):
         raise ValueError("anfrage")
+    _chrome_lesen(anfrage)
     zusammenfassung(anfrage)  # unbekannte Befehle scheitern hier, noch bevor ein Fenster entsteht
     return anfrage
 
@@ -178,6 +216,18 @@ class Fenster:
 
         oben = tk.Frame(wurzel, padx=12)
         oben.pack(fill="x", pady=(12, 8))
+        # Startet die Brücke Chrome für diesen Aufruf, steht das zuerst und hervorgehoben da (fester Text).
+        self.chrome_hinweis: Any = None
+        hinweis_chrome = chrome_hinweis(anfrage)
+        if hinweis_chrome is not None:
+            from tkinter import font as tkfont
+
+            fett = tkfont.nametofont("TkDefaultFont").copy()
+            fett.configure(weight="bold")
+            self._fett = fett                                  # Tk löscht die Schrift, sobald Python sie vergisst
+            self.chrome_hinweis = tk.Label(oben, text=hinweis_chrome, justify="left", anchor="w",
+                                           wraplength=umbruch, font=fett, fg="#8a4b00")
+            self.chrome_hinweis.pack(fill="x", pady=(0, 8))
         self.uebersicht = tk.Label(oben, text=uebersicht, justify="left", anchor="w", wraplength=umbruch)
         self.uebersicht.pack(fill="x")
 

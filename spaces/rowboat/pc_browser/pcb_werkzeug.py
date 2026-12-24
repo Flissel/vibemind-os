@@ -62,6 +62,18 @@ _PAUSIERT = "The user paused Browser MCP. "
 _VERSIONEN = ("The Browser MCP extension is outdated. ", "The Browser MCP extension is newer than this server. ")
 _KEIN_TAB = "There's no tab yet"
 _DIALOG_ENDE = " is open. Answer it with `dialog accept` or `dialog dismiss` first"
+# Eine Zeile der Tab-Liste, wie das Programm (Fassung 2.5.0, im Quelltext nachgelesen) sie baut: Stern (aktueller
+# Tab) oder Leerzeichen, Nummer, bei mehreren Browsern ein Name in Klammern, der Titel in Anführungszeichen, die
+# Adresse und vielleicht ein Zusatz: ``(yours)``, ``(active)`` oder ``(yours, active)``. Der Titel kann Striche und
+# Anführungszeichen enthalten; die Adresse ist deshalb immer das letzte Wort vor dem Zusatz.
+_TAB_ZEILE = re.compile(rf'([* ]) ([0-9]{{1,15}}) (?:\[[^\]\n]*\] )?".*" {_STRICH} (\S+)'
+                        r'(?: \((?:yours|active|yours, active)\))?')
+_LISTE_LEER = "(no tabs)"
+# So beginnt die Schlusszeile der Liste, wenn mehrere Browser verbunden sind (danach folgt ein Hinweis).
+_MEHRERE_BROWSER = "Several browsers are connected"
+# Adressen, auf denen ein Tab als leer gilt: ein frischer Tab ohne Seite des Betreibers.
+LEERE_ADRESSEN = frozenset({"about:blank", "chrome://newtab", "chrome://newtab/", "chrome://new-tab-page",
+                            "chrome://new-tab-page/"})
 
 
 def tab_nummer(antwort: str) -> int | None:
@@ -94,6 +106,41 @@ def stand(antwort: str) -> tuple[int, str] | None:
     if treffer is None:
         return None
     return int(treffer.group(1)), adresse
+
+
+def fremde_tabs(antwort: str | None, eigener: int | None = None) -> int | None:
+    """Zahl der Tabs, die nicht der Brücke gehören und nicht leer sind, aus der Antwort auf ``ABFRAGE`` oder
+    ``tab list``; ``None``, wenn sich die Liste nicht sicher lesen lässt (dann schließt die Brücke nie).
+
+    Ein Tab mit ``* `` am Zeilenanfang gehört der Brücke; mit ``eigener`` nur, wenn er diese Nummer trägt (sonst
+    hat der Betreiber dem Programm einen seiner Tabs übergeben). Leer heißt: eine Adresse aus ``LEERE_ADRESSEN``.
+    Jede Zeile, die sich nicht einordnen lässt, und jede Kopfzeile mit Zusatz (dort kann Text der Seite folgen)
+    machen das Ergebnis ``None``; ebenso mehrere verbundene Browser, denn dann ist nicht zu sehen, welcher der von
+    der Brücke gestartete ist. Titel und Adressen verlassen diese Funktion nie.
+    """
+    if not isinstance(antwort, str):
+        return None
+    zeilen = antwort.split("\n")
+    if zeilen[-1].startswith("Page: ") and _SCHLUSSZEILE.fullmatch(zeilen.pop()) is None:
+        return None
+    if len(zeilen) >= 3 and zeilen[-2] == f"{_HAKEN} get url":
+        zeilen = zeilen[:-2]                                    # die Adresse des aktuellen Tabs zählt hier nicht
+    if not zeilen or zeilen[0] != f"{_HAKEN} tab list":
+        return None
+    fremd = 0
+    for zeile in zeilen[1:]:
+        if zeile.startswith(_MEHRERE_BROWSER):
+            return None
+        if zeile == _LISTE_LEER:
+            continue
+        treffer = _TAB_ZEILE.fullmatch(zeile)
+        if treffer is None:
+            return None
+        if treffer.group(1) == "*" and (eigener is None or int(treffer.group(2)) == eigener):
+            continue
+        if treffer.group(3) not in LEERE_ADRESSEN:
+            fremd += 1
+    return fremd
 
 
 def fehler_art(text: str | None) -> tuple[str, str | None]:
