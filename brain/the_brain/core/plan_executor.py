@@ -2103,6 +2103,24 @@ class PlanExecutor:
                     if not _bf.einloesen(_bf_arg.pop("bestaetigung", None), _bf_arg.get("bubble_id")):
                         return _ideen_fehler(_bf.OHNE_SCHLUESSEL)
                     rendered_arg = _bf_arg
+                from . import prototyp_bestellung as _pb
+                if event_id == _pb.EREIGNIS:
+                    # Bestellen nur getippt und nur mit dem Schluessel des festen Satzes, genau einmal und
+                    # nur fuer seine Bubble; der Schluessel geht nicht an das Werkzeug.
+                    if plan_ctx.get("eingabe_herkunft") != "getippt":
+                        return _ideen_fehler(_pb.NUR_GETIPPT)
+                    _pb_arg = rendered_arg
+                    if isinstance(_pb_arg, str):
+                        try:
+                            _pb_arg = json.loads(_pb_arg)
+                        except ValueError:
+                            _pb_arg = None
+                    if not isinstance(_pb_arg, dict):
+                        return _ideen_fehler(_pb.NUR_GETIPPT)
+                    _pb_arg = dict(_pb_arg)
+                    if not _pb.einloesen(_pb_arg.pop("bestaetigung", None), _pb_arg.get("bubble_id")):
+                        return _ideen_fehler(_pb.NUR_GETIPPT)
+                    rendered_arg = _pb_arg
                 strict_mcp_arguments, clarification = feste_argumente(event_id, rendered_arg)
                 if strict_mcp_arguments is None:
                     return _ideen_fehler(clarification)
@@ -2541,6 +2559,7 @@ class PlanExecutor:
             _extra["_trace_id"] = plan_ctx.get("trace_id", "") or ""
             _extra["_plan_id"] = plan_ctx.get("plan_id", "") or ""
             _extra["_antwortkanal"] = plan_ctx.get("antwortkanal")
+        aufruf_arg = rendered_arg
         if isinstance(target, str) and target.startswith("mcp:"):
             try:
                 from .capability_targets import find_registered_mcp_authority
@@ -2587,6 +2606,11 @@ class PlanExecutor:
                     _start_beleg = _beleg_fuer("desktop_task_start", {"task": rendered_arg})
                     if _start_beleg:
                         _extra[_beleg_feld] = _start_beleg
+                if strict_event_id == "idea.prototyp":
+                    # Der Ideen-Server bestellt nur mit dem Beleg des Gehirns. Er reist nur im Aufruf mit
+                    # (aufruf_arg), nie im Ergebnis des Schritts.
+                    from .ideen_rueckweg import mit_beleg as _mit_beleg
+                    aufruf_arg = _mit_beleg("idea_prototyp", rendered_arg, plan_ctx.get("plan_id", "standalone-plan"))
             except Exception as e:
                 return HopResult(
                     step_id=hop.step_id, ok=False,
@@ -2630,7 +2654,7 @@ class PlanExecutor:
                     last = exe.call_with_arg(rendered_arg, arg_kwarg=hop.arg_kwarg,
                                              extra_params=_extra)
                 else:
-                    last = exe.call_with_arg(rendered_arg, extra_params=_extra)
+                    last = exe.call_with_arg(aufruf_arg, extra_params=_extra)
             except Exception as e:
                 last = {
                     "ok": False,

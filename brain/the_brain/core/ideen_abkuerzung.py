@@ -74,6 +74,17 @@ _WURZEL_BUBBLE = r"(?:\s+(?:dieser|der)\s+bubble)?"   # "... zur Wurzel [dieser 
 # "als" folgen: ein Name dazwischen meint eine Karte oder eine andere Bubble, das ist kein fester Satz.
 _EINORDNEN = r"(?:bitte\s+)?ordne\s+(?:diese|die)\s+(?:bubble|idee)\s+(?:bitte\s+)?als\s+(?P<e>.+?)\s+ein"
 _EINORDNUNG_WEG = r"(?:bitte\s+)?nimm\s+(?:bitte\s+)?die\s+einordnung(?:\s+(?:dieser|der)\s+(?:bubble|idee))?\s+weg"
+# Prototyp bestellen: verbraucht einen Lauf des Tages, darum nur die ausdrueckliche Befehlsform. Eine
+# Bubble mit Namen nennt "die Bubble Stadtfest"; ohne Namen gilt die offene.
+_PROTOTYP = (
+    r"(?:bitte\s+)?(?:(?:bestell|bau|erstell|mach)e?|entwirf)\s+(?:mir\s+)?(?:bitte\s+)?"
+    r"(?:(?:einen|den)\s+)?(?:neuen\s+)?(?:klickbaren\s+)?prototyp(?:en)?"
+    r"(?:\s+(?:für|fuer|zu|zur|aus|von)\s+(?:(?:die|der|dieser|diese)\s+)?"
+    r"(?:(?:bubble|idee)|bubble\s+(?P<n>.+?)))?"
+    r"(?:\s+(?:neu|erneut|noch\s*(?:ein)?mal))?(?:\s+bitte)?")
+# Fuer jeden anderen Weg zum Bestellen (core/prototyp_bestellung).
+PROTOTYP_NUR_GETIPPT = ("Einen Prototyp bestelle ich nur, wenn du es selbst in der App tippst: "
+                        "„Bestelle einen Prototyp“. Bestellt ist nichts.")
 _EINORDNUNGEN = (                # Muster, Wert in der Datenbank, Name im Satz
     (r"marketing", "marketing", "Marketing"),
     (r"crowdfunding", "crowdfunding", "Crowdfunding"),
@@ -413,6 +424,19 @@ def _bubble(name: Optional[str], kontext: dict) -> dict:
         # welche Bubbles es gibt. "finde keine Bubble" behauptete dann eine fehlende Bubble.
         raise _Rueckfrage(_KEINE_BUBBLE_LISTE)
     raise _Rueckfrage(f"Ich finde keine Bubble mit dem Titel „{name.strip()}“.")
+
+
+def _prototyp_name(m: "re.Match[str]", kontext: dict) -> str:
+    """"... für die Bubble Aufbau neu": gehört das "neu" zum Titel? Das sagt die Liste der Bubbles."""
+    kurz, ganz = m.group("n"), m.string[m.start("n"):m.end()].strip()
+    liste = kontext.get("bubbles") if isinstance(kontext.get("bubbles"), list) else []
+    titel = {_normal(b.get("title")) for b in [kontext.get("bubble"), *liste] if isinstance(b, dict)}
+    if _normal(ganz) not in titel:
+        return kurz
+    if _normal(kurz) != _normal(ganz) and _normal(kurz) in titel:
+        raise _Rueckfrage(f"Meinst du die Bubble „{ganz}“ oder „{kurz}“? Öffne die gemeinte und tippe dort "
+                          "„Bestelle einen Prototyp“. Bestellt ist nichts.")
+    return ganz
 
 
 # Obergrenzen des Ideen-Servers (spaces/ideas/mcp_server.py: ARRANGE_NODE_CAP,
@@ -1012,6 +1036,13 @@ def _loese(text: str, kontext: dict) -> Optional[dict]:
         return _treffer("idea.einordnen", {"bubble_id": _offene_bubble(kontext), "einordnung": ""},
                         "Diese Bubble hat keine Einordnung mehr. Mit „Zurück“ nimmst du das zurück.")
 
+    # ── Prototyp beim Entwurfsdienst bestellen (den Schluessel dafuer haengt der Aufrufer an) ──
+    m = re.fullmatch(_PROTOTYP, text, _I)
+    if m:
+        bubble_id = (_bubble(_prototyp_name(m, kontext), kontext)["id"] if m.group("n")
+                     else _offene_bubble(kontext))
+        return _treffer("idea.prototyp", {"bubble_id": bubble_id}, "")   # Satz: prototypsatz
+
     # ── formatieren ──
     m = (re.fullmatch(rf"mach(?:e)?\s+aus\s+(?P<k>.+?)\s+{_ARTIKEL}{_FORMAT}", text, _I)
          or re.fullmatch(rf"zeig(?:e)?\s+(?P<k>.+?)\s+als\s+{_ARTIKEL}{_FORMAT}", text, _I)
@@ -1408,7 +1439,8 @@ _FELDNAMEN = {
     "title": "der Titel", "content": "der Inhalt", "text": "der Text", "score": "die Zahl",
     "format": "das Format", "idea_ids": "die verlinkten Karten", "order": "die Reihenfolge",
     "columns": "die Spaltenzahl", "limit": "die Anzahl", "aenderung_id": "die Kennung der Änderung",
-    "art": "die Art", "einordnung": "die Einordnung",
+    "art": "die Art", "einordnung": "die Einordnung", "marke": "die Marke", "dienst": "der Dienst",
+    "kennung": "die Kennung", "stand": "der Stand", "titel": "der Titel", "fassung": "die Fassung",
 }
 _WERKZEUGFEHLER = {
     "idea_not_found": "Diese Karte gibt es nicht mehr.",
@@ -1440,6 +1472,24 @@ _WERKZEUGFEHLER = {
     "bubble_promotion_create_failed": "Das Befördern ist gescheitert. Es wurde kein Projekt angelegt.",
     "bubble_promotion_link_failed": "Das Befördern ist gescheitert. Die Bubble ist unverändert.",
     "bubble_promotion_create_unverified": "Das Befördern ließ sich nicht bestätigen. Bitte prüfe die Projekte.",
+    # Prototyp-Karte (idea_prototyp) und Verweis-Karten (idea_verweis)
+    "prototyp_kein_white_paper": ("Für einen Prototyp braucht diese Bubble zuerst ein White Paper mit Text; bestellt "
+                                  "ist nichts. Sag „Erstelle ein White Paper aus dieser Bubble“."),
+    "idea_prototyp_conflict": ("Die Prototyp-Karte dieser Bubble wurde gerade von anderer Stelle geändert; neu "
+                               "bestellt habe ich nichts. Versuch es noch einmal."),
+    "idea_prototyp_not_written": ("Die Prototyp-Karte ließ sich nicht schreiben; die Bestellung habe ich "
+                                  "zurückgezogen."),
+    "idea_prototyp_order_open": ("Die Prototyp-Karte ließ sich nicht schreiben, und der Auftrag läuft womöglich "
+                                 "weiter. Versuch es gleich noch einmal; solange er offen ist, bestelle ich nicht "
+                                 "doppelt."),
+    "entwurfsdienst_unreachable": ("Der Entwurfsdienst antwortet gerade nicht; an der Karte ist nichts geändert. "
+                                   "Versuch es später noch einmal; ein offener Auftrag wird nicht doppelt bestellt."),
+    "entwurfsdienst_error": "Der Entwurfsdienst hat die Anfrage abgelehnt; an der Karte ist nichts geändert.",
+    "entwurfsdienst_invalid_response": ("Der Entwurfsdienst hat unlesbar geantwortet; an der Karte ist nichts "
+                                        "geändert."),
+    "herkunft_unbelegt": "Der Auftrag kam ohne gültigen Beleg an; geändert ist nichts.",
+    "idea_verweis_conflict": "Diese Verweis-Karte wurde gerade von anderer Stelle geändert; geschrieben ist nichts.",
+    "idea_verweis_not_written": "Die Verweis-Karte ließ sich nicht schreiben.",
 }
 
 
@@ -1453,7 +1503,8 @@ _HINWEISE = ("idea_format_table_no_columns", "idea_format_no_content", "Läufe; 
              "(text_not_found", "(text_ambiguous",
              "mehr als 30 starte ich nicht", "starte ich nur nach Rückfrage",
              "Gelöscht wird nur nach Rückfrage", "Befördert wird nur nach Rückfrage",
-             "befoerdern_nicht_bereit", "bubble_already_promoted", "(too_many_roots")
+             "befoerdern_nicht_bereit", "bubble_already_promoted", "(too_many_roots",
+             PROTOTYP_NUR_GETIPPT, "(prototyp_kein_white_paper")
 _RUECKFRAGEN = ("aenderung_zurueck_frage: ", "mehrere Kennungen")
 # Eine fehlende Angabe ("Mir fehlt eine Angabe: der Titel") ist eine Rueckfrage, kein Fehler
 # (Befund der Huelle 25.11.2026); geaendert ist trotzdem nichts (ok bleibt false). Eine falsche
@@ -1492,6 +1543,11 @@ def fehlersatz(fehler: Any, capability: Any = None) -> str:
     if m:
         # core/befoerdern_bestaetigung: ohne "Ja" direkt nach der Rueckfrage wird nichts befoerdert.
         return m.group(0).strip()
+    if PROTOTYP_NUR_GETIPPT in text:
+        # core/prototyp_bestellung: bestellt wird nur auf den getippten festen Satz.
+        return PROTOTYP_NUR_GETIPPT
+    if "herkunft_unbelegt" in text:
+        return _WERKZEUGFEHLER["herkunft_unbelegt"]
     if "too_many_ideas" in text:
         anzahl = re.search(r"(?:anzahl=|: )(\d{1,6})(?: ideas)?", text)
         grenze = re.search(r"(?:grenze=|limit )(\d{1,6})", text)
@@ -1530,6 +1586,8 @@ def fehlersatz(fehler: Any, capability: Any = None) -> str:
         if name == "invalid_arguments":
             return (f"Das Werkzeug hat eine Angabe abgelehnt: {_feld(feld)}." if feld
                     else "Das Werkzeug hat die Angaben abgelehnt.")
+        if name == "configuration_error" and capability == "idea.prototyp":
+            return "Dem Ideen-Dienst fehlt der Zugang zur Datenbank oder zum Entwurfsdienst; bestellt ist nichts."
         if name in _WERKZEUGFEHLER:
             return _WERKZEUGFEHLER[name]
         return f"Das Werkzeug meldet einen Fehler ({name})." if name else "Das Werkzeug meldet einen Fehler."
@@ -1749,10 +1807,40 @@ def ziel_fuer_schritt(capability: Any, ok: bool, argumente: Any, ergebnis: Any,
                 elif not gefunden:
                     inhalt = ergebnis
                 zeile = _erste_zeile(inhalt)
-                node_id = zeile.get("id") if zeile else None
+                node_id = (zeile.get("id") or zeile.get("karte")) if zeile else None   # "karte": idea_prototyp
         return {"space": "ideas", "bubble_id": bubble_id, "node_id": node_id if ist_kennung(node_id) else None}
     except Exception:  # noqa: BLE001
         return None
+
+
+_PROTOTYP_STAND = {
+    "wartet": "Der Prototyp ist schon bestellt und wartet noch.",
+    "baut": "Der Prototyp wird gerade gebaut.",
+    "fertig": "Diese Bubble hat schon einen fertigen Prototyp; du öffnest ihn über seine Karte.",
+}
+
+
+def prototypsatz(inhalt: Any) -> Optional[str]:
+    """Was idea_prototyp getan hat: bestellt, oder nur den Stand einer frueheren Bestellung geholt."""
+    if not isinstance(inhalt, dict):
+        return None
+    if inhalt.get("neu_bestellt") is True:
+        satz = ("Der Prototyp ist bestellt. Das verbraucht einen Lauf des Tages. Den Stand zeigt die Karte "
+                "„Prototyp“, sobald du die Bubble wieder öffnest.")
+        fehlen = _ganzzahl(inhalt.get("ausgelassene_karten"))
+        if fehlen:
+            satz += f" {_mehrzahl(fehlen, 'Karte passte', 'Karten passten')} nicht mehr in die Bestellung."
+    elif inhalt.get("stand") in _PROTOTYP_STAND:
+        satz = f"{_PROTOTYP_STAND[inhalt['stand']]} Neu bestellt habe ich nichts."
+        if inhalt["stand"] == "fertig" and inhalt.get("ohne_markenaussehen") is True:
+            satz += " Er ist ohne das Aussehen der Marke gebaut."
+    else:
+        grund = str(inhalt.get("fehler") or "").strip().rstrip(".")
+        satz = ("Der letzte Prototyp ist nicht fertig geworden" + (f": {grund}" if grund else "")
+                + ". Sag „Bestelle einen Prototyp“ noch einmal, dann bestelle ich neu.")
+    if inhalt.get("bewertung_veraltet") is True:
+        satz += " Eine frühere Bewertung dieser Bubble gilt damit als veraltet."
+    return satz
 
 
 def antwort_fuer_schritt(capability: Any, ok: bool, ergebnis: Any, fehler: Any,
@@ -1820,6 +1908,8 @@ def antwort_fuer_schritt(capability: Any, ok: bool, ergebnis: Any, fehler: Any,
                 if inhalt.get("verschoben") == 0:
                     return "Die Karten stehen schon so."
             return vorgabe or None
+        if capability == "idea.prototyp":
+            return prototypsatz(_mcp_json(ergebnis))
         if capability == "aenderung_zurueck":
             inhalt = _mcp_json(ergebnis)
             anzahl = inhalt.get("anzahl") if isinstance(inhalt, dict) else None

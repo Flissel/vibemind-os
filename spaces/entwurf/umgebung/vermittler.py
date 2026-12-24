@@ -2,8 +2,8 @@
 
 Laeuft in der Distro als Benutzer `vermittler` (siehe abteil.sh). Der Agent spricht unverschluesselt mit 127.0.0.1,
 der Vermittler ersetzt die mitgeschickte Anmeldung durch die echte und reicht nur Modellaufrufe weiter. Das Ziel steht
-fest, die Datei mit dem Schluessel darf nur der Benutzer `vermittler` lesen. Ins Protokoll kommen Weg und Status,
-nie Kopfzeilen oder Inhalte.
+fest, die Datei mit dem Schluessel darf nur der Benutzer `vermittler` lesen. Ins Protokoll kommen Zeit (UTC), Weg
+und Status, nie Kopfzeilen oder Inhalte. aufrufe_zaehlen.py liest daraus, wie viele Aufrufe ein Lauf gemacht hat.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import json
 import re
 import ssl
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -39,6 +40,12 @@ def schluessel_lesen(datei: Path) -> str:
     if not re.fullmatch(r"sk-ant-oat[\w-]{16,}", wert, re.ASCII):
         raise ValueError("Die Anmeldung des Vermittlers hat nicht die erwartete Form, anmelden.ps1 erneut ausfuehren")
     return wert
+
+
+def melden(satz: str) -> None:
+    # In einem Stueck: Mehrere Aufrufe koennen gleichzeitig enden, und zwei Zeilen duerfen sich nicht mischen.
+    sys.stderr.write(f"vermittler: {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {satz}\n")
+    sys.stderr.flush()
 
 
 class _Griff(BaseHTTPRequestHandler):
@@ -111,7 +118,7 @@ class _Griff(BaseHTTPRequestHandler):
         self.log_message("%s %s %s", self.command, self.path.partition("?")[0][:80], int(code))
 
     def log_message(self, format: str, *args: object) -> None:
-        print("vermittler:", (format % args).encode("ascii", "backslashreplace").decode(), file=sys.stderr, flush=True)
+        melden((format % args).encode("ascii", "backslashreplace").decode())
 
 
 def bauen(schluessel: str, ziel: str = ZIEL, port: int = PORT) -> ThreadingHTTPServer:
@@ -129,6 +136,7 @@ def main() -> int:
     except (ValueError, OSError) as fehler:
         print(fehler, file=sys.stderr)
         return 2
+    melden("gestartet")
     dienst.serve_forever()
     return 0
 

@@ -368,6 +368,70 @@ def stufe1(check, db, server, rufe, lies, abk, vertrag, gesehen) -> None:
         os.environ[name] = vorher_schluessel
 
 
+def prototyp_und_verweis(check, db, server, rufe, lies, abk, vertrag, gesehen) -> None:
+    """Bestellen und Verweis bis zum echten Werkzeug; der Entwurfsdienst ist eine Attrappe."""
+    import os
+
+    from core.ideen_rueckweg import mit_beleg
+
+    bubble, plan = "b0b1e009", "ideen_1795000000020"
+    db.tabellen["ideas"].append({"id": bubble, "title": "Stadtfest Nord", "parent_id": None, "metadata": {}})
+    db.tabellen["canvas_nodes"].append({
+        "id": "a0000091", "title": "White Paper", "content": "Das Stadtfest braucht einen Bühnenplan.",
+        "node_type": "dokument", "linked_idea_id": bubble, "metadata": {"art": "white_paper"}})
+    bestellungen: list = []
+
+    def entwurf(method, path, body=None):
+        if method == "POST":
+            bestellungen.append(body)
+            return {"auftrag": "abcdefgh12345678", "stand": "wartet", "schon_bestellt": False}
+        return {"auftrag": "abcdefgh12345678", "stand": "baut", "fehler": "", "ohne_markenaussehen": False,
+                "fassung": 0, "vermerke": []}
+
+    server._entwurf = entwurf
+    kontext = {"space": "ideas", "bubble": {"id": bubble, "title": "Stadtfest Nord"}, "cards": []}
+    argumente = abk.loese("Bestelle einen Prototyp", kontext)["argumente"]
+    name, vorher = "VIBEMIND_RUECKWEG_SECRET", os.environ.get("VIBEMIND_RUECKWEG_SECRET")
+    os.environ[name] = "testschluessel-stadtfest"
+    try:
+        antwort = rufe("idea.prototyp", mit_beleg("idea_prototyp", argumente, plan), plan_id=plan)
+        check("Prototyp: ohne getippten Satz lehnt schon das Gehirn ab",
+              antwort.get("ok") is False and not bestellungen, str(antwort.get("error")))
+        antwort = rufe("idea.prototyp", argumente, plan_id=plan, herkunft="getippt")
+        check("Prototyp: ohne Beleg lehnt der Ideen-Dienst ab, nichts bestellt",
+              "herkunft_unbelegt" in str(antwort.get("error")) and not bestellungen, str(antwort.get("error")))
+        for lauf, teil in ((1, "ist bestellt"), (2, "wird gerade gebaut")):
+            antwort = rufe("idea.prototyp", mit_beleg("idea_prototyp", argumente, plan), plan_id=plan,
+                           herkunft="getippt")
+            check(f"Prototyp {lauf}: Werkzeug nimmt den Aufruf des Gehirns an", antwort.get("ok") is True,
+                  str(antwort.get("error")))
+            erwartung, grund = vertrag.nachpruefung("idea.prototyp", argumente, antwort.get("result"))
+            check(f"Prototyp {lauf}: Karte nachgeprueft",
+                  erwartung is not None and vertrag.pruefe_zustand(erwartung, lies)[0] is True, grund)
+            satz = abk.antwort_fuer_schritt("idea.prototyp", True, antwort.get("result"), None, "", kontext)
+            check(f"Prototyp {lauf}: Satz im Chat", teil in str(satz), str(satz))
+            check(f"Prototyp {lauf}: genau eine Bestellung", len(bestellungen) == 1, str(len(bestellungen)))
+    finally:
+        if vorher is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = vorher
+    gesehen.add("idea.prototyp")
+
+    for verweis in ({"art": "konzept", "dienst": "rowboat", "kennung": "knowledge/Stadtfest/konzept.html"},
+                    {"art": "video", "dienst": "werkbank", "kennung": "0a1b2c3d", "fassung": 2}):
+        for stand in ("laeuft", "fertig"):
+            argumente = {"bubble_id": bubble, "stand": stand, "titel": "Stadtfest", **verweis}
+            streng, grund = vertrag.feste_argumente("idea.verweis", argumente)
+            antwort = rufe("idea.verweis", streng or {})
+            erwartung, warum = vertrag.nachpruefung("idea.verweis", argumente, antwort.get("result"))
+            check(f"Verweis {verweis['art']} {stand}: geschrieben und nachgeprueft",
+                  erwartung is not None and vertrag.pruefe_zustand(erwartung, lies)[0] is True,
+                  f"{grund} {warum} {antwort.get('error')}")
+    check("Verweis: bestellt nie etwas", len(bestellungen) == 1)
+    gesehen.add("idea.verweis")
+
+
 def _hauptlauf() -> int:
     # Paket "core" als Huelle: Untermodule laden normal, core/__init__.py (torch) nicht.
     core = types.ModuleType("core")
@@ -424,13 +488,13 @@ def _hauptlauf() -> int:
     ziele.McpExecutor._request_json = openfang
     ziele.McpExecutor._configuration = lambda self: ("http://openfang.test", "schluessel-nur-im-test")
 
-    def rufe(event_id: str, argumente: dict, plan_id: str = "ideen_1795000000000"):
+    def rufe(event_id: str, argumente: dict, plan_id: str = "ideen_1795000000000", herkunft=None):
         ziel = ziele.resolve_registry_execution_target(event_id)
         instanz = ziele.find_registered_mcp_authority(*ziel.split(":", 3)[1:])
         kontext = authority.RuntimeInvocationContext(
             correlation_id="tr_1", plan_id=plan_id, plan_revision=1, step_id="s1",
             space_id=instanz.space_id, agent_name=instanz.agent,
-            invocation_id=authority.runtime_invocation_id(plan_id, 1, "s1"),
+            invocation_id=authority.runtime_invocation_id(plan_id, 1, "s1"), eingabe_herkunft=herkunft,
         )
         # Genau der Aufruf des Plan-Ausfuehrers fuer mcp:-Ziele.
         return ziele.build_executor(ziel).call_with_arg(argumente, extra_params={"_runtime_authority": kontext})
@@ -587,6 +651,7 @@ def _hauptlauf() -> int:
           == (1, "a0000043", 2, 1, True), json.dumps(stand, ensure_ascii=False)[:300])
     # ── Stufe 1 (25.11.2026): Bewertungslauf, Handwert, To-do, Schwelle fuers Befoerdern ──
     stufe1(check, db, server, rufe, lies, abk, vertrag, gesehen)
+    prototyp_und_verweis(check, db, server, rufe, lies, abk, vertrag, gesehen)
 
     check("alle festen Ereignisse geprueft", gesehen == set(vertrag.FESTE_EREIGNISSE),
           str(set(vertrag.FESTE_EREIGNISSE) - gesehen))

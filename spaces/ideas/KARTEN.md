@@ -251,6 +251,11 @@ Werkzeuge waren gelöscht, die Knöpfe der Hülle liefen ins Leere. Jetzt gibt e
 **Prototyp** (`metadata.art: "prototyp"`): die Karte zu einem klickbaren Prototyp, den der Entwurfsdienst
 (`spaces/entwurf`) baut. Nur die Werkzeuge `idea_prototyp` und `idea_prototyp_stand` schreiben sie.
 
+- **Wer bestellen darf:** nur der Betreiber, mit einem ausdrücklichen Satz, den er in der App tippt: „Bestelle einen
+  Prototyp“, auch „Baue einen klickbaren Prototyp zu dieser Bubble“ oder „… für die Bubble Stadtfest“. Das Gehirn macht
+  daraus den festen Aufruf `idea.prototyp` mit einem Schlüssel, der einmal und zwei Minuten gilt, und hängt einen
+  Herkunftsbeleg an (`beleg`, wie bei `bubble_bewertung`). Ohne Beleg kommt `herkunft_unbelegt`, und nichts wird gelesen
+  oder bestellt. Der Planer, ein Agent, ein gesprochener Satz oder eine Nachricht von außen bestellt also nie.
 - **Bestellen:** Der erste Aufruf braucht ein White Paper mit Text (sonst `prototyp_kein_white_paper`). Eine Bewertung
   ist nicht nötig. Er schickt White Paper und übrige Karten, höchstens 300 000 Zeichen; was nicht hineinpasst, zählt
   `ausgelassene_karten`.
@@ -302,7 +307,8 @@ Rowboat), `video` (Auftrag der Werkbank) oder `prototyp` (siehe oben). Die erste
 `idea_verweis`, die Prototyp-Karte nur `idea_prototyp` und `idea_prototyp_stand`.
 
 **`idea_verweis(bubble_id, art, dienst, kennung, stand, titel, fassung?)`** legt die Karte an oder frischt sie auf.
-Antwort: `{bubble_id, karte, art, stand, angelegt, geschrieben}`. „Zurück“ nimmt es zurück.
+Antwort: `{bubble_id, karte, art, stand, angelegt, geschrieben}`. „Zurück“ nimmt es zurück. Im Gehirn heißt der feste
+Aufruf `idea.verweis`; einen Satz im Chat gibt es dafür nicht, und er bestellt nichts.
 
 | `art` | `dienst` | `kennung` | fester Text |
 |---|---|---|---|

@@ -183,6 +183,7 @@ der Agenten-CLI. Belegt sind damit Anlegen, Hochladen, Start, Stand und Abholen.
 Der zweite echte Lauf (24.12.2026) baute in 177 Sekunden mit einem einzigen Lauf drei brauchbare Seiten. Offen sind:
 
 - ob das Modell die Anmeldung über den Vermittler annimmt (`umgebung/README.md`, Abschottung),
+- wie viele Modellaufrufe ein Lauf braucht; davon hängt eine Grenze je Lauf ab (`umgebung/README.md`, Modellaufrufe zählen),
 - ob `POST /api/runs/<id>/cancel` einen Lauf wirklich abbricht.
 
 Fehlt der Weg zum Abbrechen, läuft ein abgebrochener Lauf im Werkzeug zu Ende, und der nächste wartet

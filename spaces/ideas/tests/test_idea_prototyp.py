@@ -177,8 +177,54 @@ def mit(server, monkeypatch):
     return setzen
 
 
+AENDERUNG = "ideen_1795000000000"
+BELEG_SCHLUESSEL = "testschluessel-stadtfest"
+
+
+@pytest.fixture(autouse=True)
+def beleg_schluessel(monkeypatch):
+    monkeypatch.delenv("VIBEMIND_RUECKWEG_SECRET_FILE", raising=False)
+    monkeypatch.setenv("VIBEMIND_RUECKWEG_SECRET", BELEG_SCHLUESSEL)
+
+
+def belegt(server, aenderung_id=AENDERUNG, **argumente):
+    """Die Argumente, wie das Gehirn sie schickt: mit Kennung der Aenderung und Herkunftsbeleg."""
+    argumente = {"bubble_id": BUBBLE, **argumente}
+    beleg = server._kartenregeln().beleg_bauen(BELEG_SCHLUESSEL, "idea_prototyp", argumente, aenderung_id,
+                                               int(time.time()) + 120)
+    return {**argumente, "aenderung_id": aenderung_id, "beleg": beleg}
+
+
 def rufen(server, **argumente):
-    return server.call_tool("idea_prototyp", {"bubble_id": BUBBLE, **argumente})
+    return server.call_tool("idea_prototyp", belegt(server, **argumente))
+
+
+# --- Herkunft: bestellt wird nur mit dem Beleg des Gehirns ---
+
+@pytest.mark.parametrize("aendern, grund", [
+    (lambda a: a.pop("beleg"), "beleg_fehlt"),
+    (lambda a: a.update(beleg="v1.kaputt"), "beleg_form"),
+    (lambda a: a.update(marke="stadtfest"), "beleg_falsch"),          # nach dem Beleg geaendert
+    (lambda a: a.update(bubble_id="b0b1e002"), "beleg_falsch"),
+    (lambda a: a.update(aenderung_id="ideen_1795000000001"), "beleg_falsch"),
+])
+def test_ohne_gueltigen_beleg_wird_weder_gelesen_noch_bestellt(server, entwurf, mit, monkeypatch, aendern, grund):
+    mit(papier())
+    monkeypatch.setattr(server, "_request", lambda *a, **k: pytest.fail("gelesen"))
+    argumente = belegt(server)
+    aendern(argumente)
+    with pytest.raises(server.ToolError, match=f"^herkunft_unbelegt: {grund}$"):
+        server.call_tool("idea_prototyp", argumente)
+    assert entwurf.rufe == []
+
+
+def test_ohne_schluessel_auf_dem_ideen_dienst_wird_nicht_bestellt(server, entwurf, mit, monkeypatch):
+    mit(papier())
+    argumente = belegt(server)
+    monkeypatch.delenv("VIBEMIND_RUECKWEG_SECRET")
+    with pytest.raises(server.ToolError, match="^herkunft_unbelegt: schluessel_fehlt$"):
+        server.call_tool("idea_prototyp", argumente)
+    assert entwurf.rufe == []
 
 
 # --- Bestellen ---
@@ -597,7 +643,7 @@ def test_ohne_karte_wird_der_auftrag_abgebrochen(server, entwurf, mit, vorhanden
 def test_schon_bestellter_auftrag_wird_nicht_abgebrochen(server, entwurf, mit):
     mit(papier()).stoerung = werfen(server.ToolError("supabase_unreachable"))
     entwurf.bestellt["schon_bestellt"] = True
-    with pytest.raises(server.ToolError, match="^supabase_unreachable$"):
+    with pytest.raises(server.ToolError, match="^idea_prototyp_order_open: supabase_unreachable$"):
         rufen(server)
     assert entwurf.wege == [BESTELLT]
 
@@ -607,7 +653,8 @@ def test_abbruch_scheitert_auch(server, entwurf, mit):
     entwurf.abbruch = server.ToolError("entwurfsdienst_unreachable")
     with pytest.raises(server.ToolError) as fehler:
         rufen(server)
-    assert str(fehler.value) == "supabase_unreachable; compensation_failed: entwurfsdienst_unreachable"
+    assert str(fehler.value) == (
+        "idea_prototyp_order_open: supabase_unreachable; compensation_failed: entwurfsdienst_unreachable")
 
 
 def test_schon_beendeter_auftrag_ist_kein_gescheiterter_abbruch(server, entwurf, mit):
@@ -745,7 +792,7 @@ def test_bewertung_im_letzten_augenblick_bleibt(server, entwurf, mit, stand, weg
 @pytest.mark.parametrize("stand, schon_bestellt, wege, fehler", [
     ("baut", False, [gezeigt(), gezeigt()], "^idea_prototyp_conflict: "),
     ("fehler", False, [BESTELLT, ABGEBROCHEN], "^idea_prototyp_not_written$"),
-    ("fehler", True, [BESTELLT], "^idea_prototyp_not_written$")])
+    ("fehler", True, [BESTELLT], "^idea_prototyp_order_open: idea_prototyp_not_written$")])
 def test_staendige_aenderung_schreibt_nichts(server, entwurf, mit, stand, schon_bestellt, wege, fehler):
     db = mit(papier(), prototyp(stand, ZWEI if stand == "fehler" else EINS))
     entwurf.stand("fertig")
@@ -937,7 +984,7 @@ def test_werkzeug_ist_angemeldet(server):
     [werkzeug] = [t for t in server.TOOLS if t["name"] == "idea_prototyp"]
     schema = werkzeug["inputSchema"]
     assert schema["required"] == ["bubble_id"] and schema["additionalProperties"] is False
-    assert set(schema["properties"]) == {"bubble_id", "marke", "aenderung_id"}
+    assert set(schema["properties"]) == {"bubble_id", "marke", "beleg", "aenderung_id"}
     assert schema["properties"]["marke"]["pattern"] == "^[a-z0-9][a-z0-9_-]{0,63}$"
     assert all(wort in werkzeug["description"] for wort in ("white paper", "bewertung_veraltet", "hinweise"))
 
