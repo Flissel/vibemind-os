@@ -242,6 +242,28 @@ def ton_benutzt(ziel: Path, jetzt: float | None = None) -> bool:
         return False
 
 
+def auftrag_benutzt(aid: str, jetzt: float | None = None) -> bool:
+    """Vermerkt, dass der Ordner des Auftrags (``auftrag_ordner(aid)``, Bilder aus Motiven) noch gebraucht wird: setzt
+    die Aenderungszeit seiner ersten echten Datei (nach Namen) auf ``jetzt`` (ohne Angabe: die Uhr), ohne Datei die
+    des Ordners selbst; ``aufraeumen`` zaehlt die Frist dann ab hier. Liest und schreibt keinen Inhalt und legt nie
+    etwas an: fehlt der Ordner, ist er oder der Ordner darueber eine Verknuepfung, ist die Kennung ungueltig oder die
+    Zeit keine endliche Zahl, False. Wirft nie."""
+    try:
+        ordner = auftrag_ordner(aid)
+        if _verweis(ordner.parent) or _verweis(ordner) or not stat.S_ISDIR(os.lstat(ordner).st_mode):
+            return False
+        t = time.time() if jetzt is None else float(jetzt)
+        if not math.isfinite(t):
+            return False
+        with os.scandir(ordner) as eintraege:
+            dateien = sorted(e.name for e in eintraege if e.is_file(follow_symlinks=False) and not _verweis(e.path))
+        os.utime(ordner / dateien[0] if dateien else ordner, (t, t))
+        return True
+    except Exception as e:  # noqa: BLE001 - ein Vermerk haelt den Arbeiter nie auf
+        LOG.info("Ordner des Auftrags nicht als benutzt vermerkt (%s)", type(e).__name__)
+        return False
+
+
 # --- Aufraeumen -----------------------------------------------------------------------------------------------------
 
 def _verweis(pfad: Path | str) -> bool:

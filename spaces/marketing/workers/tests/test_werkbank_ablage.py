@@ -260,6 +260,63 @@ def test_ton_benutzt_legt_nichts_an(tmp_path, lokal):
     assert werkbank_ablage.ton_benutzt(ziel, "spaet") is False                    # keine Zeit: nichts geaendert
 
 
+def test_auftrag_benutzt_zaehlt_die_frist_ab_jetzt():
+    jetzt = 2_000_000_000.0
+    ordner = werkbank_ablage.auftrag_ordner(AID)
+    ordner.mkdir(parents=True)
+    for name in ("m01-0-1-1.jpg", "m02-1-1-1.jpg"):
+        (ordner / name).write_bytes(b"jpg-" + name.encode())
+    inhalt = {p.name: p.read_bytes() for p in ordner.iterdir()}
+    _alt_machen(ordner, jetzt - 15 * TAG)
+    assert werkbank_ablage.auftrag_benutzt(AID, jetzt - TAG) is True
+    assert werkbank_ablage.aufraeumen(jetzt) == 0 and ordner.is_dir()
+    assert {p.name: p.read_bytes() for p in ordner.iterdir()} == inhalt
+    assert werkbank_ablage.aufraeumen(jetzt + 14 * TAG) == 1
+
+
+def test_auftrag_benutzt_leerer_ordner_zaehlt_den_ordner():
+    jetzt = 2_000_000_000.0
+    ordner = werkbank_ablage.auftrag_ordner(AID)
+    ordner.mkdir(parents=True)
+    _alt_machen(ordner, jetzt - 15 * TAG)
+    assert werkbank_ablage.auftrag_benutzt(AID, jetzt - TAG) is True
+    assert werkbank_ablage.aufraeumen(jetzt) == 0 and list(ordner.iterdir()) == []
+
+
+def test_auftrag_benutzt_legt_nichts_an_und_wirft_nie(tmp_path, lokal):
+    assert werkbank_ablage.auftrag_benutzt(AID, 1.0) is False                    # kein Ordner
+    assert not lokal.exists()
+    assert werkbank_ablage.auftrag_benutzt("../x", 1.0) is False                 # ungueltige Kennung
+    assert werkbank_ablage.auftrag_benutzt(None, 1.0) is False
+    ordner = werkbank_ablage.auftrag_ordner(AID)
+    ordner.mkdir(parents=True)
+    assert werkbank_ablage.auftrag_benutzt(AID, "spaet") is False
+    assert list(ordner.iterdir()) == []
+
+
+def test_auftrag_benutzt_folgt_keiner_verknuepfung(tmp_path):
+    aussen = tmp_path / "aussen"
+    aussen.mkdir()
+    (aussen / "m01-0-1-1.jpg").write_bytes(b"x")
+    os.utime(aussen / "m01-0-1-1.jpg", (1000.0, 1000.0))
+    os.utime(aussen, (1000.0, 1000.0))
+    ordner = werkbank_ablage.auftrag_ordner(AID)
+    ordner.parent.mkdir(parents=True)
+    try:
+        import _winapi
+        _winapi.CreateJunction(str(aussen), str(ordner))
+    except (ImportError, AttributeError, OSError):
+        try:
+            os.symlink(aussen, ordner, target_is_directory=True)
+        except OSError:
+            pytest.skip("weder Junction noch Symlink moeglich")
+    try:
+        assert werkbank_ablage.auftrag_benutzt(AID, 2_000_000_000.0) is False
+        assert (aussen / "m01-0-1-1.jpg").stat().st_mtime == 1000.0
+    finally:
+        os.rmdir(ordner)
+
+
 def test_ton_benutzt_folgt_keiner_verknuepfung(tmp_path):
     aussen = tmp_path / "aussen"
     werkbank_ablage.ton_sichern(tmp_path / "a", aussen, _szene(tmp_path / "a"), {})

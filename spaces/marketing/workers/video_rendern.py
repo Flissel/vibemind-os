@@ -13,6 +13,7 @@ import logging
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import uuid
@@ -24,6 +25,7 @@ LOG = logging.getLogger("video_rendern")
 
 WERKBANK = Path(__file__).resolve().parent.parent / "video_werkbank"
 SPIEGEL_NAME = "renders/szene-{:.8}"  # Spiegel einer Szene unter WERKBANK; .format(uuid4().hex) kuerzt auf 8 Zeichen
+PERSON_MARKE = "person.marke"         # leere Datei: der Ordner zeigt eine Person (gesetzt vom Werkbank-Arbeiter)
 FPS = 30
 
 
@@ -256,6 +258,64 @@ def _lippen_einsetzen(lippen, szene: dict, plan: list, erklaer: dict | None, ges
     return erklaer
 
 
+def _spiegeln(ordner: Path, spiegel: Path, kopieren=shutil.copy2) -> None:
+    """Spiegel des Ordners einer Szene unter WERKBANK fuer den Render. Traegt `ordner` die Marke einer Person
+    (PERSON_MARKE), entsteht zuerst der leere Spiegel mit einer frischen Marke, erst danach kommt der Rest (ohne die
+    Marke selbst): ein Absturz mitten in der Kopie laesst nie Bilder der Person ohne Marke liegen. Ohne Marke wie
+    bisher eine einzige Kopie. Wirft wie shutil.copytree."""
+    if not os.path.isfile(ordner / PERSON_MARKE):
+        shutil.copytree(ordner, spiegel, copy_function=kopieren)
+        return
+    spiegel.mkdir(parents=True)
+    marke = spiegel / PERSON_MARKE
+    marke.write_bytes(b"")
+    os.utime(marke)
+    shutil.copytree(ordner, spiegel, copy_function=kopieren, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(PERSON_MARKE))
+
+
+def _spiegel_entfernen(spiegel: Path) -> None:
+    """Spiegel nach dem Render entfernen. Ohne Marke wie bisher (rmtree, Fehler uebergangen). Mit Marke erst alles
+    andere, die Marke zuletzt und nur, wenn sonst nichts blieb; scheitert etwas, bleibt sie fuer das stuendliche
+    Aufraeumen des Arbeiters, und eine Logzeile nennt nur die Art des Fehlers. Wirft nie."""
+    try:
+        marke = spiegel / PERSON_MARKE
+        if not os.path.lexists(marke):
+            shutil.rmtree(spiegel, ignore_errors=True)
+            return
+        fehler = None
+        with os.scandir(spiegel) as eintraege:
+            namen = [e.name for e in eintraege if e.name != PERSON_MARKE]
+        for name in namen:
+            pfad = spiegel / name
+            try:
+                if pfad.is_dir() and not pfad.is_symlink() and not _verknuepfung(pfad):
+                    shutil.rmtree(pfad)
+                else:
+                    try:
+                        os.remove(pfad)
+                    except IsADirectoryError:
+                        os.rmdir(pfad)            # Verknuepfung auf einen Ordner: nur sie selbst
+            except OSError as e:
+                fehler = fehler or e
+        if fehler is not None:
+            LOG.warning("Spiegel einer Person nicht ganz entfernt (%s); die Marke bleibt", type(fehler).__name__)
+            return
+        os.remove(marke)
+        os.rmdir(spiegel)
+    except Exception as e:  # noqa: BLE001 - das Entfernen darf den Fehler des Renders nie verdecken
+        LOG.warning("Spiegel nicht entfernt (%s)", type(e).__name__)
+
+
+def _verknuepfung(pfad: Path) -> bool:
+    """Symlink oder Junction (Abzweig), ohne ihr zu folgen."""
+    try:
+        st = os.lstat(pfad)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
 def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path,
                   auftrag_ordner: Path | None = None, lippen=None) -> float:
     """Eine gesprochene Szene -> ein Clip im Einheitsformat von `normal_argumente` (H.264 yuv420p, 30 fps,
@@ -393,7 +453,7 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             ordner.resolve().relative_to(WERKBANK.resolve())
         except ValueError:
             spiegel = WERKBANK / SPIEGEL_NAME.format(uuid.uuid4().hex)
-            shutil.copytree(ordner, spiegel)
+            _spiegeln(ordner, spiegel)
             komposition, roh = spiegel / "index.html", spiegel / "roh.mp4"
         rendern(komposition, roh)
         ziel.parent.mkdir(parents=True, exist_ok=True)
@@ -405,7 +465,7 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     finally:
         roh.unlink(missing_ok=True)
         if spiegel is not None:
-            shutil.rmtree(spiegel, ignore_errors=True)
+            _spiegel_entfernen(spiegel)
     dauer = pruefen(ziel)["dauer_s"]
     if abs(dauer - gesprochen.dauer_s) > DAUER_TOLERANZ_S:
         ziel.unlink(missing_ok=True)   # kein falscher Clip bleibt liegen

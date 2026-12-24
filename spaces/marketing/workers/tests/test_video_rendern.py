@@ -1,6 +1,9 @@
 """Render-Huelle fuer die Video-Werkbank: Argumente und Fehler ohne HyperFrames, Probe-Render nur wenn eingerichtet."""
+import os
 import re
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -644,3 +647,105 @@ def test_echter_render_zeigt_clip(tmp_path):
     assert spaet > 10, text
     assert spaet > 3 * frueh, text
     print(text)
+
+
+# --- Spiegel einer Szene mit Marke einer Person (Plan 2026-12-24, Aufgabe 9) ------------------------------------------
+# Ohne Render: _spiegeln und _spiegel_entfernen mit eingespritztem Kopieren und ersetztem Entfernen.
+
+def _szene_fuer_spiegel(ordner: Path, marke: bool = True) -> Path:
+    ordner.mkdir(parents=True)
+    for name in ("figur_zu.png", "figur_halb.png", "index.html", "ton.wav"):
+        (ordner / name).write_bytes(b"x")
+    (ordner / "schriften").mkdir()
+    (ordner / "schriften" / "a.woff2").write_bytes(b"x")
+    if marke:
+        (ordner / video_rendern.PERSON_MARKE).write_bytes(b"")
+        os.utime(ordner / video_rendern.PERSON_MARKE, (1000.0, 1000.0))     # alt: der Spiegel bekommt eine frische
+    return ordner
+
+
+def _inhalt(ordner: Path) -> list[str]:
+    return sorted(p.relative_to(ordner).as_posix() for p in ordner.rglob("*"))
+
+
+def test_spiegel_marke_kommt_zuerst_und_frisch(tmp_path):
+    ordner = _szene_fuer_spiegel(tmp_path / "szene")
+    spiegel = tmp_path / "renders" / "szene-0123abcd"
+    gesehen = []
+
+    def kopieren(quelle, ziel, *a, **k):
+        gesehen.append((Path(quelle).name, (spiegel / video_rendern.PERSON_MARKE).is_file()))
+        return shutil.copy2(quelle, ziel, *a, **k)
+    vorher = time.time()
+    video_rendern._spiegeln(ordner, spiegel, kopieren=kopieren)
+    assert gesehen and all(da for _, da in gesehen)                       # vor jeder Kopie liegt die Marke schon
+    assert video_rendern.PERSON_MARKE not in [n for n, _ in gesehen]     # sie selbst wird nicht kopiert
+    assert (spiegel / video_rendern.PERSON_MARKE).stat().st_mtime >= vorher - 2
+    assert _inhalt(spiegel) == _inhalt(ordner)
+
+
+def test_spiegel_kopie_bricht_ab_marke_bleibt(tmp_path):
+    ordner = _szene_fuer_spiegel(tmp_path / "szene")
+    spiegel = tmp_path / "renders" / "szene-0123abcd"
+    zahl = []
+
+    def kopieren(quelle, ziel, *a, **k):
+        zahl.append(1)
+        if len(zahl) == 2:
+            raise OSError("Absturz mitten in der Kopie")
+        return shutil.copy2(quelle, ziel, *a, **k)
+    with pytest.raises(OSError):
+        video_rendern._spiegeln(ordner, spiegel, kopieren=kopieren)
+    assert (spiegel / video_rendern.PERSON_MARKE).is_file() and len(_inhalt(spiegel)) >= 2
+
+
+def test_spiegel_entfernen_marke_zuletzt(tmp_path, monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.WARNING)
+    spiegel = tmp_path / "renders" / "szene-0123abcd"
+    video_rendern._spiegeln(_szene_fuer_spiegel(tmp_path / "szene"), spiegel)
+    echt = os.remove
+
+    def remove(pfad, *a, **k):
+        if Path(pfad).name == "figur_halb.png":
+            raise PermissionError(13, "gesperrt")
+        return echt(pfad, *a, **k)
+    monkeypatch.setattr(video_rendern.os, "remove", remove)
+    video_rendern._spiegel_entfernen(spiegel)                           # wirft nie
+    assert _inhalt(spiegel) == ["figur_halb.png", video_rendern.PERSON_MARKE]
+    assert "PermissionError" in caplog.text and str(spiegel) not in caplog.text and spiegel.name not in caplog.text
+    monkeypatch.setattr(video_rendern.os, "remove", echt)
+    video_rendern._spiegel_entfernen(spiegel)
+    assert not spiegel.exists()
+
+
+def test_spiegel_ohne_marke_wie_bisher(tmp_path, monkeypatch):
+    ordner = _szene_fuer_spiegel(tmp_path / "szene", marke=False)
+    spiegel = tmp_path / "renders" / "szene-0123abcd"
+    gerufen = []
+    echt_copytree = shutil.copytree
+
+    def copytree(quelle, ziel, *a, **k):
+        gerufen.append((Path(quelle), Path(ziel), k.get("dirs_exist_ok", False)))
+        return echt_copytree(quelle, ziel, *a, **k)
+    monkeypatch.setattr(video_rendern.shutil, "copytree", copytree)
+    video_rendern._spiegeln(ordner, spiegel)
+    # eine Kopie wie bisher (copytree ruft sich fuer Unterordner selbst auf: nur der erste Aufruf ist unserer)
+    assert gerufen[0] == (ordner, spiegel, False) and not any(z == spiegel for _, z, _ in gerufen[1:])
+    assert _inhalt(spiegel) == _inhalt(ordner) and video_rendern.PERSON_MARKE not in _inhalt(spiegel)
+    entfernt = []
+    monkeypatch.setattr(video_rendern.shutil, "rmtree", lambda p, ignore_errors=False: entfernt.append(
+        (Path(p), ignore_errors)))
+    video_rendern._spiegel_entfernen(spiegel)
+    assert entfernt == [(spiegel, True)]                                 # wie bisher: rmtree(ignore_errors=True)
+
+
+def test_spiegel_entfernen_ohne_ordner_wirft_nie(tmp_path):
+    video_rendern._spiegel_entfernen(tmp_path / "fehlt")
+
+
+def test_szene_rendern_benutzt_spiegeln_und_entfernen():
+    import inspect
+    quelle = inspect.getsource(video_rendern.szene_rendern)
+    assert "_spiegeln(ordner, spiegel)" in quelle and "_spiegel_entfernen(spiegel)" in quelle
+    assert "copytree" not in quelle and "rmtree(spiegel" not in quelle
