@@ -23,3 +23,5 @@ Für wen du schreibst:
 - Die ersten Sätze der ersten Szene entscheiden, ob er bleibt: ein Ergebnis, eine Frage oder ein Widerspruch, der
   ihn selbst betrifft. Keine Begrüßung, keine Ankündigung.
 - Jeder Satz bringt etwas Neues oder macht neugierig auf den nächsten. Füllsätze streichst du.
+- Nennen die Regeln regeln.mischung, zeigen deine Bilder Menschen, Hände, Dinge, Orte oder ein klares Vergleichsbild
+  für den Satz, der gerade gesprochen wird. Nie Bildschirme mit Text, Schilder, Logos oder Diagramme.

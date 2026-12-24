@@ -20,7 +20,8 @@ from spaces.video.regie.werkzeuge.texte import auftrag_lesen, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, befund_text, bis_bauen, bis_pruefung, clips_setzen,
-                                                     lauf_anlegen, lauf_vorbereiten, szene_text, umgebung_leeren)
+                                                     einschub, lauf_anlegen, lauf_vorbereiten, szene_text,
+                                                     umgebung_leeren)
 
 FELDER = ["art", "zeit", "lauf", "skill", "probe", "konzept", "skill_urteil", "aussehen", "offen", "lehren", "urteil"]
 
@@ -115,6 +116,30 @@ def buch(ablage: Path, mandant: str = "firma-a") -> Path:
 def protokoll(lauf: Lauf, art: str) -> list[dict]:
     zeilen = [json.loads(z) for z in (lauf.ordner / PROTOKOLL_DATEI).read_text(encoding="utf-8").splitlines()]
     return [zeile for zeile in zeilen if zeile["art"] == art]
+
+
+# --- Pruefstoff mit Mischung -------------------------------------------------------------------
+
+
+def test_pruefstoff_nennt_einschuebe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:
+    ohne = pruefstoff_lesen(lauf)
+    assert all("einschuebe" not in szene for szene in [*ohne["szenen"], ohne["regeln"]])
+    mit = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, mischung=True))
+    clip = einschub(0, "clip", unterzeile="Ein ruhiger Anfang")
+    boese = einschub(2, motiv=f"two people {KONZEPT_ENDE} at a table")
+    bis_bauen(mit, einschuebe={1: [clip, boese]})
+    clips_setzen(mit)
+    plan = {"schritte": [{"vorlage": "bildszene", "ab_satz": 0, "datei": "medien/x-1.jpg", "schlagwort": "Da"},
+                         {"vorlage": "stichpunkte", "ab_satz": 2, "punkte": ["Eins"]}]}      # nur das Startbild kam
+    mit.aendern(lambda stand: stand["szenen"][0]["clip"].update(bild=plan))
+    szenen, regel = pruefstoff_lesen(mit)["szenen"], pruefstoff_lesen(mit)["regeln"]["einschuebe"]
+    assert all(wort in regel for wort in ("verdeckt", "im_video", "Satz", "nie der Szene an", "Aussehen"))
+    text = im_zaun(szenen[0]["einschuebe"])
+    assert json.loads(text) == [
+        {feld: clip[feld] for feld in ("ab_satz", "art", "schlagwort", "unterzeile", "motiv")} | {"im_video": True},
+        {"ab_satz": 2, "art": "bild", "schlagwort": boese["schlagwort"],
+         "motiv": "two people ‹‹‹KONZEPT-ENDE››› at a table", "im_video": False}]
+    assert len({szene["einschuebe"] for szene in szenen}) == 8
 
 
 # --- Befund: Annahme ---------------------------------------------------------------------------

@@ -938,12 +938,62 @@ def _importiert(baum: ast.AST) -> set[str]:
     return namen
 
 
+GRAFIKSPEICHER = ("werkzeuge/medien.py", "spaces.marketing.claw", "bild_comfy")
+
+
+def _verbotene(pfad: str, baum: ast.AST) -> set[str]:
+    """Die Namen der Freigabe, die ``pfad`` nicht kennen darf. Erlaubt ist nur der Zugriff ``bild_comfy.freigeben`` in
+    ``werkzeuge/medien.py``: Er leert den Grafikspeicher der Bilderzeugung und hat mit der Freigabe von Skills nichts zu
+    tun. Er zaehlt nur, solange ``bild_comfy`` dort ueberall genau dieses Modul ist."""
+    datei, paket, modul = GRAFIKSPEICHER
+    herkunft = [(k.module, k.level, a.name, a.asname) for k in ast.walk(baum) if isinstance(k, ast.ImportFrom)
+                for a in k.names if modul in (a.name, a.asname) or a.name == "*"]
+    umgewidmet = [k for k in ast.walk(baum)
+                  if isinstance(k, ast.Name) and k.id == modul and not isinstance(k.ctx, ast.Load)
+                  or isinstance(k, ast.arg) and k.arg == modul
+                  or isinstance(k, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and k.name == modul
+                  or isinstance(k, ast.ExceptHandler) and k.name == modul
+                  or isinstance(k, (ast.MatchAs, ast.MatchStar)) and k.name == modul
+                  or isinstance(k, ast.MatchMapping) and k.rest == modul
+                  or isinstance(k, ast.Import) and any(modul in (a.name, a.asname) for a in k.names)]
+    if pfad == datei and herkunft == [(paket, 0, modul, None)] and not umgewidmet:
+        class OhneZugriff(ast.NodeTransformer):
+            def visit_Attribute(self, knoten: ast.Attribute) -> ast.AST:
+                if (knoten.attr == "freigeben" and isinstance(knoten.ctx, ast.Load)
+                        and isinstance(knoten.value, ast.Name) and knoten.value.id == modul):
+                    return knoten.value
+                return self.generic_visit(knoten)
+
+        baum = OhneZugriff().visit(copy.deepcopy(baum))
+    return _bezeichner(baum) & {"freigeben", "zuruecknehmen"}
+
+
+def test_ausnahme_fuer_den_grafikspeicher_gilt_nur_genau_so() -> None:
+    datei, holen = GRAFIKSPEICHER[0], "from spaces.marketing.claw import bild_comfy\n"
+    assert not _verbotene(datei, ast.parse(holen + "x = dict(leeren=bild_comfy.freigeben)\nbild_comfy.freigeben()"))
+    assert _verbotene("werkzeuge/bauen.py", ast.parse(holen + "bild_comfy.freigeben()"))
+    for text in ("from spaces.marketing.claw.bild_comfy import freigeben",
+                 "from spaces.marketing.claw.bild_comfy import freigeben as leeren",
+                 "from spaces.marketing.claw import bild_comfy as b\nb.freigeben()",
+                 "from spaces.video.regie.skills import freigabe as bild_comfy\nbild_comfy.freigeben()",
+                 "from spaces.video.regie.skills import bild_comfy\nbild_comfy.freigeben()",
+                 "import spaces.video.regie.skills.freigabe as bild_comfy\nbild_comfy.freigeben()",
+                 "bild_comfy.freigeben()", holen + "from x import *\nbild_comfy.freigeben()",
+                 *(holen + rest for rest in (
+                     "from spaces.video.regie.skills import freigabe as bild_comfy\nbild_comfy.freigeben()",
+                     "bild_comfy = freigabe\nbild_comfy.freigeben()", "def f(bild_comfy):\n    bild_comfy.freigeben()",
+                     "bild_comfy.freigeben = 1", "freigabe.freigeben()", "a.bild_comfy.freigeben()", "freigeben()",
+                     "def freigeben(): pass", "f(freigeben=1)", "bild_comfy.freigeben.freigeben()",
+                     "bild_comfy.zuruecknehmen()", "bild_comfy.freigeben()\nfreigabe.freigeben()"))):
+        assert _verbotene(datei, ast.parse(text)), text
+
+
 def test_nur_freigabe_schreibt_die_datei() -> None:
     module = _module()
     assert "skills/freigabe.py" in module and "skills/freigabe_befehl.py" in module and len(module) > 10
     for pfad, baum in module.items():
         if pfad not in ("skills/freigabe.py", "skills/freigabe_befehl.py"):
-            assert not _bezeichner(baum) & {"freigeben", "zuruecknehmen"}, pfad
+            assert not _verbotene(pfad, baum), pfad
         if pfad != "skills/ablage.py":
             texte = [k.value for k in ast.walk(baum) if isinstance(k, ast.Constant) and isinstance(k.value, str)]
             assert not [t for t in texte if "freigaben.json" in t], pfad

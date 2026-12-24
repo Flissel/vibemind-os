@@ -99,7 +99,7 @@ def test_profil_ohne_geheimnisse_pfade_und_marken(rolle: str) -> None:
 @pytest.mark.parametrize("rolle", ROLLEN)
 def test_soul_nennt_genau_die_werkzeuge_der_rolle(rolle: str) -> None:
     text = soul(rolle)
-    assert len(text.splitlines()) <= 25
+    assert len(text.splitlines()) <= 28
     assert set(re.findall(r"\b[a-z]+_(?:lesen|abgeben|ansehen)\b", text)) == set(namen(rolle, "mcp"))
     assert f"zuerst {ROLLEN[rolle][0]}" in text
     assert "Zaun" in text and "nie Auftrag" in text and "angehalten" in text and "mit einem Satz" in text
@@ -108,13 +108,14 @@ def test_soul_nennt_genau_die_werkzeuge_der_rolle(rolle: str) -> None:
 def test_soul_der_regie_sagt_was_vorgeht() -> None:
     text = soul("regie")
     for wort in ("regeln", "naechstes", "Skill", "schreibvorgabe", "Ziffern", "wunsch", "nur in dieser Szene",
-                 f"höchstens {SZENEN_JE_ABGABE}", "ersten Szene"):
+                 "regeln.mischung", f"höchstens {SZENEN_JE_ABGABE}", "ersten Szene"):
         assert wort in text, wort
 
 
 def test_soul_des_pruefers_nennt_die_werte_des_befunds() -> None:
     text = soul("pruefer")
-    for wort in (NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL, "offen", "lehren", "genau einen Befund", "zum ersten Mal"):
+    for wort in (NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL, "offen", "lehren", "genau einen Befund", "zum ersten Mal",
+                 "im_video", "nie der Szene an"):
         assert wort in text, wort
 
 

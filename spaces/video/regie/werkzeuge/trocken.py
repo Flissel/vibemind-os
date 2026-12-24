@@ -11,7 +11,9 @@ Gesprochen wird dabei nie: Ein Lauf mit Stimme ist ein ``LaufFehler``.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
+import math
 import os
 import subprocess
 import sys
@@ -24,12 +26,12 @@ from typing import Any
 from spaces.marketing.claw import video_bild, video_code, video_texte
 from spaces.video.regie.skills.grenzen import SZENEN_MIN
 
-from . import server
+from . import mischung, server
 from .befund import NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL
 from .heim import _umgebung  # privat dort: Der Server soll genau das sehen, was er auch von Hermes bekommt
 from .lauf import GLIEDERUNG, KONZEPT, SZENEN, Lauf, LaufFehler
 from .sitzung import Sitzung
-from .texte import SZENEN_JE_ABGABE
+from .texte import SZENEN_JE_ABGABE, clip_szenen, mit_figur
 from .vorgaben import WURZEL, eingabe, erlaubte_ordner, vorgaben
 
 ZEITLIMIT_S = 300.0
@@ -168,11 +170,37 @@ def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten
     if platz is not None:
         ziel = (platz["woerter"]["min"] + platz["woerter"]["max"]) // 2
     ordner = erlaubte_ordner(daten["bild_ordner"]), erlaubte_ordner(daten["code_ordner"])
-    return {"nr": nr, "sprechtext": _sprechtext(ziel, max(4, len(folien))), "bildart": bildart,
+    saetze = max(4, len(folien), math.ceil(ziel / mischung.CLIP_WOERTER_MAX))       # jeder kurz genug fuer einen Clip
+    return {"nr": nr, "sprechtext": _sprechtext(ziel, saetze), "bildart": bildart,
             "bild": {"schritte": [{"vorlage": folie, "ab_satz": i} | _felder(folie, *ordner)
                                   for i, folie in enumerate(folien)]},
             "uebergang": "schnitt" if platz is None else platz["uebergang"], "belege": [], "ohne_sachaussage": True,
             "aendert_text": True}
+
+
+def _einschuebe(szene: dict[str, Any], *, mit_figur: bool, clip: bool) -> list[dict[str, Any]]:
+    """Das erste Muster, das die Regeln erlauben: ab Satz 0 ein Clip, wenn er darf, sonst ein Bild, danach ein bis zwei
+    weitere Einschuebe mit Folien dazwischen. In jeder zweiten Szene ist einer davon die Figur, gern der letzte."""
+    anzahl = len(video_texte.saetze(szene["sprechtext"]))
+    stellen = [wo for zahl in (2, 3) for wo in itertools.combinations(range(anzahl), zahl)
+               if wo[0] == 0 and all(b - a > 1 for a, b in itertools.pairwise(wo))]
+    figuren = [True, False] if mit_figur and szene["nr"] % 2 == 0 else [False]
+    einschuebe: list[dict[str, Any]] = []
+    for als_clip, mit, wo in itertools.product([True, False] if clip else [False], figuren, stellen):
+        for figur in reversed(wo[1:]) if mit else (None,):
+            einschuebe = [_einschub(szene["nr"], ab, "figur" if ab == figur else
+                                    "clip" if als_clip and ab == 0 else "bild") for ab in wo]
+            if not mischung.pruefen(szene | {"mischung": einschuebe}, mit_figur=mit_figur, clip_erlaubt=clip):
+                return einschuebe
+    return einschuebe
+
+
+def _einschub(nr: int, ab: int, art: str) -> dict[str, Any]:
+    if art == "figur":
+        return {"ab_satz": ab, "art": art, "schlagwort": "Muster der Figur"}
+    bewegung = {"bewegung": "the light moves slowly"} if art == "clip" else {}
+    return {"ab_satz": ab, "art": art, "schlagwort": "Muster eines Bildes",
+            "motiv": f"an empty workshop table in soft daylight, sample {nr}-{ab}"} | bewegung
 
 
 def _aufbau(bauplan: dict[str, Any] | None, **felder: Any) -> dict[str, Any]:
@@ -218,9 +246,15 @@ def _regie(lauf: Lauf, kind: _Server, max_turns: int) -> None:
             plaetze = {} if bauplan is None else {platz["nr"]: platz for platz in bauplan["szenen"]}
             ziel = video_texte.ziel_woerter(eingaben, len(auftrag["szenen"])) or video_texte.WOERTER_MIN
             offen = [szene for szene in auftrag["szenen"] if "bildart" in szene][:SZENEN_JE_ABGABE]
-            kind.rufen("szenen_abgeben", szenen=[
-                _szene(szene["nr"], szene["bildart"], plaetze.get(szene["nr"]), ziel, vorgaben(lauf))
-                for szene in offen])
+            daten = vorgaben(lauf)
+            szenen = [_szene(szene["nr"], szene["bildart"], plaetze.get(szene["nr"]), ziel, daten)
+                      for szene in offen]
+            if lauf.daten.mischung:
+                erlaubt = clip_szenen(daten)
+                mit_clip = (range(1, len(auftrag["szenen"]) + 1) if erlaubt is None else erlaubt)[:mischung.CLIPS_MAX]
+                for szene in szenen:
+                    szene["mischung"] = _einschuebe(szene, mit_figur=mit_figur(daten), clip=szene["nr"] in mit_clip)
+            kind.rufen("szenen_abgeben", szenen=szenen)
         else:
             return
 

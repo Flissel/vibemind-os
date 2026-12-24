@@ -7,18 +7,23 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import io
+import random
 import shutil
 import wave
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
 from spaces.marketing.workers.video_stimme import Gesprochen, Tageszaehler
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Auftragsdaten, Lauf
+from spaces.video.regie.werkzeuge.medien import Quellen
+from spaces.video.regie.werkzeuge.sichtpruefung import Augen, PruefungFehlt
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorbereiten, vorgaben
 
@@ -102,6 +107,20 @@ def szene_fuer(platz: dict[str, Any], **felder: Any) -> dict[str, Any]:
                       uebergang=platz["uebergang"]) | felder
 
 
+def einschub(ab_satz: int, art: str = "bild", /, **felder: Any) -> dict[str, Any]:
+    """Ein gueltiger Einschub; das Motiv haengt an Satz und Art, ``felder`` ueberschreiben."""
+    eigen = {"bild": {"motiv": f"two colleagues at a workbench, view {ab_satz}"},
+             "clip": {"motiv": f"hands sorting tools, view {ab_satz}", "bewegung": "the hands move slowly"},
+             "figur": {}}
+    return {"ab_satz": ab_satz, "art": art, "schlagwort": "In Ruhe übergeben"} | eigen[art] | felder
+
+
+def mit_mischung(szene: dict[str, Any], *einschuebe: dict[str, Any]) -> dict[str, Any]:
+    """Die Szene mit gueltigen Einschueben, ohne Angabe zwei Bilder mit eigenen Motiven."""
+    motiv = f"an empty workshop in morning light, scene {szene['nr']}"
+    return szene | {"mischung": list(einschuebe) or [einschub(0, motiv=motiv), einschub(2, motiv=f"{motiv}, close")]}
+
+
 def konzept_text(bildarten: list[str] | None = None, **felder: Any) -> dict[str, Any]:
     """Ein Konzept, wie die Regie es abgibt: ohne Zielgruppe, Minuten und Auftrag. Eine Szene je Bildart."""
     arten = ["slide"] * 8 if bildarten is None else bildarten
@@ -158,11 +177,15 @@ def befund_text(lauf: Lauf, nachbessern: dict[int, str] | None = None, **felder:
 # --- Bauen ---------------------------------------------------------------------------------------
 
 
-def bis_bauen(lauf: Lauf, szenen: int = 8) -> Lauf:
-    """Konzept und alle Szenen angenommen (ohne Skill, eigenes Konzept): Als Naechstes wird gebaut."""
+def bis_bauen(lauf: Lauf, szenen: int = 8, einschuebe: dict[int, list[dict[str, Any]]] | None = None) -> Lauf:
+    """Konzept und alle Szenen angenommen (ohne Skill, eigenes Konzept): Als Naechstes wird gebaut. In einem Lauf mit
+    Mischung nennt ``einschuebe`` je Nummer eigene, sonst sind es die aus ``mit_mischung``."""
+    def szene(nr: int) -> dict[str, Any]:
+        return mit_mischung(szene_text(nr), *(einschuebe or {}).get(nr, ())) if lauf.daten.mischung else szene_text(nr)
+
     konzept_abgeben(lauf, konzept_text(["slide"] * szenen))
     for ab in range(1, szenen + 1, SZENEN_JE_ABGABE):
-        antwort = szenen_abgeben(lauf, [szene_text(nr) for nr in range(ab, min(ab + SZENEN_JE_ABGABE, szenen + 1))])
+        antwort = szenen_abgeben(lauf, [szene(nr) for nr in range(ab, min(ab + SZENEN_JE_ABGABE, szenen + 1))])
         assert antwort["abgelehnt"] == {}
     assert lauf.schritt() == "bauen"
     return lauf
@@ -171,6 +194,81 @@ def bis_bauen(lauf: Lauf, szenen: int = 8) -> Lauf:
 def ton_dauer(pfad: Path) -> float:
     with wave.open(str(pfad), "rb") as ton:
         return ton.getnframes() / ton.getframerate()
+
+
+@dataclasses.dataclass
+class QuellenAttrappe:
+    """Der Bilddienst und die Bilderzeugung am PC, bei denen alles gelingt und jedes Medium die Pruefung besteht;
+    ``aufrufe`` nennt der Reihe nach, was gefragt wurde. Fuer Stoerungen gibt es ``Welt`` in den Tests zu ``medien``."""
+
+    lokal_an: bool = True
+    preise: dict[str, float] = dataclasses.field(default_factory=lambda: {"bild": 2.0, "clip": 8.75})
+    clip_zustand: str = "fertig"
+    pruefung_fehlt: str | None = None
+    aufrufe: list[str] = dataclasses.field(default_factory=list)
+    uhr: datetime = datetime(2026, 12, 23, 18, 0, tzinfo=UTC)
+    bilder: int = 0
+    bestellt: int = 0
+
+    def quellen(self) -> Quellen:
+        return Quellen(
+            augen=Augen(schrift=self._schrift, motiv=lambda *_: 0.3,
+                        clip=lambda _: {"breite": 1920, "hoehe": 1080, "dauer_s": 5.0},
+                        clipbild=lambda _, sekunde, ziel: ziel.write_bytes(self._bild(round(sekunde * 100)))),
+            bild_preis=lambda _: self._preis("bild"), bild_bestellen=lambda _: (self._nummer("bild"), None),
+            clip_preis=lambda *_: self._preis("clip"), clip_bestellen=lambda *_: self._nummer("clip"),
+            nummer_suchen=lambda *_: None, stand=self._stand, laden=self._laden, lokal_laeuft=self._lokal_laeuft,
+            lokal_bild=lambda *_: self._neues("lokal_bild"), lokal_freigeben=lambda: self.aufrufe.append("freigeben"),
+            muster_bild=lambda nummer: self._neues("muster_bild"), muster_clip=self._muster_clip,
+            schlafen=self._schlafen, jetzt=lambda: self.uhr)
+
+    def bezahltes(self) -> list[str]:
+        return [name for name in self.aufrufe if name.startswith(("bild_", "clip_"))]
+
+    def _schrift(self, bilder: list[Path]) -> list[str]:
+        if self.pruefung_fehlt is not None:
+            raise PruefungFehlt(self.pruefung_fehlt)
+        return [""] * len(bilder)
+
+    def _preis(self, art: str) -> float:
+        self.aufrufe.append(f"{art}_preis")
+        return self.preise[art]
+
+    def _nummer(self, art: str) -> str:
+        self.aufrufe.append(f"{art}_bestellen")
+        self.bestellt += 1
+        return f"{art}-{self.bestellt}"
+
+    def _stand(self, nummer: str) -> dict[str, Any]:
+        zustand = self.clip_zustand if nummer.startswith("clip") else "fertig"
+        return {"zustand": zustand, "url": f"https://ablage.example/{nummer}" if zustand == "fertig" else None}
+
+    def _laden(self, url: str, _: int) -> bytes:
+        return b"clip" if "/clip-" in url else self._neues("laden")
+
+    def _lokal_laeuft(self) -> bool:
+        self.aufrufe.append("lokal_laeuft")
+        return self.lokal_an
+
+    def _neues(self, name: str) -> bytes:
+        self.aufrufe.append(name)
+        self.bilder += 1
+        return self._bild(1000 + self.bilder)
+
+    @staticmethod
+    def _bild(saat: int) -> bytes:
+        """Je Zahl ein anderes, damit keines als Wiederholung durchfaellt."""
+        zufall, klein, strom = random.Random(saat), Image.new("RGB", (9, 6)), io.BytesIO()
+        klein.putdata([tuple(zufall.randrange(256) for _ in range(3)) for _ in range(54)])
+        klein.resize((1376, 768), Image.Resampling.BICUBIC).save(strom, "JPEG")
+        return strom.getvalue()
+
+    def _muster_clip(self, ziel: Path) -> None:
+        self.aufrufe.append("muster_clip")
+        ziel.write_bytes(b"musterclip")
+
+    def _schlafen(self, sekunden: float) -> None:
+        self.uhr += timedelta(seconds=sekunden)
 
 
 @dataclasses.dataclass
@@ -190,13 +288,16 @@ class BauteileAttrappe:
     uhr: datetime = datetime(2026, 12, 22, 18, 0)
     aufrufe: list[tuple] = dataclasses.field(default_factory=list)
     seiten: list[dict[str, bytes]] = dataclasses.field(default_factory=list)
+    quellen: QuellenAttrappe = dataclasses.field(default_factory=QuellenAttrappe)
+    zuschnitt_fehler: Exception | None = None
 
     def bauteile(self) -> Bauteile:
         return Bauteile(sprechen=self._sprechen, rendern=self._rendern, normalisieren=self._normalisieren,
                         pruefen=lambda pfad: {"dauer_s": ton_dauer(pfad)}, zusammenfuegen=self._zusammenfuegen,
                         standbild=self._standbild, zaehler=Tageszaehler(self.ordner), werkbank=lambda: self.werkbank,
                         speicher_frei=lambda: self.speicher, schlafen=self._schlafen, jetzt=lambda: self.uhr,
-                        stimme_bereit=lambda: self.bereit)
+                        stimme_bereit=lambda: self.bereit, quellen=self.quellen.quellen(),
+                        clip_zuschneiden=self._clip_zuschneiden)
 
     def von(self, name: str) -> list[tuple]:
         return [aufruf[1:] for aufruf in self.aufrufe if aufruf[0] == name]
@@ -220,6 +321,12 @@ class BauteileAttrappe:
         self.aufrufe.append(("normalisieren", ziel))
         assert roh.read_bytes() == b"roh"
         shutil.copyfile(ton, ziel)
+
+    def _clip_zuschneiden(self, quelle: Path, ziel: Path, dauer_s: float) -> None:
+        self.aufrufe.append(("clip_zuschneiden", quelle, ziel, dauer_s))
+        if self.zuschnitt_fehler is not None:
+            raise self.zuschnitt_fehler
+        shutil.copyfile(quelle, ziel)
 
     def _zusammenfuegen(self, clips: list[Path], ziel: Path, musik: Path | None, stumm: bool) -> None:
         self.aufrufe.append(("zusammenfuegen", clips, ziel, musik, stumm))

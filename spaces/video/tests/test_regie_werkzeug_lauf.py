@@ -69,7 +69,7 @@ def test_anlegen_und_laden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     lauf_anlegen(tmp_path, monkeypatch)
     daten = Auftragsdaten(mandant="firma-a", **AUFTRAG, beschreibung="Zeile 1\nZeile 2", firma="Musterfirma",
                           skill="ruhig-erklaert", art="erklaerung", foliensatz="hell", auch_entwurf=True,
-                          stimme="setup", bildweg="mcp", halt_nach_konzept=True)
+                          stimme="setup", bildweg="mcp", halt_nach_konzept=True, mischung=True, credits=100)
     neu = Lauf.anlegen(daten, jetzt=lambda: datetime(2026, 1, 2, 3, 4, 5))
     assert neu.ordner.parent == arbeit_wurzel() == (tmp_path / "arbeit").resolve()
     assert re.fullmatch(r"20260102-0304-[0-9a-f]{4}", neu.kennung)
@@ -78,6 +78,14 @@ def test_anlegen_und_laden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert geladen.daten == neu.daten == daten
     assert geladen.kennung == neu.kennung
     assert geladen.stand() == LEERER_STAND
+
+
+def test_alter_lauf_ohne_die_felder_der_mischung(lauf: Lauf) -> None:
+    datei = lauf.ordner / "lauf.json"
+    alt = {k: v for k, v in json.loads(datei.read_bytes()).items() if k not in ("mischung", "credits")}
+    datei.write_text(json.dumps(alt), encoding="utf-8")
+    geladen = Lauf.laden(lauf.ordner)
+    assert geladen.daten == lauf.daten and (geladen.daten.mischung, geladen.daten.credits) == (False, 0)
 
 
 def test_anlegen_weicht_vergebener_kennung_aus(lauf: Lauf, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,7 +109,8 @@ def test_anlegen_weicht_vergebener_kennung_aus(lauf: Lauf, monkeypatch: pytest.M
     {"art": "Eine Art"}, {"art": 1},
     {"beschreibung": "a" * 8001}, {"beschreibung": None},
     {"firma": "a" * 81}, {"firma": "Muster\nfirma"}, {"firma": "Muster\u202efirma"}, {"firma": None},
-    {"auch_entwurf": "ja"}, {"halt_nach_konzept": 1},
+    {"auch_entwurf": "ja"}, {"halt_nach_konzept": 1}, {"mischung": "ja"}, {"mischung": None}, {"credits": 1},
+    *({"mischung": True, "credits": wert} for wert in (-1, 101, True, 4.0, "4", None)),
 ])
 def test_auftragsdaten_werden_geprueft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, felder: dict) -> None:
     lauf_anlegen(tmp_path, monkeypatch)
@@ -193,7 +202,7 @@ def test_json_dateien(lauf: Lauf) -> None:
             lauf.schreiben_json(name, daten)
     for inhalt in ("{", "[]", '{"a": NaN}'):
         (lauf.ordner / "kaputt.json").write_text(inhalt, encoding="utf-8")
-        with pytest.raises(LaufFehler):
+        with pytest.raises(LaufFehler, match="kaputt.json ist nicht lesbar.*Sicherung"):
             lauf.lesen_json("kaputt.json")
 
 
@@ -282,7 +291,7 @@ def test_kaputter_stand_haelt(lauf: Lauf, inhalt: str) -> None:
     gerufen: list[dict] = []
     for versuch in (lauf.stand, lauf.schritt, lambda: lauf.aendern(gerufen.append),
                     lambda: lauf.halten("bau", "Satz.")):
-        with pytest.raises(LaufFehler):
+        with pytest.raises(LaufFehler, match="nicht lesbar.*Sicherung"):
             versuch()
     assert gerufen == []
     assert datei.read_text(encoding="utf-8") == inhalt

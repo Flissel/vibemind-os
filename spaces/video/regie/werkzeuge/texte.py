@@ -1,8 +1,9 @@
 """Konzept, Gliederung und Szenen der Regie annehmen oder ablehnen, und was die Regie dafuer zu lesen bekommt.
 
 Der Agent ``video-regie`` schreibt, dieses Modul entscheidet; die Regeln selbst stehen in ``video_texte``,
-``video_bild``, ``video_code`` und ``bauplan``. Eine Abgabe, die nicht gilt, ist ``Abgelehnt`` mit Saetzen fuer den
-Agenten; bei Szenen steht jede Ablehnung unter ihrer Nummer, und die anderen Szenen der Abgabe bleiben davon unberuehrt.
+``video_bild``, ``video_code``, ``bauplan`` und ``mischung``. Eine Abgabe, die nicht gilt, ist ``Abgelehnt`` mit
+Saetzen fuer den Agenten; bei Szenen steht jede Ablehnung unter ihrer Nummer, und die anderen Szenen der Abgabe bleiben
+davon unberuehrt.
 
 - **Nachbesserung:** Scheitert eine vom Pruefer zurueckgegebene Szene, gilt wieder ihre fruehere Fassung (``ersatz``).
 - **Versuche:** Gezaehlt werden Ablehnungen, je Szene und Runde bis ``VERSUCHE_SZENE``, bei Konzept und Gliederung bis
@@ -22,7 +23,7 @@ from collections import Counter
 from pathlib import Path
 from typing import NoReturn
 
-from spaces.marketing.claw import stil_werkbank, video_bild, video_code, video_texte
+from spaces.marketing.claw import stil_werkbank, video_bild, video_code, video_slides, video_texte
 
 # Die Namen mit _ sind privat in video_texte: So gelten hier dieselben Regeln fuer Bilder, Zahlen und Zaun wie in der
 # Werkbank, statt einer zweiten Fassung davon.
@@ -36,7 +37,7 @@ from spaces.rowboat.deploy.headless.auftraege import konzept_lesen
 from spaces.rowboat.deploy.headless.auftraege.konzept_lesen import _video_fehler
 from spaces.video.regie.skills.bauplan import szene_passt
 
-from . import werkbuch
+from . import mischung, werkbuch
 
 # _bytes ist privat in lauf.py; konzept.html soll halbe Zeichenpaare genauso schreiben wie der Stand
 from .lauf import GLIEDERUNG, HALT_KONZEPT, KONZEPT, SZENEN, Abgelehnt, Lauf, LaufFehler, _bytes
@@ -419,12 +420,32 @@ def _schritt_fehler(szene: dict, verweise: bool, ausgaenge: bool) -> list[str]:
     return fehler
 
 
+def mit_figur(daten: dict) -> bool:
+    """Hat die Marke eine Figur, die sich zeigen laesst? ``daten`` sind die Vorgaben."""
+    return bool(video_slides.figur_dateien(daten["figur"]))
+
+
+def clip_szenen(daten: dict) -> list[int] | None:
+    """Die Szenen, die einen Clip haben duerfen; ``None`` sind alle (ohne Bauplan)."""
+    return None if daten["bauplan"] is None else [p["nr"] for p in daten["bauplan"]["szenen"] if p["bewegtbild"]]
+
+
+def _mischung_anhaengen(szenen: list[dict], roh: list) -> None:
+    """``szenen_lesen`` laesst das Feld weg und behaelt die Reihenfolge. Passen beide Listen nicht zusammen, bleibt es
+    weg, und die Pruefung lehnt ab."""
+    if [szene["nr"] for szene in szenen] == [szene.get("nr") for szene in roh]:
+        for szene, abgabe in zip(szenen, roh, strict=True):
+            if "mischung" in abgabe:
+                szene["mischung"] = abgabe["mischung"]
+
+
 def _szenen_pruefen(lauf: Lauf, szenen: list[dict]) -> dict[int, list[str]]:
     """Je Nummer die Fehler, die sich ohne die Nachbarn feststellen lassen; Bilder und Code liest das aus Dateien."""
     daten, unterlagen, auftrag = vorgaben(lauf), material(lauf), video_texte.auftragstext(eingabe(lauf))
     konzept, verweise = _konzept_als_quelle(lauf), not eigenes_konzept(lauf)
     bildarten = {zeile["nr"]: zeile["bildart"] for zeile in lauf.stand()["szenen"]}
     plaetze = {platz["nr"]: platz for platz in (daten["bauplan"] or {"szenen": []})["szenen"]}
+    figur, clips = mit_figur(daten), clip_szenen(daten)
     fehler: dict[int, list[str]] = {}
     for szene in szenen:
         nr, platz = szene["nr"], plaetze.get(szene["nr"])
@@ -437,6 +458,8 @@ def _szenen_pruefen(lauf: Lauf, szenen: list[dict]) -> dict[int, list[str]]:
             saetze += szene_passt(szene, platz)
         elif nr in bildarten and szene["bildart"] != bildarten[nr]:
             saetze.append(f"Bildart: Die Gliederung verlangt {bildarten[nr]}.")
+        if lauf.daten.mischung:
+            saetze += mischung.pruefen(szene, mit_figur=figur, clip_erlaubt=clips is None or nr in clips)
         fehler[nr] = saetze
     return fehler
 
@@ -450,6 +473,13 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
     anzahl = Counter(szene["nr"] for szene in szenen)
     abgelehnt: dict[int, list[str]] = {}
     verbraucht: dict[int, str] = {}
+
+    def andere(nr: int) -> dict[int, dict]:
+        """Was neben Szene ``nr`` im Video steht. Eine offene zaehlt mit ihrer letzten angenommenen Fassung: Daraus
+        darf sie Einschuebe behalten."""
+        texte = {zeile["nr"]: zeile["text"] or zeile["bisher"] or zeile.get("ersatz")
+                 for zeile in stand["szenen"] if zeile["nr"] != nr}
+        return {nr: text for nr, text in texte.items() if text is not None}
 
     def versuch(zeile: dict, saetze: list[str]) -> None:
         abgelehnt[zeile["nr"]] = saetze
@@ -471,7 +501,7 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
             # Bei einer zurueckgegebenen Szene geht der Wunsch dem Laengenziel vor, wie in der Werkbank.
             nachbar = video_texte.video_pruefen({nr: szene}, vorher=davor and video_texte.vorlagen_folge(davor),
                                                 ziel_woerter=ziel if zeile["runde"] == 0 else None)
-            saetze = list(dict.fromkeys(fehler[nr] + nachbar.get(nr, [])))
+            saetze = list(dict.fromkeys(fehler[nr] + nachbar.get(nr, []) + mischung.neben_fehler(szene, andere(nr))))
             if saetze and "ersatz" in zeile and zeile["versuche"] + 1 >= VERSUCHE_SZENE:
                 zeile.update(text=zeile.pop("ersatz"), bisher=None, wunsch=None, versuche=VERSUCHE_SZENE,
                              gescheitert=saetze[0])
@@ -487,7 +517,14 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]],
         # Schlusspruefung ueber alle; das Laengenziel hat jede Szene schon fuer sich erfuellt. Einen Befund, der mehrere
         # trifft, koennen einige davon beheben: Offen werden nur die, denen danach noch ein Versuch bleibt. Hat keine
         # mehr einen, werden alle betroffenen offen, und der Lauf haelt.
-        befunde = video_texte.video_pruefen({nr: zeile["text"] for nr, zeile in zeilen.items()})
+        texte = {nr: zeile["text"] for nr, zeile in zeilen.items()}
+        befunde = video_texte.video_pruefen(texte)
+        # Einschuebe sind schon bei der Annahme verglichen. Stoeren kann nur noch eine zurueckgeholte Fassung; dann wird
+        # eine neu geschriebene Szene offen, die ihre eigene noch hat. Gibt es keine, bleibt es so, statt zu halten.
+        neu = {nr for nr, zeile in zeilen.items() if "ersatz" in zeile and zeile["versuche"] + 1 < VERSUCHE_SZENE}
+        for nr, saetze in mischung.video_fehler(texte, zuerst=set(zeilen) - neu).items():
+            if nr in neu:
+                befunde.setdefault(nr, []).extend(saetze)
         mit_versuch = {nr: saetze for nr, saetze in befunde.items() if zeilen[nr]["versuche"] + 1 < VERSUCHE_SZENE}
         for nr, saetze in (mit_versuch or befunde).items():
             zeilen[nr].update(bisher=zeilen[nr]["text"], wunsch=" ".join(saetze), text=None, clip=None)
@@ -508,6 +545,8 @@ def szenen_abgeben(lauf: Lauf, szenen: list) -> dict:
         lauf.aendern(lambda stand: stand.update(unlesbar=0))
         raise Abgelehnt(f"Eine Abgabe hat höchstens {SZENEN_JE_ABGABE} Szenen, das waren {len(gelesen)}. Es wurde "
                         "keine angenommen.")
+    if lauf.daten.mischung:
+        _mischung_anhaengen(gelesen, szenen)
     fehler, ziel = _szenen_pruefen(lauf, gelesen), _ziel_woerter(lauf)
 
     def eintragen(stand: dict) -> tuple[list[int], dict[int, list[str]], tuple[int, str] | None]:
@@ -574,16 +613,24 @@ def _regeln(lauf: Lauf, daten: dict) -> dict:
     umfang = (f"{SZENEN_MIN} bis {SZENEN_MAX} Szenen über alle Stufen. Eine Szene behält die Bildart aus der "
               "Gliederung." if bauplan is None else
               f"Genau {len(bauplan['szenen'])} Szenen, jede mit der Bildart ihres Platzes im Bauplan.")
-    return {"zaun": KONZEPT_ZAUN, "schreibvorgabe": _schreibvorgabe(lauf, daten["skill"] is not None),
-            "wunsch": WUNSCH_REGEL, "werkbuch": WERKBUCH_REGEL, "umfang": umfang,
-            "stufen": STUFEN_REGEL, "belege": _belegregeln(eigen),
-            "bild": bild if bauplan is not None else f"{bild}\n{ABWECHSLUNG}",
-            "formen": {"konzept": KONZEPT_FORM, "gliederung": GLIEDERUNG_FORM, "szenen": SZENEN_FORM}}
+    regeln = {
+        "zaun": KONZEPT_ZAUN, "schreibvorgabe": _schreibvorgabe(lauf, daten["skill"] is not None),
+        "wunsch": WUNSCH_REGEL, "werkbuch": WERKBUCH_REGEL, "umfang": umfang,
+        "stufen": STUFEN_REGEL, "belege": _belegregeln(eigen),
+        "bild": bild if bauplan is not None else f"{bild}\n{ABWECHSLUNG}",
+        "formen": {"konzept": KONZEPT_FORM, "gliederung": GLIEDERUNG_FORM, "szenen": SZENEN_FORM}}
+    if lauf.daten.mischung:
+        regeln["mischung"] = mischung.regel(mit_figur(daten), clip_szenen(daten))
+        regeln["formen"]["mischung"] = mischung.MISCHUNG_FORM
+    return regeln
 
 
 def _szene_zeigen(zeile: dict) -> dict:
     if zeile["text"] is not None:
-        return {"nr": zeile["nr"]}
+        if "mischung" not in zeile["text"]:
+            return {"nr": zeile["nr"]}
+        einschuebe = [{feld: e[feld] for feld in ("art", "motiv") if feld in e} for e in zeile["text"]["mischung"]]
+        return {"nr": zeile["nr"], "einschuebe": im_zaun(_json_zeile(einschuebe, True))}
     return {"nr": zeile["nr"], "bildart": zeile["bildart"],
             "wunsch": None if zeile["wunsch"] is None else im_zaun(zeile["wunsch"]),
             "bisher": None if zeile["bisher"] is None else im_zaun(_json_zeile(zeile["bisher"], True))}

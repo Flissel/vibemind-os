@@ -4,7 +4,8 @@ Der Ort kommt nur aus der Umgebungsvariable ``VIDEO_REGIE_ARBEIT``; es gibt kein
 ein Ordner direkt darunter, sein Name ist die Kennung (``JJJJMMTT-HHMM-<4 hex>``). Darin:
 
 - ``lauf.json``: der Auftrag, genau die Felder von ``Auftragsdaten``. Schreibt der Betreiber (``Lauf.anlegen``), danach
-  aendert ihn kein Programm. Die Marke, ``auch_entwurf``, ``stimme`` und ``bildweg`` stehen nur hier.
+  aendert ihn kein Programm. Die Marke, ``auch_entwurf``, ``stimme``, ``bildweg``, ``mischung`` und ``credits`` stehen
+  nur hier.
 - ``stand.json``: wie weit der Lauf ist (Felder siehe unten). Gelesen mit ``stand()``, geaendert nur mit
   ``aendern(fn)``.
 - ``protokoll.jsonl``: eine Zeile je Ereignis, nur angehaengt.
@@ -32,6 +33,7 @@ Felder, die erst im Lauf dazukommen:
 - ``sitzung_offen``: die laufende Sitzung mit ``rolle``, ``vorher`` und ``datum`` (Budgetstand vor dem Start),
   ``max_turns``, ``heim``, ``pid`` und ``gestartet``. Steht es nach einem Absturz noch da, sind ihre Aufrufe noch nicht
   gezaehlt.
+- ``vertont_von``: in einer Vertonung die Kennung des stummen Laufs.
 - ``deckel_bis``: je Rolle die Grenze der Aufrufe, die der Betreiber mit ``--deckel-plus`` gehoben hat.
 """
 
@@ -67,6 +69,7 @@ AUFTRAG_DATEI = "lauf.json"
 STAND_DATEI = "stand.json"
 PROTOKOLL_DATEI = "protokoll.jsonl"
 STAND_VERSION = 1
+VERTONT_VON = "vertont_von"         # Feld im Stand: die Kennung des stummen Laufs
 
 # Schritte eines Laufs, in dieser Reihenfolge (``Lauf.schritt``)
 KONZEPT = "konzept"
@@ -86,6 +89,7 @@ ZIELGRUPPE_MAX = 300
 BESCHREIBUNG_MAX = 8000
 FIRMA_MAX = 80
 MINUTEN_MIN, MINUTEN_MAX = 3, 5
+CREDITS_MAX = 100
 
 TAKT_S = 0.05
 # So lange gilt ein verweigerter Zugriff als kurze Ueberschneidung (nur Windows kennt sie). Der Rechner ist oft
@@ -152,7 +156,8 @@ def _einzeilig(text: str) -> bool:
 @dataclass(frozen=True)
 class Auftragsdaten:
     """Was der Betreiber bestellt: entweder ein fertiges Konzept (``konzept_pfad``) oder Thema, Zielgruppe und
-    Minuten. Ungueltige Angaben sind schon beim Erzeugen ein ``LaufFehler``."""
+    Minuten. ``mischung``: Szenen tragen Einschuebe; ``credits`` ist die Obergrenze fuer deren bezahlte Bilder und
+    Clips. Ungueltige Angaben sind schon beim Erzeugen ein ``LaufFehler``."""
 
     mandant: str
     thema: str = ""
@@ -168,6 +173,8 @@ class Auftragsdaten:
     stimme: str = "stumm"
     bildweg: str = "kein"
     halt_nach_konzept: bool = False
+    mischung: bool = False
+    credits: int = 0
 
     def __post_init__(self) -> None:
         _fordern(_passt(MANDANT, self.mandant), "Die Marke des Laufs ist keine gültige Kennung.")
@@ -192,6 +199,10 @@ class Auftragsdaten:
         _fordern(self.bildweg in BILDWEGE, "Der Bildweg muss kein oder mcp sein.")
         _fordern(isinstance(self.auch_entwurf, bool) and isinstance(self.halt_nach_konzept, bool),
                  "Die Schalter für Entwurf und Halt nach dem Konzept müssen wahr oder falsch sein.")
+        _fordern(isinstance(self.mischung, bool), "Der Schalter für die Mischung muss wahr oder falsch sein.")
+        _fordern(type(self.credits) is int and 0 <= self.credits <= CREDITS_MAX,
+                 f"Die Obergrenze der Credits ist eine ganze Zahl von 0 bis {CREDITS_MAX}.")
+        _fordern(self.mischung or self.credits == 0, "Credits gibt es nur mit Bildern und Clips, nicht nur mit Folien.")
 
     def _auftrag_pruefen(self) -> None:
         _fordern(len(self.thema.strip()) >= THEMA_MIN and len(self.thema) <= THEMA_MAX,
@@ -235,6 +246,10 @@ def _bytes(text: str) -> bytes:
     return text.encode("utf-8", "backslashreplace")
 
 
+ABHILFE_DATEI = ("Schließ Programme, die sie offen halten, oder stell sie aus einer Sicherung wieder her. Geht beides "
+                 "nicht, leg einen neuen Lauf an.")
+
+
 def _json_lesen(datei: Path) -> dict | None:
     """Das Objekt aus ``datei`` oder ``None``, wenn sie fehlt; alles andere ist ``LaufFehler``."""
     try:
@@ -243,9 +258,9 @@ def _json_lesen(datei: Path) -> dict | None:
     except FileNotFoundError:
         return None
     except (OSError, ValueError, RecursionError) as ausnahme:
-        raise LaufFehler(f"{datei.name} ist nicht lesbar.") from ausnahme
+        raise LaufFehler(f"{datei.name} ist nicht lesbar. {ABHILFE_DATEI}") from ausnahme
     if not isinstance(daten, dict):
-        raise LaufFehler(f"{datei.name} ist nicht lesbar.")
+        raise LaufFehler(f"{datei.name} ist nicht lesbar. {ABHILFE_DATEI}")
     return daten
 
 
@@ -400,7 +415,7 @@ class Lauf:
     def stand(self) -> dict:
         daten = self.lesen_json(STAND_DATEI)
         if daten is None or not _stand_gueltig(daten):
-            raise LaufFehler("Der Stand des Laufs ist nicht lesbar.")
+            raise LaufFehler(f"{STAND_DATEI} ist nicht lesbar. {ABHILFE_DATEI}")
         return daten
 
     def aendern(self, fn: Callable[[dict], T]) -> T:

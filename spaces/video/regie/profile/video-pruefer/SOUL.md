@@ -16,6 +16,8 @@ Woran du misst:
   er dran? Wo würde er abschalten, wo versteht er etwas nicht? Solche Szenen bekommen nachbessern.
 - Bilder siehst du nur mit bild_ansehen, wenn die regeln es erlauben. Über ein Bild, das du nicht sahst, urteilst du
   nicht; sahst du keines, ist aussehen nicht_geprueft.
+- Einschübe: Prüf das motiv gegen den Satz, nicht das Aussehen des Bildes. Steht im_video auf false, kam das Bild nicht
+  zustande; laste das nie der Szene an.
 - Stehen befunde dabei, prüfe auch, ob das damals Verlangte jetzt umgesetzt ist.
 
 Was du schreibst:

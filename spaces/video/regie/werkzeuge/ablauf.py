@@ -3,6 +3,7 @@
     python -m spaces.video.regie.werkzeuge.ablauf neu --mandant firma-a --thema ... --zielgruppe ... --minuten 4
     python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --trocken
     python -m spaces.video.regie.werkzeuge.ablauf fortsetzen <kennung> --zugang-regie ... --zugang-pruefer ... --budget ...
+    python -m spaces.video.regie.werkzeuge.ablauf vertonen <kennung>
     python -m spaces.video.regie.werkzeuge.ablauf stand <kennung>
     python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "..."
 
@@ -37,12 +38,12 @@ from spaces.video.regie.probe.lauf import Abrufen, Starten, _budget_laden
 from spaces.video.regie.skills.ablage import ABLAGE_VAR, ablage
 from spaces.video.regie.skills.grenzen import SZENEN_MAX, SZENEN_MIN
 
-from . import bericht, trocken, werkbuch
-from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, video_zusammenfuegen,
-                    warten, werkbank_frei)
+from . import bericht, medien, sichtpruefung, trocken, vertonen, werkbuch
+from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, medien_holen,
+                    video_zusammenfuegen, warten, werkbank_frei)
 from .bauteile import Bauteile
-from .lauf import (ARBEIT_VAR, BAUEN, BILDWEGE, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN,
-                   Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel, deckel, sperre)
+from .lauf import (ARBEIT_VAR, BAUEN, BILDWEGE, CREDITS_MAX, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN,
+                   ZUSAMMENFUEGEN, Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel, deckel, sperre)
 from .sitzung import SATZ_LAEUFT_NOCH, HermesSitzung, Sitzung, laufende, verbrauch
 from .texte import KONZEPT_SEITE, _seite_lesen, gliederung_ableiten, konzept_freigeben
 from .vorgaben import Bausteine, material_erneuern, vorbereiten, vorgaben
@@ -54,7 +55,15 @@ PLUS_MAX = 50                       # so viele Aufrufe mehr gibt ``--deckel-plus
 SATZ_DECKEL = ("Der Deckel dieses Laufs ist erreicht. Mehr Aufrufe gibt es nur mit: fortsetzen {kennung} --deckel-plus "
                f"<1 bis {PLUS_MAX}>")
 SATZ_OHNE_FORTSCHRITT = "Die Sitzung endete ohne Fortschritt."
+SATZ_NUR_BAUEN = "Für diesen Schritt müsste ein Modell antworten, mit --nur-bauen gibt es keins."
 SATZ_SITZUNGEN = f"Nach {SITZUNGEN_MAX} Sitzungen ist Schluss für diesen Start. Der Lauf lässt sich fortsetzen."
+
+SATZ_KEINE_BILDER = ("Die Bilderzeugung am PC läuft nicht, und bezahlen kann der Lauf nichts. Statt der "
+                     "fehlenden Bilder stünden nur Folien im Video. Starte die Bilderzeugung am PC und dann noch "
+                     "einmal: {befehl}. Oder leg den Lauf neu an, mit --credits N für bezahlte Bilder oder mit "
+                     "--nur-folien ohne Bilder.")
+SATZ_VERTONUNG_LUECKE = ("Der Vertonung fehlt mindestens ein Bild oder Clip, und neue gibt es gerade nicht: {grund} "
+                         "Die Vertonung läuft trotzdem weiter, dort bleibt die Folie.")
 
 # Ohne diese Angaben laeuft ein Video anders, als der Betreiber es kennt: ohne Video-Skill, ohne die Bilder, Codes und
 # Wissensquellen der Marke, ohne Musik oder mit einer anderen Stimme. Der Arbeiter der Werkbank bekommt sie von seinem
@@ -63,6 +72,7 @@ _ORDNER, _WURZELN = (ABLAGE_VAR, "MARKETING_STIL_ABLAGE"), ("WERKBANK_BILD_WURZE
 _UMGEBUNG = _ORDNER + _WURZELN + ("WERKBANK_ROWBOAT_QUELLEN",)
 _UMGEBUNG_STIMME = ("WERKBANK_STIMME", "TON_ELEVENLABS_STIMMEN", "MARKETING_VIDEO_MUSIK_ORDNER")
 _UMGEBUNG_DIENST = ("TON_STIMMEN_ORDNER",)      # nur, wenn der Sprech-Dienst spricht
+_UMGEBUNG_MISCHUNG = ("FASTEMBED_CACHE_PATH",)  # ohne das Messmodell wird kein Bild beschafft
 
 SitzungStarten = Callable[[Lauf, str, int], Sitzung]
 Melden = Callable[[str], None]
@@ -72,10 +82,11 @@ Melden = Callable[[str], None]
 
 
 def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: Bauteile, *, konzept_frei: bool = False,
-           trockenlauf: bool = False, melden: Melden = lambda _: None) -> str:
+           trockenlauf: bool = False, mit_kosten: bool = False, melden: Melden = lambda _: None) -> str:
     """Bereitet den Lauf vor und tut Schritt um Schritt, bis er ``FERTIG`` ist, haelt (``HALT``) oder auf den
-    Betreiber wartet (``HALT_KONZEPT``). ``konzept_frei`` gibt ein wartendes Konzept frei. ``LaufFehler``, wenn sich der
-    Lauf nicht vorbereiten laesst. Der Aufrufer haelt die Sperre des Laufs."""
+    Betreiber wartet (``HALT_KONZEPT``). ``konzept_frei`` gibt ein wartendes Konzept frei; nur ``mit_kosten`` darf
+    Bilder und Clips bezahlen. ``LaufFehler``, wenn sich der Lauf nicht vorbereiten laesst. Der Aufrufer haelt die
+    Sperre des Laufs."""
     if lauf.stand()["halt"] is not None:
         return HALT
     if lauf.schritt() != FERTIG:
@@ -95,7 +106,8 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
         if schritt == HALT_KONZEPT:
             return HALT_KONZEPT
         if schritt == FERTIG:
-            if not lauf.stand().get("trocken"):         # aus Mustertexten wird keine Lehre
+            # Aus Mustertexten wird keine Lehre, und der Befund einer vertonten Fassung steht schon beim stummen Lauf
+            if not (lauf.stand().get("trocken") or lauf.stand().get(vertonen.VERTONT_VON)):
                 werkbuch.eintragen(lauf)
             bericht.schreiben(lauf)
             return FERTIG
@@ -103,7 +115,9 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
             continue
         beginn = time.monotonic()
         if schritt == BAUEN:
-            alle_bauen(lauf, bauteile)
+            with contextlib.suppress(Angehalten):
+                medien_holen(lauf, bauteile, mit_kosten=mit_kosten and not trockenlauf)
+                alle_bauen(lauf, bauteile)
         elif schritt == ZUSAMMENFUEGEN:
             with contextlib.suppress(Angehalten):       # der Halt steht im Stand
                 video_zusammenfuegen(lauf, bauteile)
@@ -247,11 +261,39 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
     melden(f"Ordner: {lauf.ordner}")
     melden(f"Kosten: höchstens {deckel('regie', SZENEN_MAX)} Aufrufe der Regie und {deckel('pruefer', SZENEN_MAX)} des "
            "Prüfers.")
+    if lauf.daten.mischung:
+        melden(f"Bilder und Clips: Obergrenze {lauf.daten.credits} Credits für dieses Video. "
+               + ("Der Lauf geht dann nur mit --mit-kosten." if lauf.daten.credits
+                  else "Es wird nichts Bezahltes bestellt."))
     if lauf.daten.stimme == "setup":
         melden(f"Mit Stimme: {SZENEN_MIN} bis {SZENEN_MAX} Szenen werden gesprochen, nachgebesserte noch einmal. Über "
                f"ElevenLabs kostet das. Die Tagesgrenze liegt bei {video_stimme.tagesgrenze()} Szenen.")
-    melden(f"Es läuft noch nichts. Weiter mit: starten {lauf.kennung}")
+    schalter = " --mit-kosten" if lauf.daten.credits or lauf.daten.stimme == "setup" else ""
+    melden(f"Es läuft noch nichts. Weiter mit: starten {lauf.kennung}{schalter}")
     return 0
+
+
+def _vertonen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | None) -> int:
+    schilder: dict[int, str] = {}
+    for nr, name in args.schild:
+        if not (nr.isascii() and nr.isdigit()):
+            raise LaufFehler("--schild braucht die Nummer einer Szene und den neuen Namen.")
+        if schilder.setdefault(int(nr), name) != name:
+            raise LaufFehler(f"Für Szene {nr} stehen zwei verschiedene Schilder da.")
+    quelle = _laden(args)
+    lauf, namen = vertonen.anlegen(quelle, bausteine or Bausteine.echt(), schilder)
+    melden(f"Angelegt: {lauf.kennung}, vertonte Fassung von {quelle.kennung}")
+    melden(f"Ordner: {lauf.ordner}")
+    for alt, neu in namen.items():
+        melden(f"Schild geändert: „{alt}“ heißt jetzt „{neu}“")
+    texte = [szene["text"]["sprechtext"] for szene in lauf.stand()["szenen"]]
+    melden(f"Zu sprechen: {len(texte)} Szenen, {sum(map(len, texte))} Zeichen. Mit der bezahlten Stimme kostet das.")
+    melden(f"Es läuft noch nichts. Weiter mit: starten {lauf.kennung} --nur-bauen --mit-kosten")
+    return 0
+
+
+def _keine_sitzung(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+    return Sitzung(0, "", SATZ_NUR_BAUEN)
 
 
 def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
@@ -265,11 +307,56 @@ def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
         melden("WERKBANK_ELEVENLABS_TAG ist nicht gesetzt, es gilt die Vorgabe aus dem Code.")
 
 
+def _credits_nennen(lauf: Lauf, mit_kosten: bool, melden: Melden) -> None:
+    """``LaufFehler``, wenn dieser Start etwas bestellen koennte und der Schalter fehlt, oder wenn er bezahlen soll,
+    noch Geld uebrig hat und nicht darf: Der Lauf wuerde sonst ohne die bezahlten Bilder fertig."""
+    sperre = medien.sperrsatz(lauf)
+    if sperre:
+        if mit_kosten and medien.ausgegeben(lauf) < lauf.daten.credits and medien.zu_beschaffen(lauf):
+            raise LaufFehler(sperre)
+        melden(sperre)
+    elif medien.kann_kosten(lauf):
+        grenze = (f"Bilder und Clips dürfen in diesem Film mit allen seinen Vertonungen bis zu {lauf.daten.credits} "
+                  "Credits kosten")
+        if not mit_kosten:
+            raise LaufFehler(f"{grenze}. Weiter geht es nur mit --mit-kosten.")
+        melden(f"{grenze}, ausgegeben sind {medien.film_ausgegeben(lauf):g}.")
+
+
+def _bilder_moeglich(lauf: Lauf, befehl: str, t: Bauteile, melden: Melden) -> None:
+    """``LaufFehler``, wenn aus einem Lauf mit Mischung schon absehbar ein reiner Folienfilm wuerde. Steht die erste
+    Szene, haelt das den Lauf nicht mehr auf: Dann bleibt es bei der Folie und einem Satz im Bericht. Eine Vertonung
+    haelt es nie auf, ihr Film ist bekannt."""
+    bezahlt = medien.kann_kosten(lauf)          # ohne den Schalter kam der Start nicht bis hierher
+    fehlt, neues_bild = medien.vor_dem_bau(lauf, bezahlt=bezahlt)
+    satz = sichtpruefung.bereit(t.quellen.augen) if fehlt else None
+    ohne_quelle = neues_bild and not bezahlt and not _pc_erzeugt_bilder(t)
+    if lauf.stand().get(vertonen.VERTONT_VON) is not None:
+        if satz is not None or ohne_quelle:
+            melden(SATZ_VERTONUNG_LUECKE.format(grund=satz or medien.SATZ_PC_AUS))
+        return
+    noch_einmal = _befehl(lauf, befehl)
+    if satz is not None:
+        raise LaufFehler(f"{satz} {sichtpruefung.ABHILFE.get(satz, '')} Ohne diese Prüfung kommt kein Bild ins Video. "
+                         f"Danach noch einmal: {noch_einmal}. Oder leg den Lauf mit --nur-folien neu an.")
+    if ohne_quelle:
+        raise LaufFehler(SATZ_KEINE_BILDER.format(befehl=noch_einmal))
+
+
+def _pc_erzeugt_bilder(t: Bauteile) -> bool:
+    try:
+        return bool(t.quellen.lokal_laeuft())
+    except Exception:  # noqa: BLE001 - wer nicht antwortet, erzeugt auch nichts
+        return False
+
+
 def _umgebung_nennen(lauf: Lauf, melden: Melden) -> None:
     """Nennt nur Namen, nie Werte."""
     namen = _UMGEBUNG
     if lauf.daten.stimme == "setup":
         namen += _UMGEBUNG_STIMME + (() if video_stimme.direkt_elevenlabs() else _UMGEBUNG_DIENST)
+    if lauf.daten.mischung:
+        namen += _UMGEBUNG_MISCHUNG
     fehlt = [name for name in namen if not os.environ.get(name, "").strip()]
     if fehlt:
         melden(f"In dieser Umgebung nicht gesetzt: {', '.join(fehlt)}")
@@ -320,6 +407,8 @@ def _nichts_laeuft_mehr(lauf: Lauf) -> None:
 def _darf_laufen(lauf: Lauf, args: argparse.Namespace) -> None:
     """``LaufFehler``, wenn dieser Befehl nicht zu diesem Lauf passt; geaendert ist dann noch nichts."""
     stand = lauf.stand()
+    if args.nur_bauen and stand.get(vertonen.VERTONT_VON) is None:
+        raise LaufFehler("--nur-bauen geht nur mit einem Lauf, der mit vertonen entstand.")
     if args.trocken:
         trocken.pruefen(lauf)
     if stand.get("trocken") is True and not args.trocken:
@@ -337,12 +426,35 @@ def _darf_laufen(lauf: Lauf, args: argparse.Namespace) -> None:
     if args.befehl == "fortsetzen" and args.deckel_plus is not None and (stand["halt"] or {}).get("grund") != "deckel":
         raise LaufFehler("--deckel-plus geht nur, wenn der Lauf an seinem Deckel angehalten ist.")
     if args.befehl == "starten" and lauf.schritt() == HALT_KONZEPT:
-        raise LaufFehler(f"Das Konzept wartet auf die Freigabe. Weiter mit: fortsetzen {lauf.kennung}")
+        raise LaufFehler(f"Das Konzept wartet auf die Freigabe. Weiter mit: {_fortsetzen(lauf)}")
+
+
+def _braucht_schalter(lauf: Lauf) -> bool:
+    """Geht dieser Lauf nur mit ``--mit-kosten`` weiter? Ein kaputtes Bestellbuch meldet sich erst beim Weiterfahren."""
+    if lauf.stand().get("trocken"):
+        return False
+    try:
+        return lauf.daten.stimme == "setup" or medien.kann_kosten(lauf)
+    except LaufFehler:
+        return False
+
+
+def _befehl(lauf: Lauf, name: str) -> str:
+    """Zum Abtippen, mit den Schaltern, ohne die es nicht weitergeht."""
+    vertont = lauf.stand().get(vertonen.VERTONT_VON) is not None
+    return (f"{name} {lauf.kennung}" + (" --nur-bauen" if vertont else "")
+            + (" --mit-kosten" if _braucht_schalter(lauf) else ""))
+
+
+def _fortsetzen(lauf: Lauf) -> str:
+    return _befehl(lauf, "fortsetzen")
 
 
 def _halt_saetze(lauf: Lauf, halt: dict[str, Any]) -> list[str]:
-    """Der Satz des Halts und wie es weitergeht; am Deckel steht das schon in seinem Satz."""
-    return [halt["satz"]] + ([] if halt["grund"] == "deckel" else [f"Weiter mit: fortsetzen {lauf.kennung}"])
+    """Der Satz des Halts und wie es weitergeht; am Deckel steht das bis auf ``--mit-kosten`` schon in seinem Satz."""
+    if halt["grund"] != "deckel":
+        return [halt["satz"], f"Weiter mit: {_fortsetzen(lauf)}"]
+    return [halt["satz"]] + (["Dazu gehört auch --mit-kosten."] if _braucht_schalter(lauf) else [])
 
 
 def _konzept_abweichungen(lauf: Lauf, melden: Melden) -> None:
@@ -368,10 +480,14 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
             if not args.mit_kosten:
                 raise LaufFehler("Dieser Lauf spricht mit Stimme, das kann kosten. Weiter geht es nur mit "
                                  "--mit-kosten.")
+        if not args.trocken and lauf.daten.mischung and lauf.daten.credits:
+            _credits_nennen(lauf, args.mit_kosten, melden)
+        if not args.trocken and lauf.daten.mischung:
+            _bilder_moeglich(lauf, args.befehl, t, melden)
         if args.trocken:
             melden("Trockenlauf: Es antwortet kein Modell, die Texte sind Muster.")
-        sitzung: SitzungStarten = trocken.sitzung
-        if not args.trocken:
+        sitzung: SitzungStarten = _keine_sitzung if args.nur_bauen else trocken.sitzung
+        if not (args.trocken or args.nur_bauen):
             sitzung = _hermes_sitzung(args, starten, abrufen)
             _nachzaehlen(lauf, sitzung)
         stand = lauf.stand()
@@ -383,7 +499,7 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
         if konzept_frei:
             _konzept_abweichungen(lauf, melden)
         ende = fahren(lauf, sitzung, bausteine or Bausteine.echt(), t, konzept_frei=konzept_frei, trockenlauf=args.trocken,
-                      melden=melden)
+                      mit_kosten=args.mit_kosten, melden=melden)
         if ende == HALT:
             satz, *weiter = _halt_saetze(lauf, lauf.stand()["halt"])
             melden(f"Angehalten: {satz}")
@@ -392,7 +508,7 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
             return 1
         if ende == HALT_KONZEPT:
             melden(f"Das Konzept ist fertig: {lauf.pfad(KONZEPT_SEITE)}")
-            melden(f"Es lässt sich dort ändern. Freigeben und weiter mit: fortsetzen {lauf.kennung}")
+            melden(f"Es lässt sich dort ändern. Freigeben und weiter mit: {_fortsetzen(lauf)}")
             lauf.aendern(lambda stand: stand.update(konzept_gemeldet=True))
             return 0
         melden(f"Fertig: {lauf.pfad(lauf.stand()['video']['datei'])}")
@@ -452,22 +568,32 @@ def _parser() -> argparse.ArgumentParser:
     neu.add_argument("--stimme", choices=STIMMEN, default="stumm")
     neu.add_argument("--bildweg", choices=BILDWEGE, default="kein")
     neu.add_argument("--halt-nach-konzept", action="store_true")
+    neu.add_argument("--nur-folien", dest="mischung", action="store_false", help="ohne Bilder, Clips und große Figur")
+    neu.add_argument("--credits", type=int, default=0, metavar=f"0..{CREDITS_MAX}",
+                     help="Obergrenze für bezahlte Bilder und Clips; 0 bestellt nichts")
 
     for name, hilfe in (("starten", "einen neuen Lauf fahren"), ("fortsetzen", "nach einem Halt weiterfahren")):
         fahrt = befehle.add_parser(name, help=hilfe)
         fahrt.add_argument("kennung")
-        fahrt.add_argument("--trocken", action="store_true", help="mit Mustertexten, ohne Modell, stumm")
+        weise = fahrt.add_mutually_exclusive_group()
+        weise.add_argument("--trocken", action="store_true", help="mit Mustertexten, ohne Modell, stumm")
+        weise.add_argument("--nur-bauen", action="store_true", help="eine vertonte Fassung bauen, ohne Modell")
         fahrt.add_argument("--zugang-regie", help="Adresse des Zugangs der Regie auf 127.0.0.1")
         fahrt.add_argument("--zugang-pruefer", help="Adresse des Zugangs des Prüfers auf 127.0.0.1")
         fahrt.add_argument("--budget", type=Path, help="Budget-Skript mit der Funktion tagesstand")
         fahrt.add_argument("--hermes", help="Programm hermes, sonst das aus PATH")
         fahrt.add_argument("--python-hermes", default=sys.executable, help="Python für den Werkzeug-Server")
         fahrt.add_argument("--paket-ordner", type=Path, help="Ordner mit dem Paket mcp, falls es Hermes fehlt")
-        fahrt.add_argument("--mit-kosten", action="store_true", help="nötig für einen Lauf mit Stimme")
+        fahrt.add_argument("--mit-kosten", action="store_true",
+                           help="nötig für einen Lauf mit Stimme oder mit Credits für Bilder und Clips")
         if name == "fortsetzen":
             fahrt.add_argument("--deckel-plus", type=int, choices=range(1, PLUS_MAX + 1), metavar=f"1..{PLUS_MAX}",
                                help="so viele Aufrufe mehr für die Rolle, die den Deckel erreicht hat")
 
+    ton = befehle.add_parser("vertonen", help="einen fertigen stummen Lauf als neuen Lauf mit Stimme anlegen")
+    ton.add_argument("kennung")
+    ton.add_argument("--schild", nargs=2, action="append", default=[], metavar=("SZENE", "NAME"),
+                     help="kürzerer Name für den Abschnitt dieser Szene")
     befehle.add_parser("stand", help="zeigen, wo ein Lauf steht").add_argument("kennung")
     urteil = befehle.add_parser("urteil", help="das Wort des Betreibers ins Werkbuch schreiben")
     urteil.add_argument("kennung")
@@ -478,9 +604,10 @@ def _parser() -> argparse.ArgumentParser:
 def _argumente(argv: list[str] | None) -> argparse.Namespace:
     parser = _parser()
     args = parser.parse_args(argv)
-    if args.befehl in ("starten", "fortsetzen") and not args.trocken:
+    if args.befehl in ("starten", "fortsetzen") and not (args.trocken or args.nur_bauen):
         if not (args.zugang_regie and args.zugang_pruefer and args.budget):
-            parser.error("Entweder --trocken oder --zugang-regie, --zugang-pruefer und --budget angeben.")
+            parser.error("Entweder --trocken, --nur-bauen (vertonte Fassung) oder --zugang-regie, --zugang-pruefer und "
+                         "--budget angeben.")
         for zugang in (args.zugang_regie, args.zugang_pruefer):
             try:
                 zugang_pruefen(zugang)
@@ -502,6 +629,8 @@ def main(argv: list[str] | None = None, *, bausteine: Bausteine | None = None, b
     try:
         if args.befehl == "neu":
             return _neu(args, melden)
+        if args.befehl == "vertonen":
+            return _vertonen(args, melden, bausteine)
         if args.befehl == "stand":
             return _stand(args, melden)
         if args.befehl == "urteil":

@@ -1,4 +1,5 @@
-"""Was beim Bauen nach aussen wirkt: Stimme, HyperFrames, ffmpeg, die Frage an die Werkbank, Speicher und Uhr.
+"""Was beim Bauen nach aussen wirkt: Stimme, HyperFrames, ffmpeg, die Frage an die Werkbank, Speicher und Uhr, die
+Quellen der Bilder und Clips.
 
 ``bauen`` ruft alles nur ueber ``Bauteile``; ``Bauteile.echt()`` sind die echten, Tests setzen Attrappen ein. Dieses
 Modul kennt weder Lauf noch Stand."""
@@ -25,6 +26,8 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.marketing.workers.video_stimme import Gesprochen, Satz, StimmeFehler, Tageszaehler
 from spaces.video.regie.skills.probe import WerkbankRenderer
 
+from .medien import Quellen
+
 WERKBANK_URL = "http://127.0.0.1:8155/healthz"      # nie localhost: das kostet je Aufruf rund zwei Sekunden
 WERKBANK_ZEITLIMIT_S = 5                            # schon eine abgelehnte Verbindung dauert hier rund 2 s
 FFMPEG_ZEITLIMIT_S = 600
@@ -32,6 +35,7 @@ VERBINDEN_ZEITLIMIT_S = 1800
 
 WOERTER_JE_MINUTE = 150
 SATZ_MIN_S = 1.0
+DEHNUNG_MAX = 1.4                                   # langsamer sieht man einem Clip an; danach steht sein letztes Bild
 
 
 @dataclass
@@ -41,7 +45,8 @@ class Bauteile:
     ``sprechen(text, stimme, ordner, aussprache=…)`` schreibt eine WAV in ``ordner``; ``rendern(html, roh)``;
     ``normalisieren(roh, ziel, ton)``; ``pruefen(pfad)`` nennt mindestens ``dauer_s``;
     ``zusammenfuegen(clips, ziel, musik, stumm)``; ``standbild(clip, sekunde, ziel)``; ``werkbank()`` ist die Antwort
-    des Arbeiters, ``None`` ohne Arbeiter und ``{}``, wenn sie nicht zu lesen ist; ``speicher_frei()`` in Bytes."""
+    des Arbeiters, ``None`` ohne Arbeiter und ``{}``, wenn sie nicht zu lesen ist; ``speicher_frei()`` in Bytes;
+    ``quellen`` liefern Bilder und Clips; ``clip_zuschneiden(quelle, ziel, dauer_s)``."""
 
     sprechen: Callable[..., Gesprochen]
     rendern: Callable[[Path, Path], None]
@@ -55,6 +60,8 @@ class Bauteile:
     schlafen: Callable[[float], None]
     jetzt: Callable[[], datetime]
     stimme_bereit: Callable[[], bool]
+    quellen: Quellen
+    clip_zuschneiden: Callable[[Path, Path, float], None]
 
     @classmethod
     def echt(cls) -> Bauteile:
@@ -62,7 +69,8 @@ class Bauteile:
                    pruefen=video_rendern.pruefen, zusammenfuegen=_zusammenfuegen,
                    standbild=WerkbankRenderer().standbild, zaehler=Tageszaehler(), werkbank=_werkbank_fragen,
                    speicher_frei=lambda: psutil.virtual_memory().available, schlafen=time.sleep, jetzt=datetime.now,
-                   stimme_bereit=video_stimme.stimme_bereit)
+                   stimme_bereit=video_stimme.stimme_bereit, quellen=Quellen.echt(),
+                   clip_zuschneiden=_clip_zuschneiden)
 
 
 def _werkbank_fragen() -> dict | None:
@@ -76,11 +84,26 @@ def _werkbank_fragen() -> dict | None:
     return daten if isinstance(daten, dict) else {}
 
 
+def _ffmpeg(args: list[str], satz: str) -> None:
+    if video_rendern._lauf(args, FFMPEG_ZEITLIMIT_S, None, {**os.environ, "DO_NOT_TRACK": "1"}) != 0:
+        raise RenderFehler(satz)
+
+
 def _normalisieren(roh: Path, ziel: Path, ton: Path) -> None:
     """Einheitsformat mit dem Ton der Szene, damit sich die Clips ohne Neukodierung verbinden lassen."""
-    args = video_rendern.normal_argumente(roh.resolve(), ziel.resolve(), ton.resolve())
-    if video_rendern._lauf(args, FFMPEG_ZEITLIMIT_S, None, {**os.environ, "DO_NOT_TRACK": "1"}) != 0:
-        raise RenderFehler("Der Clip ließ sich nicht normalisieren.")
+    _ffmpeg(video_rendern.normal_argumente(roh.resolve(), ziel.resolve(), ton.resolve()),
+            "Der Clip ließ sich nicht normalisieren.")
+
+
+def _clip_zuschneiden(quelle: Path, ziel: Path, dauer_s: float) -> None:
+    """Wie in der Werkbank auf Format und Dauer seines Schritts. Ein zu kurzer Clip laeuft hoechstens
+    ``DEHNUNG_MAX``-fach langsamer, den Rest steht sein letztes Bild."""
+    clip_s = video_rendern.pruefen(quelle)["dauer_s"]
+    faktor = min(DEHNUNG_MAX, max(1.0, dauer_s / clip_s)) if clip_s > 0 else 1.0
+    args = video_rendern.clip_argumente(quelle.resolve(), ziel.resolve(), 0.0, dauer_s)
+    filter_ort = args.index("-vf") + 1
+    args[filter_ort] = f"setpts={faktor:.4f}*PTS,{args[filter_ort]}"
+    _ffmpeg(args, "Ein Clip ließ sich nicht zuschneiden.")
 
 
 def _zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None, stumm: bool) -> None:

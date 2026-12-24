@@ -11,6 +11,7 @@ import dataclasses
 import io
 import json
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -26,17 +27,17 @@ from spaces.marketing.workers import video_rendern, video_zusammen
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.marketing.workers.video_stimme import StimmeFehler, Tageszaehler, ZaehlerFehler
 from spaces.video.regie.skills.skill import skill_laden
-from spaces.video.regie.werkzeuge import bauen
+from spaces.video.regie.werkzeuge import bauen, medien, mischung
 from spaces.video.regie.werkzeuge import bauteile as bauteile_modul
 from spaces.video.regie.werkzeuge import lauf as lauf_modul
 from spaces.video.regie.werkzeuge.ablauf import _weiter
-from spaces.video.regie.werkzeuge.bauen import (Angehalten, alle_bauen, standbilder, szene_bauen,
+from spaces.video.regie.werkzeuge.bauen import (Angehalten, alle_bauen, medien_holen, standbilder, szene_bauen,
                                                 video_zusammenfuegen, warten, werkbank_frei)
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler, sperre
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren, skill_stil
-from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, bis_bauen, lauf_anlegen,
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, bis_bauen, einschub, lauf_anlegen,
                                                      lauf_vorbereiten, szene_text, ton_dauer, umgebung_leeren)
 
 JETZT = datetime(2026, 12, 22, 18, 0)
@@ -346,6 +347,230 @@ def test_spiegel_wird_entfernt(tmp_path: Path, lauf: Lauf, teile: BauteileAttrap
     halt = angehalten(lauf, szene_bauen, lauf, 2, teile.bauteile())
     assert halt == {"grund": "bau", "satz": "Szene 2: HyperFrames-Render ist fehlgeschlagen."}
     assert list(renders.iterdir()) == []
+
+
+# --- Mischung ------------------------------------------------------------------------------------
+
+BILD, CLIP = einschub(1), einschub(0, "clip", unterzeile="Schritt für Schritt")
+FIGUR = einschub(3, "figur", schlagwort="Kurz gesagt")
+
+
+@pytest.fixture
+def gemischt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lauf:
+    """Stumm, mit Figur und Mischung; Szene 1: Clip, Bild, Folie, Figur. Beschafft ist noch nichts."""
+    lauf = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=40))
+    lauf.schreiben_json("vorgaben.json", vorgaben(lauf) | {"figur": "tux"})
+    bis_bauen(lauf)
+    text = szene_text(1, ["titel", "stichpunkte", "zitat"]) | {"mischung": [CLIP, BILD, FIGUR]}
+    szene_setzen(lauf, 1, text=text)
+    return lauf
+
+
+def beschafft(lauf: Lauf, teile: BauteileAttrappe) -> dict[str, tuple[str, str]]:
+    medien.beschaffen(lauf, teile.quellen.quellen(), mit_kosten=True)
+    return medien.fertige(lauf)
+
+
+def html(teile: BauteileAttrappe, nr: int = -1) -> str:
+    return teile.seiten[nr]["index.html"].decode("utf-8")
+
+
+def test_gemischte_szene(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    da = beschafft(gemischt, teile)
+    clip_datei, bild_datei = (da[mischung.motiv_schluessel(e)][1] for e in (CLIP, BILD))
+    szene_bauen(gemischt, 1, teile.bauteile())
+    seite = teile.seiten[0]
+    assert seite["clip-1.mp4"] == (gemischt.ordner / clip_datei).read_bytes()
+    assert seite["bild2.jpg"] == (gemischt.ordner / bild_datei).read_bytes()
+    ((quelle, _, dauer_s),) = teile.von("clip_zuschneiden")
+    assert quelle == gemischt.ordner / clip_datei and dauer_s == pytest.approx(6.15)
+    text = html(teile)
+    for wort in ('src="clip-1.mp4"', 'src="bild2.jpg"', "In Ruhe übergeben", "Schritt für Schritt", "Kurz gesagt",
+                 'class="figur mitte"', "Was fehlt mir heute?"):
+        assert wort in text, wort
+    assert 'class="figurname' not in text and "medien/" not in text
+    clip = zeile(gemischt, 1)["clip"]
+    assert [(s["vorlage"], s["ab_satz"]) for s in clip["bild"]["schritte"]] == [
+        ("clipszene", 0), ("bildszene", 1), ("zitat", 2), ("avatar", 3)]
+    assert sorted(p.name for p in (gemischt.ordner / "szenen" / "s1-r0").iterdir()) == [
+        "clip.mp4", "gesprochen.json", "ton.wav"]
+
+
+def test_weiche_blende_an_jeder_grenze_eines_vollbilds(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    beschafft(gemischt, teile)
+    szene_bauen(gemischt, 1, teile.bauteile())
+    text = html(teile)
+    assert text.count("@keyframes blende-wechsel") == text.count("</style>") == 1
+    # die Schritte beginnen bei 6,15, 12,3 und 18,45 s; die Blende ist dort am dichtesten
+    assert re.findall(r"animation:blende-wechsel 0.400s linear ([\d.]+)s both", text) == ["5.950", "12.100", "18.250"]
+
+
+def raender(teile: BauteileAttrappe) -> list[str]:
+    """Die Blenden am Rand der Szene: ``ein`` ohne, ``aus`` mit dem Beginn."""
+    return re.findall(r'<div class="blende ((?:ein|aus)"(?: style="animation-delay:[\d.]+s)?)', html(teile))
+
+
+AUS = 'aus" style="animation-delay:24.250s'                     # 0,2 Sekunden vor dem Ende des Tons
+
+
+@pytest.mark.parametrize("uebergang", ["schnitt", "blende"])
+def test_vollbild_am_rand_blendet_auf_und_ab(gemischt: Lauf, teile: BauteileAttrappe, uebergang: str) -> None:
+    """Sonst springt das letzte Vollbild einer Szene in das erste der naechsten; doppelt blendet nichts."""
+    for nr, erwartet in ((1, [AUS]), (2, ['ein"', AUS])):       # Bild 1 des Videos steht sofort da
+        text = szene_text(nr, uebergang=uebergang) | {"mischung": [einschub(0), FIGUR]}
+        szene_setzen(gemischt, nr, text=text)
+        beschafft(gemischt, teile)
+        szene_bauen(gemischt, nr, teile.bauteile())
+        assert raender(teile) == erwartet
+        assert zeile(gemischt, nr)["text"]["uebergang"] == uebergang
+
+
+def test_folie_am_rand_bleibt_ohne_blende(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    for nr, mischung_, erwartet in ((2, [einschub(1)], [AUS]), (3, [einschub(0)], ['ein"'])):
+        text = szene_text(nr, ["titel", "stichpunkte", "zitat"] if nr == 3 else None) | {"mischung": mischung_}
+        szene_setzen(gemischt, nr, text=text)
+        beschafft(gemischt, teile)
+        szene_bauen(gemischt, nr, teile.bauteile())
+        assert raender(teile) == erwartet
+
+
+def test_zwischen_zwei_folien_keine_blende(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    text = szene_text(1, ["titel", "stichpunkte", "zitat"]) | {"mischung": [FIGUR]}
+    szene_setzen(gemischt, 1, text=text)
+    szene_bauen(gemischt, 1, teile.bauteile())
+    assert re.findall(r"animation:blende-wechsel 0.400s linear ([\d.]+)s both", html(teile)) == ["18.250"]
+
+
+def test_ohne_mischung_gleiche_seite_und_gleicher_stand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                         lauf: Lauf, gemischt: Lauf) -> None:
+    """Fehlen alle Medien, ist die Seite die der Folien, und ein Lauf ohne Mischung merkt von ihr nichts."""
+    ohne, mit = (BauteileAttrappe(tmp_path / name) for name in ("ohne", "mit"))
+    lauf.schreiben_json("vorgaben.json", vorgaben(lauf) | {"figur": "tux"})
+    szene_bauen(lauf, 2, ohne.bauteile())
+    szene_bauen(gemischt, 2, mit.bauteile())
+    assert ohne.seiten == mit.seiten and "blende-wechsel" not in html(ohne)
+    assert "bild" not in zeile(lauf, 2)["clip"]
+    assert zeile(gemischt, 2)["clip"]["bild"] == zeile(gemischt, 2)["text"]["bild"]
+
+
+def test_clip_am_anfang_bleibt_auch_bei_bildart_clip(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    """Die Seite macht aus dem ersten Schritt der Bildart clip sonst einen Titel."""
+    szene_setzen(gemischt, 1, text=zeile(gemischt, 1)["text"] | {"bildart": "clip"}, bildart="clip")
+    beschafft(gemischt, teile)
+    szene_bauen(gemischt, 1, teile.bauteile())
+    assert 'src="clip-1.mp4"' in html(teile)
+
+
+def test_medium_fehlt_beim_bauen(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    """Weg vor dem Bauen oder erst dazwischen: Dort laeuft die Folie, der Lauf haelt nicht."""
+    da = beschafft(gemischt, teile)
+    (gemischt.ordner / da[mischung.motiv_schluessel(CLIP)][1]).unlink()
+    echt = medien.fertige(gemischt)
+    bild_datei = gemischt.ordner / echt[mischung.motiv_schluessel(BILD)][1]
+
+    def dann_weg(lauf: Lauf) -> dict[str, tuple[str, str]]:
+        bild_datei.unlink()
+        return echt
+
+    with pytest.MonkeyPatch.context() as flick:
+        flick.setattr(bauen, "fertige", dann_weg)
+        szene_bauen(gemischt, 1, teile.bauteile())
+    assert gemischt.stand()["halt"] is None
+    schritte = zeile(gemischt, 1)["clip"]["bild"]["schritte"]
+    assert ("bildszene", 1) not in {(s["vorlage"], s["ab_satz"]) for s in schritte}
+    assert ("stichpunkte", 1) in {(s["vorlage"], s["ab_satz"]) for s in schritte}
+    (vermerk,) = protokoll(gemischt, "medium_fehlt")
+    assert vermerk["nr"] == 1 and vermerk["datei"].startswith("medien/")
+    assert "bild2.jpg" not in teile.seiten[-1]
+
+
+def test_zuschnitt_scheitert(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    beschafft(gemischt, teile)
+    teile.zuschnitt_fehler = RenderFehler("C:/geheim")
+    szene_bauen(gemischt, 1, teile.bauteile())
+    schritte = zeile(gemischt, 1)["clip"]["bild"]["schritte"]
+    assert [s["vorlage"] for s in schritte] == ["bildszene", "bildszene", "zitat", "avatar"]
+    assert schritte[0]["datei"] == medien.startbild(gemischt, mischung.motiv_schluessel(CLIP))
+    assert schritte[0]["schlagwort"] == CLIP["schlagwort"] and "bild1.jpg" in teile.seiten[-1]
+    assert gemischt.stand()["halt"] is None and "geheim" not in json.dumps(protokoll(gemischt, "medium_fehlt"))
+
+
+def test_clip_und_startbild_fehlen(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    beschafft(gemischt, teile)
+    teile.zuschnitt_fehler = RenderFehler("kaputt")
+    (gemischt.ordner / medien.startbild(gemischt, mischung.motiv_schluessel(CLIP))).unlink()
+    szene_bauen(gemischt, 1, teile.bauteile())
+    schritte = zeile(gemischt, 1)["clip"]["bild"]["schritte"]
+    assert [s["vorlage"] for s in schritte] == ["titel", "bildszene", "zitat", "avatar"]
+
+
+def test_folien_bilder_kommen_weiter_aus_den_ordnern(tmp_path: Path, gemischt: Lauf, teile: BauteileAttrappe,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    bilder = tmp_path / "bilder"
+    bilder.mkdir()
+    (bilder / "start.png").write_bytes(b"ein Bildschirmbild")
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"screens={bilder}")
+    gemischt.schreiben_json("vorgaben.json", vorgaben(gemischt) | {"bild_ordner": None})
+    text = szene_text(1, ["titel", "stichpunkte"]) | {"mischung": [einschub(2)]}
+    text["bild"]["schritte"][1] = {"vorlage": "bildschirm", "ab_satz": 1, "datei": "screens/start.png",
+                                   "unterschrift": "Die Startseite"}
+    szene_setzen(gemischt, 1, text=text)
+    beschafft(gemischt, teile)
+    szene_bauen(gemischt, 1, teile.bauteile())
+    assert teile.seiten[0]["bild2.png"] == b"ein Bildschirmbild" and "bild3.jpg" in teile.seiten[0]
+
+
+def test_ungueltige_mischung_ergibt_die_folien(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    text = zeile(gemischt, 2)["text"]
+    szene_setzen(gemischt, 2, text=text | {"mischung": [einschub(99, "figur")]})
+    szene_bauen(gemischt, 2, teile.bauteile())
+    assert zeile(gemischt, 2)["clip"]["bild"] == text["bild"] and len(protokoll(gemischt, "mischung_ungueltig")) == 1
+
+
+def test_standbilder_folgen_dem_gemischten_plan(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    szene_setzen(gemischt, 1, text=szene_text(1, ["titel", "stichpunkte"]) | {"mischung": [einschub(2)]})
+    beschafft(gemischt, teile)
+    szene_bauen(gemischt, 1, teile.bauteile())
+    standbilder(gemischt, 1, teile.bauteile())
+    assert [sekunde for _, sekunde, _ in teile.von("standbild")] == pytest.approx([5.9, 12.05, 24.2])
+
+
+def test_medien_holen_unter_der_bausperre(gemischt: Lauf, teile: BauteileAttrappe,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    belegt: list[str] = []
+
+    def beschaffen(*_: Any, mit_kosten: bool) -> None:
+        with pytest.raises(LaufFehler) as fehler, sperre(gemischt.ordner.parent / "bau.sperre", "belegt"):
+            pass
+        belegt.append(f"{fehler.value} {mit_kosten}")
+
+    monkeypatch.setattr(bauen, "beschaffen", beschaffen)
+    medien_holen(gemischt, teile.bauteile(), mit_kosten=True)
+    assert belegt == ["belegt True"]
+    teile.speicher = 0
+    halt = angehalten(gemischt, lambda: medien_holen(gemischt, teile.bauteile(), mit_kosten=True))
+    assert halt["grund"] == "speicher"
+    assert len(belegt) == 1
+
+
+@pytest.mark.parametrize(("fehler", "satz"), [
+    (LaufFehler("Das Bestellbuch des Laufs ist nicht lesbar."), "Das Bestellbuch des Laufs ist nicht lesbar."),
+    (OSError("C:/geheim"), bauen.SATZ_MEDIEN)])
+def test_beschaffen_scheitert(gemischt: Lauf, teile: BauteileAttrappe, monkeypatch: pytest.MonkeyPatch,
+                              fehler: Exception, satz: str) -> None:
+    def beschaffen(*_: Any, **__: Any) -> None:
+        raise fehler
+
+    monkeypatch.setattr(bauen, "beschaffen", beschaffen)
+    halt = angehalten(gemischt, lambda: medien_holen(gemischt, teile.bauteile(), mit_kosten=False))
+    assert halt == {"grund": "medien", "satz": satz}
+    assert "noch einmal" in bauen.SATZ_MEDIEN and "--nur-folien" in bauen.SATZ_MEDIEN
+
+
+def test_ohne_mischung_wird_nichts_geholt(lauf: Lauf, teile: BauteileAttrappe) -> None:
+    teile.speicher = 0                                          # nicht einmal der Bauplatz wird gefragt
+    medien_holen(lauf, teile.bauteile(), mit_kosten=True)
+    assert lauf.stand()["halt"] is None and teile.quellen.aufrufe == [] and not (lauf.ordner / "medien").exists()
 
 
 # --- Ton -----------------------------------------------------------------------------------------
@@ -822,7 +1047,38 @@ def test_echte_bauteile_ohne_aufruf(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subprocess, "Popen", verboten)
     monkeypatch.setattr(bauteile_modul.urllib.request, "urlopen", verboten)
     monkeypatch.setattr(Tageszaehler, "stand", verboten)
-    assert all(callable(teil) for name, teil in vars(Bauteile.echt()).items() if name != "zaehler")
+    teile = vars(Bauteile.echt())
+    assert isinstance(teile["quellen"], medien.Quellen)
+    assert all(callable(teil) for name, teil in teile.items() if name not in ("zaehler", "quellen"))
+
+
+@pytest.mark.parametrize(("clip_s", "dauer_s", "faktor"), [(5, 6, "1.2000"), (5, 9, "1.4000"), (5, 4, "1.0000")])
+def test_clip_zuschneiden_dehnt_hoechstens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clip_s: float,
+                                           dauer_s: float, faktor: str) -> None:
+    gerufen: list[list[str]] = []
+    monkeypatch.setattr(video_rendern, "pruefen", lambda _: {"dauer_s": clip_s})
+    monkeypatch.setattr(video_rendern, "_lauf", lambda args, *_: gerufen.append(args) or 0)
+    quelle, ziel = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    bauteile_modul._clip_zuschneiden(quelle, ziel, dauer_s)
+    soll = video_rendern.clip_argumente(quelle, ziel, 0.0, dauer_s)
+    ort = soll.index("-vf") + 1
+    soll[ort] = f"setpts={faktor}*PTS,{soll[ort]}"
+    assert gerufen == [soll]
+    monkeypatch.setattr(video_rendern, "_lauf", lambda *_: 1)
+    with pytest.raises(RenderFehler):
+        bauteile_modul._clip_zuschneiden(quelle, ziel, dauer_s)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg fehlt")
+def test_clip_zuschneiden_mit_ffmpeg(tmp_path: Path) -> None:
+    """Ein Clip von 1 s auf 2 s: gedehnt auf 1,4 s, danach steht sein letztes Bild."""
+    quelle, ziel = tmp_path / "a.mp4", tmp_path / "b.mp4"
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=1",
+                    "-pix_fmt", "yuv420p", str(quelle)], check=True, stdin=subprocess.DEVNULL)
+    bauteile_modul._clip_zuschneiden(quelle, ziel, 2.0)
+    gemessen = video_rendern.pruefen(ziel)
+    assert gemessen["dauer_s"] == pytest.approx(2.0, abs=0.05)
+    assert (gemessen["breite"], gemessen["hoehe"]) == (1920, 1080)
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="ffmpeg fehlt")

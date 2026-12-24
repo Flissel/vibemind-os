@@ -15,8 +15,9 @@ JSON-Beispiele, Ordner, Pfade mit `<…>`, CSS-Stücke. Ein Wort gilt als gefund
 1. **Vorbereiten:** Setup der Marke, Skill, Bauplan, Material; dazu die Bildprüfung, wenn sie für diese Marke fehlt.
 2. **Schreiben:** Konzept (entfällt mit `--konzept-pfad`), Gliederung (ohne Modell, wenn das Konzept schon passt),
    Szenen. Der Lauf hält nach 3 Ablehnungen (Konzept, Gliederung, Befund), 2 je Szene, 5 unlesbaren Abgaben in Folge.
-3. **Bauen:** je Szene Ton oder Stille, dann der Clip. Gebaut wird nur, wenn 3 GB Speicher frei sind und die Werkbank
-   aus ist oder ihre letzte Meldung höchstens 45 s alt ist und keine Arbeit nennt. Nach 30 Minuten Warten hält der Lauf.
+3. **Bauen:** Bilder und Clips beschaffen (siehe „Mischung“), dann je Szene Ton oder Stille und ihr Clip. Gebaut wird
+   nur, wenn 3 GB Speicher frei sind und die Werkbank aus ist oder ihre letzte Meldung höchstens 45 s alt ist und keine
+   Arbeit nennt. Nach 30 Minuten Warten hält der Lauf.
 4. **Prüfen:** Im ersten Befund kann der Prüfer jede Szene einmal zurückgeben. Sie wird neu geschrieben (scheitert das,
    gilt die frühere Fassung) und gebaut. Was der zweite Befund bemängelt, steht offen im Bericht; das Video entsteht.
 5. **Zusammenfügen**, dann Eintrag ins Werkbuch der Marke (nicht im Trockenlauf) und Bericht.
@@ -32,6 +33,9 @@ python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Th
 python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --konzept-pfad <datei>
 python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --zugang-regie <adresse> --zugang-pruefer <adresse> --budget <skript>
 python -m spaces.video.regie.werkzeuge.ablauf fortsetzen <kennung> --zugang-regie <adresse> --zugang-pruefer <adresse> --budget <skript>
+# Einen fertigen stummen Lauf vertonen: neuer Lauf, dieselben Texte, kein Modell
+python -m spaces.video.regie.werkzeuge.ablauf vertonen <kennung> --schild 6 "Zwei Agenten"
+python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --nur-bauen --mit-kosten
 python -m spaces.video.regie.werkzeuge.ablauf stand <kennung>
 python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das Werkbuch>"
 ```
@@ -57,6 +61,10 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 - **Stimme:** Vorgabe ist stumm. Gesprochen wird nur mit `--stimme setup` bei `neu` und `--mit-kosten` bei jedem Start;
   das kann ElevenLabs kosten und braucht das Ja des Betreibers. Fertiger Ton bleibt; wechselt zwischen zwei Starts der
   Sprechweg (`WERKBANK_STIMME`), werden Szenen mit Ton, aber ohne Clip noch einmal gesprochen.
+- **Vertonen:** `vertonen` legt aus einem fertigen stummen Lauf einen zweiten an, der erste bleibt unverändert. Texte und
+  Befund sind dieselben, alle Clips entstehen neu, weil die Folien dem Ton folgen. Mit `--schild` (Szene, Name) heißt der
+  Abschnitt dieser Szene auf der Folie anders. `--nur-bauen` ruft nie ein Modell; ins Werkbuch kommt kein zweiter Eintrag.
+  Bilder, Clips und Bestellbuch kommen mit; die Obergrenze gilt für alle Fassungen eines Films zusammen.
 - **Rückgabe:** 0 getan (auch der Halt nach dem Konzept), 1 Halt oder Fehler, 2 falsche Angaben.
 
 | Variable (dazu die Ablage, siehe unten) | Wofür |
@@ -69,16 +77,60 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 | `WERKBANK_STIMME`, `TON_ELEVENLABS_STIMMEN`, `ELEVENLABS_API_KEY` | Stimme direkt über ElevenLabs |
 | `TON_DIENST_URL`, `TON_STIMMEN_ORDNER` | Stimme über den Sprech-Dienst |
 | `WERKBANK_ELEVENLABS_TAG`, `MARKETING_VIDEO_MUSIK_ORDNER` | mit Stimme: Szenen am Tag, Musik je Marke |
+| `FASTEMBED_CACHE_PATH` | Ordner mit dem Messmodell, ohne das keine Bilder kommen |
 
 **Ergebnis** in `<VIDEO_REGIE_ARBEIT>/<kennung>/`: `video.mp4` (Probe: `probe-video.mp4`), `bericht.md`, `bericht.json`
-und `konzept.html`, dazu `lauf.json` (Auftrag), `stand.json`, `protokoll.jsonl` und `szenen/` mit Ton und Clips. Nichts
-davon geht von selbst nach Rowboat oder in die Marketing-Datenbank, veröffentlicht wird nichts.
+und `konzept.html`, dazu `lauf.json` (Auftrag), `stand.json`, `protokoll.jsonl`, `medien/` und `szenen/` mit Ton und
+Clips. Nichts davon geht von selbst nach Rowboat oder in die Marketing-Datenbank, veröffentlicht wird nichts.
 
-**Was der Prüfer kann:** Er bekommt Konzept, Skill, Texte und Dauer jeder Szene, weder Ton noch Bilder; das Aussehen
-prüft der Betreiber. `--bildweg mcp` geht nur trocken: Bilder kamen beim Modell nachweislich nicht an (23.12.2026).
+**Was der Prüfer kann:** Er bekommt Konzept, Skill, Texte und Dauer jeder Szene und je Einschub das Motiv und ob er im
+Video ist, weder Ton noch Bilder; das Aussehen prüft der Betreiber. `--bildweg mcp` geht nur trocken: Bilder kamen beim
+Modell nachweislich nicht an (23.12.2026).
 
 **Stand 23.12.2026:** ein echter Lauf, stumm: 8 Szenen, 16 Aufrufe, 23 Minuten. Mit Stimme oder Marke lief noch keiner.
 Vor jedem Lauf müssen beide Abo-Zugänge laufen; jeder Agent hat seine Zeile im Budget (100 am Tag).
+
+### Mischung: Bilder, Clips und die große Figur
+
+Jede Szene trägt neben ihren Folien 1 bis 3 Einschübe: ein Bild, einen kurzen Clip oder die Figur groß. Ein Einschub
+füllt die Fläche ab seinem Satz bis zum nächsten Schritt, Schlagwort und Unterzeile stehen darüber. Die Figur steht
+still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `neu` lässt alle Einschübe weg.
+
+- **Woher:** bezahlt über den Bilddienst, soweit die Obergrenze reicht, sonst über die Bilderzeugung am PC, wenn sie
+  läuft (das Programm startet sie nicht), sonst Folie. Clips gibt es nur bezahlt, höchstens 2 je Video. Kommt ein Clip
+  nicht oder lässt er sich nicht einbauen, steht dort sein Startbild. Ein Bild hat 2 Versuche.
+- **Halt beim Start:** Läuft die Bilderzeugung am PC nicht und kann nichts bezahlt werden, oder fehlt der Bildprüfung
+  etwas, halten `starten` und `fortsetzen` vor dem ersten Modellaufruf und nennen die Auswege. Sobald eine Szene gebaut
+  war oder der Film schon Bilder hat, hält der Lauf dafür nicht mehr: Was dann ausfällt, bleibt Folie, und der Bericht
+  nennt es. Eine Vertonung hält dafür nie, sie nennt beim Start nur die Lücke.
+- **Ein fertiger Lauf holt nichts nach:** Fehlen ihm Bilder, ändert `fortsetzen` daran nichts; dafür braucht es einen
+  neuen Lauf. Darum die Bilderzeugung vor dem Start einschalten oder die Obergrenze hoch genug setzen.
+- **Kosten:** `--credits 40` bei `neu` setzt die Obergrenze (0 bis 100) für den Film: den stummen Lauf und alle seine
+  Vertonungen zusammen. Was eine Fassung bezahlt hat, übernehmen die anderen. Vorgabe ist 0: Dann wird nichts bezahlt
+  und nach keinem Preis gefragt. Darüber brauchen `starten` und `fortsetzen` den Schalter `--mit-kosten`, solange noch
+  etwas zu bestellen sein kann. Er gilt auch für die Stimme.
+- **Wie viel ein Film braucht:** Ein Bild kostet ungefähr 2 Credits, ein Clip ungefähr 8,75 und dazu sein Startbild; vor
+  jeder Bestellung fragt das Programm den Preis. Acht Szenen mit je zwei Einschüben, zwei davon Clips, brauchen also
+  rund 50. Verworfene Bilder kosten auch, mit etwas Luft sind es 60. Reicht es nicht, kommen erst die Clips samt
+  Startbild, dann je Szene der erste Einschub, dann die übrigen: Mit 40 fehlen am Ende rund fünf zweite Bilder, aber
+  keine Szene bleibt ohne. Was fehlt, kommt vom PC oder bleibt Folie.
+- **Bestellbuch:** `<kennung>/medien/bestellbuch.json` hält jede Bestellung fest, bevor sie abgeht. Bricht der Lauf
+  danach ab, sucht `fortsetzen` den Auftrag beim Bilddienst und bestellt ihn nicht noch einmal; als ausgegeben zählt er
+  auch, wenn er sich nicht findet. Die Datei nicht ändern und keinen Ordner einer Fassung löschen: Was sie ausgab, zählt
+  sonst nicht mehr. Ist sie nicht lesbar, auch die einer anderen Fassung, oder ist bei einem kaputten Lauf nicht zu
+  erkennen, ob er zum Film gehört, wird nichts bezahlt: Mit `--mit-kosten` hält schon der Start, solange noch etwas
+  fehlen kann und die Obergrenze noch etwas hergibt, und sagt, welcher Lauf es ist und was zu tun ist. Kaputte Läufe
+  anderer Filme stören nicht.
+- **Neu bezahlt wird** ein Bild nur bei geändertem Motiv, ein Clip auch bei geänderter Bewegung. Sein Startbild gilt
+  weiter, auch beim Wechsel zwischen Clip und Bild. Satz, Schlagwort und Unterzeile kosten nichts.
+- **Trockenlauf:** bestellt nichts und zeichnet Musterbilder, auch mit Obergrenze und ohne `--mit-kosten`.
+- **Prüfung:** Jedes Bild und jeder Clip wird am PC gemessen: Größe, lesbare Schrift, Nähe zum Motiv, Doppeltes,
+  Bewegung. Dazu braucht es Windows, ffmpeg und das Messmodell in `FASTEMBED_CACHE_PATH`; geladen wird es nie von
+  selbst. Ohne sie wird kein Bild beschafft, auch kein bezahltes.
+- **Was sie nicht sieht:** Sehr große Schrift (ab etwa 140 Punkt Höhe) überliest sie oft. Ob ein Bild schön ist, ob
+  Hände und Gesichter stimmen und ob es den Satz trifft, beurteilt sie nicht. Vor dem Veröffentlichen ansehen.
+- **Bericht:** Sekunden je Art, Bilder und Clips nach Herkunft, Credits (auch die des Films, wenn er mehr ausgab), jeder
+  entfallene Einschub mit Grund. Er nennt, was das Video zeigt; Bezahltes, das darin fehlt, steht als eigener Satz da.
 
 ## Umgebung und Ablage
 
@@ -332,7 +384,7 @@ Skill-Machers liegt in `profile/video-skill-macher/` (ohne Werkzeuge, ein Modell
 
 ## Offene Nähte
 
-- Regie: keine eigene Figur der Marke, kein Bewegtbild (Stufe 3), keine Anbindung an Rowboat und Datenbank (Stufe 4).
+- Regie: keine eigene Figur der Marke, keine Anbindung an Rowboat und Datenbank (Stufe 4).
 - Wie die Standbilder eines Vorbilds zum Skill-Macher kommen, ist offen; bis dahin ist im Profil auch `vision` gesperrt.
 - Holen aus Adressen: Es gibt nur `KeinDownload`. `aus_adresse` nimmt jeden `holer`, den ein Aufrufer gibt; jeder
   Download braucht das Ja des Betreibers, darum gibt die Anbindung keinen. Bis dahin: Dateien aus `eingang/`.
