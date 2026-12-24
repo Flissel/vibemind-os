@@ -57,7 +57,7 @@ README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
 # nicht nutzbar", die Liste aus dem Register, der Fehler in Stufe 3 und Transkript und Messung aus dem Katalog. Dazu
 # kommt, was der Betreiber fuer einen Lauf der Regie, fuer das Vertonen und fuer die Mischung samt ihren Kosten wissen
 # muss.
-ZEILEN_MAX = 375
+ZEILEN_MAX = 378
 _PAKETE = ("spaces.video.regie.skills", "spaces.video.regie.katalog", "spaces.video.regie.werkzeuge")
 SCHEMA_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "schema"
 

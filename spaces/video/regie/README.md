@@ -64,7 +64,7 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 - **Vertonen:** `vertonen` legt aus einem fertigen stummen Lauf einen zweiten an, der erste bleibt unverändert. Texte und
   Befund sind dieselben, alle Clips entstehen neu, weil die Folien dem Ton folgen. Mit `--schild` (Szene, Name) heißt der
   Abschnitt dieser Szene auf der Folie anders. `--nur-bauen` ruft nie ein Modell; ins Werkbuch kommt kein zweiter Eintrag.
-  Bilder, Clips und Bestellbuch kommen mit; die Obergrenze gilt über beide Läufe zusammen.
+  Bilder, Clips und Bestellbuch kommen mit; die Obergrenze gilt für alle Fassungen eines Films zusammen.
 - **Rückgabe:** 0 getan (auch der Halt nach dem Konzept), 1 Halt oder Fehler, 2 falsche Angaben.
 
 | Variable (dazu die Ablage, siehe unten) | Wofür |
@@ -93,17 +93,20 @@ Vor jedem Lauf müssen beide Abo-Zugänge laufen; jeder Agent hat seine Zeile im
 
 Jede Szene trägt neben ihren Folien 1 bis 3 Einschübe: ein Bild, einen kurzen Clip oder die Figur groß. Ein Einschub
 füllt die Fläche ab seinem Satz bis zum nächsten Schritt, Schlagwort und Unterzeile stehen darüber. Fehlt sein Medium,
-läuft die Folie weiter, der Lauf hält deshalb nicht. `--nur-folien` bei `neu` lässt alle Einschübe weg.
+läuft die Folie weiter, der Lauf hält deshalb nicht. Die Figur steht still und trägt darum wie ein Clip höchstens 18
+Wörter. `--nur-folien` bei `neu` lässt alle Einschübe weg.
 
 - **Woher:** erst bezahlt über Higgsfield, soweit die Obergrenze reicht, sonst über die Bilderzeugung am PC, wenn sie
   läuft (das Programm startet sie nicht), sonst Folie. Clips kommen zuerst dran und gibt es nur bezahlt, höchstens 2 je
-  Video; ohne Clip steht dort sein Startbild. Ein Bild hat 2 Versuche, ein Clip einen.
-- **Kosten:** `--credits 40` bei `neu` setzt die Obergrenze je Video (0 bis 100). Vorgabe ist 0: Dann wird nichts
-  bezahlt und nach keinem Preis gefragt. Darüber brauchen `starten` und `fortsetzen` den Schalter `--mit-kosten`,
-  solange noch etwas zu bestellen sein kann. Ein Lauf mit Stimme und Credits hat nur diesen einen Schalter für beides.
+  Video. Kommt ein Clip nicht oder lässt er sich nicht einbauen, steht dort sein Startbild. Ein Bild hat 2 Versuche.
+- **Kosten:** `--credits 40` bei `neu` setzt die Obergrenze (0 bis 100) für den Film: den stummen Lauf und alle seine
+  Vertonungen zusammen. Was eine Fassung bezahlt hat, übernehmen die anderen. Vorgabe ist 0: Dann wird nichts bezahlt
+  und nach keinem Preis gefragt. Darüber brauchen `starten` und `fortsetzen` den Schalter `--mit-kosten`, solange noch
+  etwas zu bestellen sein kann. Er gilt auch für die Stimme.
 - **Bestellbuch:** `<kennung>/medien/bestellbuch.json` hält jede Bestellung fest, bevor sie abgeht. Bricht der Lauf
   danach ab, sucht `fortsetzen` den Auftrag bei Higgsfield und bestellt ihn nicht noch einmal; als ausgegeben zählt er
-  auch, wenn er sich nicht findet. Die Datei nicht ändern und nicht löschen. Ist sie nicht lesbar, hält der Lauf.
+  auch, wenn er sich nicht findet. Die Datei nicht ändern und keinen Ordner einer Fassung löschen: Was sie ausgab, zählt
+  sonst nicht mehr. Ist sie nicht lesbar, hält der Lauf; ist es die einer anderen Fassung, wird nichts bezahlt.
 - **Neu bezahlt wird** ein geändertes Motiv, eine geänderte Bewegung und der Wechsel zwischen Bild und Clip. Satz,
   Schlagwort und Unterzeile lassen sich ändern, ohne dass etwas neu bestellt wird.
 - **Trockenlauf:** bestellt nichts und zeichnet Musterbilder, auch mit Obergrenze und ohne `--mit-kosten`.
@@ -112,8 +115,8 @@ läuft die Folie weiter, der Lauf hält deshalb nicht. `--nur-folien` bei `neu` 
   selbst. Fehlt eines davon, wird kein Bild beschafft, auch kein bezahltes, und der Bericht nennt den Grund.
 - **Was sie nicht sieht:** Sehr große Schrift (ab etwa 140 Punkt Höhe) überliest sie oft. Ob ein Bild schön ist, ob
   Hände und Gesichter stimmen und ob es den Satz trifft, beurteilt sie nicht. Vor dem Veröffentlichen ansehen.
-- **Bericht:** Sekunden je Art, Bilder und Clips nach Herkunft, Credits und Obergrenze, jeder entfallene Einschub mit
-  Grund. Er nennt, was das Video zeigt; Bezahltes, das erst nach dem Bauen ankam, steht als eigener Satz da.
+- **Bericht:** Sekunden je Art, Bilder und Clips nach Herkunft, Credits (auch die des Films, wenn er mehr ausgab), jeder
+  entfallene Einschub mit Grund. Er nennt, was das Video zeigt; Bezahltes, das darin fehlt, steht als eigener Satz da.
 
 ## Umgebung und Ablage
 
