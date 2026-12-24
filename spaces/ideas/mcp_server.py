@@ -2867,8 +2867,9 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
                 raise ToolError("idea_prototyp_not_written")
     except Exception as exc:  # noqa: BLE001 - kein Fehler darf einen Auftrag ohne Karte zuruecklassen
         if not _traegt_auftrag(karten_id, auftrag):
-            if not schon_bestellt:
-                _auftrag_zuruecknehmen(auftrag, exc)
+            if schon_bestellt:  # er gehoert einem frueheren Aufruf und laeuft weiter
+                raise ToolError(f"idea_prototyp_order_open: {_fehlername(exc)}") from exc
+            _auftrag_zuruecknehmen(auftrag, exc)
             raise
     return {"auftrag": auftrag, "stand": stand, "fehler": "", "ohne_markenaussehen": False,
             "neu_bestellt": not schon_bestellt, "ausgelassene_karten": 0 if schon_bestellt else ausgelassen,
@@ -2938,8 +2939,11 @@ def _auftrag_zuruecknehmen(auftrag: str, grund: Exception) -> None:
     except ToolError as exc:
         if str(exc) == "entwurfsdienst_error: status=409":  # schon beendet, es laeuft also nichts mehr
             return
-        fehler = grund if isinstance(grund, ToolError) else type(grund).__name__
-        raise ToolError(f"{fehler}; compensation_failed: {exc}") from grund
+        raise ToolError(f"idea_prototyp_order_open: {_fehlername(grund)}; compensation_failed: {exc}") from grund
+
+
+def _fehlername(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, ToolError) else type(exc).__name__
 
 
 # ── Verweis-Karten (idea_verweis) ──

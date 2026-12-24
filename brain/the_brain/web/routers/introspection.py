@@ -3246,6 +3246,10 @@ def _try_ideen_abkuerzung(intent: str, kontext: Any, kg: Any = None):
             # andere Marke als die Vorgabe reist mit; ohne sie gilt die Vorgabe des Entwurfsdienstes.
             from core.custom_spaces import ORG_VORGABE, anfrage_org
             from core.prototyp_bestellung import mit_schluessel
+            if kontext.get("gemerkter_satz"):
+                # "Die erste" ist getippt, der gemerkte Satz davor vielleicht nicht: daraus nie bestellen.
+                return None, ("Einen Prototyp bestelle ich nur auf den ganzen Satz. Öffne die gemeinte Bubble im "
+                              "Ideen-Bereich und tippe dort „Bestelle einen Prototyp“. Bestellt ist nichts."), ""
             marke = anfrage_org()
             if marke is None:
                 return None, "Zu welcher Marke der Prototyp gehört, ist unklar; bestellt ist nichts.", ""
@@ -4364,6 +4368,7 @@ async def _multihop_execute(request: Request):
                 # Antwort auf "Es gibt 2 Bubbles mit dem Titel ...": der gemerkte Satz laeuft
                 # in der gewaehlten Bubble.
                 _ideen_kontext["bubble"] = _bubble_wahl["bubble"]
+                _ideen_kontext["gemerkter_satz"] = True
                 _ideen_satz = _bubble_wahl["rest"]
             elif _bubble_name:
                 # "in der Bubble X": vor dem Aufruf ueber die Bubble-Liste lesen (kein Modell);

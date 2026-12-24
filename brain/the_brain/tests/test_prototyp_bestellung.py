@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,20 @@ def test_genannte_bubble_wird_getroffen_oder_erfragt() -> None:
     assert treffer["argumente"] == {"bubble_id": ANDERE}
     treffer = abk.loese("Bestelle einen Prototyp für die Bubble Winterfest", KONTEXT)
     assert set(treffer) == {"rueckfrage"} and "Winterfest" in treffer["rueckfrage"]
+
+
+@pytest.mark.parametrize("titel, bubble_id", [
+    (["Aufbau neu"], "b0b1e100"),               # "neu" gehoert zum Titel
+    (["Aufbau"], "b0b1e100"),                   # "neu" gehoert zum Befehl
+    (["Aufbau", "Aufbau neu"], None),           # beides moeglich: fragen, nie raten
+])
+def test_neu_am_ende_gehoert_zum_titel_oder_zum_befehl(titel, bubble_id) -> None:
+    bubbles = [{"id": f"b0b1e10{i}", "title": t} for i, t in enumerate(titel)]
+    treffer = abk.loese("Bestelle einen Prototyp für die Bubble Aufbau neu", {**KONTEXT, "bubbles": bubbles})
+    if bubble_id is None:
+        assert set(treffer) == {"rueckfrage"} and "Aufbau neu" in treffer["rueckfrage"]
+    else:
+        assert treffer["argumente"] == {"bubble_id": bubble_id}
 
 
 @pytest.mark.parametrize("bubble", [None, {"id": "1", "title": "Stadtfest"}])
@@ -131,6 +146,7 @@ def test_satz_sagt_ob_bestellt_wurde(anders, teile) -> None:
     ("prototyp_kein_white_paper", "zuerst ein White Paper", "hinweis"),
     ("idea_prototyp_conflict", "von anderer Stelle geändert", None),
     ("idea_prototyp_not_written", "zurückgezogen", None),
+    ("idea_prototyp_order_open: supabase_http_error", "läuft womöglich weiter", None),
     ("entwurfsdienst_unreachable", "antwortet gerade nicht", None),
     ("entwurfsdienst_error", "abgelehnt", None),
     ("entwurfsdienst_invalid_response", "unlesbar", None),
@@ -188,3 +204,65 @@ def test_verweis_dienste_und_staende_wie_im_ideen_dienst() -> None:
 def test_die_app_springt_auf_die_karte() -> None:
     assert abk.ziel_fuer_schritt("idea.prototyp", True, {"bubble_id": BUBBLE}, _antwort(QUITTUNG), KONTEXT) == {
         "space": "ideas", "bubble_id": BUBBLE, "node_id": KARTE}
+
+
+# ── Der ganze Weg durch die Route: nur der getippte Satz bestellt ──
+
+@pytest.fixture
+def senden(monkeypatch):
+    """``senden(satz, kontext, getippt)`` -> (Antwort der Route, Zahl der Aufrufe am Werkzeug)."""
+    import test_ideen_feste_aufrufe_route as route
+    import test_loesch_bestaetigung as gemeinsam
+    from core.desktop_tagesrest import eingabe_zeichen
+    from core.plan_executor import PlanExecutor
+    from web.routers import introspection
+
+    schluessel = "k" * 40
+    monkeypatch.setenv("VIBEMIND_EINGABE_SCHLUESSEL", schluessel)
+    monkeypatch.setenv("VIBEMIND_RUECKWEG_SECRET", "testschluessel-stadtfest")
+    client, pe = gemeinsam._client(monkeypatch)
+    werkzeug = route._Executor(_antwort(QUITTUNG))
+    monkeypatch.setattr(PlanExecutor, "_capture_kg_hits", lambda *a: [])
+    monkeypatch.setattr("core.capability_targets.build_executor", lambda ziel: werkzeug)
+
+    def execute(plan, antwortkanal=None, eingabe_herkunft=None):
+        hop = PlanExecutor(validator=route._Validator())._exec_hop(
+            plan.hops[0], {}, plan_ctx={"plan_id": plan.plan_id, "eingabe_herkunft": eingabe_herkunft})
+        return {"ok": hop.ok, "plan": plan.to_dict(), "state": {}, "elapsed_s": 0.01, "replans": 0,
+                "executed": {"s1": {"ok": hop.ok, "result": hop.result, "error": hop.error,
+                                    "rendered_arg": hop.rendered_arg}}}
+
+    async def suchen(name):
+        return [{"id": BUBBLE, "title": "Stadtfest"}, {"id": ANDERE, "title": "Stadtfest"}] if name == "Stadtfest" else []
+
+    pe.execute = execute
+    monkeypatch.setattr(introspection, "_bubbles_suchen", suchen)
+    verstehen._bubble_offen.clear()
+
+    def los(satz, kontext, getippt):
+        vorher, koepfe = len(werkzeug.calls), {}
+        if getippt:
+            kontext = {**kontext, "eingabe": "getippt"}
+            koepfe = {"X-Vibemind-Eingabe": eingabe_zeichen(schluessel, satz, int(time.time()))}
+        antwort = client.post("/api/multihop/execute", json={"intent": satz, "context": kontext}, headers=koepfe).json()
+        return antwort, len(werkzeug.calls) - vorher
+
+    yield los
+    verstehen._bubble_offen.clear()
+
+
+def test_route_bestellt_nur_getippt(senden) -> None:
+    antwort, aufrufe = senden("Bestelle einen Prototyp", KONTEXT, True)
+    assert aufrufe == 1 and "Der Prototyp ist bestellt." in antwort["final_text"]
+    antwort, aufrufe = senden("Bestelle einen Prototyp", KONTEXT, False)
+    assert aufrufe == 0 and antwort["final_text"] == abk.PROTOTYP_NUR_GETIPPT
+
+
+@pytest.mark.parametrize("getippt", [False, True])
+@pytest.mark.parametrize("wahl, kontext", [("die erste", {"space": "rowboat"}), ("2", KONTEXT)])
+def test_getippte_wahl_loest_keinen_gemerkten_bestellsatz_ein(senden, getippt, wahl, kontext) -> None:
+    """Der gemerkte Satz kann gesprochen gewesen sein; "die erste" macht ihn nicht zum getippten."""
+    antwort, aufrufe = senden("Bestelle einen Prototyp für die Bubble Stadtfest", {"space": "rowboat"}, getippt)
+    assert aufrufe == 0 and "Es gibt 2 Bubbles" in antwort["final_text"]
+    antwort, aufrufe = senden(wahl, kontext, True)
+    assert aufrufe == 0 and "Bestellt ist nichts" in antwort["final_text"]

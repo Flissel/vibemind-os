@@ -643,7 +643,7 @@ def test_ohne_karte_wird_der_auftrag_abgebrochen(server, entwurf, mit, vorhanden
 def test_schon_bestellter_auftrag_wird_nicht_abgebrochen(server, entwurf, mit):
     mit(papier()).stoerung = werfen(server.ToolError("supabase_unreachable"))
     entwurf.bestellt["schon_bestellt"] = True
-    with pytest.raises(server.ToolError, match="^supabase_unreachable$"):
+    with pytest.raises(server.ToolError, match="^idea_prototyp_order_open: supabase_unreachable$"):
         rufen(server)
     assert entwurf.wege == [BESTELLT]
 
@@ -653,7 +653,8 @@ def test_abbruch_scheitert_auch(server, entwurf, mit):
     entwurf.abbruch = server.ToolError("entwurfsdienst_unreachable")
     with pytest.raises(server.ToolError) as fehler:
         rufen(server)
-    assert str(fehler.value) == "supabase_unreachable; compensation_failed: entwurfsdienst_unreachable"
+    assert str(fehler.value) == (
+        "idea_prototyp_order_open: supabase_unreachable; compensation_failed: entwurfsdienst_unreachable")
 
 
 def test_schon_beendeter_auftrag_ist_kein_gescheiterter_abbruch(server, entwurf, mit):
@@ -791,7 +792,7 @@ def test_bewertung_im_letzten_augenblick_bleibt(server, entwurf, mit, stand, weg
 @pytest.mark.parametrize("stand, schon_bestellt, wege, fehler", [
     ("baut", False, [gezeigt(), gezeigt()], "^idea_prototyp_conflict: "),
     ("fehler", False, [BESTELLT, ABGEBROCHEN], "^idea_prototyp_not_written$"),
-    ("fehler", True, [BESTELLT], "^idea_prototyp_not_written$")])
+    ("fehler", True, [BESTELLT], "^idea_prototyp_order_open: idea_prototyp_not_written$")])
 def test_staendige_aenderung_schreibt_nichts(server, entwurf, mit, stand, schon_bestellt, wege, fehler):
     db = mit(papier(), prototyp(stand, ZWEI if stand == "fehler" else EINS))
     entwurf.stand("fertig")

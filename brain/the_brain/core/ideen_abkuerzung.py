@@ -426,6 +426,19 @@ def _bubble(name: Optional[str], kontext: dict) -> dict:
     raise _Rueckfrage(f"Ich finde keine Bubble mit dem Titel „{name.strip()}“.")
 
 
+def _prototyp_name(m: "re.Match[str]", kontext: dict) -> str:
+    """"... für die Bubble Aufbau neu": gehört das "neu" zum Titel? Das sagt die Liste der Bubbles."""
+    kurz, ganz = m.group("n"), m.string[m.start("n"):m.end()].strip()
+    liste = kontext.get("bubbles") if isinstance(kontext.get("bubbles"), list) else []
+    titel = {_normal(b.get("title")) for b in [kontext.get("bubble"), *liste] if isinstance(b, dict)}
+    if _normal(ganz) not in titel:
+        return kurz
+    if _normal(kurz) != _normal(ganz) and _normal(kurz) in titel:
+        raise _Rueckfrage(f"Meinst du die Bubble „{ganz}“ oder „{kurz}“? Öffne die gemeinte und tippe dort "
+                          "„Bestelle einen Prototyp“. Bestellt ist nichts.")
+    return ganz
+
+
 # Obergrenzen des Ideen-Servers (spaces/ideas/mcp_server.py: ARRANGE_NODE_CAP,
 # AUTO_LINK_NODE_CAP). Ordnen verschiebt jede Karte einzeln, Verbinden rechnet nur.
 GRENZEN = {"idea.arrange": 100, "idea.auto_link": 500, "idea.group": 100, "idea.group_layout": 100}
@@ -1026,7 +1039,8 @@ def _loese(text: str, kontext: dict) -> Optional[dict]:
     # ── Prototyp beim Entwurfsdienst bestellen (den Schluessel dafuer haengt der Aufrufer an) ──
     m = re.fullmatch(_PROTOTYP, text, _I)
     if m:
-        bubble_id = _bubble(m.group("n"), kontext)["id"] if m.group("n") else _offene_bubble(kontext)
+        bubble_id = (_bubble(_prototyp_name(m, kontext), kontext)["id"] if m.group("n")
+                     else _offene_bubble(kontext))
         return _treffer("idea.prototyp", {"bubble_id": bubble_id}, "")   # Satz: prototypsatz
 
     # ── formatieren ──
@@ -1465,8 +1479,11 @@ _WERKZEUGFEHLER = {
                                "bestellt habe ich nichts. Versuch es noch einmal."),
     "idea_prototyp_not_written": ("Die Prototyp-Karte ließ sich nicht schreiben; die Bestellung habe ich "
                                   "zurückgezogen."),
+    "idea_prototyp_order_open": ("Die Prototyp-Karte ließ sich nicht schreiben, und der Auftrag läuft womöglich "
+                                 "weiter. Versuch es gleich noch einmal; solange er offen ist, bestelle ich nicht "
+                                 "doppelt."),
     "entwurfsdienst_unreachable": ("Der Entwurfsdienst antwortet gerade nicht; an der Karte ist nichts geändert. "
-                                   "Versuch es später noch einmal."),
+                                   "Versuch es später noch einmal; ein offener Auftrag wird nicht doppelt bestellt."),
     "entwurfsdienst_error": "Der Entwurfsdienst hat die Anfrage abgelehnt; an der Karte ist nichts geändert.",
     "entwurfsdienst_invalid_response": ("Der Entwurfsdienst hat unlesbar geantwortet; an der Karte ist nichts "
                                         "geändert."),
