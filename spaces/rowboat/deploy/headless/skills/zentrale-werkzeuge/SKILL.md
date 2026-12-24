@@ -1,10 +1,10 @@
 ---
 name: zentrale-werkzeuge
-description: "Werkzeuge der Zentrale – nutzen bei GitHub-Fragen (Projekte updaten, Repos, Issues, PRs, Commits, CI/Actions-Status, README), bei Fragen zum eigenen Gitea (Sicherung/Spiegel, Repos, Issues, Commits), wenn neueste Docs/Doku zu einer Bibliothek oder einem Dienst geholt werden sollen, wenn ein Dashboard aus meinen Daten gebaut werden soll und wenn ich sage 'auf meinem PC suchen' oder 'such auf dem Rechner nach …'."
+description: "Werkzeuge der Zentrale – nutzen bei GitHub-Fragen (Projekte updaten, Repos, Issues, PRs, Commits, CI/Actions-Status, README), bei Fragen zum eigenen Gitea (Sicherung/Spiegel, Repos, Issues, Commits), wenn neueste Docs/Doku zu einer Bibliothek oder einem Dienst geholt werden sollen, wenn ein Dashboard aus meinen Daten gebaut werden soll, wenn ich sage 'auf meinem PC suchen' oder 'such auf dem Rechner nach …' und wenn eine Seite im Chrome am PC geöffnet oder gelesen werden soll ('öffne … im Chrome am PC', 'in meinem Browser am PC', 'schau in meinem Konto nach …')."
 tools: [listMcpTools, executeMcpTool, fetch-url, todo-add, file-readText, file-grep, file-list, file-writeText, file-mkdir]
 ---
 
-# Werkzeuge der Zentrale (GitHub lesen, Docs, Dashboard, PC-Suche)
+# Werkzeuge der Zentrale (GitHub lesen, Docs, Dashboard, PC-Suche, Browser am PC)
 
 Alle Werkzeuge hier **lesen nur**. Der MCP-Server `vibemind-werkzeuge` hat genau diese Werkzeuge:
 `github_repos`, `github_issues`, `github_prs`, `github_commits`, `github_ci`, `github_datei`,
@@ -29,6 +29,7 @@ executeMcpTool({serverName: "vibemind-werkzeuge", toolName: "<werkzeug>", argume
 | Dashboard aus meinen Daten | Markdown-Notiz unter `knowledge/Kanal/Dashboards/`, siehe unten |
 | „Auf meinem PC suchen“ | `pc_suchen` mit `{anfrage, art: "name" oder "inhalt", ordner, max_treffer}` |
 | Seite, die eine Anmeldung braucht („schau in meinem Konto nach …“) | `pc_browser` mit `{befehle, zweck}`, siehe unten |
+| Der Betreiber nennt den Chrome oder Browser am PC („öffne … im Chrome am PC“) | `pc_browser`, auch ohne Anmeldung; nie `fetch-url` als Ersatz, nie selbst einen Browser starten |
 
 **Docs:** höchstens 5 Seiten je Anfrage, nicht crawlen. Bei 403 oder 429 nicht auf andere Wege
 ausweichen, sondern das melden. Nur auf Wunsch ablegen unter
@@ -44,9 +45,19 @@ Pfad der Notiz angeben; am PC erscheint sie nach wenigen Minuten im Wissen.
 
 `pc_browser` öffnet und liest Seiten im Chrome am PC des Betreibers, dort, wo er angemeldet ist. Die Regeln:
 
-- **Nur für Aufgaben, die eine Anmeldung brauchen.** Ohne Anmeldung `fetch-url` oder die Netzsuche
-  (`web_search_exa`) nehmen: `fetch-url` holt eine Adresse ohne Anmeldung; der eingebaute Browser ist ein anderes
-  Werkzeug.
+- **Wann:** für Aufgaben, die eine Anmeldung brauchen, und **immer, wenn der Betreiber ausdrücklich den Chrome
+  oder den Browser am PC nennt** („öffne … im Chrome am PC“, „in meinem Browser am PC“), auch wenn die Seite keine
+  Anmeldung braucht. In allen anderen Fällen `fetch-url` oder die Netzsuche (`web_search_exa`) nehmen: `fetch-url`
+  holt eine Adresse ohne Anmeldung; der eingebaute Browser ist ein anderes Werkzeug.
+- **Nennt der Betreiber den Chrome am PC, gibt es keinen Ersatz.** Dann die Seite nicht vorab oder stattdessen mit
+  `fetch-url`, der Netzsuche oder dem eingebauten Browser holen. Scheitert der Aufruf, die `meldung` wörtlich
+  weitergeben und erst danach anbieten, die Seite ohne den Chrome am PC zu holen.
+- **Nie selbst einen Browser starten.** Kein `executeCommand` mit `google-chrome`, `chromium`, `xdg-open` oder
+  Ähnlichem. Die Zentrale läuft auf einem anderen Rechner als der PC; ein dort gestarteter Browser ist nicht der
+  Chrome des Betreibers. Den Chrome am PC erreicht nur `pc_browser`.
+- **„Lies mir vor“ heißt hier: als Text antworten.** Was über `pc_browser` gelesen wurde, steht als Text in der
+  Antwort. Keine Sprachausgabe dafür (kein `text-to-speech`, kein Skill für Stimme laden), außer der Betreiber
+  verlangt ausdrücklich Ton („sprich es“, „als Audio“).
 - Erreichbar sind nur **öffentliche** Adressen. Adressen im eigenen Netz (`localhost`, Geräte- und Dienstnamen im
   Heim- oder Firmennetz, private IP-Adressen) lehnt die Brücke ab; dafür gibt es die anderen Werkzeuge.
 - Alle Befehle einer Aufgabe gehören in **einen Aufruf**: `{befehle: [...], zweck: "..."}` mit 1 bis 10 Befehlen
@@ -89,6 +100,15 @@ Was die Meldungen bedeuten (bei `ok: false` die `meldung` **wörtlich** weiterge
 - „Diese Adresse ist über die Brücke nicht erlaubt.“: die Adresse liegt im eigenen Netz oder ist ungültig; die
   anderen Werkzeuge nehmen.
 - „Der Browser ist beschäftigt …“: ein anderer Aufruf läuft gerade; kurz warten.
+- „Der Arbeits-Tab steht jetzt auf einem anderen Rechner: …“: die Seite hat weitergeleitet (oft auf eine
+  Anmeldeseite oder von `example.org` auf `www.example.org`). Was dort steht, kam nicht zurück. Zum Lesen einen
+  neuen Aufruf **ohne** `goto` senden, zum Beispiel nur `snapshot`; der Betreiber sieht dann den neuen Rechner und
+  bestätigt ihn. Nicht dasselbe `goto` noch einmal senden, das leitet wieder weiter.
+- „Der Arbeits-Tab ist … nicht mehr der aktuelle Tab“ oder „… geschlossen worden“: den Aufruf mit `goto` neu
+  senden; die Brücke öffnet dafür einen neuen eigenen Tab.
+- „Die Erweiterung im Chrome am PC wartet auf die Freigabe …“, „Browser MCP ist am PC pausiert …“ oder „Chrome am
+  PC ist nicht verbunden …“: das kann nur der Betreiber am PC beheben. Wörtlich weitergeben und nicht wiederholen,
+  bis er sagt, dass es erledigt ist.
 - Stehen bei `ok: false` trotzdem `ergebnisse` dabei, sind das die Befehle, die vor dem Fehler noch liefen.
   `abgeschnitten: true` heißt: das Ergebnis ist gekürzt.
 

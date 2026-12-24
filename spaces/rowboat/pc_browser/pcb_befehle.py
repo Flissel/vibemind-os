@@ -53,11 +53,17 @@ class Befehl:
 
 
 class Abgelehnt(ValueError):
-    """Anfrage passt nicht zu den Regeln der Brücke; ``meldung`` ist für Menschen und enthält nie einen Wert."""
+    """Anfrage passt nicht zu den Regeln der Brücke; ``meldung`` ist für Menschen und enthält nie einen Wert.
 
-    def __init__(self, meldung: str) -> None:
+    ``wort`` ist das erste Wort des Befehls, an dem es lag, ``zusatz`` das Wort oder der Schalter darin. Beide kommen
+    ungeprüft vom Aufrufer: Wer sie ausgibt, vergleicht sie vorher mit einer festen Liste.
+    """
+
+    def __init__(self, meldung: str, *, wort: str | None = None, zusatz: str | None = None) -> None:
         super().__init__(meldung)
         self.meldung = meldung
+        self.wort = wort
+        self.zusatz = zusatz
 
 
 # Cc Steuerzeichen, Cf Formatzeichen (Bidi, Nullbreite), Zl/Zp Zeilen- und Absatztrenner.
@@ -187,6 +193,20 @@ def _goto_pruefen(text: str) -> tuple[str, str]:
     return ziel, f"goto {neu}"
 
 
+def ort_aus_adresse(adresse: object) -> str | None:
+    """Rechner einer Adresse, auf der der Arbeits-Tab steht; ``None``, wenn ``goto`` dorthin nicht erlaubt wäre.
+
+    Dieselben Regeln wie für ``goto``: nur http oder https, nur öffentliche Rechner. Leere Tabs (``about:blank``),
+    Seiten des Browsers selbst und Adressen im eigenen Netz ergeben ``None``.
+    """
+    if not isinstance(adresse, str) or not adresse or len(adresse) > MAX_ROH_ZEICHEN:
+        return None
+    try:
+        return _goto_pruefen(f"goto {adresse}")[0]
+    except Abgelehnt:
+        return None
+
+
 # Wörter, die in einem Lese-Befehl nach dem ersten Wort nie stehen dürfen: alles, was klickt, tippt oder gesperrt ist.
 _NICHT_IM_LESEN = frozenset(w for w, k in KLASSEN.items() if k in ("handeln", "gesperrt"))
 _MAX_SCHALTER_ZEICHEN = 20
@@ -202,9 +222,10 @@ def _lesen_pruefen(text: str) -> None:
     for teil in text.split()[1:]:
         klein = teil.lower()
         if klein in _NICHT_IM_LESEN:
-            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {klein}.")
+            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {klein}.", zusatz=klein)
         if teil.startswith("-"):
-            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {teil[:_MAX_SCHALTER_ZEICHEN]}.")
+            raise Abgelehnt(f"In einem Lese-Befehl ist dieses Wort nicht erlaubt: {teil[:_MAX_SCHALTER_ZEICHEN]}.",
+                            zusatz=teil)
 
 
 def einordnen(befehle: object, zweck: object) -> tuple[list[Befehl], str]:
@@ -239,12 +260,16 @@ def einordnen(befehle: object, zweck: object) -> tuple[list[Befehl], str]:
         wort = text.split()[0].lower()
         klasse = KLASSEN.get(wort, "unbekannt")
         if klasse in ("gesperrt", "unbekannt"):
-            raise Abgelehnt(f"Dieser Befehl ist über die Brücke nicht erlaubt: {wort}.")
+            raise Abgelehnt(f"Dieser Befehl ist über die Brücke nicht erlaubt: {wort}.", wort=wort)
         ziel = None
-        if klasse == "oeffnen":
-            ziel, text = _goto_pruefen(text)
-        elif klasse == "lesen":
-            _lesen_pruefen(text)
+        try:
+            if klasse == "oeffnen":
+                ziel, text = _goto_pruefen(text)
+            elif klasse == "lesen":
+                _lesen_pruefen(text)
+        except Abgelehnt as e:
+            e.wort = wort
+            raise
         ergebnis.append(Befehl(text=text, wort=wort, klasse=klasse, ziel=ziel))
     return ergebnis, zweck_text
 

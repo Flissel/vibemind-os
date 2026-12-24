@@ -743,6 +743,95 @@ def test_fenster_zu_viele_ziele_frist_ist_keine_antwort(wurzel):
     assert f.antwort == "keine_antwort"
 
 
+# --- Chrome starten: Hinweis im Fenster, keine gemerkte Freigabe ohne Fenster ------------------------------------
+
+def test_chrome_start_geht_in_die_anfrage():
+    f = Frager("erlauben"); e = Erlaubnis(f, handeln_an=lambda: False)
+    assert e.entscheiden(B(GA), "z", chrome_start=True, chrome_ruhe_min=5).erlaubt
+    assert (f.anfragen[0].chrome_start, f.anfragen[0].chrome_ruhe_min) == (True, 5)
+    assert e.entscheiden(B(GA), "z").erlaubt
+    assert (f.anfragen[1].chrome_start, f.anfragen[1].chrome_ruhe_min) == (False, None)
+    e.entscheiden(B(GA), "z", chrome_start=False, chrome_ruhe_min=5)        # Minuten nur mit dem Hinweis
+    assert (f.anfragen[2].chrome_start, f.anfragen[2].chrome_ruhe_min) == (False, None)
+
+
+def test_gemerkte_freigabe_gilt_nicht_wenn_chrome_startet():
+    f = Frager("erlauben_15"); e = Erlaubnis(f, handeln_an=lambda: False, uhr=Uhr(0.0))
+    assert e.entscheiden(B(GA), "z").erlaubt
+    e.tab_gesetzt(HA)
+    assert e.entscheiden(B("snapshot"), "z").erlaubt and e.entscheiden(B(GA), "z").erlaubt
+    assert len(f.anfragen) == 1                                             # gemerkt: ohne Fenster
+    assert e.entscheiden(B(GA), "z", chrome_start=True, chrome_ruhe_min=5).erlaubt
+    assert len(f.anfragen) == 2 and f.anfragen[1].chrome_start is True     # Chrome startet nie ohne Fenster
+    f.antwort = "keine_antwort"
+    assert not e.entscheiden(B("snapshot"), "z", chrome_start=True, chrome_ruhe_min=None).erlaubt
+    assert len(f.anfragen) == 3
+
+
+@pytest.mark.parametrize("minuten", [5, None])
+def test_fragen_im_prozess_uebergibt_den_chrome_hinweis(tmp_path, minuten):
+    ziel = tmp_path / "anfrage.json"
+    skript = (f"import sys, pathlib; pathlib.Path({str(ziel)!r}).write_text(sys.stdin.readline(), encoding='utf-8'); "
+              f"print('ablehnen')")
+    fragen_im_prozess(Anfrage("z", (GA,), (HA,), True, False, chrome_start=True, chrome_ruhe_min=minuten),
+                      befehl=[sys.executable, "-c", skript], frist_s=GROSSZUEGIG_S)
+    assert json.loads(ziel.read_text(encoding="utf-8")) == {
+        "zweck": "z", "befehle": [GA], "ziele": [HA], "mit_dauer": True, "tab_unbekannt": False,
+        "frist_s": GROSSZUEGIG_S, "chrome_start": True, "chrome_ruhe_min": minuten}
+
+
+CHROME_SATZ = "Chrome läuft nicht. Mit \u201eErlauben\u201c startet die Brücke ihn für diesen Aufruf"
+
+
+def test_chrome_hinweis_text():
+    assert pcb_fenster.chrome_hinweis(A("snapshot")) is None
+    assert pcb_fenster.chrome_hinweis(A("snapshot") | {"chrome_start": False, "chrome_ruhe_min": 5}) is None
+    assert pcb_fenster.chrome_hinweis(A("snapshot", zweck=CHROME_SATZ)) is None    # nie Text des Aufrufers
+    assert pcb_fenster.chrome_hinweis(A("snapshot") | {"chrome_start": True, "chrome_ruhe_min": 5}) == (
+        CHROME_SATZ + " und schließt ihn nach 5 Minuten Ruhe wieder.")
+    assert pcb_fenster.chrome_hinweis(A("snapshot") | {"chrome_start": True, "chrome_ruhe_min": None}) == (
+        CHROME_SATZ + ".")
+    assert pcb_fenster.chrome_hinweis(A("snapshot") | {"chrome_start": True, "chrome_ruhe_min": 1}) == (
+        CHROME_SATZ + " und schließt ihn nach 1 Minute Ruhe wieder.")
+    assert pcb_fenster.chrome_hinweis(A("snapshot") | {"chrome_start": True, "chrome_ruhe_min": 2.5}) == (
+        CHROME_SATZ + " und schließt ihn nach 2,5 Minuten Ruhe wieder.")
+
+
+@pytest.mark.parametrize("zusatz, gut", [
+    ({}, True), ({"chrome_start": False}, True), ({"chrome_start": True, "chrome_ruhe_min": 5}, True),
+    ({"chrome_start": True, "chrome_ruhe_min": None}, True), ({"chrome_start": True, "chrome_ruhe_min": 120}, True),
+    ({"chrome_start": True}, False), ({"chrome_start": "ja"}, False), ({"chrome_start": 1}, False),
+    ({"chrome_start": True, "chrome_ruhe_min": 0}, False), ({"chrome_start": True, "chrome_ruhe_min": 121}, False),
+    ({"chrome_start": True, "chrome_ruhe_min": True}, False), ({"chrome_start": True, "chrome_ruhe_min": "5"}, False),
+    ({"chrome_start": True, "chrome_ruhe_min": float("nan")}, False),
+])
+def test_fenster_prueft_den_chrome_hinweis(zusatz, gut):
+    roh = json.dumps(A("snapshot") | zusatz).encode("utf-8")
+    if gut:
+        assert pcb_fenster._anfrage_lesen(roh)["chrome_start"] is zusatz.get("chrome_start", False)
+    else:
+        with pytest.raises(ValueError):
+            pcb_fenster._anfrage_lesen(roh)
+
+
+def test_fenster_ohne_chrome_start_keine_hinweiszeile(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A("snapshot") | {"chrome_start": False})
+    assert f.chrome_hinweis is None
+
+
+def test_fenster_zeigt_die_hinweiszeile_ueber_der_uebersicht(wurzel):
+    f = pcb_fenster.fenster_bauen(wurzel, A(GA, ziele=(HA,)) | {"chrome_start": True, "chrome_ruhe_min": 5})
+    wurzel.update_idletasks()
+    assert _unsichtbar(wurzel)
+    assert f.chrome_hinweis.cget("text") == CHROME_SATZ + " und schließt ihn nach 5 Minuten Ruhe wieder."
+    assert int(str(f.chrome_hinweis.cget("wraplength"))) > 0
+    assert f.uebersicht.master.pack_slaves()[0] is f.chrome_hinweis
+    assert f.uebersicht.cget("text") == "Befehle: 1\nArt: Öffnen\nZiele:\n  example.org"
+    f.sperre_vorbei(); f.ende_erreicht()
+    f.erlauben.invoke()
+    assert f.antwort == "erlauben"
+
+
 def test_fenster_importiert_tkinter_nicht_beim_laden():
     ergebnis = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import pcb_fenster; "
                                "print('tkinter' in sys.modules)", str(Path(pcb_fenster.__file__).parent)],

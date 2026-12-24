@@ -1,0 +1,6 @@
+{
+  "name": "pc-browser-werkzeug",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": { "@browsermcp/mcp": "2.5.0" }
+}

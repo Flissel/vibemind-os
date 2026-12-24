@@ -29,6 +29,16 @@ from pcb_kind import Kind, KindFehler  # noqa: E402
 PLATZHALTER = Path(__file__).resolve().parent / "pc_browser_platzhalter.py"
 # Dieselbe öffentliche Adresse wie in test_pc_browser_befehle.py.
 OEFFENTLICH = "93.184.216.34"
+STAND = "[stand]"          # so schreibt der Platzhalter die Abfrage von Tab und Adresse ins Protokoll
+
+
+def antwort_wie_das_programm(befehl: str, ort: str = "about:blank", tab: int = 1) -> str | None:
+    """Antworten für Kind-Doubles ohne Prozess: ``tab new`` und die Abfrage in der Form des echten Programms."""
+    if befehl == pc_browser.TAB_NEU:
+        return f"\u2713 tab new \u2014 tab {tab}"
+    if befehl == pc_browser.ABFRAGE:
+        return f'\u2713 tab list\n* {tab} "T" \u2014 {ort} (yours)\n\u2713 get url\n{ort}'
+    return None
 
 
 def oeffentlich(rechner: str) -> list[str]:
@@ -105,8 +115,10 @@ def dienst(tmp_path: Path, erlaubnis: Platz, *, befehl_zeitlimit_s: float = pc_b
            aufloesen=oeffentlich, kind_bauen=kind, **weiter):
     datei = tmp_path / "befehle.txt"
 
-    def protokoll() -> list[str]:
-        return datei.read_text(encoding="utf-8").splitlines() if datei.exists() else []
+    def protokoll(alles: bool = False) -> list[str]:
+        """Befehle, die das Kind bekam; die Abfragen von Tab und Adresse nur mit ``alles=True``."""
+        zeilen = datei.read_text(encoding="utf-8").splitlines() if datei.exists() else []
+        return zeilen if alles else [z for z in zeilen if z != STAND]
 
     erlaubnis.protokoll = protokoll
     d = Dienst(erlaubnis=erlaubnis, kind=kind_bauen(datei), log=logging.getLogger("test_pc_browser"),
@@ -127,10 +139,12 @@ class FalschesKind:
         return True
 
     def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float, *, neu_starten: bool = True) -> str:
-        self.gesendet.append(argumente[pc_browser.ARGUMENT])
-        if argumente[pc_browser.ARGUMENT].startswith("goto"):
+        befehl = argumente[pc_browser.ARGUMENT]
+        if befehl != pc_browser.ABFRAGE:
+            self.gesendet.append(befehl)
+        if befehl.startswith("goto"):
             raise KindFehler("werkzeug")
-        return "ok"
+        return antwort_wie_das_programm(befehl) or "ok"
 
     def stoppen(self) -> None:
         pass
@@ -144,7 +158,8 @@ def test_vorgaben():
     assert (pc_browser.BEFEHL_ZEITLIMIT_S, pc_browser.MAX_KOERPER, pc_browser.AUFLOESEN_ZEITLIMIT_S) == (20.0, 130_000,
                                                                                                          5.0)
     assert pc_browser.AUFRUF_BUDGET_S == 50.0
-    assert (pc_browser.WERKZEUG, pc_browser.ARGUMENT, pc_browser.TAB_NEU) == ("browser", "command", "tab new")
+    assert (pc_browser.WERKZEUG, pc_browser.ARGUMENT, pc_browser.TAB_NEU) == ("browser", "commands", "tab new")
+    assert pc_browser.ABFRAGE == "tab list\nget url" and pc_browser.LEERER_TAB == "about:blank"
 
 
 def test_fristen_der_kette_bleiben_unter_60_sekunden():
@@ -326,7 +341,13 @@ def test_log_je_aufruf_genau_eine_zeile(tmp_path, caplog, erlaubnis, befehle, au
     with caplog.at_level(logging.INFO):
         d.ausfuehren(befehle, "z")
     assert len(caplog.records) == 1 and ausgang in caplog.records[0].getMessage()
-    assert "eval" not in caplog.text
+    # Das Befehlswort steht nur bei einer Ablehnung der Brücke im Log, und nur als Wort aus einer festen Liste.
+    erwartet = {"abgelehnt": None, "nicht_erlaubt": "eval" if isinstance(befehle, list) else "Form"}[ausgang]
+    zeile = caplog.records[0].getMessage()
+    assert ("gescheitert an" in zeile) == (erwartet is not None)
+    if erwartet:
+        assert zeile.endswith(f"Ausgang nicht_erlaubt, gescheitert an: {erwartet}")
+    assert "eval 1" not in zeile and " 1" not in zeile.split("Ausgang", 1)[1]
 
 
 # --- Ort des Arbeits-Tabs an die Erlaubnis-Stelle melden ---------------------------------------------------------
@@ -341,13 +362,15 @@ def test_tab_meldungen_bei_erfolg(tmp_path):
     assert len(e.tab) == 2                                                     # Tab bleibt, keine neue Meldung
 
 
-def test_tab_unbekannt_nach_handeln(tmp_path):
+def test_ort_nach_handeln_wird_abgefragt_statt_als_unbekannt_gemeldet(tmp_path):
     e = Ja()
-    d, _ = dienst(tmp_path, e)
-    d.ausfuehren(["goto https://example.org", "click Weiter", "get title"], "z")
-    assert [(art, ziel) for art, ziel, _ in e.tab] == [("unbekannt", None), ("gesetzt", "example.org"),
-                                                       ("unbekannt", None)]
-    assert e.tab[2][2][-1] == "click Weiter"
+    d, protokoll = dienst(tmp_path, e)
+    assert d.ausfuehren(["goto https://example.org", "click Weiter", "get title"], "z")["ok"] is True
+    # Der Klick hat den Rechner nicht gewechselt: der Ort bleibt bekannt.
+    assert [(art, ziel) for art, ziel, _ in e.tab] == [("unbekannt", None), ("gesetzt", "example.org")]
+    # Nach jedem Befehl fragt der Dienst Tab und Adresse ab.
+    assert protokoll(alles=True) == ["tab new", "goto https://example.org", STAND, "click Weiter", STAND,
+                                     "get title", STAND]
 
 
 def test_tab_unbekannt_nach_fehler_mitten_im_aufruf(tmp_path):
@@ -418,9 +441,10 @@ def test_kind_stirbt_zwischen_zwei_befehlen_kein_befehl_ohne_tab(tmp_path, modus
     e = Ja()
     d, protokoll = dienst(tmp_path, e, kind_bauen=bauen)
     r = d.ausfuehren(["snapshot", "get title"], "z")
-    assert r == {"ok": False, "art": "fehler", "meldung": "Der Browser meldet einen Fehler bei: get.",
-                 "ergebnisse": [{"befehl": "snapshot", "text": "ok: snapshot", "abgeschnitten": False}]}
-    assert protokoll() == ["tab new", "snapshot"]                       # ``get title`` ging an keine neue Instanz
+    # Die Abfrage nach ``snapshot`` scheitert: ohne geprüften Ort geht auch dessen Ergebnis nicht zurück.
+    assert r == {"ok": False, "art": "fehler", "meldung": "Der Browser meldet einen Fehler bei: snapshot.",
+                 "ergebnisse": []}
+    assert protokoll(alles=True) == ["tab new", "snapshot"]             # nichts ging an eine neue Instanz
     assert [art for art, _, _ in e.tab] == ["unbekannt", "unbekannt"]
     assert d.ausfuehren(["get title"], "z")["ok"] is True
     assert protokoll() == ["tab new", "snapshot", "tab new", "get title"]
@@ -443,26 +467,36 @@ class Uhr:
 
 class MerkKind:
     """Kind-Double ohne Prozess: merkt sich Befehl, Frist und ``neu_starten``; ``bei`` hängt je Befehl eine Aktion an
-    (Uhr vorstellen oder eine Ausnahme werfen)."""
+    (Uhr vorstellen oder eine Ausnahme werfen). Die Abfragen von Tab und Adresse stehen getrennt in ``abfragen``;
+    ``ort`` ist die Adresse, die sie nennen (nach einem ``goto`` dessen Adresse)."""
 
     starts = 1
 
     def __init__(self, bei: dict | None = None) -> None:
         self.gerufen: list[tuple[str, float, bool]] = []
+        self.abfragen: list[tuple[float, bool]] = []
         self.bei = bei or {}
+        self.ort = "about:blank"
 
     def laeuft(self) -> bool:
         return True
 
     def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float, *, neu_starten: bool = True) -> str:
         befehl = argumente[pc_browser.ARGUMENT]
+        if befehl == pc_browser.ABFRAGE:
+            self.abfragen.append((zeitlimit_s, neu_starten))
+            if befehl in self.bei:
+                self.bei[befehl]()
+            return antwort_wie_das_programm(befehl, self.ort)
         self.gerufen.append((befehl, zeitlimit_s, neu_starten))
         aktion = self.bei.get(befehl)
         if isinstance(aktion, BaseException):
             raise aktion
         if aktion is not None:
             aktion()
-        return f"ok: {befehl}"
+        if befehl.startswith("goto "):
+            self.ort = befehl.split()[1]
+        return antwort_wie_das_programm(befehl) or f"ok: {befehl}"
 
     def stoppen(self) -> None:
         pass
@@ -471,8 +505,9 @@ class MerkKind:
 def test_budget_laeuft_vor_dem_zweiten_befehl_ab(tmp_path):
     datei = tmp_path / "befehle.txt"
 
-    def uhr() -> float:            # springt um 100 s, sobald das Kind ``snapshot`` bekommen hat
-        return 100.0 if datei.exists() and len(datei.read_text(encoding="utf-8").splitlines()) >= 2 else 0.0
+    def uhr() -> float:            # springt um 100 s, sobald der Ort nach ``snapshot`` abgefragt ist
+        zeilen = datei.read_text(encoding="utf-8").splitlines() if datei.exists() else []
+        return 100.0 if zeilen[-2:] == ["snapshot", STAND] else 0.0
 
     e = Ja()
     d, protokoll = dienst(tmp_path, e, uhr=uhr)
@@ -488,7 +523,9 @@ def test_budget_laeuft_vor_dem_zweiten_befehl_ab(tmp_path):
 
 def test_budget_laeuft_vor_einem_goto_ab_nichts_geschieht(tmp_path):
     uhr = Uhr()
-    k = MerkKind(bei={"snapshot": lambda: setattr(uhr, "t", 50.0)})
+    k = MerkKind()
+    # Die Zeit läuft ab, sobald der Ort nach ``snapshot`` abgefragt ist.
+    k.bei[pc_browser.ABFRAGE] = lambda: setattr(uhr, "t", 50.0)
     a = Aufloeser([OEFFENTLICH])
     e = Ja()
     d = Dienst(erlaubnis=e, kind=k, log=logging.getLogger("t"), aufloesen=a, uhr=uhr)
@@ -904,8 +941,867 @@ def test_aufgabe_skript_vertrag():
     assert "param([switch]$Install, [switch]$Remove, [switch]$Stop)" in skript
     for teil in ("-RestartCount 999", "-RestartInterval (New-TimeSpan -Minutes 1)",
                  "-ExecutionTimeLimit (New-TimeSpan -Seconds 0)", "-MultipleInstances IgnoreNew", "-AtLogOn",
+                 "-Priority 4",
                  "Stop-ScheduledTask -TaskName $taskName", "Unregister-ScheduledTask", "pythonw.exe", "python.exe",
                  r"logs\rowboat\pc_browser.log", "'pc_browser.py'", "Betreiber-OK"):
         assert teil in skript, teil
     assert "Stop-Process" not in skript and "taskkill" not in skript.lower()
     assert "New-NetFirewallRule" not in skript
+
+
+# --- Anschluss an das echte Programm: eigener Tab, Ort, Zustand der Erweiterung ---------------------------------
+
+ANDERER_RECHNER = ("Der Arbeits-Tab steht jetzt auf einem anderen Rechner: anders.example. Um dort zu lesen, einen "
+                   "neuen Aufruf ohne goto senden (zum Beispiel snapshot); der Betreiber bestätigt ihn am PC.")
+ADRESSE_NICHT_ERLAUBT = pc_browser._ADRESSE_NICHT_ERLAUBT
+
+
+def test_ergebnis_geht_nur_nach_der_abfrage_zurueck_zeit_um_dazwischen(tmp_path):
+    uhr = Uhr()
+    k = MerkKind(bei={"snapshot": lambda: setattr(uhr, "t", 50.0)})
+    d = Dienst(erlaubnis=Ja(), kind=k, log=logging.getLogger("t"), aufloesen=oeffentlich, uhr=uhr)
+    r = d.ausfuehren(["snapshot"], "z")
+    assert (r["art"], r["ergebnisse"]) == ("zeit_um", [])
+    assert [b for b, _, _ in k.gerufen] == ["tab new", "snapshot"] and k.abfragen == []
+
+
+def test_weiterleitung_auf_anderen_rechner_bricht_ab_und_zeigt_ihn_beim_naechsten_aufruf(tmp_path):
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e)
+    r = d.ausfuehren(["goto https://weiter.example/a", "snapshot"], "z")
+    assert r == {"ok": False, "art": "anderer_rechner", "meldung": ANDERER_RECHNER, "ergebnisse": []}
+    assert protokoll() == ["tab new", "goto https://weiter.example/a"]         # ``snapshot`` ging nicht hinaus
+    assert (e.tab[-1][0], e.tab[-1][1]) == ("gesetzt", "anders.example")       # die Erlaubnis-Stelle kennt den Ort
+    # Ein Aufruf ohne ``goto`` liest dort, im selben Tab; bestätigt hat ihn die Erlaubnis-Stelle.
+    r = d.ausfuehren(["snapshot"], "z")
+    assert r["ok"] is True and len(e.aufrufe) == 2
+    assert protokoll() == ["tab new", "goto https://weiter.example/a", "snapshot"]
+
+
+def test_weiterleitung_ins_eigene_netz_wird_nie_gelesen(tmp_path):
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e)
+    r = d.ausfuehren(["goto https://nachinnen.example/", "snapshot"], "z")
+    assert r == {"ok": False, "art": "nicht_erlaubt", "meldung": ADRESSE_NICHT_ERLAUBT, "ergebnisse": []}
+    # Auch der nächste Aufruf liest dort nicht, und am PC erscheint dafür keine Frage.
+    r = d.ausfuehren(["snapshot"], "z")
+    assert r == {"ok": False, "art": "nicht_erlaubt", "meldung": ADRESSE_NICHT_ERLAUBT}
+    assert len(e.aufrufe) == 1 and protokoll() == ["tab new", "goto https://nachinnen.example/"]
+
+
+def test_ort_beim_naechsten_aufruf_mit_namensaufloesung_geprueft(tmp_path):
+    antworten = {"weiter.example": [OEFFENTLICH], "anders.example": ["10.0.0.7"]}
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e, aufloesen=lambda rechner: antworten[rechner])
+    assert d.ausfuehren(["goto https://weiter.example/a"], "z")["art"] == "anderer_rechner"
+    r = d.ausfuehren(["snapshot"], "z")                                       # der Name zeigt ins eigene Netz
+    assert r == {"ok": False, "art": "nicht_erlaubt", "meldung": ADRESSE_NICHT_ERLAUBT}
+    assert len(e.aufrufe) == 1 and "snapshot" not in protokoll()
+
+
+def test_seite_springt_beim_lesen_weiter_ergebnis_bleibt_zurueck(tmp_path):
+    e = Ja()
+    d, _ = dienst(tmp_path, e)
+    r = d.ausfuehren(["goto https://example.org", "get wechsel", "get title"], "z")
+    assert (r["art"], r["meldung"]) == ("anderer_rechner", ANDERER_RECHNER)
+    assert [x["befehl"] for x in r["ergebnisse"]] == ["goto https://example.org"]
+    assert "anders.example" not in json.dumps(r["ergebnisse"])                # der dort gelesene Text bleibt am PC
+
+
+def test_klick_fuehrt_auf_anderen_rechner_danach_wird_nicht_weitergelesen(tmp_path):
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e)
+    r = d.ausfuehren(["goto https://example.org", "click wechsel", "snapshot"], "z")
+    assert (r["art"], [x["befehl"] for x in r["ergebnisse"]]) == ("anderer_rechner", ["goto https://example.org"])
+    assert protokoll() == ["tab new", "goto https://example.org", "click wechsel"]
+    assert (e.tab[-1][0], e.tab[-1][1]) == ("gesetzt", "anders.example")
+
+
+def test_klick_fuehrt_ins_eigene_netz(tmp_path):
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e)
+    r = d.ausfuehren(["goto https://example.org", "click nachinnen", "snapshot"], "z")
+    assert (r["art"], r["meldung"]) == ("nicht_erlaubt", ADRESSE_NICHT_ERLAUBT)
+    assert "snapshot" not in protokoll() and e.tab[-1][0] == "unbekannt"
+
+
+@pytest.mark.parametrize("befehl, art, meldung", [
+    ("click tabtausch", "tab_gewechselt",
+     "Der Arbeits-Tab der Brücke ist nicht mehr der aktuelle Tab. Den Aufruf mit goto neu senden."),
+    ("click zu", "tab_geschlossen", "Der Arbeits-Tab ist geschlossen worden. Den Aufruf mit goto neu senden."),
+    ("click kaputt", "fehler", "Der Browser meldet einen Fehler bei: click."),
+])
+def test_fremder_tab_kein_tab_oder_unklare_antwort_danach_neuer_tab(tmp_path, befehl, art, meldung):
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e)
+    r = d.ausfuehren(["goto https://example.org", befehl, "snapshot"], "z")
+    assert (r["ok"], r["art"], r["meldung"]) == (False, art, meldung)
+    assert [x["befehl"] for x in r["ergebnisse"]] == ["goto https://example.org"]
+    assert protokoll() == ["tab new", "goto https://example.org", befehl]     # kein Befehl in einem fremden Tab
+    assert e.tab[-1][0] == "unbekannt"
+    # Der nächste Aufruf arbeitet in einem neuen eigenen Tab.
+    assert d.ausfuehren(["goto https://example.org", "get title"], "z")["ok"] is True
+    assert protokoll()[3:] == ["tab new", "goto https://example.org", "get title"]
+
+
+def test_fremder_tab_schon_vor_dem_aufruf_neuer_tab_ohne_befehl_im_fremden(tmp_path):
+    class Tauscht(Kind):
+        """Zwischen zwei Aufrufen macht der Betreiber einen anderen Tab zum aktuellen."""
+
+        tauschen = False
+
+        def rufen(self, werkzeug, argumente, zeitlimit_s, **kw):
+            if self.tauschen:
+                self.tauschen = False
+                super().rufen(werkzeug, {pc_browser.ARGUMENT: "click tabtausch"}, 10, neu_starten=False)
+            return super().rufen(werkzeug, argumente, zeitlimit_s, **kw)
+
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e, kind_bauen=lambda datei: Tauscht(
+        [sys.executable, str(PLATZHALTER), "--protokoll", str(datei)]))
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    d._kind.tauschen = True
+    assert d.ausfuehren(["snapshot"], "z")["ok"] is True
+    # Die Abfrage vor der Bestätigung sieht den fremden Tab: ``snapshot`` läuft erst nach einem neuen ``tab new``.
+    assert protokoll(alles=True)[2:] == [STAND, "click tabtausch", STAND, "tab new", "snapshot", STAND]
+    assert e.tab[-1][0] == "unbekannt"
+    # Dasselbe vor einem ``goto``: es lenkt nie den fremden Tab um, sondern läuft in einem neuen eigenen.
+    d._kind.tauschen = True
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    assert protokoll(alles=True)[8:] == ["click tabtausch", STAND, "tab new", "goto https://example.org", STAND]
+
+
+def test_tab_wird_auch_nach_der_bestaetigung_noch_einmal_geprueft(tmp_path):
+    class TauschtBeimFenster(Ja):
+        """Während das Fenster offen ist, macht der Betreiber einen anderen Tab zum aktuellen."""
+
+        kind: Kind | None = None
+
+        def entscheiden(self, befehle, zweck: str) -> Entscheid:
+            if self.kind is not None:
+                self.kind.rufen(pc_browser.WERKZEUG, {pc_browser.ARGUMENT: "click tabtausch"}, 10,
+                                neu_starten=False)
+            return super().entscheiden(befehle, zweck)
+
+    e = TauschtBeimFenster()
+    d, protokoll = dienst(tmp_path, e)
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    e.kind = d._kind
+    r = d.ausfuehren(["goto https://example.com", "snapshot"], "z")
+    assert (r["art"], r["ergebnisse"]) == ("tab_gewechselt", [])
+    assert protokoll()[2:] == ["click tabtausch"]                             # kein ``goto`` im fremden Tab
+
+
+def test_ort_wird_vor_der_bestaetigung_abgefragt_und_bei_nein_geht_nichts_hinaus(tmp_path):
+    class Merkt(Nein):
+        def entscheiden(self, befehle, zweck: str) -> Entscheid:
+            self.vorher = self.protokoll(True)
+            return super().entscheiden(befehle, zweck)
+
+    ja = Ja()
+    d, protokoll = dienst(tmp_path, ja)
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    nein = Merkt()
+    nein.protokoll = protokoll
+    d._erlaubnis = nein
+    assert d.ausfuehren(["get title"], "z")["art"] == "abgelehnt"
+    erstes = list(nein.vorher)
+    assert erstes == ["tab new", "goto https://example.org", STAND, STAND]
+    assert protokoll(alles=True) == erstes                                    # nach dem Nein: nichts
+    # Auch vor einem ``goto`` fragt der Dienst, ob sein Tab noch der aktuelle ist; sonst geht nichts hinaus.
+    assert d.ausfuehren(["goto https://example.org"], "z")["art"] == "abgelehnt"
+    assert nein.vorher == [*erstes, STAND] and protokoll(alles=True) == nein.vorher
+
+
+def test_unerwartete_antwort_auf_tab_new_kein_befehl_ohne_eigenen_tab(tmp_path):
+    class OhneNummer(MerkKind):
+        def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float, *, neu_starten: bool = True) -> str:
+            antwort = super().rufen(werkzeug, argumente, zeitlimit_s, neu_starten=neu_starten)
+            return "ok: tab new" if argumente[pc_browser.ARGUMENT] == pc_browser.TAB_NEU else antwort
+
+    k = OhneNummer()
+    e = Ja()
+    d = Dienst(erlaubnis=e, kind=k, log=logging.getLogger("t"), aufloesen=oeffentlich)
+    r = d.ausfuehren(["goto https://example.org", "snapshot"], "z")
+    assert (r["art"], r["meldung"]) == ("fehler", "Der Browser meldet einen Fehler bei: tab.")
+    assert [b for b, _, _ in k.gerufen] == ["tab new"] and k.abfragen == []
+    # Auch der nächste Aufruf versucht zuerst wieder einen eigenen Tab.
+    d.ausfuehren(["goto https://example.org"], "z")
+    assert [b for b, _, _ in k.gerufen] == ["tab new", "tab new"]
+
+
+def _mit_zustand(tmp_path: Path):
+    zustand = tmp_path / "zustand.txt"
+
+    def bauen(datei: Path) -> Kind:
+        return Kind([sys.executable, str(PLATZHALTER), "--protokoll", str(datei), "--zustand-datei", str(zustand)])
+
+    return zustand, bauen
+
+
+@pytest.mark.parametrize("zustand_text, art, teile", [
+    ("kein_browser", "chrome_nicht_verbunden", ()),
+    ("kopplung", "kopplung", ("Allow", "Code 123 456")),
+    ("kopplung_ohne_code", "kopplung", ("Allow",)),
+    ("pausiert", "pausiert", ("pausiert", "Resume")),
+    ("erweiterung_alt", "version", ("passen nicht zusammen",)),
+])
+def test_zustand_der_erweiterung_beim_ersten_aufruf(tmp_path, zustand_text, art, teile):
+    zustand, bauen = _mit_zustand(tmp_path)
+    zustand.write_text(zustand_text, encoding="utf-8")
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e, kind_bauen=bauen)
+    r = d.ausfuehren(["goto https://example.org", "snapshot"], "z")
+    assert (r["ok"], r["art"], r["ergebnisse"]) == (False, art, [])
+    for teil in teile:
+        assert teil in r["meldung"], teil
+    assert "Code" in r["meldung"] or zustand_text != "kopplung"
+    assert ("Code" in r["meldung"]) == (zustand_text == "kopplung")
+    assert "popup" not in r["meldung"] and "chrome://" not in r["meldung"]    # nie der Wortlaut des Programms
+    assert protokoll() == ["tab new"]
+    # Ist die Erweiterung wieder bereit, klappt der nächste Aufruf mit einem eigenen Tab.
+    zustand.write_text("", encoding="utf-8")
+    assert d.ausfuehren(["goto https://example.org", "snapshot"], "z")["ok"] is True
+    assert protokoll() == ["tab new", "tab new", "goto https://example.org", "snapshot"]
+
+
+def test_erweiterung_pausiert_zwischen_zwei_aufrufen_keine_frage_am_pc(tmp_path):
+    zustand, bauen = _mit_zustand(tmp_path)
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e, kind_bauen=bauen)
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    zustand.write_text("pausiert", encoding="utf-8")
+    r = d.ausfuehren(["snapshot"], "z")
+    assert (r["art"], r["ergebnisse"]) == ("pausiert", [])
+    assert len(e.aufrufe) == 1 and "snapshot" not in protokoll()              # niemand wurde am PC gefragt
+    zustand.write_text("", encoding="utf-8")
+    assert d.ausfuehren(["snapshot"], "z")["ok"] is True
+    assert protokoll() == ["tab new", "goto https://example.org", "snapshot"]  # derselbe Tab, kein neuer
+
+
+def test_log_nennt_weder_adresse_noch_code(tmp_path, caplog):
+    zustand, bauen = _mit_zustand(tmp_path)
+    zustand.write_text("kopplung", encoding="utf-8")
+    d, _ = dienst(tmp_path, Ja(), kind_bauen=bauen)
+    with caplog.at_level(logging.DEBUG):
+        d.ausfuehren(["goto https://example.org"], "z")
+        zustand.write_text("", encoding="utf-8")
+        d.ausfuehren(["goto https://weiter.example/geheim", "snapshot"], "z")
+    assert "123 456" not in caplog.text and "geheim" not in caplog.text and "mail.example" not in caplog.text
+
+
+def test_main_baut_das_kind_aus_der_einstellung_und_startet_es_nicht(tmp_path, monkeypatch):
+    gesehen: dict = {}
+
+    class FalscherServer:
+        def __init__(self, adresse, handler):
+            pass
+
+        def serve_forever(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    def dienst_merken(**kw):
+        gesehen["kind"] = kw["kind"]
+        return Dienst(**kw)
+
+    ordner = tmp_path / "werkzeug"
+    paket = ordner / "node_modules" / "@browsermcp" / "mcp"
+    (paket / "dist").mkdir(parents=True)
+    (paket / "dist" / "index.js").write_text("// Nachbau", encoding="utf-8")
+    (paket / "package.json").write_text(json.dumps({"version": "2.5.0"}), encoding="utf-8")
+    einstellung = tmp_path / "VibeMind" / "pc-browser" / "einstellungen.json"
+    einstellung.parent.mkdir(parents=True)
+    einstellung.write_text(json.dumps({"node": sys.executable, "werkzeug_ordner": str(ordner)}), encoding="utf-8")
+    monkeypatch.setattr(pc_browser, "Dienst", dienst_merken)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    log = tmp_path / "l.log"
+    assert pc_browser.main(["--log", str(log)], tresor=lambda n: "k", schlafen=lambda s: None,
+                           server_klasse=FalscherServer) == 0
+    k = gesehen["kind"]
+    assert isinstance(k, Kind) and k._befehl == [sys.executable, str(paket / "dist" / "index.js")]
+    assert k.laeuft() is False and k.starts == 0                              # erst ein bestätigter Aufruf startet es
+    text = log.read_text(encoding="utf-8")
+    assert "eingerichtet: ja" in text and str(ordner) not in text and "node_modules" not in text
+    # Liegt dort eine andere Version, bleibt die Brücke ohne Programm und sagt im Log nur den Grund.
+    (paket / "package.json").write_text(json.dumps({"version": "9.9.9"}), encoding="utf-8")
+    pc_browser.main(["--log", str(log)], tresor=lambda n: "k", schlafen=lambda s: None, server_klasse=FalscherServer)
+    assert gesehen["kind"] is None
+    assert "eingerichtet: nein (andere Version)" in log.read_text(encoding="utf-8")
+
+
+def test_dialog_auf_der_seite_klare_meldung_und_danach_neuer_tab(tmp_path):
+    e = Ja()
+    d, protokoll = dienst(tmp_path, e)
+    r = d.ausfuehren(["goto https://dialog.example/", "snapshot"], "z")
+    assert r == {"ok": False, "art": "dialog", "meldung": pc_browser._DIALOG, "ergebnisse": []}
+    assert "Hallo" not in json.dumps(r) and protokoll() == ["tab new", "goto https://dialog.example/"]
+    assert d.ausfuehren(["goto https://example.org", "get title"], "z")["ok"] is True
+    assert protokoll()[2:] == ["tab new", "goto https://example.org", "get title"]
+
+
+@pytest.mark.parametrize("laeuft, ok", [("2.5.0", True), ("2.6.0", False), ("2.4.9", False), (None, False)])
+def test_nur_mit_der_geprueften_fassung_des_hintergrundprozesses(tmp_path, laeuft, ok, caplog, monkeypatch):
+    monkeypatch.setattr(pc_browser, "FASSUNG_WARTEN_S", 0.0)
+    k = MerkKind()
+    d = Dienst(erlaubnis=Ja(), kind=k, log=logging.getLogger("fassung"), aufloesen=oeffentlich,
+               fassung=lambda: laeuft)
+    with caplog.at_level(logging.WARNING, logger="fassung"):
+        r = d.ausfuehren(["goto https://example.org", "snapshot"], "z")
+    if ok:
+        assert r["ok"] is True and caplog.text == ""
+    else:
+        # Unbekannt zählt wie falsch: im Zweifel läuft kein Befehl. Die Meldung sagt, welcher der beiden Fälle es ist.
+        meldung = pc_browser._FASSUNG_UNKLAR if laeuft is None else pc_browser._ANDERE_FASSUNG
+        assert (r["art"], r["meldung"], r["ergebnisse"]) == ("version", meldung, [])
+        assert ("nicht lesbar" in caplog.text) == (laeuft is None)
+        assert "2.6.0" not in caplog.text and "2.4.9" not in caplog.text
+        assert [b for b, _, _ in k.gerufen] == ["tab new"]                    # kein Befehl des Agenten ging hinaus
+        d.ausfuehren(["goto https://example.org"], "z")
+        assert [b for b, _, _ in k.gerufen] == ["tab new", "tab new"]         # und es bleibt dabei
+
+
+def test_fassung_wird_kurz_erneut_gelesen_bevor_die_bruecke_ablehnt(tmp_path, monkeypatch):
+    monkeypatch.setattr(pc_browser, "FASSUNG_WARTEN_S", 5.0)
+    antworten = [None, None, "2.5.0"]
+    d = Dienst(erlaubnis=Ja(), kind=MerkKind(), log=logging.getLogger("fassung"), aufloesen=oeffentlich,
+               fassung=lambda: antworten.pop(0))
+    assert d.ausfuehren(["goto https://example.org", "snapshot"], "z")["ok"] is True
+    assert antworten == []
+
+
+def test_main_gibt_dem_dienst_die_pruefung_der_fassung(tmp_path, monkeypatch):
+    gesehen: dict = {}
+
+    class FalscherServer:
+        def __init__(self, adresse, handler):
+            pass
+
+        def serve_forever(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    def dienst_merken(**kw):
+        gesehen.update(kw)
+        return Dienst(**kw)
+
+    monkeypatch.setattr(pc_browser, "Dienst", dienst_merken)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert pc_browser.main([], tresor=lambda n: "k", schlafen=lambda s: None, server_klasse=FalscherServer) == 0
+    assert gesehen["fassung"] is pc_browser.hintergrund_fassung
+
+
+# --- Log nennt, woran die Prüfung der Befehle scheiterte ---------------------------------------------------------
+
+@pytest.mark.parametrize("befehle, grund, fehlt", [
+    (["scroll down"], "scroll", "down"),                                   # Befehl des Programms, nicht freigegeben
+    (["cdp Page.navigate"], "cdp", "Page"),
+    (["geheimeswort123 abc"], "anderes Wort", "geheimeswort123"),          # kein Befehl des Programms: nie ins Log
+    (["snapshot -i"], "snapshot mit -i", "zzz"),
+    (["get text --max all"], "get mit --max", "all"),
+    (["get text --max=all"], "get mit --max", "all"),
+    (["get text --geheim123"], "get mit anderem Schalter", "geheim123"),   # unbekannter Schalter: nie ins Log
+    (["find click"], "find mit click", "zzz"),
+    (["goto ftp://rechner.example/datei"], "goto", "rechner.example"),
+    (["goto http://192.168.1.5/"], "goto", "192.168"),
+    (["goto https://example.org", "eval 1"], "eval", "example.org"),       # der erste abgelehnte Befehl zählt
+    ([], "Form", "zzz"),
+])
+def test_log_nennt_woran_die_pruefung_scheiterte_nur_aus_festen_listen(tmp_path, caplog, befehle, grund, fehlt):
+    d, protokoll = dienst(tmp_path, Ja())
+    with caplog.at_level(logging.INFO):
+        r = d.ausfuehren(befehle, "Geheimer Zweck")
+    assert r["art"] == "nicht_erlaubt" and protokoll() == []
+    assert len(caplog.records) == 1
+    zeile = caplog.records[0].getMessage()
+    assert zeile.endswith(f"Ausgang nicht_erlaubt, gescheitert an: {grund}"), zeile
+    assert fehlt not in zeile and "Geheimer" not in zeile
+
+
+def test_log_bei_leerem_zweck_nennt_die_form_und_keinen_befehl(tmp_path, caplog):
+    d, _ = dienst(tmp_path, Ja())
+    with caplog.at_level(logging.INFO):
+        d.ausfuehren(["snapshot"], "   ")
+    assert caplog.records[0].getMessage().endswith("Ausgang nicht_erlaubt, gescheitert an: Form")
+
+
+def test_log_ohne_ablehnung_der_pruefung_bleibt_wie_bisher(tmp_path, caplog):
+    d, _ = dienst(tmp_path, Ja())
+    with caplog.at_level(logging.INFO):
+        d.ausfuehren(["goto https://example.org", "get title"], "z")
+        d.ausfuehren(["goto https://nachinnen.example/"], "z")              # Adresse im eigenen Netz, kein Befehlswort
+    assert [r.getMessage().split("Ausgang ", 1)[1] for r in caplog.records] == ["erlaubt", "nicht_erlaubt"]
+
+
+# --- Chrome starten und nach Ruhe schließen (nur Attrappen: nichts startet, nichts schließt) ---------------------
+
+import pcb_chrome  # noqa: E402
+from pcb_chrome import Chrome, ChromeEinstellung  # noqa: E402
+
+KEIN_BROWSER = ("No browser is connected. Install the Browser MCP extension, or update it to 2.0: open "
+                "chrome://extensions, turn on Developer mode and click Update")
+CHROME_STARTET = "Chrome startet gerade am PC. Den Aufruf gleich noch einmal senden."
+CHROME_NICHT_VERBUNDEN = "Chrome am PC ist nicht verbunden. Chrome öffnen und die Erweiterung verbinden."
+FREMDER_TAB = '  3 "Posteingang" \u2014 https://mail.example/ (active)'
+
+
+class JaMitChrome(Ja):
+    """Merkt sich zusätzlich, was ``entscheiden`` zum Start von Chrome bekam."""
+
+    def __init__(self, uhr: Uhr | None = None, fenster_s: float = 0.0) -> None:
+        super().__init__()
+        self.chrome: list[tuple[bool, float | None]] = []
+        self.uhr, self.fenster_s = uhr, fenster_s
+
+    def entscheiden(self, befehle, zweck: str, *, chrome_start: bool, chrome_ruhe_min: float | None) -> Entscheid:
+        self.chrome.append((chrome_start, chrome_ruhe_min))
+        if self.uhr is not None:
+            self.uhr.t += self.fenster_s                                       # so lange stand das Fenster offen
+        return super().entscheiden(befehle, zweck)
+
+
+class NeinMitChrome(JaMitChrome):
+    antwort = Nein.antwort
+
+
+class ChromeKind(MerkKind):
+    """``MerkKind`` mit Chrome-Lage: ``kein_browser`` Antworten „kein Browser“ auf ``tab new`` (oder ``alle``);
+    ``abfrage`` ersetzt die Antwort auf die Abfrage (eine Ausnahme wird einmal geworfen); ``laeuft_wert`` stellt der
+    Test."""
+
+    def __init__(self, *, kein_browser: int = 0, alle: bool = False) -> None:
+        super().__init__()
+        self.kein_browser = kein_browser
+        self.alle = alle
+        self.abfrage: object = None
+        self.laeuft_wert = True
+
+    def laeuft(self) -> bool:
+        return self.laeuft_wert
+
+    def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float, *, neu_starten: bool = True) -> str:
+        befehl = argumente[pc_browser.ARGUMENT]
+        if self.alle and befehl in (pc_browser.TAB_NEU, pc_browser.ABFRAGE):
+            (self.gerufen if befehl == pc_browser.TAB_NEU else self.abfragen).append(
+                (befehl, zeitlimit_s, neu_starten) if befehl == pc_browser.TAB_NEU else (zeitlimit_s, neu_starten))
+            raise KindFehler("werkzeug", KEIN_BROWSER)
+        if befehl == pc_browser.TAB_NEU and self.kein_browser > 0:
+            self.kein_browser -= 1
+            self.gerufen.append((befehl, zeitlimit_s, neu_starten))
+            raise KindFehler("werkzeug", KEIN_BROWSER)
+        if befehl == pc_browser.ABFRAGE and self.abfrage is not None:
+            self.abfragen.append((zeitlimit_s, neu_starten))
+            if isinstance(self.abfrage, BaseException):
+                fehler, self.abfrage = self.abfrage, None
+                raise fehler
+            return str(self.abfrage)
+        return super().rufen(werkzeug, argumente, zeitlimit_s, neu_starten=neu_starten)
+
+
+class ChromeProzess:
+    pid = 4242
+
+    def __init__(self) -> None:
+        self.code: int | None = None
+
+    def poll(self) -> int | None:
+        return self.code
+
+
+class ChromeLage:
+    """Ein echtes ``pcb_chrome.Chrome`` auf Attrappen: Starten und Schließen werden nur gemerkt."""
+
+    def __init__(self, uhr: Uhr, *, laeuft: bool = False, starten: bool = True, schliessen: bool = True,
+                 start_fehler: bool = False) -> None:
+        self.einst = ChromeEinstellung(starten=starten, schliessen=schliessen, ruhe_s=300.0)
+        self.laeuft = laeuft
+        self.start_fehler = start_fehler
+        self.starts: list[tuple[str, str | None]] = []
+        self.geschlossen: list[int] = []
+        self.fenster = 1
+        self.prozess = ChromeProzess()
+        self.chrome = Chrome(lambda: self.einst, laeuft=lambda: self.laeuft, starten=self._starten,
+                             fenster_schliessen=self._schliessen, programm_finden=lambda e: "prog/chrome.exe",
+                             log=logging.getLogger("test_pc_browser"), uhr=uhr)
+
+    def _starten(self, programm: str, profil: str | None) -> ChromeProzess:
+        self.starts.append((programm, profil))
+        if self.start_fehler:
+            raise OSError("geht nicht")
+        self.laeuft = True
+        self.prozess = ChromeProzess()
+        return self.prozess
+
+    def _schliessen(self, pid: int) -> int:
+        self.geschlossen.append(pid)
+        return self.fenster
+
+
+class Gestellt:
+    def __init__(self, sekunden: float, fn) -> None:
+        self.sekunden, self.fn, self.verworfen = sekunden, fn, False
+
+    def cancel(self) -> None:
+        self.verworfen = True
+
+
+class Wecker:
+    def __init__(self) -> None:
+        self.gestellt: list[Gestellt] = []
+
+    def __call__(self, sekunden: float, fn) -> Gestellt:
+        self.gestellt.append(Gestellt(sekunden, fn))
+        return self.gestellt[-1]
+
+    def aktiv(self) -> list[Gestellt]:
+        return [w for w in self.gestellt if not w.verworfen]
+
+
+def chrome_dienst(*, erlaubnis: Platz | None = None, kind_: ChromeKind | None = None, uhr: Uhr | None = None,
+                  **lage):
+    uhr = uhr or Uhr()
+    c = ChromeLage(uhr, **lage)
+    k = kind_ or ChromeKind()
+    e = erlaubnis or JaMitChrome()
+    pausen: list[float] = []
+
+    def schlafen(s: float) -> None:
+        pausen.append(s)
+        uhr.t += s
+
+    w = Wecker()
+    d = Dienst(erlaubnis=e, kind=k, log=logging.getLogger("test_pc_browser"), aufloesen=oeffentlich, uhr=uhr,
+               chrome=c.chrome, schlafen=schlafen, wecker=w)
+    _GESTARTET.append(d)
+    return d, c, k, e, w, pausen, uhr
+
+
+def _agent_befehle(k: MerkKind) -> list[str]:
+    return [b for b, _, _ in k.gerufen if b != pc_browser.TAB_NEU]
+
+
+def test_chrome_vorgaben():
+    assert (pc_browser.CHROME_WARTEN_S, pc_browser._CHROME_STARTET) == (25.0, CHROME_STARTET)
+
+
+def test_chrome_laeuft_schon_nichts_aendert_sich():
+    d, c, k, e, w, pausen, _ = chrome_dienst(laeuft=True)
+    assert d.ausfuehren(["goto https://example.org", "get title"], "z")["ok"] is True
+    assert e.chrome == [(False, None)] and c.starts == [] and pausen == []
+    assert w.gestellt == [] and c.geschlossen == []                           # nie ein Wecker, nie schließen
+    assert d.ausfuehren(["get title"], "z")["ok"] is True
+    assert w.gestellt == [] and c.geschlossen == []
+
+
+def test_chrome_laeuft_nicht_hinweis_start_nach_erlauben_und_warten_bis_verbunden():
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(kein_browser=2))
+    r = d.ausfuehren(["goto https://example.org", "get title"], "z")
+    assert r["ok"] is True and [x["befehl"] for x in r["ergebnisse"]] == ["goto https://example.org", "get title"]
+    assert e.chrome == [(True, 5.0)]                                          # das Fenster bekam den Hinweis
+    assert c.starts == [("prog/chrome.exe", None)]                            # genau ein Start
+    assert [b for b, _, _ in k.gerufen] == ["tab new"] * 3 + ["goto https://example.org", "get title"]
+    assert pausen == [1.0, 1.0]                                               # zwischen den Versuchen geschlafen
+
+
+def test_chrome_nein_am_fenster_kein_start():
+    d, c, k, e, w, pausen, _ = chrome_dienst(erlaubnis=NeinMitChrome())
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r["art"] == "abgelehnt" and e.chrome == [(True, 5.0)]
+    assert c.starts == [] and k.gerufen == [] and w.gestellt == []
+
+
+def test_chrome_starten_abgestellt_wie_heute():
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(alle=True), starten=False)
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r == {"ok": False, "art": "chrome_nicht_verbunden", "meldung": CHROME_NICHT_VERBUNDEN, "ergebnisse": []}
+    assert e.chrome == [(False, None)] and c.starts == [] and pausen == [] and w.gestellt == []
+
+
+def test_chrome_schliessen_abgestellt_hinweis_ohne_minuten():
+    d, c, k, e, w, pausen, _ = chrome_dienst(schliessen=False)
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    assert e.chrome == [(True, None)] and len(c.starts) == 1
+
+
+def test_chrome_startet_aber_die_erweiterung_verbindet_sich_nicht_in_der_zeit():
+    d, c, k, e, w, pausen, uhr = chrome_dienst(kind_=ChromeKind(alle=True))
+    r = d.ausfuehren(["goto https://example.org", "get title"], "z")
+    assert r == {"ok": False, "art": "chrome_startet", "meldung": CHROME_STARTET, "ergebnisse": []}
+    assert _agent_befehle(k) == []                                            # kein Befehl des Aufrufers lief
+    assert len(c.starts) == 1 and set(pausen) == {1.0}
+    assert uhr.t == 25.0 and len(k.gerufen) == 26                             # 25 s ab dem Start, Abstand 1 s
+    assert all(f <= pc_browser.BEFEHL_ZEITLIMIT_S for _, f, _ in k.gerufen)
+
+
+def test_chrome_warten_endet_wenn_vom_aufruf_weniger_als_8_sekunden_bleiben():
+    uhr = Uhr()
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(alle=True), uhr=uhr,
+                                             erlaubnis=JaMitChrome(uhr, fenster_s=40.0))
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r["art"] == "chrome_startet" and len(c.starts) == 1
+    assert uhr.t == 43.0 and len(pausen) == 3                                 # bei 7 s Rest ist Schluss
+    assert [f for _, f, _ in k.gerufen] == [10.0, 9.0, 8.0, 7.0]              # jeder Versuch hält die Frist ein
+
+
+def test_chrome_andere_fehlerart_bricht_das_warten_sofort_ab():
+    class Kopplung(ChromeKind):
+        def rufen(self, werkzeug, argumente, zeitlimit_s, *, neu_starten=True):
+            if argumente[pc_browser.ARGUMENT] == pc_browser.TAB_NEU:
+                self.gerufen.append((pc_browser.TAB_NEU, zeitlimit_s, neu_starten))
+                raise KindFehler("werkzeug", "Click Allow in the Browser MCP extension's popup. The code is 123 456")
+            return super().rufen(werkzeug, argumente, zeitlimit_s, neu_starten=neu_starten)
+
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=Kopplung())
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r["art"] == "kopplung" and len(k.gerufen) == 1 and pausen == []
+
+
+def test_chrome_zeitablauf_beim_tab_neu_nach_eigenem_start_wird_wiederholt():
+    class Langsam(ChromeKind):
+        def rufen(self, werkzeug, argumente, zeitlimit_s, *, neu_starten=True):
+            if argumente[pc_browser.ARGUMENT] == pc_browser.TAB_NEU and len(self.gerufen) < 1:
+                self.gerufen.append((pc_browser.TAB_NEU, zeitlimit_s, neu_starten))
+                raise KindFehler("zeit")
+            return super().rufen(werkzeug, argumente, zeitlimit_s, neu_starten=neu_starten)
+
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=Langsam())
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    assert pausen == [1.0] and [b for b, _, _ in k.gerufen] == ["tab new", "tab new", "goto https://example.org"]
+
+
+def test_chrome_ohne_eigenen_start_kein_warten():
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(alle=True), laeuft=None)   # unbekannt: kein Start
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r["art"] == "chrome_nicht_verbunden" and e.chrome == [(False, None)]
+    assert c.starts == [] and pausen == [] and len(k.gerufen) == 1
+
+
+def test_chrome_start_scheitert():
+    d, c, k, e, w, pausen, _ = chrome_dienst(start_fehler=True)
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert r == {"ok": False, "art": "chrome_nicht_verbunden", "meldung": CHROME_NICHT_VERBUNDEN}
+    assert len(c.starts) == 1 and k.gerufen == [] and w.gestellt == []
+
+
+def test_chrome_frueherer_start_zweiter_aufruf_innerhalb_von_60_sekunden():
+    d, c, k, e, w, pausen, uhr = chrome_dienst(kind_=ChromeKind(alle=True))
+    assert d.ausfuehren(["goto https://example.org"], "z")["art"] == "chrome_startet"      # bis 25 s gewartet
+    uhr.t = 59.0
+    r = d.ausfuehren(["goto https://example.org"], "z")
+    assert (r["art"], r["meldung"]) == ("chrome_startet", CHROME_STARTET)
+    assert len(c.starts) == 1 and len(pausen) == 25                           # kein zweiter Start, kein Warten
+    uhr.t = 60.0
+    assert d.ausfuehren(["goto https://example.org"], "z")["art"] == "chrome_nicht_verbunden"
+
+
+def test_chrome_vom_betreiber_geschlossen_waehrend_der_tab_offen_war():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+    c.prozess.code = 0                                                        # der Betreiber schließt Chrome
+    c.laeuft = False
+    k.ort = "about:blank"                                                     # ein neuer Tab ist leer
+    k.abfrage = KindFehler("werkzeug", KEIN_BROWSER)
+    k.kein_browser = 1
+    r = d.ausfuehren(["get title"], "z")
+    assert r["ok"] is True and e.chrome == [(True, 5.0), (True, 5.0)] and len(c.starts) == 2
+
+
+def test_wecker_nach_jedem_aufruf_mit_eigenem_chrome_neu_gestellt():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    assert [x.sekunden for x in w.gestellt] == [300.0] and w.aktiv() == w.gestellt
+    d.ausfuehren(["get title"], "z")
+    assert len(w.gestellt) == 2 and w.aktiv() == [w.gestellt[1]]             # der vorige ist verworfen
+    d.ausfuehren(["eval 1"], "z")                                             # auch ein abgelehnter Aufruf
+    assert len(w.gestellt) == 3 and w.aktiv() == [w.gestellt[2]]
+
+
+def test_wecker_mehrere_fenster_chrome_bleibt_offen(caplog):
+    """Ein zweites Fenster (anderes Profil, Inkognito) zeigt die Tab-Liste nicht: dann schließt die Brücke nie."""
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    c.fenster = pcb_chrome.MEHRERE_FENSTER
+    d.ausfuehren(["goto https://example.org"], "z")
+    stand = list(e.tab)
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        w.gestellt[-1].fn()
+    assert c.chrome.selbst_gestartet() is False                               # gehört jetzt dem Betreiber
+    assert "Chrome bleibt offen (mehr als ein Fenster)" in caplog.text
+    assert "Chrome nach Ruhe geschlossen" not in caplog.text
+    assert e.tab == stand                                                     # der Arbeits-Tab gilt weiter als offen
+
+
+def test_wecker_keine_fremden_tabs_chrome_wird_geschlossen(caplog):
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        w.gestellt[-1].fn()
+    assert c.geschlossen == [4242] and c.chrome.selbst_gestartet() is False
+    assert k.abfragen[-1] == (pc_browser.VORAB_ZEITLIMIT_S, False)            # nie ein Start des Kinds
+    assert "Chrome nach Ruhe geschlossen" in caplog.text
+    assert e.tab[-1][0] == "unbekannt"
+    # Der Arbeits-Tab gilt als geschlossen: der nächste Aufruf öffnet einen neuen.
+    c.laeuft = True
+    k.ort = "about:blank"
+    assert d.ausfuehren(["get title"], "z")["ok"] is True
+    assert [b for b, _, _ in k.gerufen] == ["tab new", "goto https://example.org", "tab new", "get title"]
+    assert len(w.gestellt) == 1                                               # ohne eigenen Chrome kein Wecker mehr
+
+
+@pytest.mark.parametrize("abfrage", [
+    f'\u2713 tab list\n{FREMDER_TAB}\n* 1 "T" \u2014 about:blank (yours)\n\u2713 get url\nabout:blank',
+    "irgendetwas anderes",
+    KindFehler("werkzeug", KEIN_BROWSER),
+    KindFehler("zeit"),
+])
+def test_wecker_fremde_tabs_oder_unlesbare_liste_bleibt_offen(caplog, abfrage):
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    k.abfrage = abfrage
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        w.gestellt[-1].fn()
+    assert c.geschlossen == [] and c.chrome.selbst_gestartet() is False      # gehört jetzt dem Betreiber
+    assert "Chrome bleibt offen" in caplog.text
+    d.ausfuehren(["get title"], "z")
+    assert len(w.gestellt) == 1                                               # und bekommt keinen Wecker mehr
+
+
+def test_wecker_kind_laeuft_nicht_kein_start_nicht_geschlossen():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    vorher = (list(k.gerufen), list(k.abfragen))
+    k.laeuft_wert = False
+    w.gestellt[-1].fn()
+    assert (k.gerufen, k.abfragen) == vorher                                  # nichts ans Kind, kein Start
+    assert c.geschlossen == [] and c.chrome.selbst_gestartet() is False
+
+
+def test_wecker_waehrend_eines_aufrufs_neu_gestellt():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    abfragen = len(k.abfragen)
+    assert d._sperre.acquire(blocking=False)                                  # ein Aufruf läuft gerade
+    try:
+        w.gestellt[-1].fn()
+    finally:
+        d._sperre.release()
+    assert len(w.gestellt) == 2 and w.gestellt[1].sekunden == 300.0
+    assert c.geschlossen == [] and len(k.abfragen) == abfragen and c.chrome.selbst_gestartet() is True
+    w.gestellt[1].fn()                                                        # danach läuft er normal ab
+    assert c.geschlossen == [4242]
+
+
+def test_wecker_schliessen_abgestellt_tut_nichts():
+    d, c, k, e, w, pausen, _ = chrome_dienst(schliessen=False)
+    d.ausfuehren(["goto https://example.org"], "z")
+    abfragen = len(k.abfragen)
+    w.gestellt[-1].fn()
+    assert c.geschlossen == [] and len(k.abfragen) == abfragen and c.chrome.selbst_gestartet() is True
+
+
+def test_wecker_ausnahme_beendet_den_dienst_nicht(caplog):
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    k.abfrage = RuntimeError("geheimer Text")
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        w.gestellt[-1].fn()
+    assert c.geschlossen == [] and c.chrome.selbst_gestartet() is False
+    assert "RuntimeError" in caplog.text and "geheim" not in caplog.text
+    k.abfrage = None
+    assert d.ausfuehren(["get title"], "z")["ok"] is True                    # der Dienst arbeitet weiter
+
+
+def test_wecker_verworfener_wecker_tut_nichts():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    d.ausfuehren(["get title"], "z")
+    abfragen = len(k.abfragen)
+    w.gestellt[0].fn()                                                        # lief ab, kurz bevor er verworfen wurde
+    assert c.geschlossen == [] and len(k.abfragen) == abfragen and len(w.gestellt) == 2
+
+
+def test_stoppen_verwirft_den_wecker_und_schliesst_chrome_nicht():
+    d, c, k, e, w, pausen, _ = chrome_dienst()
+    d.ausfuehren(["goto https://example.org"], "z")
+    d.stoppen()
+    assert w.aktiv() == [] and c.geschlossen == []
+    w.gestellt[0].fn()
+    assert c.geschlossen == []
+
+
+def test_wecker_vorgabe_ist_ein_daemon_timer(monkeypatch):
+    gesehen: dict = {}
+
+    class FalscherTimer:
+        def __init__(self, sekunden, fn):
+            gesehen["sekunden"], gesehen["fn"] = sekunden, fn
+            self.daemon = False
+
+        def start(self):
+            gesehen["daemon"] = self.daemon
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(pc_browser.threading, "Timer", FalscherTimer)
+    t = pc_browser._wecker_vorgabe(300.0, print)
+    assert isinstance(t, FalscherTimer) and gesehen == {"sekunden": 300.0, "fn": print, "daemon": True}
+
+
+def test_chrome_log_ohne_adresse_titel_oder_zweck(caplog):
+    d, c, k, e, w, pausen, _ = chrome_dienst(kind_=ChromeKind(kein_browser=1))
+    with caplog.at_level(logging.INFO, logger="test_pc_browser"):
+        d.ausfuehren(["goto https://geheim.example/pfad"], "Geheimer Zweck")
+        k.abfrage = f'\u2713 tab list\n{FREMDER_TAB}\n* 1 "Titel" \u2014 https://geheim.example/pfad (yours)\n' \
+                    "\u2713 get url\nhttps://geheim.example/pfad"
+        w.gestellt[-1].fn()
+    neu = [r.getMessage() for r in caplog.records if "Chrome" in r.getMessage()]
+    assert neu == ["Chrome von der Brücke gestartet",
+                   "Chrome bleibt offen (Tabs des Betreibers oder Liste nicht lesbar)"]
+    for zeile in neu:
+        for wort in ("geheim", "Geheimer", "mail.example", "Posteingang", "Titel", "prog"):
+            assert wort not in zeile
+
+
+def test_ohne_chrome_ruft_der_dienst_entscheiden_wie_bisher():
+    e = Ja()                                                                  # kennt kein chrome_start
+    d = Dienst(erlaubnis=e, kind=MerkKind(), log=logging.getLogger("t"), aufloesen=oeffentlich)
+    assert d.ausfuehren(["goto https://example.org"], "z")["ok"] is True
+
+
+def test_main_gibt_dem_dienst_chrome_und_nennt_die_schalter(tmp_path, monkeypatch):
+    gesehen: dict = {}
+
+    class FalscherServer:
+        def __init__(self, adresse, handler):
+            pass
+
+        def serve_forever(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    def dienst_merken(**kw):
+        gesehen.update(kw)
+        return Dienst(**kw)
+
+    monkeypatch.setattr(pc_browser, "Dienst", dienst_merken)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    log = tmp_path / "l.log"
+    assert pc_browser.main(["--log", str(log)], tresor=lambda n: "k", schlafen=lambda s: None,
+                           server_klasse=FalscherServer) == 0
+    chrome = gesehen["chrome"]
+    assert isinstance(chrome, Chrome) and chrome.selbst_gestartet() is False
+    assert chrome.einstellung() == ChromeEinstellung()
+    assert log.read_text(encoding="utf-8").splitlines()[0].endswith("Chrome starten: ja, schließen: ja")
+    # Die Einstellung wird bei jedem Blick neu gelesen.
+    einstellung = tmp_path / "VibeMind" / "pc-browser" / "einstellungen.json"
+    einstellung.parent.mkdir(parents=True)
+    einstellung.write_text('{"chrome_starten": false, "chrome_ruhe_minuten": 9}', encoding="utf-8")
+    assert chrome.einstellung() == ChromeEinstellung(starten=False, ruhe_s=540.0)
+    pc_browser.main(["--log", str(log)], tresor=lambda n: "k", schlafen=lambda s: None, server_klasse=FalscherServer)
+    assert "Chrome starten: nein, schließen: ja" in log.read_text(encoding="utf-8")
