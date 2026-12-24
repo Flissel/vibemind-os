@@ -2,6 +2,7 @@
 
 Kein Test ruft die Lippen-Laufzeit: `oeffnen`, `senden`, `lauf`, `pruefen`, `bewegen` sind nachgebaut. Nur
 test_echter_oeffner_* spricht mit einem Wegwerf-Server, den der Test selbst auf 127.0.0.1 startet."""
+import functools
 import hashlib
 import http.server
 import logging
@@ -10,6 +11,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import time
 import wave
 from pathlib import Path
 
@@ -141,7 +143,9 @@ def test_vorbereiten_argumente():
 
 def test_vorbereiten_argumente_rest():
     a = lippen.vorbereiten_argumente(Path("q.mp4"), Path("z.mp4"), "mitte")
-    assert a[a.index("-i") + 1] == "q.mp4"
+    # Eingabe festgelegt: nur Datei, nur MP4/MOV, nichts raten (vor -i, hinter -t 10)
+    assert a[4:12] == ["-t", "10", "-protocol_whitelist", "file", "-f", "mov", "-i", "q.mp4"]
+    assert a.count("-i") == 1 and a.count("-f") == 1
     hinter = a[a.index("-vf") + 2:]
     assert hinter == ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart", "z.mp4"]
     for paar in (["-map", "0:v:0"], ["-map_chapters", "-1"]):
@@ -345,17 +349,37 @@ def _ohne_bildspur(pfad):
     (Senden(rumpf=b""), _video(2.0)),
     (Senden(), _ohne_bildspur),
     (Senden(), lambda pfad: {"dauer_s": 2.0, "ton": True}),               # Antwort ohne Breite: keine Bildspur
+    (Senden(), lambda pfad: {"breite": 480, "dauer_s": 2.0}),             # ohne Hoehe
     (Senden(), _video(3.0)),
     (Senden(), _video(1.0)),
     (Senden(), lambda pfad: "kein dict"),
     (Senden(fehler=OSError("Verbindung")), _video(2.0)),
-    (Senden(fehler=TimeoutError()), _video(2.0)),
-], ids=["status_500", "leer", "ohne_bildspur", "ohne_breite", "laenger", "kuerzer", "pruefen_kaputt", "wirft",
-        "zeitlimit"])
+    (Senden(fehler=ConnectionRefusedError()), _video(2.0)),
+], ids=["status_500", "leer", "ohne_bildspur", "ohne_breite", "ohne_hoehe", "laenger", "kuerzer", "pruefen_kaputt",
+        "wirft", "abgewiesen"])
 def test_bewegen_lehnt_ab(tmp_path, senden, pruefen):
     bereit, stueck, ziel = _bewegen_dateien(tmp_path)
     assert lippen.bewegen(URL, bereit, stueck, ziel, senden=senden, pruefen=pruefen) is False
     assert list(ziel.parent.iterdir()) == []                              # auch keine temporaere Datei
+
+
+def test_bewegen_zeitlimit_ist_falsch_und_eigen(tmp_path):
+    """senden wirft TimeoutError (Client gab auf): ZEITLIMIT, falsch wie False, nichts am Ziel."""
+    bereit, stueck, ziel = _bewegen_dateien(tmp_path)
+    antwort = lippen.bewegen(URL, bereit, stueck, ziel, senden=Senden(fehler=TimeoutError()), pruefen=_video(2.0))
+    assert antwort is lippen.ZEITLIMIT and not antwort and antwort is not False
+    assert list(ziel.parent.iterdir()) == []
+
+
+def test_bewegen_ohne_dauer_ist_kein_video(tmp_path):
+    """pruefen meldet 0,0, wenn die Dauer fehlt: beim kuerzesten Fenster (0,5 s) waere |0 - 0,5| <= 0,5."""
+    bereit = tmp_path / "bereit.mp4"
+    bereit.write_bytes(b"bereit-video")
+    stueck = _sinus(tmp_path / "stueck.wav", 0.5)
+    (tmp_path / "aus").mkdir()
+    assert lippen.bewegen(URL, bereit, stueck, tmp_path / "aus" / "z.mp4", senden=Senden(),
+                          pruefen=_video(0.0)) is False
+    assert list((tmp_path / "aus").iterdir()) == []
 
 
 def test_bewegen_toleranz_und_grenzen(tmp_path):
@@ -478,6 +502,35 @@ def test_lippen_tonstueck_fehlt_ist_ausfall(ablage, tmp_path):
     assert bewegen.aufrufe == [] and l.ausfaelle == 1 and _reste(ablage) == []
 
 
+def test_lippen_fremde_adresse_nimmt_keine_sperre(ablage, tmp_path):
+    wav = _sinus(tmp_path / "ton.wav", 4.0)
+    bewegen = Bewegen()
+    l = lippen.Lippen("http://localhost:8901", KENNUNG, FASSUNG, _person(ablage), 40.0, wurzel=ablage,
+                      bewegen=bewegen, warte=lambda s: pytest.fail("darf nicht warten"))
+    (ablage / video_figuren.SPERRE).write_text("fremd")                    # waere sie gefragt, wartete clip
+    assert l.clip(wav, 0.0, 2.0) is None
+    assert bewegen.aufrufe == [] and l.ausfaelle == 1 and l.verbraucht_s == 0.0 and l.gekappt == 0
+    assert (ablage / video_figuren.SPERRE).read_text() == "fremd"
+
+
+def test_lippen_gibt_die_normierte_adresse_weiter(ablage, tmp_path):
+    wav = _sinus(tmp_path / "ton.wav", 4.0)
+    bewegen = Bewegen()
+    l = lippen.Lippen(URL + "/", KENNUNG, FASSUNG, _person(ablage), 40.0, wurzel=ablage, bewegen=bewegen)
+    assert l.clip(wav, 0.0, 2.0) is not None and bewegen.aufrufe[0][0] == URL
+
+
+def test_lippen_kuerzestes_fenster_ohne_dauer_wird_nicht_gespeichert(ablage, tmp_path):
+    wav = _sinus(tmp_path / "ton.wav", 4.0)
+    bewegen = functools.partial(lippen.bewegen, senden=Senden(), pruefen=_video(0.0))
+    l = _lippen(ablage, bewegen)
+    assert l.clip(wav, 0.0, 0.5) is None
+    assert l.ausfaelle == 1 and l.verbraucht_s == 0.5
+    lippen_ordner = ablage / KENNUNG / FASSUNG / "lippen"
+    assert not lippen_ordner.exists() or list(lippen_ordner.iterdir()) == []
+    assert _reste(ablage) == []
+
+
 def test_lippen_logzeilen_ohne_kennung_und_pfad(ablage, tmp_path, caplog):
     wav = _sinus(tmp_path / "ton.wav", 4.0)
     caplog.set_level(logging.DEBUG, logger="lippen")
@@ -521,8 +574,8 @@ def test_sperre_wartet_und_uebernimmt(ablage, tmp_path):
     assert l2.clip(wav, 2.0, 2.0) is not None
     assert len(bewegen.aufrufe) == 1 and bewegen.sperre_gesehen == [True] and not sperre.exists()
 
-    # gescheiterter und werfender Lauf: die Sperre ist danach weg
-    for b in (Bewegen(ergebnis=False, sperre=sperre), Bewegen(fehler=TimeoutError(), sperre=sperre)):
+    # gescheiterter und werfender Lauf: die Sperre ist danach weg (Zeitlimit: test_sperre_bleibt_nach_zeitlimit_*)
+    for b in (Bewegen(ergebnis=False, sperre=sperre), Bewegen(fehler=RuntimeError("kaputt"), sperre=sperre)):
         l3 = lippen.Lippen(URL, KENNUNG, FASSUNG, ablage / KENNUNG / FASSUNG / "bereit.mp4", 40.0, wurzel=ablage,
                            bewegen=b)
         assert l3.clip(wav, 4.0, 2.0) is None
@@ -549,6 +602,237 @@ def test_sperre_wartet_und_findet_fertiges_ergebnis(ablage, tmp_path):
     pfad = l.clip(wav, 0.0, 2.0)
     assert pfad is not None and pfad.read_bytes() == b"vom anderen" and bewegen.aufrufe == []
     assert not sperre.exists()
+
+
+class Abbruch(Exception):
+    """Beendet ein Warten im Test."""
+
+
+def _abbruch_nach(n: int):
+    gewartet = []
+
+    def warte(s):
+        gewartet.append(s)
+        if len(gewartet) >= n:
+            raise Abbruch()
+    return warte
+
+
+def _alt_machen(pfad: Path, sekunden: float = 2000) -> None:
+    t = time.time() - sekunden
+    os.utime(pfad, (t, t))
+
+
+def _liegen_gebliebene(pfad: Path) -> Path:
+    pfad.write_text("tot")
+    _alt_machen(pfad)
+    return pfad
+
+
+def _faden_laeuft() -> bool:
+    return any(t.name == "lippen-sperre" and t.is_alive() for t in threading.enumerate())
+
+
+def test_sperre_ausgaenge_geben_frei(ablage, tmp_path):
+    """Erfolg, Ablehnung, Statusfehler, abgewiesene Verbindung, abgelehntes Ergebnis, Ausnahme, Strg+C: frei."""
+    wav = _stufen(tmp_path / "ton.wav", 12)
+    sperre = ablage / video_figuren.SPERRE
+    bereit = _person(ablage)
+    faelle = [Bewegen(sperre=sperre), Bewegen(ergebnis=False, sperre=sperre),
+              Bewegen(fehler=RuntimeError("kaputt"), sperre=sperre),
+              functools.partial(lippen.bewegen, senden=Senden(status=500), pruefen=_video(1.0)),
+              functools.partial(lippen.bewegen, senden=Senden(fehler=ConnectionRefusedError()), pruefen=_video(1.0)),
+              functools.partial(lippen.bewegen, senden=Senden(), pruefen=_video(5.0))]
+    for i, b in enumerate(faelle):
+        l = lippen.Lippen(URL, KENNUNG, FASSUNG, bereit, 40.0, wurzel=ablage, bewegen=b)
+        erwartet = i == 0
+        assert (l.clip(wav, float(i), 1.0) is not None) is erwartet
+        assert not sperre.exists() and not _faden_laeuft()
+    l = lippen.Lippen(URL, KENNUNG, FASSUNG, bereit, 40.0, wurzel=ablage, bewegen=Bewegen(fehler=KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        l.clip(wav, 10.0, 1.0)
+    assert not sperre.exists() and not _faden_laeuft() and _reste(ablage) == []
+
+
+@pytest.mark.parametrize("art", ["zeitlimit", "wirft_timeout", "bewegen_mit_timeout"])
+def test_sperre_bleibt_nach_zeitlimit_liegen(ablage, tmp_path, monkeypatch, art):
+    """Der Client gab auf, die Laufzeit rechnet vielleicht noch: die Sperre bleibt ohne Auffrischen liegen, andere
+    warten, bis sie verfallen ist, dann geht es weiter."""
+    monkeypatch.setattr(lippen, "SPERRE_AUFFRISCHEN_S", 0.02)
+    wav = _stufen(tmp_path / "ton.wav", 6)
+    sperre = ablage / video_figuren.SPERRE
+    bewegen = {"zeitlimit": lambda url, bereit, ton, ziel: lippen.ZEITLIMIT,
+               "wirft_timeout": Bewegen(fehler=TimeoutError()),
+               "bewegen_mit_timeout": functools.partial(lippen.bewegen, senden=Senden(fehler=TimeoutError()),
+                                                        pruefen=_video(2.0))}[art]
+    l = _lippen(ablage, bewegen)
+    assert l.clip(wav, 0.0, 2.0) is None and l.ausfaelle == 1 and l.verbraucht_s == 2.0
+    assert sperre.exists() and not _faden_laeuft()
+    stand = os.stat(sperre).st_mtime_ns
+    time.sleep(0.15)
+    assert os.stat(sperre).st_mtime_ns == stand                           # niemand frischt sie mehr auf
+
+    # noch frisch: ein anderer wartet und laeuft nicht
+    zweiter = Bewegen()
+    l2 = lippen.Lippen(URL, KENNUNG, FASSUNG, ablage / KENNUNG / FASSUNG / "bereit.mp4", 40.0, wurzel=ablage,
+                       bewegen=zweiter, warte=_abbruch_nach(2))
+    assert l2.clip(wav, 2.0, 2.0) is None and zweiter.aufrufe == [] and sperre.exists()
+
+    # verfallen (SPERRE_S nach dem letzten Auffrischen): uebernommen
+    _alt_machen(sperre, lippen.SPERRE_S + 5)
+    dritter = Bewegen(sperre=sperre)
+    l3 = lippen.Lippen(URL, KENNUNG, FASSUNG, ablage / KENNUNG / FASSUNG / "bereit.mp4", 40.0, wurzel=ablage,
+                       bewegen=dritter, warte=lambda s: pytest.fail("darf nicht warten"))
+    assert l3.clip(wav, 2.0, 2.0) is not None and dritter.sperre_gesehen == [True]
+    assert not sperre.exists() and _reste(ablage) == []
+
+
+def test_sperre_lebender_besitzer_wird_nicht_uebernommen(ablage, tmp_path, monkeypatch):
+    """Ein Lauf haelt die Sperre laenger als SPERRE_S: weil der Besitzer sie auffrischt, uebernimmt sie niemand."""
+    monkeypatch.setattr(lippen, "SPERRE_AUFFRISCHEN_S", 0.02)
+    wav = _stufen(tmp_path / "ton.wav", 4)
+    sperre = ablage / video_figuren.SPERRE
+    gesehen = {}
+
+    def lange(url, bereit, ton, ziel):
+        vorher = os.stat(sperre)
+        _alt_machen(sperre)                 # Stand wie nach 2000 s ohne Auffrischen
+        frist = time.time() + 5
+        while os.stat(sperre).st_mtime < time.time() - 100 and time.time() < frist:
+            time.sleep(0.01)
+        gesehen["aufgefrischt"] = os.stat(sperre).st_mtime > time.time() - 100
+        zweiter = lippen.Sperre(sperre, warte=_abbruch_nach(3), jetzt=time.time)
+        with pytest.raises(Abbruch):
+            zweiter.nehmen()
+        nachher = os.stat(sperre)
+        gesehen["zweiter"] = zweiter.besitzt()
+        gesehen["dieselbe"] = (nachher.st_dev, nachher.st_ino) == (vorher.st_dev, vorher.st_ino)
+        Path(ziel).write_bytes(b"lippen")
+        return True
+
+    l = _lippen(ablage, lange)
+    assert l.clip(wav, 0.0, 2.0) is not None
+    assert gesehen == {"aufgefrischt": True, "zweiter": False, "dieselbe": True}
+    assert not sperre.exists() and not _faden_laeuft()
+
+
+def test_uebernahme_zwei_bewerber_der_zweite_ist_schneller(tmp_path):
+    """A sieht die liegen gebliebene Sperre; bevor A den Waechter hat, uebernimmt B ganz. A darf sie nicht nehmen."""
+    pfad = _liegen_gebliebene(tmp_path / "lippen.sperre")
+    a = lippen.Sperre(pfad, warte=_abbruch_nach(1), jetzt=time.time)
+    b = lippen.Sperre(pfad, warte=_abbruch_nach(1), jetzt=time.time)
+
+    def haken(name):
+        if name == "alt_gesehen":
+            b.nehmen()
+
+    a.zwischenschritt = haken
+    try:
+        with pytest.raises(Abbruch):
+            a.nehmen()
+        assert [a.besitzt(), b.besitzt()] == [False, True]
+        assert not (tmp_path / lippen.UEBERNAHME).exists()
+    finally:
+        b.freigeben()
+        a.freigeben()
+    assert not pfad.exists() and not _faden_laeuft()
+
+
+def test_uebernahme_zwei_bewerber_waechter_haelt_den_zweiten_ab(tmp_path):
+    """B kommt, waehrend A den Waechter haelt: B wartet, A bekommt die Sperre."""
+    pfad = _liegen_gebliebene(tmp_path / "lippen.sperre")
+    a = lippen.Sperre(pfad, warte=_abbruch_nach(1), jetzt=time.time)
+    b = lippen.Sperre(pfad, warte=_abbruch_nach(1), jetzt=time.time)
+    b_lief = []
+
+    def haken(name):
+        if name == "waechter_genommen":
+            with pytest.raises(Abbruch):
+                b.nehmen()
+            b_lief.append(b.besitzt())
+
+    a.zwischenschritt = haken
+    try:
+        a.nehmen()
+        assert b_lief == [False] and [a.besitzt(), b.besitzt()] == [True, False]
+        assert not (tmp_path / lippen.UEBERNAHME).exists()
+    finally:
+        a.freigeben()
+        b.freigeben()
+    assert not pfad.exists()
+
+
+def test_uebernahme_liegen_gebliebener_waechter(tmp_path):
+    pfad = _liegen_gebliebene(tmp_path / "lippen.sperre")
+    _liegen_gebliebene(tmp_path / lippen.UEBERNAHME)                      # aelter als UEBERNAHME_S
+    gewartet = []
+    s = lippen.Sperre(pfad, warte=gewartet.append, jetzt=time.time)
+    s.nehmen()
+    try:
+        assert s.besitzt() and gewartet == [2.0] and not (tmp_path / lippen.UEBERNAHME).exists()
+    finally:
+        s.freigeben()
+    assert not pfad.exists()
+
+
+def test_uebernahme_frischer_waechter_wird_abgewartet(tmp_path):
+    pfad = _liegen_gebliebene(tmp_path / "lippen.sperre")
+    (tmp_path / lippen.UEBERNAHME).write_text("anderer")                  # frisch: ein anderer uebernimmt gerade
+    s = lippen.Sperre(pfad, warte=_abbruch_nach(2), jetzt=time.time)
+    with pytest.raises(Abbruch):
+        s.nehmen()
+    assert not s.besitzt() and pfad.read_text() == "tot" and (tmp_path / lippen.UEBERNAHME).exists()
+
+
+def test_sperre_freigabe_nach_identitaet(tmp_path):
+    pfad = tmp_path / "lippen.sperre"
+    s = lippen.Sperre(pfad, warte=nie)
+
+    def voll(fd, daten):
+        raise OSError(28, "kein Platz")
+
+    s._schreiben = voll                                                   # Inhalt nicht geschrieben
+    s.nehmen()
+    assert pfad.read_bytes() == b"" and s.besitzt()
+    s.freigeben()
+    assert not pfad.exists()
+
+    s2 = lippen.Sperre(pfad, warte=nie)
+    s2.nehmen()
+    pfad.unlink()
+    pfad.write_text("fremd")                                              # inzwischen eine andere Datei
+    assert not s2.besitzt()
+    s2.freigeben()
+    assert pfad.read_text() == "fremd" and not _faden_laeuft()
+
+
+def test_sperre_stat_verweigert_ist_ein_warteschritt(tmp_path):
+    pfad = _liegen_gebliebene(tmp_path / "lippen.sperre")
+    gewartet = []
+    s = lippen.Sperre(pfad, warte=gewartet.append, jetzt=time.time)
+    echt, verweigert = os.stat, []
+
+    def stat(p, *a, **k):
+        if Path(p) == pfad and len(verweigert) < 2:
+            verweigert.append(1)
+            raise PermissionError(13, "wird eben geloescht")
+        return echt(p, *a, **k)
+
+    s._stat = stat
+    s.nehmen()
+    try:
+        assert s.besitzt() and gewartet == [2.0, 2.0]
+    finally:
+        s.freigeben()
+
+    immer = lippen.Sperre(_liegen_gebliebene(pfad), warte=lambda s: None, jetzt=time.time)
+
+    def nie_lesbar(p, *a, **k):
+        raise PermissionError(13, "gesperrt")
+
+    immer._stat = nie_lesbar
+    with pytest.raises(PermissionError):                                   # dauerhaft verweigert: nach vielen Schritten
+        immer.nehmen()
 
 
 # --- figur_felder -------------------------------------------------------------------------------------------------
@@ -642,11 +926,46 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-@pytest.fixture
-def server():
-    s = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+class _Tropfen(http.server.BaseHTTPRequestHandler):
+    """Kopf sofort, Rumpf langsam (ein Byte je 0,1 s): jede einzelne Socket-Operation ist schnell."""
+
+    def do_POST(self):  # noqa: N802
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.send_response(200)
+        self.send_header("Content-Length", "1000")
+        self.end_headers()
+        try:
+            for _ in range(50):
+                self.wfile.write(b"x")
+                time.sleep(0.1)
+        except OSError:
+            pass
+
+    def log_message(self, *a):
+        pass
+
+
+def _starten(server_klasse, handler):
+    s = server_klasse(("127.0.0.1", 0), handler)
+    s.daemon_threads = True
     t = threading.Thread(target=s.serve_forever, daemon=True)
     t.start()
+    return s
+
+
+@pytest.fixture
+def server():
+    s = _starten(http.server.HTTPServer, _Handler)
+    try:
+        yield f"http://127.0.0.1:{s.server_address[1]}"
+    finally:
+        s.shutdown()
+        s.server_close()
+
+
+@pytest.fixture
+def tropfen_server():
+    s = _starten(http.server.ThreadingHTTPServer, _Tropfen)
     try:
         yield f"http://127.0.0.1:{s.server_address[1]}"
     finally:
@@ -656,10 +975,25 @@ def server():
 
 def test_echter_oeffner_erreichbar_und_ohne_weiterleitung(server, tmp_path):
     assert lippen.erreichbar(server) is True
-    status, rumpf = lippen.senden_urllib("POST", server + "/lipsync", b"x", {"Content-Type": "text/plain"}, 5)
-    assert status == 302                                                  # nicht gefolgt
+    status, rumpf = lippen.senden_http("POST", server + "/lipsync", b"x", {"Content-Type": "text/plain"}, 5)
+    assert (status, rumpf) == (302, b"")                                  # nicht gefolgt
     bereit, stueck, ziel = _bewegen_dateien(tmp_path)
     assert lippen.bewegen(server, bereit, stueck, ziel, pruefen=_video(2.0)) is False
     assert list(ziel.parent.iterdir()) == []
     with pytest.raises(ValueError):
-        lippen.senden_urllib("POST", "http://localhost:1/lipsync", b"", {}, 5)
+        lippen.senden_http("POST", "http://localhost:1/lipsync", b"", {}, 5)
+    with pytest.raises(ValueError):
+        lippen.senden_http("POST", server + "/anderswo", b"", {}, 5)
+
+
+def test_echter_netzgriff_gesamtfrist(tropfen_server, tmp_path, monkeypatch):
+    """Kopf frueh, Rumpf langsam: die Gesamtfrist bricht ab, nicht erst das Zeitlimit je Operation."""
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        lippen.senden_http("POST", tropfen_server + "/lipsync", b"x", {"Content-Type": "text/plain"}, 0.5)
+    assert time.monotonic() - start < 2.0
+    monkeypatch.setattr(lippen, "ZEIT_S", 0.5)
+    bereit, stueck, ziel = _bewegen_dateien(tmp_path)
+    start = time.monotonic()
+    assert lippen.bewegen(tropfen_server, bereit, stueck, ziel, pruefen=_video(2.0)) is lippen.ZEITLIMIT
+    assert time.monotonic() - start < 2.0 and list(ziel.parent.iterdir()) == []

@@ -13,26 +13,36 @@ Grenzen, die hier gelten:
 
 - Die Laufzeit wird nur unter ``http://127.0.0.1:<port>`` angesprochen (WERKBANK_LIPPEN_URL). Jede andere Adresse
   (``localhost``, https, ohne Port, Nutzerteil, Pfad, Abfrage, Anker) gilt als nicht gesetzt, bevor eine Anfrage
-  entsteht. Der Netzgriff `senden_urllib` prueft die Adresse noch einmal, folgt keiner Weiterleitung und nutzt keinen
-  Proxy aus der Umgebung.
-- Die Antwort der Laufzeit ist fremde Eingabe: hoechstens ANTWORT_MAX Bytes, angenommen nur als Video mit Bildspur,
-  dessen Dauer hoechstens DAUER_TOLERANZ_S vom Tonstueck abweicht; sonst bleibt nichts liegen.
-- Ein Lauf dauert hoechstens ZEIT_S. Zwei Prozesse laufen nie zugleich: die Sperrdatei video_figuren.SPERRE in der
-  Ablage wird exklusiv angelegt und auf jedem Weg wieder entfernt; eine Sperrdatei aelter als SPERRE_S gilt als
-  liegen geblieben und wird uebernommen.
-- Keine oeffentliche Funktion wirft, ausser dem rohen Netzgriff `senden_urllib` (den faengt `bewegen`). Ein Fehler
-  ist False, None oder ein Grund.
+  entsteht. Der Netzgriff `senden_http` prueft die Adresse noch einmal, folgt keiner Weiterleitung (http.client folgt
+  nie) und nutzt keinen Proxy aus der Umgebung. `erreichbar` nutzt urllib ohne Proxy und ohne Weiterleitung.
+- Die Antwort der Laufzeit ist fremde Eingabe: hoechstens ANTWORT_MAX Bytes, angenommen nur als Video mit Bildspur
+  (Breite und Hoehe gemeldet) und einer Dauer ueber 0, die hoechstens DAUER_TOLERANZ_S vom Tonstueck abweicht; sonst
+  bleibt nichts liegen.
+- Der ganze Austausch mit der Laufzeit (Verbinden, Senden, Kopf und Rumpf der Antwort) hat eine Gesamtfrist von ZEIT_S:
+  vor jedem gelesenen Block wird das Zeitlimit des Sockets auf die Restzeit gesetzt, und ein Wecker schliesst den
+  Socket, wenn die Frist ablaeuft. Pruefen und Ablegen danach liegen ausserhalb dieser Frist.
+- Zwei Prozesse laufen nie zugleich (`Sperre`): die Sperrdatei video_figuren.SPERRE in der Ablage wird exklusiv
+  angelegt und, solange sie gehalten wird, alle SPERRE_AUFFRISCHEN_S aufgefrischt. Liegen geblieben ist sie erst,
+  wenn sie SPERRE_S lang nicht aufgefrischt wurde, also ihr Besitzer nicht mehr lebt; dann wird sie unter einer
+  Waechterdatei (UEBERNAHME) uebernommen, sodass nur einer sie bekommt. Freigegeben wird nach Identitaet der Datei,
+  nie eine fremde. Hat der Client aufgegeben (Zeitlimit, keine vollstaendige Antwort), bleibt die Sperre ohne
+  Auffrischen liegen, bis sie verfaellt: die Laufzeit rechnet vielleicht noch, ein zweiter Auftrag liefe daneben.
+- Keine oeffentliche Funktion wirft, ausser dem rohen Netzgriff `senden_http` (den faengt `bewegen`) und
+  `Sperre.nehmen`. Ein Fehler ist False, ZEITLIMIT, None oder ein Grund.
 - Logzeilen nennen nur feste Woerter, Fehlerklasse, Status und Sekunden; nie Kennung, Namen, Pfad, Adresse oder
   Schluessel."""
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.client
 import logging
 import math
 import os
 import shutil
+import socket
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -52,9 +62,12 @@ URL_ENV = "WERKBANK_LIPPEN_URL"
 MAX_S_ENV = "WERKBANK_LIPPEN_MAX_S"
 MAX_S_VORGABE = 40.0                     # Sekunden Lippen-Lauf je Szene
 MAX_S_DECKEL = 600.0                     # mehr nimmt die Umgebung nicht an
-ZEIT_S = 900                             # Zeitlimit eines Lippen-Laufs
-SPERRE_S = 960                           # aelter: liegen gebliebene Sperrdatei
+ZEIT_S = 900                             # Gesamtfrist des Austauschs mit der Laufzeit
+SPERRE_S = 960                           # so lange nicht aufgefrischt: liegen gebliebene Sperrdatei
 SPERRE_SCHRITT_S = 2.0                   # Warteschritt an einer fremden Sperrdatei
+SPERRE_AUFFRISCHEN_S = 60.0              # Takt, in dem der Besitzer die Sperrdatei auffrischt
+UEBERNAHME = video_figuren.SPERRE + ".uebernahme"   # Waechterdatei fuer die Uebernahme einer liegen gebliebenen
+UEBERNAHME_S = 60                        # so alt: liegen gebliebene Waechterdatei
 BEREIT_KANTE = 480
 BEREIT_FPS = 25
 BEREIT_MAX_S = 10.0
@@ -74,7 +87,23 @@ _PFADE = ("/healthz", "/lipsync")
 _AUSSCHNITT_FAKTOR = {"anfang": "0", "mitte": "0.5", "ende": "1"}
 _TEMP_PRAEFIX = ".lippen-"               # passt auf video_figuren.REST_MUSTER: Reste raeumt personen_aufraeumen
 _TEMP_ENDUNG = ".teil"
-_SPERRE_VERSUCHE_MAX = 10                # Zugriff verweigert beim Anlegen (Windows: Datei wird eben geloescht)
+_VERWEIGERT_MAX = 30                     # Zugriff verweigert in Folge (Windows: Datei wird eben geloescht), ~60 s
+_BLOCK = 64 * 1024
+
+
+class _Zeitlimit:
+    """Ergebnis von `bewegen`, wenn der Client aufgegeben hat (Zeitlimit oder Gesamtfrist, keine vollstaendige
+    Antwort). Falsch wie False; die Laufzeit rechnet vielleicht noch an dem Auftrag."""
+    __slots__ = ()
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "ZEITLIMIT"
+
+
+ZEITLIMIT = _Zeitlimit()
 
 
 def _zahl(wert) -> bool:
@@ -157,21 +186,65 @@ def _ziel_ok(url) -> bool:
     return basis is not None and teile.path in _PFADE and url == basis + teile.path
 
 
-def senden_urllib(methode: str, url: str, daten: bytes | None, kopf: dict[str, str],
-                  zeitlimit_s: float) -> tuple[int, bytes]:
-    """Die echte Anfrage an die Laufzeit: (Status, Rumpf), der Rumpf hoechstens ANTWORT_MAX + 1 Bytes. HTTP-Fehler
-    und 3xx kommen als (Status, b""). Wirft ValueError bei einer nicht erlaubten Adresse und bei Netzfehlern und
-    Zeitlimit die Ausnahme von urllib; `bewegen` faengt beides."""
-    if not _ziel_ok(url) or methode not in ("GET", "POST"):
-        raise ValueError("Adresse oder Methode nicht erlaubt")
-    anfrage = urllib.request.Request(url, data=daten, headers=dict(kopf), method=methode)
+def _abbrechen(sock: socket.socket) -> None:
+    """Wecker der Gesamtfrist: beendet jede laufende Socket-Operation (recv gibt dann nichts mehr)."""
+    with contextlib.suppress(OSError):
+        sock.shutdown(socket.SHUT_RDWR)
+
+
+def senden_http(methode: str, url: str, daten: bytes | None, kopf: dict[str, str],
+                zeitlimit_s: float) -> tuple[int, bytes]:
+    """Die echte Anfrage an die Laufzeit: (Status, Rumpf), der Rumpf hoechstens ANTWORT_MAX + 1 Bytes; jeder Status
+    ausser 200 (auch 3xx: es wird nie weitergeleitet) kommt als (Status, b""). `zeitlimit_s` ist eine Gesamtfrist fuer
+    den ganzen Austausch: vor dem Senden, vor dem Kopf und vor jedem Block des Rumpfs wird das Zeitlimit des Sockets
+    auf die Restzeit gesetzt, ein Wecker schliesst den Socket am Ende der Frist. Wirft TimeoutError, wenn die Frist
+    ablief, bevor die Antwort vollstaendig war; ValueError bei einer nicht erlaubten Adresse; sonst die Ausnahme von
+    http.client bzw. socket. `bewegen` faengt alles."""
+    if not _ziel_ok(url) or methode not in ("GET", "POST") or not _zahl(zeitlimit_s) or zeitlimit_s <= 0:
+        raise ValueError("Adresse, Methode oder Zeitlimit nicht erlaubt")
+    teile = urllib.parse.urlsplit(url)
+    frist = time.monotonic() + zeitlimit_s
+
+    def rest() -> float:
+        bleibt = frist - time.monotonic()
+        if bleibt <= 0:
+            raise TimeoutError("Gesamtfrist abgelaufen")
+        return bleibt
+
+    verbindung = http.client.HTTPConnection(_HOST, teile.port, timeout=rest())
+    wecker: threading.Timer | None = None
     try:
-        with _oeffner().open(anfrage, timeout=zeitlimit_s) as antwort:
-            return int(antwort.status), antwort.read(ANTWORT_MAX + 1)
-    except urllib.error.HTTPError as fehler:
-        with contextlib.suppress(Exception):
-            fehler.close()
-        return int(fehler.code), b""
+        verbindung.connect()
+        sock = verbindung.sock
+        wecker = threading.Timer(rest() + 0.05, _abbrechen, args=(sock,))
+        wecker.daemon = True
+        wecker.start()
+        sock.settimeout(rest())
+        verbindung.request(methode, teile.path, body=daten, headers=dict(kopf))
+        sock.settimeout(rest())
+        antwort = verbindung.getresponse()      # haelt den Socket auch, wenn die Verbindung danach schliesst
+        if antwort.status != 200:
+            return int(antwort.status), b""
+        bloecke: list[bytes] = []
+        gelesen = 0
+        while gelesen <= ANTWORT_MAX:
+            sock.settimeout(rest())
+            block = antwort.read1(min(_BLOCK, ANTWORT_MAX + 1 - gelesen))
+            if not block:
+                break
+            bloecke.append(block)
+            gelesen += len(block)
+        if time.monotonic() >= frist:
+            raise TimeoutError("Gesamtfrist abgelaufen")    # der Wecker hat das Ende abgeschnitten
+        return 200, b"".join(bloecke)
+    except Exception:
+        if time.monotonic() >= frist:
+            raise TimeoutError("Gesamtfrist abgelaufen") from None
+        raise
+    finally:
+        if wecker is not None:
+            wecker.cancel()
+        verbindung.close()
 
 
 def erreichbar(url: str, oeffnen=None) -> bool:
@@ -204,11 +277,14 @@ def erreichbar(url: str, oeffnen=None) -> bool:
 def vorbereiten_argumente(quelle: Path, ziel: Path, ausschnitt: str) -> list[str]:
     """ffmpeg: die ersten BEREIT_MAX_S Sekunden des Clips, quadratisch zugeschnitten (anfang: links bzw. oben, mitte,
     ende: rechts bzw. unten; ein anderer Wert gilt als mitte), BEREIT_KANTE x BEREIT_KANTE, BEREIT_FPS Bilder je
-    Sekunde, nur die erste Bildspur, ohne Ton, Untertitel, Daten, Metadaten und Kapitel."""
+    Sekunde, nur die erste Bildspur, ohne Ton, Untertitel, Daten, Metadaten und Kapitel. Die Eingabe ist fremd (die
+    API prueft nur ftyp): ffmpeg liest sie nur als Datei (-protocol_whitelist file) und nur als MP4/MOV (-f mov), es
+    raet kein Format und oeffnet kein anderes Protokoll."""
     f = _AUSSCHNITT_FAKTOR.get(ausschnitt, _AUSSCHNITT_FAKTOR["mitte"])
     vf = (f"crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))*{f}':'(ih-min(iw,ih))*{f}',"
           f"scale={BEREIT_KANTE}:{BEREIT_KANTE},fps={BEREIT_FPS}")
-    return ["ffmpeg", "-y", "-loglevel", "error", "-t", f"{BEREIT_MAX_S:g}", "-i", str(quelle),
+    return ["ffmpeg", "-y", "-loglevel", "error", "-t", f"{BEREIT_MAX_S:g}",
+            "-protocol_whitelist", "file", "-f", "mov", "-i", str(quelle),
             "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
             "-vf", vf, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart", str(ziel)]
 
@@ -335,21 +411,24 @@ def _mehrteilig(teile: list[tuple[str, str | None, str | None, bytes]]) -> tuple
 
 
 def _ergebnis_passt(info, ton_s: float) -> bool:
-    """Video mit Bildspur (Breite und Hoehe ueber 0) und einer Dauer hoechstens DAUER_TOLERANZ_S neben dem Ton."""
+    """Video mit Bildspur (Breite und Hoehe gemeldet und ueber 0) und einer gemeldeten Dauer ueber 0, die hoechstens
+    DAUER_TOLERANZ_S neben dem Ton liegt (pruefen meldet 0,0, wenn die Dauer fehlt: das ist kein Video)."""
     if not isinstance(info, dict):
         return False
-    breite, hoehe, dauer = info.get("breite"), info.get("hoehe", 1), info.get("dauer_s")
-    return (_zahl(breite) and breite > 0 and _zahl(hoehe) and hoehe > 0 and _zahl(dauer)
+    breite, hoehe, dauer = info.get("breite"), info.get("hoehe"), info.get("dauer_s")
+    return (_zahl(breite) and breite > 0 and _zahl(hoehe) and hoehe > 0 and _zahl(dauer) and dauer > 0
             and abs(dauer - ton_s) <= DAUER_TOLERANZ_S)
 
 
-def bewegen(url: str, bereit: Path, ton: Path, ziel: Path, senden=None, pruefen=None) -> bool:
+def bewegen(url: str, bereit: Path, ton: Path, ziel: Path, senden=None, pruefen=None) -> bool | _Zeitlimit:
     """Ein Lippen-Lauf: POST <url>/lipsync mehrteilig (video = bereit.mp4, audio = ton.wav, fps_num BEREIT_FPS,
-    fps_den 1), Zeitlimit ZEIT_S. senden(methode, url, daten, kopf, zeitlimit_s) -> (Status, Rumpf) wie
-    `senden_urllib`, pruefen(pfad) -> dict wie video_rendern.pruefen. Gibt True nur, wenn die Antwort Status 200
-    hat, 1 bis ANTWORT_MAX Bytes lang ist und `pruefen` sie als Video mit Bildspur meldet, dessen Dauer hoechstens
-    DAUER_TOLERANZ_S von der Dauer von `ton` abweicht; dann liegt sie (atomar ersetzt) an `ziel`. Sonst False, und
-    an `ziel` liegt nichts von hier, auch keine temporaere Datei. Wirft nie, auch nicht bei Zeitlimit."""
+    fps_den 1), Gesamtfrist ZEIT_S. senden(methode, url, daten, kopf, zeitlimit_s) -> (Status, Rumpf) wie
+    `senden_http`, pruefen(pfad) -> dict wie video_rendern.pruefen. Gibt True nur, wenn die Antwort Status 200
+    hat, 1 bis ANTWORT_MAX Bytes lang ist und `pruefen` sie als Video mit Bildspur meldet, dessen Dauer ueber 0 liegt
+    und hoechstens DAUER_TOLERANZ_S von der Dauer von `ton` abweicht; dann liegt sie (atomar ersetzt) an `ziel`.
+    Wirft `senden` TimeoutError (der Client hat aufgegeben, die Laufzeit rechnet vielleicht noch): ZEITLIMIT, das
+    wie False falsch ist. Sonst False. Ohne True liegt an `ziel` nichts von hier, auch keine temporaere Datei. Wirft
+    nie."""
     basis = _basis(url)
     if basis is None:
         log.warning("Lippen: Adresse der Laufzeit nicht erlaubt, kein Lauf")
@@ -362,7 +441,11 @@ def bewegen(url: str, bereit: Path, ton: Path, ziel: Path, senden=None, pruefen=
                                   ("audio", "ton.wav", "audio/wav", Path(ton).read_bytes()),
                                   ("fps_num", None, None, str(BEREIT_FPS).encode("ascii")),
                                   ("fps_den", None, None, b"1")])
-        status, roh = (senden or senden_urllib)("POST", basis + "/lipsync", rumpf, {"Content-Type": art}, ZEIT_S)
+        try:
+            status, roh = (senden or senden_http)("POST", basis + "/lipsync", rumpf, {"Content-Type": art}, ZEIT_S)
+        except TimeoutError:
+            log.warning("Lippen: Zeitlimit, keine vollstaendige Antwort (%d s)", ZEIT_S)
+            return ZEITLIMIT
         del rumpf
         if status != 200:
             log.warning("Lippen: Lauf abgelehnt (Status %s)", status if isinstance(status, int) else "?")
@@ -390,14 +473,205 @@ def bewegen(url: str, bereit: Path, ton: Path, ziel: Path, senden=None, pruefen=
                 os.remove(zwischen)
 
 
+def _kennung(st: os.stat_result) -> tuple[int, int]:
+    return st.st_dev, st.st_ino
+
+
+def _abbild(st: os.stat_result) -> tuple[int, int, int]:
+    """Identitaet und Zeitstempel: dieselbe Datei im selben Zustand."""
+    return st.st_dev, st.st_ino, st.st_mtime_ns
+
+
+class Sperre:
+    """Die Sperrdatei der Lippen-Laeufe aller Prozesse an diesem Rechner (<ablage>/lippen.sperre).
+
+    `nehmen` legt sie exklusiv an (O_CREAT | O_EXCL) und merkt sich ihre Identitaet (st_dev, st_ino) aus fstat; danach
+    frischt ein Hintergrund-Faden ihren Zeitstempel alle SPERRE_AUFFRISCHEN_S auf, solange sie die eigene ist. Eine
+    fremde Sperre wird abgewartet (warte(SPERRE_SCHRITT_S)); liegen geblieben ist sie erst, wenn ihr Zeitstempel nach
+    `jetzt` mehr als SPERRE_S zurueckliegt (oder so weit in der Zukunft). Uebernommen wird sie nur unter der
+    Waechterdatei UEBERNAHME (exklusiv angelegt, nach UEBERNAHME_S liegen geblieben): erst wenn die Sperre dann noch
+    dieselbe Datei mit demselben Zeitstempel ist, wird sie entfernt und neu angelegt. So bekommt sie genau einer.
+    `freigeben` haelt den Faden an und entfernt die Datei nur, wenn sie noch die eigene Identitaet hat. `aufgeben`
+    haelt nur den Faden an: die Datei verfaellt SPERRE_S nach dem letzten Auffrischen.
+
+    Ein Zugriff verweigert (Windows: die Datei wird eben geloescht) ist ein weiterer Warteschritt; erst nach
+    _VERWEIGERT_MAX solchen Schritten in Folge wirft `nehmen` PermissionError. `zwischenschritt(name)` ist ein Haken
+    fuer Tests ("alt_gesehen", "waechter_genommen")."""
+
+    def __init__(self, pfad: Path, warte=time.sleep, jetzt=time.time):
+        self.pfad = Path(pfad)
+        self.waechter = self.pfad.with_name(UEBERNAHME)
+        self._warte, self._jetzt = warte, jetzt
+        self._eigen: tuple[int, int] | None = None
+        self._halt: threading.Event | None = None
+        self._faden: threading.Thread | None = None
+        self.zwischenschritt = None
+        # austauschbare Dateigriffe (Tests)
+        self._oeffnen, self._stat, self._entfernen, self._schreiben = os.open, os.stat, os.remove, os.write
+
+    def _schritt(self, name: str) -> None:
+        if self.zwischenschritt is not None:
+            self.zwischenschritt(name)
+
+    def _frisch(self, mtime: float, grenze: float) -> bool:
+        alter = self._jetzt() - mtime
+        return -grenze <= alter <= grenze
+
+    def _anlegen(self, pfad: Path) -> tuple[int, int]:
+        """Datei exklusiv anlegen und ihre Identitaet liefern; FileExistsError, wenn es sie gibt. Der Inhalt (Nummer
+        des Prozesses) ist nur ein Hinweis: scheitert das Schreiben, gilt die Datei trotzdem als angelegt."""
+        fd = self._oeffnen(pfad, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            kennung = _kennung(os.fstat(fd))
+            with contextlib.suppress(OSError):
+                self._schreiben(fd, str(os.getpid()).encode("ascii"))
+        except BaseException:
+            os.close(fd)
+            with contextlib.suppress(OSError):
+                self._entfernen(pfad)           # eben selbst angelegt und noch frisch: niemand sonst hat sie
+            raise
+        os.close(fd)
+        return kennung
+
+    def besitzt(self) -> bool:
+        """Liegt an `pfad` noch genau die Datei, die `nehmen` angelegt hat?"""
+        if self._eigen is None:
+            return False
+        try:
+            return _kennung(self._stat(self.pfad)) == self._eigen
+        except OSError:
+            return False
+
+    def nehmen(self) -> None:
+        """Wartet, bis die Sperre diesem Lauf gehoert. Wirft nur, wenn das Dateisystem sie dauerhaft verweigert."""
+        verweigert = 0
+        while True:
+            try:
+                self._eigen = self._anlegen(self.pfad)
+                break
+            except FileExistsError:
+                pass
+            except PermissionError:
+                verweigert += 1
+                if verweigert > _VERWEIGERT_MAX:
+                    raise
+                self._warte(SPERRE_SCHRITT_S)
+                continue
+            try:
+                st = self._stat(self.pfad)
+            except FileNotFoundError:
+                continue                        # eben freigegeben
+            except PermissionError:
+                verweigert += 1                 # wird eben geloescht: naechster Schritt
+                if verweigert > _VERWEIGERT_MAX:
+                    raise
+                self._warte(SPERRE_SCHRITT_S)
+                continue
+            verweigert = 0
+            if not self._frisch(st.st_mtime, SPERRE_S):
+                self._schritt("alt_gesehen")
+                if self._uebernehmen(st):
+                    break
+            self._warte(SPERRE_SCHRITT_S)
+        self._halt = threading.Event()
+        self._faden = threading.Thread(target=self._auffrischen, args=(self._halt,), name="lippen-sperre",
+                                       daemon=True)
+        self._faden.start()
+
+    def _uebernehmen(self, gesehen: os.stat_result) -> bool:
+        """Liegen gebliebene Sperre unter der Waechterdatei uebernehmen; True, wenn sie danach diesem Lauf gehoert."""
+        try:
+            waechter = self._anlegen(self.waechter)
+        except FileExistsError:
+            try:
+                st = self._stat(self.waechter)
+            except OSError:
+                return False
+            if not self._frisch(st.st_mtime, UEBERNAHME_S):
+                log.warning("Lippen: liegen gebliebene Waechterdatei entfernt")
+                with contextlib.suppress(FileNotFoundError):
+                    self._entfernen(self.waechter)
+            return False
+        except PermissionError:
+            return False
+        try:
+            self._schritt("waechter_genommen")
+            try:
+                jetzt_st = self._stat(self.pfad)
+            except FileNotFoundError:
+                jetzt_st = None
+            if jetzt_st is not None:
+                if _abbild(jetzt_st) != _abbild(gesehen) or self._frisch(jetzt_st.st_mtime, SPERRE_S):
+                    return False                # inzwischen eine andere Datei oder wieder aufgefrischt
+                log.warning("Lippen: liegen gebliebene Sperre uebernommen (%.0f s alt)",
+                            self._jetzt() - jetzt_st.st_mtime)
+                self._entfernen(self.pfad)
+            try:
+                self._eigen = self._anlegen(self.pfad)
+            except FileExistsError:
+                return False
+            return True
+        finally:
+            try:
+                if _kennung(self._stat(self.waechter)) == waechter:
+                    self._entfernen(self.waechter)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log.warning("Lippen: Waechterdatei nicht entfernt (%s)", type(e).__name__)
+
+    def _auffrischen(self, halt: threading.Event) -> None:
+        while not halt.wait(SPERRE_AUFFRISCHEN_S):
+            if not self.besitzt():
+                log.warning("Lippen: Sperre gehoert nicht mehr diesem Lauf, kein Auffrischen")
+                return
+            try:
+                os.utime(self.pfad)
+            except OSError as e:
+                log.warning("Lippen: Sperre nicht aufgefrischt (%s)", type(e).__name__)
+
+    def _anhalten(self) -> None:
+        if self._halt is not None:
+            self._halt.set()
+        if self._faden is not None and self._faden is not threading.current_thread():
+            self._faden.join(timeout=5)
+        self._halt = self._faden = None
+
+    def freigeben(self) -> None:
+        """Faden anhalten und die Datei entfernen, wenn sie noch die eigene ist; eine fremde bleibt. Wirft nie."""
+        self._anhalten()
+        try:
+            if self.besitzt():
+                self._entfernen(self.pfad)
+            elif self._eigen is not None:
+                log.warning("Lippen: Sperre gehoert nicht mehr diesem Lauf, bleibt")
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.warning("Lippen: Sperre nicht freigegeben (%s)", type(e).__name__)
+        self._eigen = None
+
+    def aufgeben(self) -> None:
+        """Nach einem Zeitlimit: nicht mehr auffrischen, die Datei liegen lassen (sie verfaellt nach SPERRE_S)."""
+        self._anhalten()
+        if self._eigen is not None:
+            log.warning("Lippen: Sperre bleibt nach dem Zeitlimit liegen, bis sie verfaellt (%d s)", SPERRE_S)
+        self._eigen = None
+
+
 class Lippen:
-    """Lippen-Laeufe einer Person fuer eine Szene. Zaehler: `ausfaelle` (Laeufe oder Vorarbeiten, die scheiterten),
-    `gekappt` (Fenster ueber dem Rest von max_s), `verbraucht_s` (Sekunden Ton, die an die Laufzeit gingen, auch bei
-    einem gescheiterten Lauf; Treffer im Speicher kosten nichts). bewegen, warte und jetzt sind austauschbar."""
+    """Lippen-Laeufe einer Person fuer eine Szene. Zaehler: `ausfaelle` (Laeufe oder Vorarbeiten, die scheiterten,
+    auch ein Zeitlimit und eine nicht erlaubte Adresse), `gekappt` (Fenster ueber dem Rest von max_s), `verbraucht_s`
+    (Sekunden Ton, die an die Laufzeit gingen, auch bei einem gescheiterten Lauf; Treffer im Speicher kosten nichts).
+    Die Adresse wird hier einmal geprueft; ist sie nicht erlaubt, nimmt `clip` nie die Sperre und zaehlt keine
+    Sekunden. bewegen(url, bereit, ton, ziel) -> True, False oder ZEITLIMIT, warte und jetzt sind austauschbar."""
 
     def __init__(self, url: str, kennung: str, fassung: str, bereit: Path, max_s: float, wurzel: Path | None = None,
                  bewegen=bewegen, warte=time.sleep, jetzt=time.time):
         self.url, self.kennung, self.fassung, self.bereit = url, kennung, fassung, Path(bereit)
+        self._basis = _basis(url)
+        if self._basis is None:
+            log.warning("Lippen: Adresse der Laufzeit nicht erlaubt, keine Lippen")
         self.max_s = float(max_s) if _zahl(max_s) and max_s > 0 else 0.0
         self.wurzel = Path(wurzel) if wurzel is not None else None
         self._bewegen, self._warte, self._jetzt = bewegen, warte, jetzt
@@ -409,8 +683,12 @@ class Lippen:
         """Pfad eines Videos mit bewegten Lippen fuer `dauer_s` Sekunden der WAV ab `ab_s`, oder None: dann bekommt
         das Fenster das Standbild. Ein gelieferter Pfad ist ein geprueftes Ergebnis im Speicher. None ohne Zaehler bei
         einem Fenster unter FENSTER_MIN_S oder ungueltigen Zahlen; None mit `gekappt` ueber dem Rest von max_s; None
-        mit `ausfaelle` bei jedem gescheiterten oder abgelaufenen Lauf. Wirft nie; die Sperrdatei ist danach frei."""
+        mit `ausfaelle` bei jedem gescheiterten oder abgelaufenen Lauf. Wirft nie (ausser einem Abbruch wie Strg+C).
+        Die Sperrdatei ist danach frei, ausser nach einem Zeitlimit: dann verfaellt sie SPERRE_S spaeter."""
         if not _zahl(ab_s) or not _zahl(dauer_s) or ab_s < 0 or dauer_s < FENSTER_MIN_S:
+            return None
+        if self._basis is None:
+            self.ausfaelle += 1
             return None
         if dauer_s > self.max_s - self.verbraucht_s:
             self.gekappt += 1
@@ -447,19 +725,32 @@ class Lippen:
                 return None
             if self._im_speicher(ziel):
                 return ziel
-            with self._sperre(wurzel):
+            sperre = Sperre(wurzel / video_figuren.SPERRE, self._warte, self._jetzt)
+            sperre.nehmen()
+            zeitlimit = False
+            try:
                 if self._im_speicher(ziel):
                     return ziel                 # ein anderer Prozess hat denselben Ton eben gebaut
                 self.verbraucht_s += _wav_dauer(stueck)
                 ergebnis = zwischen / "lippen.mp4"
                 try:
-                    ok = self._bewegen(self.url, self.bereit, stueck, ergebnis) is True
+                    antwort = self._bewegen(self._basis, self.bereit, stueck, ergebnis)
+                except TimeoutError:
+                    antwort = ZEITLIMIT
                 except Exception as e:  # noqa: BLE001 - ein fremdes bewegen darf nicht hinaus werfen
                     log.warning("Lippen: Lauf gescheitert (%s)", type(e).__name__)
-                    ok = False
-                if not ok or not ergebnis.is_file():
+                    antwort = False
+                if antwort is ZEITLIMIT:
+                    zeitlimit = True
+                    return None
+                if antwort is not True or not ergebnis.is_file():
                     return None
                 os.replace(ergebnis, ziel)
+            finally:
+                if zeitlimit:
+                    sperre.aufgeben()
+                else:
+                    sperre.freigeben()
             video_figuren.lippen_begrenzen(self.kennung, self.fassung, wurzel)
             return ziel
         finally:
@@ -472,59 +763,6 @@ class Lippen:
         with contextlib.suppress(OSError):
             os.utime(ziel)                      # zuletzt genutzt: lippen_begrenzen behaelt ihn
         return True
-
-    def _alter(self, sperre: Path) -> float | None:
-        try:
-            return self._jetzt() - os.stat(sperre).st_mtime
-        except FileNotFoundError:
-            return None
-
-    @contextlib.contextmanager
-    def _sperre(self, wurzel: Path):
-        """Sperrdatei <wurzel>/lippen.sperre exklusiv anlegen; eine frische fremde abwarten (SPERRE_SCHRITT_S), eine
-        liegen gebliebene (aelter als SPERRE_S) uebernehmen. Freigegeben wird auf jedem Weg, nur die eigene."""
-        pfad = wurzel / video_figuren.SPERRE
-        marke = uuid.uuid4().hex
-        verweigert = 0
-        while True:
-            try:
-                fd = os.open(pfad, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                break
-            except FileExistsError:
-                alter = self._alter(pfad)
-                if alter is None:
-                    continue                    # eben freigegeben
-                if alter > SPERRE_S or alter < -SPERRE_S:
-                    log.warning("Lippen: liegen gebliebene Sperre uebernommen (%.0f s alt)", alter)
-                    with contextlib.suppress(FileNotFoundError):
-                        os.remove(pfad)
-                    continue
-                self._warte(SPERRE_SCHRITT_S)
-            except PermissionError:
-                verweigert += 1
-                if verweigert > _SPERRE_VERSUCHE_MAX:
-                    raise
-                self._warte(SPERRE_SCHRITT_S)
-        try:
-            try:
-                os.write(fd, marke.encode("ascii"))
-            finally:
-                os.close(fd)
-            yield
-        finally:
-            self._freigeben(pfad, marke)
-
-    @staticmethod
-    def _freigeben(pfad: Path, marke: str) -> None:
-        try:
-            if pfad.read_text(encoding="ascii", errors="replace") == marke:
-                os.remove(pfad)
-            else:
-                log.warning("Lippen: Sperre gehoert inzwischen einem anderen Lauf, bleibt")
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            log.warning("Lippen: Sperre nicht freigegeben (%s)", type(e).__name__)
 
 
 # --- Felder der Figur ---------------------------------------------------------------------------------------------
