@@ -2816,6 +2816,34 @@ def test_oeffne_word_geht_auch_an_einem_gesperrten_fenster_und_ohne_den_agenten(
     assert (buch["zustand"], [(s["art"], s["ok"], s["echt"]) for s in buch["schritte"]]) == ("fertig", [("oeffnen", True, True)])
 
 
+@pytest.mark.parametrize("auftrag", ["Öffne Word", AUFTRAG])
+def test_endet_die_aufgabe_von_aussen_waehrend_das_oeffnen_wartet_gilt_das_fremde_ende(echt, monkeypatch, auftrag):
+    from core.desktop_bericht import einzelbericht, eintrag_aus_abschluss
+    echt.vorn = GESPERRT_VORN
+    handlungen, gesehen = _app_windows(echt, monkeypatch, []), []
+    kennung = echt.start(auftrag)
+    monkeypatch.setattr(echt.server.app_start, "starten", lambda pfad: handlungen.append("start"))
+
+    def fenster():
+        """Es erscheint keines. Beim ersten Nachsehen nach dem Start beendet jemand die Aufgabe."""
+        if handlungen:
+            gesehen.append(1)
+            assert len(gesehen) == 1, "nach dem Ende wird nicht weiter gewartet"
+            echt.server.call_tool("desktop_task_finish", {"task_id": kennung, "state": "abgebrochen", "result": "Stopp"})
+        return []
+
+    monkeypatch.setattr(echt.server.blick, "sichtbare_fenster", fenster)
+    ergebnis = echt.lauf(kennung, echt.agent_mit())
+    assert (handlungen, gesehen, ergebnis["agentenlaeufe"], echt.dienst_aufrufe) == (["start"], [1], 0, [])
+    assert echt.aufrufe.count("desktop_task_finish") == 1    # der eigene Abschluss kommt zu spaet und aendert nichts
+    buch = echt.buch(kennung)
+    assert (buch["zustand"], buch["ergebnis"]) == ("abgebrochen", "Stopp")
+    assert [(s["art"], s["ok"], s["echt"]) for s in buch["schritte"]] == [("oeffnen", True, True)]
+    eintrag = eintrag_aus_abschluss({**ergebnis, "aufgabe": buch})
+    assert (eintrag["zustand"], eintrag["grund"]) == ("abgebrochen", "von_aussen_beendet")
+    assert einzelbericht(eintrag).startswith("Angehalten: ")
+
+
 def test_liegt_das_programm_schon_vorn_geschieht_nichts(echt, monkeypatch):
     gerufen = _mit_vorholen(echt, monkeypatch)
     ergebnis = echt.lauf(echt.start("Öffne den Editor"), echt.agent_mit())
