@@ -1234,6 +1234,69 @@ def test_figur_loeschen_entfernt_clip(db, ablage):
     assert not (ordner / "clip.mp4").exists() and not ordner.exists() and (ablage / "_figuren").is_dir()
 
 
+# --- Schluss-Fix F3: Loeschen sagt, ob der Ordner hier lag und weg ist -------------------------------------------
+
+def test_figur_loeschen_mit_ordner_meldet_entfernt(db, ablage):
+    ordner = _person_ordner(ablage)
+    db.antworten = [[{"n": 0}]]
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, True)
+    assert f"marketing.video_figur_loeschen('{PERSON}', 'vibemind', 'Betreiber') AS n" in db.sql[0]
+    assert not ordner.exists()
+
+
+def test_figur_loeschen_mit_ordner_ordner_fehlt_hier(db, ablage):
+    (ablage / "_figuren").mkdir()
+    db.antworten = [[{"n": 0}]]
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, False)
+    assert len(db.sql) == 1                                                 # die Datenbank hat geloescht
+
+
+def test_figur_loeschen_mit_ordner_ohne_ablage(db, monkeypatch):
+    monkeypatch.delenv(medienablage.ENV, raising=False)
+    for name in medienablage.FLACHE_ENVS:
+        monkeypatch.delenv(name, raising=False)
+    assert medienablage.wurzel() is None
+    db.antworten = [[{"n": 2}]]
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (2, False)
+
+
+def test_figur_loeschen_mit_ordner_entfernen_scheitert(db, ablage, monkeypatch):
+    ordner = _person_ordner(ablage)
+    monkeypatch.setattr(video_setup.shutil, "rmtree", lambda pfad, ignore_errors=False: None)   # bleibt liegen
+    db.antworten = [[{"n": 0}]]
+    assert video_setup.figur_loeschen_mit_ordner("vibemind", PERSON, "Betreiber") == (0, False)
+    assert ordner.is_dir()
+
+
+def test_figur_loeschen_bleibt_eine_zahl(db, ablage):
+    (ablage / "_figuren").mkdir()
+    db.antworten = [[{"n": 3}]]
+    assert video_setup.figur_loeschen("vibemind", PERSON, "Betreiber") == 3
+
+
+# --- Schluss-Fix F12: gibt es die Funktion aus 121? -----------------------------------------------------------------
+
+def test_personen_eingerichtet(db):
+    db.antworten = [[{"da": True}]]
+    assert video_setup.personen_eingerichtet() is True
+    assert len(db.sql) == 1
+    assert f"to_regprocedure('{video_setup.PERSON_FUNKTION}') IS NOT NULL AS da" in db.sql[0]
+    assert video_setup.PERSON_FUNKTION == ("marketing.video_figur_person_anlegen(text, text, text, text, text, text, "
+                                           "text, text)")
+
+
+@pytest.mark.parametrize("fehler, antworten", [
+    ([], [[{"da": False}]]),
+    ([], [[]]),
+    ([], [[{"da": "ja"}]]),
+    ([RuntimeError("psql failed: could not connect")], []),
+    ([HTTPException(503, "x")], []),
+])
+def test_personen_nicht_eingerichtet(db, fehler, antworten):
+    db.fehler, db.antworten = fehler, antworten
+    assert video_setup.personen_eingerichtet() is False
+
+
 # --- Hoerprobe ----------------------------------------------------------------------------------------------------
 
 STIMME = "AbCdEfGh1234"

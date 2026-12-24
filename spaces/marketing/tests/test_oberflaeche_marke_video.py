@@ -107,6 +107,13 @@ def v(monkeypatch):
     monkeypatch.setattr(video_setup, "figur_freigabe", _schreibend("freigabe", lambda: g["n"]))
     monkeypatch.setattr(video_setup, "figur_loeschen", _schreibend("geloescht", lambda: g["n"]))
     monkeypatch.setattr(video_setup, "vorschlag_stand", _schreibend("stand_gesetzt", lambda: g["offen"]))
+    # Schluss-Fix F3: Widerruf einer Person sagt, ob der Ordner hier lag und weg ist
+    g["ordner_weg"], g["widerrufen"] = True, []
+    monkeypatch.setattr(video_setup, "figur_loeschen_mit_ordner",
+                        _schreibend("widerrufen", lambda: (g["n"], g["ordner_weg"])), raising=False)
+    # Schluss-Fix F12: das Formular fuer Personen erst mit 121
+    g["personen_da"] = True
+    monkeypatch.setattr(video_setup, "personen_eingerichtet", lambda: g["personen_da"], raising=False)
 
     def _person(*werte, **benannt):
         """Wie person_anlegen: ohne bestaetigt genau True der Satz PERSON_EINWILLIGUNG."""
@@ -789,6 +796,87 @@ def test_texte_zweisprachig(c, v):
     r = _person_hochladen(c, [], PERSON_FELDER)
     assert r.status_code == 422 and marke_video.TEXTE["en"]["g_p_leer"] in r.text
     assert video_setup.PERSON_LEER not in r.text
+
+
+# --- Schluss-Fix F3, F4, F12 -------------------------------------------------------------------------------------
+
+def test_widerruf_person_ordner_weg(c, v, caplog):
+    v["stand"]["figuren"]["eigene"].append(person())
+    li = _eintrag(_abschnitt(c.get(SEITE, headers=H).text), "gesicht")
+    assert '<input type="hidden" name="art" value="person">' in li
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person", "bestaetigt": "an"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("geloescht")
+    assert v["widerrufen"] == [("vibemind", "gesicht", marke.VON)] and v["geloescht"] == []
+    assert not caplog.records
+
+
+def test_widerruf_person_clip_liegt_anderswo(c, v, caplog):
+    caplog.set_level("WARNING")
+    v["ordner_weg"] = False
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person", "bestaetigt": "an"})
+    assert r.status_code == 303 and r.headers["location"] == _ziel("widerrufen_anderswo")
+    assert "widerrufen_anderswo" in marke_video.MELDUNGEN
+    # eine Warnung ohne Kennung, ohne Marke und ohne Namen
+    assert caplog.records and all(r.levelname == "WARNING" for r in caplog.records)
+    assert "gesicht" not in caplog.text and "vibemind" not in caplog.text
+    a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_anderswo", headers=H).text)
+    satz = marke_video.TEXTE["de"]["m_widerrufen_anderswo"]
+    assert f'<p class="fehler">{satz}</p>' in a and '<p class="erfolg">' not in a
+    for teil in ("Einwilligung ist widerrufen", "Eintrag ist gelöscht", "hochgeladene Clip",
+                 "anderen Zugang", "Betreiber"):
+        assert teil in satz, teil
+    assert "Die Figur ist gelöscht." not in a
+    c.cookies.set("sprache", "en")
+    a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_anderswo", headers=H).text)
+    assert marke_video.TEXTE["en"]["m_widerrufen_anderswo"] in a and satz not in a
+
+
+def test_loeschen_bildfigur_bleibt_beim_alten_weg(c, v):
+    """Eine Bildfigur (auch mit einem Feld art, das nicht person ist) geht wie bisher ueber figur_loeschen."""
+    for art in (None, "mundbilder", "Person"):
+        felder = {"kennung": "eule", "bestaetigt": "an", **({"art": art} if art else {})}
+        r = _post(c, f"{WEG}/figur/loeschen", felder)
+        assert r.status_code == 303 and r.headers["location"] == _ziel("geloescht")
+    assert v["geloescht"] == [("vibemind", "eule", marke.VON)] * 3 and v["widerrufen"] == []
+
+
+def test_widerruf_person_ohne_bestaetigung_und_mit_absage(c, v):
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person"})
+    assert r.status_code == 422 and v["widerrufen"] == []
+    v["fehler"] = HTTPException(422, "Figuren: Unbekannte Figur oder nicht die eigene.")
+    r = _post(c, f"{WEG}/figur/loeschen", {"kennung": "gesicht", "art": "person", "bestaetigt": "an"})
+    assert r.status_code == 422 and "Figuren: Unbekannte Figur oder nicht die eigene." in r.text
+
+
+def test_satz_am_widerruf_nennt_videos_in_arbeit(c, v):
+    """Schluss-Fix F4: fertige Videos bleiben; Videos in Arbeit behalten die schon gebauten Szenen mit der Person
+    und werden damit fertig; wer das nicht will, verwirft sie vorher."""
+    de, en = marke_video.TEXTE["de"]["videos_bleiben"], marke_video.TEXTE["en"]["videos_bleiben"]
+    for teil in ("Fertige Videos", "in Arbeit", "schon gebauten Szenen", "verwirf"):
+        assert teil in de, teil
+    for teil in ("Finished videos", "in progress", "already built", "discard"):
+        assert teil in en, teil
+    v["stand"]["figuren"]["eigene"].append(person())
+    li = _eintrag(_abschnitt(c.get(SEITE, headers=H).text), "gesicht")
+    assert de in li
+
+
+def test_person_formular_erst_mit_121(c, v):
+    v["personen_da"] = False
+    a = _abschnitt(c.get(SEITE, headers=H).text)
+    assert f'action="{WEG}/person"' not in a and marke_video.TEXTE["de"]["p_titel"] not in a
+    assert f'action="{WEG}/figur"' in a                       # das Hochladen von Bildern bleibt
+    v["personen_da"] = True
+    assert f'action="{WEG}/person"' in _abschnitt(c.get(SEITE, headers=H).text)
+
+
+def test_person_formular_probe_scheitert(c, v, monkeypatch):
+    def kaputt():
+        raise RuntimeError("psql failed")
+    monkeypatch.setattr(video_setup, "personen_eingerichtet", kaputt)
+    r = c.get(SEITE, headers=H)
+    assert r.status_code == 200 and f'action="{WEG}/person"' not in _abschnitt(r.text)
+    assert f'action="{WEG}/figur"' in _abschnitt(r.text)
 
 
 # --- Hoerprobe --------------------------------------------------------------------------------------------------

@@ -73,6 +73,8 @@ FIGUR_NICHT_WAEHLBAR = "Video-Setup: Diese Figur ist für die Marke nicht wählb
 # psql zeigt kein SQLSTATE; 23503 der Figur erkennt man am Namen des Fremdschluessels (gleich in jeder Sprache)
 FIGUR_FREMDSCHLUESSEL = "video_setup_figur_fkey"
 LESEN_FUNKTION = "marketing.video_setup_lesen(text)"
+# Person als Figur (121): gibt es diese Funktion nicht, zeigt die Markenseite nichts zu Personen (personen_eingerichtet)
+PERSON_FUNKTION = "marketing.video_figur_person_anlegen(text, text, text, text, text, text, text, text)"
 # Setup einer Marke, das sich nicht lesen liess (fuer_arbeit); der PC laesst das Werk warten
 NICHT_LESBAR = {"nicht_lesbar": True}
 
@@ -247,6 +249,17 @@ def lesen(mandant: str) -> dict:
               for f in _liste(z.get("foliensaetze"))]
     return {"setup": z["setup"], "figuren": z["figuren"],
             "auswahl": {"stimmen": stimmen, "foliensaetze": saetze}, "eingerichtet": True}
+
+
+def personen_eingerichtet() -> bool:
+    """Gibt es die Funktion aus 121 (PERSON_FUNKTION)? Dieselbe Probe wie in `lesen`. Nur genau True heisst ja; jede
+    andere Antwort und jeder Fehler heissen nein (die Seite zeigt dann nichts zu Personen). Wirft nie."""
+    try:
+        probe = _lesen_einer(lambda: f"SELECT to_regprocedure({lit(PERSON_FUNKTION)}) IS NOT NULL AS da")
+        return (probe or {}).get("da") is True
+    except Exception as e:  # noqa: BLE001
+        log.warning("Figuren: Probe auf 121 gescheitert (%s)", type(e).__name__)
+        return False
 
 
 def speichern(mandant: str, werte: dict, von: str) -> dict:
@@ -641,7 +654,16 @@ def figur_freigabe(mandant: str, kennung: str, freigegeben: bool, von: str) -> i
 
 def figur_loeschen(mandant: str, kennung: str, von: str) -> int:
     """Eigene Figur loeschen (nur der Besitzer, nur Quelle ablage). Der Ordner geht erst, wenn die Datenbank geloescht
-    hat. -> Zahl der anderen Marken, die sie gewaehlt hatten."""
+    hat. -> Zahl der anderen Marken, die sie gewaehlt hatten. Ob der Ordner hier lag und weg ist, sagt
+    figur_loeschen_mit_ordner."""
+    return figur_loeschen_mit_ordner(mandant, kennung, von)[0]
+
+
+def figur_loeschen_mit_ordner(mandant: str, kennung: str, von: str) -> tuple[int, bool]:
+    """Wie figur_loeschen -> (Zahl der anderen Marken, Ordner entfernt). Ordner entfernt ist nur True, wenn der Ordner
+    der Figur in der Ablage DIESES Zugangs lag und jetzt weg ist. False heisst: keine Ablage eingestellt, kein Ordner
+    hier (die beiden Zugaenge teilen die Datenbank, nicht die Ablage; hochgeladen wurde dann am anderen) oder das
+    Entfernen scheiterte. Die Datenbank hat in jedem Fall geloescht (sonst HTTPException wie figur_loeschen)."""
     m = _marke_kennung(mandant)
     v = _von({"von": von})
     k = _figur_kennung(kennung)
@@ -649,11 +671,13 @@ def figur_loeschen(mandant: str, kennung: str, von: str) -> int:
         f"SELECT marketing.video_figur_loeschen({lit(k)}, {lit(m)}, {lit(v)}) AS n"), "n")
     wurzel = medienablage.wurzel()
     ordner = os.path.join(wurzel, FIGUREN_ORDNER, k) if wurzel is not None else None
-    if ordner is not None and os.path.isdir(ordner) and not os.path.islink(ordner):
-        shutil.rmtree(ordner, ignore_errors=True)
-        if os.path.exists(ordner):
-            log.warning("Figuren: Ordner einer geloeschten Figur blieb liegen")
-    return n
+    if ordner is None or not os.path.isdir(ordner) or os.path.islink(ordner):
+        return n, False
+    shutil.rmtree(ordner, ignore_errors=True)
+    if os.path.exists(ordner):
+        log.warning("Figuren: Ordner einer geloeschten Figur blieb liegen")
+        return n, False
+    return n, True
 
 
 # ─── Figur-Ordner einer geloeschten Marke (marke.marke_loeschen) ─────────
