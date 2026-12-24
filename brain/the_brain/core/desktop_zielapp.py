@@ -4,6 +4,7 @@ Der Starter (``spaces/desktop/starter/zielapp.py``) kennt zu jedem Schlüssel da
 Tabellen gleich. Geraten wird nie:
 
 - Nennt der Satz Wörter zweier Apps, ist es keine, auch wenn eine davon nur im Text steht, der geschrieben werden soll.
+  Ausgenommen ist, was in Anführungszeichen steht: Das ist sicher nur Text.
 - Die eine App zählt nur, wo die Anweisung am Anfang des Satzes sie nennt (``_ANWEISUNG``). „Schreibe Hallo, die Zahlen
   stehen in Excel“ erwähnt Excel nur. Was in keine dieser Formen passt, nennt keine App.
 """
