@@ -77,6 +77,7 @@ Alle kommen aus der Umgebung. Ein falscher Wert beendet den Start mit einem Satz
 | `VIBEMIND_SPRACHE_BEDENKZEIT` | `1.5` | 0 bis 10 Sekunden, mit Punkt |
 | `VIBEMIND_SPRACHE_SCHLUESSEL` oder `VIBEMIND_SPRACHE_SCHLUESSEL_FILE` | leer | mindestens 32 Zeichen |
 | `VIBEMIND_SPRACHE_SCHNELL` | `aus` | `aus`, `trocken` oder `an` ([schnelle Spur](#schnelle-spur)) |
+| `VIBEMIND_SPRACHE_GERAET` | `prozessor` | `prozessor`, `grafikkarte` oder `automatisch` ([Grafikkarte](#grafikkarte)) |
 | `VIBEMIND_SPRACHE_PROTOKOLL` | `%LOCALAPPDATA%\VibeMind\desktop-sprache\protokoll.jsonl` | `aus` oder ein voller Pfad zu einer Datei ([Protokoll](#protokoll)) |
 
 Dazu `HF_HOME` für das Modell und `VIBEMIND_DESKTOP_AUFGABEN_DIR` für den Aufgaben-Ordner.
@@ -86,10 +87,36 @@ Dazu `HF_HOME` für das Modell und `VIBEMIND_DESKTOP_AUFGABEN_DIR` für den Aufg
 Der Dienst versteht jede Sprache, die das Modell kennt. Es errät sie an jedem Satz neu, und bei kurzen Sätzen rät es
 manchmal falsch: Aus „Öffne Word“ wurde Französisch oder Englisch. Darum gilt eine andere als die bevorzugte Sprache nur,
 wenn das Modell sich mindestens zu 80 % sicher ist. Sonst erkennt es den Satz noch einmal in der bevorzugten Sprache, das
-dauert etwa eine Sekunde länger. Klar gesprochenes Englisch bleibt Englisch. Mit `raten` gilt immer die Vermutung.
+kostet auf dem Prozessor bis zu einer Sekunde mehr. Klar gesprochenes Englisch bleibt Englisch. Mit `raten` gilt immer die Vermutung.
 
 Die Grenze ist an wenigen Sätzen einer Windows-Stimme gemessen, nicht an echten Aufnahmen. Der Dienst schreibt deshalb zu
 jedem Satz eine Zeile mit Messwerten in sein PowerShell-Fenster (Länge, geratene Sprache, Sicherheit), nie den Satz.
+
+### Grafikkarte
+
+Auf dem Prozessor dauert die Erkennung eines Befehls rund 1,7 Sekunden, auf der Karte rund 0,3. Andere Programme haben auf der
+Karte Vorrang, vor allem die Bilderzeugung:
+
+- Das Modell liegt nur während eines Satzes auf der Karte und dazwischen im Arbeitsspeicher. Vor jedem Satz sieht der Dienst
+  nach, ob mindestens 2 GB frei sind (bei größeren Modellen als `small` und bei einem eigenen Modell-Ordner 6 GB, nicht gemessen).
+- Ist weniger frei, gibt es keine Karte oder tritt dort ein Fehler auf, erkennt der Prozessor denselben Satz. Nach einem
+  Fehler versucht der Dienst es fünf Minuten lang nicht wieder. Der Grund steht einmal im PowerShell-Fenster (ein Fehler
+  bei jedem neuen Versuch), und jede Zeile
+  mit Messwerten nennt mit `ort=`, wer gerechnet hat.
+- `grafikkarte` und `automatisch` rechnen gleich. Fehlt die Karte ganz, ist das nur bei `grafikkarte` eine Warnung.
+- Hängt die Karte, statt einen Fehler zu melden, wartet der Dienst mit. Eine Zeitgrenze gibt es nicht.
+- Der erste Satz auf dem Prozessor lädt das Modell dort erst und dauert länger.
+
+Gemessen am 24.12.2026 mit `small` auf einer Karte mit 12 GB, mit 42 Befehlen aus Windows-Stimmen und Zusammenbau wie im
+Dienst: Prozessor 1,66 s im Median, Karte 0,31 s, beide 37 richtig und kein falsches Programm. Während eines Satzes belegt das
+Modell rund 460 MiB, dazwischen bleiben 110 bis 124 MiB belegt, bis der Dienst endet. Er braucht dafür rund 1 GB
+Arbeitsspeicher, und mehr, sobald auch der Prozessor sein Modell geladen hat. Die Bilderzeugung spielte dabei ein Programm, das
+Speicher belegt und rechnet; mit der echten ist es nicht geprüft.
+
+Nötig sind ein Treiber von NVIDIA und die Bibliotheken von CUDA 12. Hier kommen sie mit dem Paket `torch`, das `ctranslate2`
+beim Start selbst lädt. Fehlen sie, erkennt der Prozessor.
+
+Auf dem Prozessor rechnet die Erkennung mit höchstens 8 Fäden, egal was `OMP_NUM_THREADS` sagt.
 
 ### Welche Sprechtaste
 
