@@ -711,7 +711,7 @@ def beleg_pruefen(werkzeug: str, argumente: Mapping[str, Any], zeichen: Any, env
 
 
 def _stop_vor_dem_handeln() -> Optional[str]:
-    """STOP noch einmal, direkt vor Start oder Klick: Zwischen der ersten Pruefung und hier liegen Buchungen.
+    """STOP noch einmal, direkt vor dem Start: Zwischen der ersten Pruefung und hier liegen Buchungen.
 
     None: weiter. Sonst die Meldung; ist die Datei nicht pruefbar, gilt das wie ein Halt.
     """
@@ -817,14 +817,22 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Einen Klick aus der Ansicht durchreichen, gebucht als kurze Aufgabe "Hand: Klick".
 
     Abgelehnt wird mit einem Grund-Code, nie mit einem Fenstertitel:
-    ``not_aus`` (STOP), ``aufgabe_laeuft`` (Agent arbeitet), ``gesperrt`` (Fenster unter dem
-    Punkt steht auf der Sperrliste), ``fenster_unlesbar`` (im Zweifel nicht klicken),
-    ``aufgabenbuch_unlesbar`` (STOP nicht pruefbar oder Schritt nicht buchbar).
-    Not-Aus und laufende Aufgabe lassen sich nicht buchen (das Buch lehnt dann selbst ab);
-    sie kommen nur in der Antwort zurueck. Gesperrte Fenster werden mit Punkt gebucht.
+    ``not_aus`` (STOP), ``aufgabe_laeuft`` (Agent arbeitet), ``aufgabe_beendet`` (inzwischen von aussen
+    beendet oder abgelaufen), ``aufgabenbuch_unlesbar`` (STOP oder Aufgabe nicht pruefbar oder Schritt nicht
+    buchbar), ``klick_zu_spaet`` (das Gehirn wartet nicht mehr), ``gesperrt`` (Fenster unter dem Punkt steht
+    auf der Sperrliste), ``fenster_unlesbar`` (im Zweifel nicht klicken). Scheitert der Klick selbst, steht der
+    Code des Fehlers da (etwa ``dienst_fehler``).
+    Liegt STOP schon beim Eintritt oder laeuft eine Aufgabe, laesst sich nichts buchen (das Buch lehnt dann
+    selbst ab); das kommt nur in der Antwort zurueck. Was nach dem Buchen ablehnt, steht mit Punkt im Buch.
+
+    Reihenfolge direkt vor dem Klick, wie in ``_task_step``: erst das Buch (Lesen kann bei ueberlasteter
+    Platte dauern), dann die Frist, zuletzt das Fenster unter dem Punkt; danach wird geklickt.
     """
+    empfangen = _uhr()
     _nur(arguments, {"x", "y", "beleg"})
-    arguments = _ohne_beleg("desktop_hand_klick", arguments)
+    ohne = _ohne_beleg("desktop_hand_klick", arguments)
+    eingang = min(empfangen, _eingang(arguments))
+    arguments = ohne
     punkt = {"x": _ganzzahl(arguments, "x", lo=-20000, hi=20000), "y": _ganzzahl(arguments, "y", lo=-20000, hi=20000)}
     trocken = not _ausfuehren_erlaubt(os.environ)
     antwort = {**punkt, "trocken": trocken, "ok": False, "echt": False, "task_id": None, "grund": None}
@@ -843,13 +851,20 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     try:
         _, schritt = aufgaben.schritt_beginnen(
             kennung, art="click", angaben={**punkt, "quelle": "hand"}, braucht_blick=False)
-        unter = blick.fenster_unter_punkt(punkt["x"], punkt["y"])
-        if unter is None:
-            grund, meldung = "fenster_unlesbar", "fenster_unlesbar: das Fenster unter dem Punkt ist nicht lesbar"
-        elif blick.gesperrt(unter.get("programm"), unter.get("titel")):
-            grund, meldung = "gesperrt", "gesperrt: das Fenster unter dem Punkt steht auf der Sperrliste"
-        elif halt := _stop_vor_dem_handeln():
-            grund, meldung = halt.split(":", 1)[0], halt
+        try:
+            aufgaben.noch_erlaubt(kennung)
+        except (aufgaben.AufgabenFehler, OSError) as exc:
+            meldung = BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)
+        if not meldung and _zu_spaet(eingang):
+            meldung = "klick_zu_spaet: der Rechner war zu langsam; nichts geklickt"
+        if not meldung:
+            unter = blick.fenster_unter_punkt(punkt["x"], punkt["y"])
+            if unter is None:
+                meldung = "fenster_unlesbar: das Fenster unter dem Punkt ist nicht lesbar"
+            elif blick.gesperrt(unter.get("programm"), unter.get("titel")):
+                meldung = "gesperrt: das Fenster unter dem Punkt steht auf der Sperrliste"
+        if meldung:
+            grund = meldung.split(":", 1)[0]
         elif trocken:
             ok, meldung = True, "trocken: gebucht, nicht ausgeführt"
         else:

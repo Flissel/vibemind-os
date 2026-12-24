@@ -249,12 +249,73 @@ class NotAusTests(Aufbau):
 
     def test_hand_klick_not_aus_unmittelbar_vor_dem_senden(self) -> None:
         self.waehrend = self.stop
-        with self.nach(self.server.blick, "fenster_unter_punkt"):
+        with self.nach(self.server.aufgaben, "schritt_beginnen"):
             stand = self.server.call_tool("desktop_hand_klick", {"x": 1, "y": 2})
         self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, "not_aus"))
         self.nichts_gesendet(stand["task_id"], "not_aus: ")
         buch = self.buch(stand["task_id"])
         self.assertEqual((buch["zustand"], buch["ergebnis"]), ("fehlgeschlagen", "Hand: Klick abgelehnt (not_aus)"))
+
+    def hand_klick(self, ziel, name: str, waehrend) -> tuple[dict, dict]:
+        """Ein Hand-Klick, bei dem nach ``name`` etwas geschieht: (Antwort, Buch). Vorige Aufgaben verschwinden."""
+        self.stop_weg()
+        for alt in self.ordner.glob("dt-*.json"):  # Kennungen sind sekundengenau
+            alt.unlink()
+        self.waehrend = waehrend
+        with self.nach(ziel, name):
+            stand = self.server.call_tool("desktop_hand_klick", {"x": 1, "y": 2})
+        return stand, self.buch(stand["task_id"])
+
+    def von_aussen_beenden(self) -> None:
+        self.server.aufgaben.beenden(self.server.aufgaben.letzte()["id"], zustand="abgebrochen", ergebnis="von Hand")
+
+    def test_hand_klick_wird_die_aufgabe_nach_dem_buchen_beendet_geht_nichts_hinaus(self) -> None:
+        for schalter in ("1", ""):
+            with self.subTest(ausfuehren=schalter), mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUSFUEHREN": schalter}):
+                stand, buch = self.hand_klick(self.server.aufgaben, "schritt_beginnen", self.von_aussen_beenden)
+                self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, "aufgabe_beendet"))
+                self.nichts_gesendet(stand["task_id"], "aufgabe_beendet: Zustand ist abgebrochen")
+                self.assertEqual((buch["zustand"], buch["ergebnis"]), ("abgebrochen", "von Hand"))  # fremdes Ende gilt
+
+    def test_hand_klick_laeuft_die_aufgabe_nach_dem_buchen_ab_geht_nichts_hinaus(self) -> None:
+        self.ersetzen(self.server.aufgaben, "LAUFZEIT_SEKUNDEN", 600)
+        stand, buch = self.hand_klick(self.server.aufgaben, "schritt_beginnen",
+                                      lambda: setattr(self.server.aufgaben, "LAUFZEIT_SEKUNDEN", -1))
+        self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, "aufgabe_beendet"))
+        self.nichts_gesendet(stand["task_id"], "aufgabe_beendet: Zustand ist abgelaufen")
+        self.assertEqual(buch["zustand"], "abgelaufen")
+
+    def test_hand_klick_ist_die_aufgabendatei_vor_dem_senden_nicht_lesbar_geht_nichts_hinaus(self) -> None:
+        for fehler in (PermissionError("C:/geheim"),
+                       self.server.aufgaben.AufgabenFehler("aufgabenbuch_unlesbar: die Datei der Aufgabe ist nicht lesbar")):
+            with self.subTest(type(fehler).__name__), \
+                    mock.patch.object(self.server.aufgaben, "noch_erlaubt", side_effect=fehler):
+                stand, buch = self.hand_klick(self.server.aufgaben, "schritt_beginnen", lambda: None)
+                self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, "aufgabenbuch_unlesbar"))
+                self.nichts_gesendet(stand["task_id"], "aufgabenbuch_unlesbar: ")
+                self.assertEqual(buch["zustand"], "fehlgeschlagen")
+                self.assertNotIn("geheim", json.dumps([stand, buch]))
+
+    def test_hand_klick_wechselt_das_fenster_waehrend_stop_gelesen_wird_geht_nichts_hinaus(self) -> None:
+        # Bei ueberlasteter Platte dauert das Lesen lange: Das Fenster zaehlt danach, nicht davor.
+        for unter, grund in ((self.fenster(ANDERES, "Beispielbank - Banking"), "gesperrt"), (None, "fenster_unlesbar")):
+            with self.subTest(grund):
+                self.unter = self.fenster()
+                stand, buch = self.hand_klick(self.server.aufgaben, "noch_erlaubt",
+                                              lambda unter=unter: setattr(self, "unter", unter))
+                self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, grund))
+                self.nichts_gesendet(stand["task_id"], f"{grund}: ")
+                self.assertEqual(buch["zustand"], "fehlgeschlagen")
+                self.assertNotIn("Beispielbank", json.dumps([stand, buch]))
+
+    def test_hand_klick_prueft_erst_das_buch_dann_die_frist_zuletzt_das_fenster(self) -> None:
+        folge: list = []
+        for ziel, name in ((self.server.aufgaben, "noch_erlaubt"), (self.server, "_zu_spaet"),
+                           (self.server.blick, "fenster_unter_punkt"), (self.server, "_http")):
+            echt = getattr(ziel, name)
+            self.ersetzen(ziel, name, lambda *a, echt=echt, name=name, **k: (folge.append(name), echt(*a, **k))[1])
+        self.assertIs(self.server.call_tool("desktop_hand_klick", {"x": 1, "y": 2})["ok"], True)
+        self.assertEqual(folge, ["noch_erlaubt", "_zu_spaet", "fenster_unter_punkt", "_http"])
 
     def test_app_not_aus_unmittelbar_vor_dem_start(self) -> None:
         self.waehrend = self.stop
@@ -282,7 +343,7 @@ class NotAusTests(Aufbau):
 
     def test_ist_stop_beim_zweiten_lesen_nicht_lesbar_wird_nicht_geklickt_und_nichts_bleibt_offen(self) -> None:
         self.waehrend = self.stop_unlesbar
-        with self.nach(self.server.blick, "fenster_unter_punkt"):
+        with self.nach(self.server.aufgaben, "schritt_beginnen"):
             stand = self.server.call_tool("desktop_hand_klick", {"x": 1, "y": 2})
         self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, "aufgabenbuch_unlesbar"))
         self.nichts_gesendet(stand["task_id"], "aufgabenbuch_unlesbar: ")
