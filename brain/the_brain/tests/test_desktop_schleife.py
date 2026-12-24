@@ -10,6 +10,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -275,6 +277,7 @@ class Aufbau:
                     for e in ELEMENTE] + list(self.eintraege)}
             return {"success": True, "text": self.bildschirmtext, "monitors": []}
 
+        self.echtes_http = self.server._http  # fuer Tests mit einem Attrappen-Server (siehe halber_dienst)
         monkeypatch.setattr(self.server, "_http", dienst)
         # Unter jedem Punkt liegt hier das gepruefte Fenster (die Pruefung selbst: spaces/desktop/tests/test_punkt.py).
         self.punkt = None
@@ -1614,6 +1617,72 @@ def test_hand_klick_auf_gesperrtes_fenster_wird_abgelehnt_mit_grund(echt, openfa
     assert echt.dienst_aufrufe == []
     marken = desktop_klicks.klicks(0)["klicks"]
     assert [(m["quelle"], m["ok"], m.get("grund")) for m in marken] == [("hand", False, "gesperrt")]
+
+
+@pytest.fixture
+def halber_dienst(echt, monkeypatch):
+    """Alles Handelnde geht ueber das echte ``_http`` an einen lokalen Server, dessen Antwort mittendrin abreisst.
+
+    Gelesen wird weiter aus der Attrappe in ``Aufbau``. Die Liste nennt jede Anfrage, die am Server ankam.
+    """
+    angekommen: list = []
+
+    class Griff(BaseHTTPRequestHandler):
+        def do_POST(self):
+            inhalt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            angekommen.append((self.path, inhalt))
+            self.send_response(200)
+            self.send_header("Content-Length", "500")
+            self.end_headers()
+            self.wfile.write(b'{"success": tr')
+
+        def log_message(self, *_):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Griff)    # der freie Port kommt vom System
+    faden = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    faden.start()
+    monkeypatch.setenv("DESKTOP_AUTOMATION_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    lesen = echt.server._http
+    monkeypatch.setattr(echt.server, "_http", lambda method, pfad, body=None, *, timeout: (
+        echt.echtes_http if method == "POST" else lesen)(method, pfad, body, timeout=timeout))
+    yield angekommen
+    server.shutdown()
+    server.server_close()
+    faden.join(5)
+    assert not faden.is_alive()
+
+
+def test_hand_klick_mit_ungewissem_ausgang_kommt_als_genau_dieser_code_an(echt, openfang, halber_dienst, monkeypatch):
+    from core import desktop_hand, desktop_klicks
+    monkeypatch.setattr(echt.server.blick, "fenster_unter_punkt",
+                        lambda x, y: {"hwnd": 1, "titel": "Unbenannt - Editor", "programm": "notepad"})
+    ergebnis = desktop_hand.klicken(300, 400)
+    assert (ergebnis["ok"], ergebnis["echt"], ergebnis["grund"]) == (False, True, "klick_ungewiss"), ergebnis
+    assert halber_dienst == [("/api/mcp/click", {"x": 300, "y": 400})]
+    marken = desktop_klicks.klicks(0)["klicks"]
+    assert [(m["quelle"], m["ok"], m["echt"], m.get("grund")) for m in marken] == [("hand", False, True, "klick_ungewiss")]
+
+
+@pytest.mark.parametrize("aktion, pfad, inhalt", [
+    (dict(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"), "/api/mcp/click", {"x": 100, "y": 200}),
+    (dict(aktion="type", text="Hallo Welt", warum="Text"), "/api/mcp/type", {"text": "Hallo Welt"}),
+    (dict(aktion="key", key="tab", warum="weiter"), "/api/mcp/key", {"key": "tab"}),
+    (dict(aktion="scroll", direction="down", amount=3, warum="weiter"), "/api/mcp/scroll", {"direction": "down", "amount": 3}),
+])
+def test_ein_schritt_mit_ungewissem_ausgang_beendet_die_aufgabe_ohne_wiederholung(echt, halber_dienst, aktion, pfad, inhalt):
+    kennung = echt.start()
+    # Der Agent wuerde es noch einmal versuchen; gefragt wird er nicht mehr.
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(**aktion), j(**aktion)))
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == (
+        "fehlgeschlagen", "schritt_fehlgeschlagen", 1)
+    assert halber_dienst == [(pfad, inhalt)]
+    buch = echt.buch(kennung)
+    assert (buch["zustand"], buch["ergebnis"]) == ("fehlgeschlagen", ergebnis["ergebnis"])
+    [schritt] = buch["schritte"]
+    assert (schritt["ok"], schritt["echt"]) == (False, True) and schritt["meldung"].startswith("schritt_ungewiss: ")
+    assert "kann angekommen sein" in buch["ergebnis"]
+    assert echt.werkzeug("desktop_task_start", {"task": "Die nächste"})["zustand"] == "laeuft"
 
 
 def test_hand_klick_ohne_freigabe_erreicht_nichts(echt, openfang):

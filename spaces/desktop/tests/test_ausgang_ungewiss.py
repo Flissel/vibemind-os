@@ -190,3 +190,137 @@ def test_wer_nur_liest_bekommt_einen_gewoehnlichen_fehler(server, dienst, werkze
 def test_der_stand_nennt_den_dienst_dann_nicht_erreichbar(server, dienst, fall):
     dienst.wege["/api/health/health"] = HALB[fall]
     assert server.call_tool("desktop_status", {})["dienst_erreichbar"] is False
+
+
+# ─── Der Ausgang: sicher nichts getan, Aussage des Dienstes oder ungewiss ────
+
+# Fall: (Bytes der Attrappe, ursprünglicher Code)
+UNGEWISS = {
+    "zu langsam": (STILLE, "dienst_nicht_erreichbar"),
+    "vor der Antwort geschlossen": (GESCHLOSSEN, "dienst_nicht_erreichbar"),
+    "mittendrin abgerissen": (ABGERISSEN, "dienst_fehler"),
+    "kaputte Statuszeile": (STATUSZEILE, "dienst_fehler"),
+    "HTTP 500": (antwort("500 Internal Server Error", b"{}"), "dienst_fehler"),
+    "HTTP 503": (antwort("503 Service Unavailable", b"{}"), "dienst_fehler"),
+    "kein JSON": (antwort("200 OK", b"<html>"), "dienst_fehler"),
+    "kein UTF-8": (antwort("200 OK", b"\xff\xfe"), "dienst_fehler"),
+    "endlos verschachtelt": (antwort("200 OK", b"[" * 200_000), "dienst_fehler"),
+    "leere Abbildung": (ok({}), "dienst_fehler"),
+    "success leer": (ok({"success": None}), "dienst_fehler"),
+    "Liste": (ok([]), "dienst_fehler"),
+}
+# Fall: (Bytes, Code, Meldung im Buch wie bisher)
+SICHER = {
+    "HTTP 404": (antwort("404 Not Found", b"{}"), "dienst_veraltet", "dienst_veraltet: der Desktop-Dienst kennt {pfad} nicht"),
+    "HTTP 422": (antwort("422 Unprocessable Entity", b"{}"), "dienst_fehler", "dienst_fehler: HTTP 422 bei {pfad}"),
+}
+NIEMAND = "dienst_nicht_erreichbar: der Desktop-Dienst antwortet nicht"
+
+
+@pytest.fixture
+def ungeduldig(server, monkeypatch):
+    monkeypatch.setattr(server, "SCHRITT_TIMEOUT", 0.5)
+
+
+@pytest.mark.parametrize("fall", UNGEWISS)
+def test_hand_klick_ohne_brauchbare_antwort_ist_ungewiss(server, dienst, ungeduldig, fall):
+    dienst.wege["/api/mcp/click"], code = UNGEWISS[fall]
+    stand, aufgabe, schritt = hand(server)
+    assert (stand["ok"], stand["echt"], stand["grund"]) == (False, True, "klick_ungewiss")
+    assert (schritt["ok"], schritt["echt"]) == (False, True)
+    assert schritt["meldung"].startswith("klick_ungewiss: ") and "kann angekommen sein" in schritt["meldung"]
+    assert code in schritt["meldung"]
+    assert (aufgabe["zustand"], aufgabe["ergebnis"]) == ("fehlgeschlagen", f"Hand: Klick ungewiss ({code})")
+    assert dienst.posts() == [("/api/mcp/click", {"x": 100, "y": 200})]    # genau einmal gesendet
+
+
+@pytest.mark.parametrize("fall", SICHER)
+def test_hand_klick_den_der_dienst_nicht_annimmt_ist_abgelehnt(server, dienst, fall):
+    dienst.wege["/api/mcp/click"], code, meldung = SICHER[fall]
+    stand, aufgabe, schritt = hand(server)
+    assert (stand["ok"], stand["echt"], stand["grund"]) == (False, True, code)
+    assert schritt["meldung"] == meldung.format(pfad="/api/mcp/click")
+    assert (aufgabe["zustand"], aufgabe["ergebnis"]) == ("fehlgeschlagen", f"Hand: Klick abgelehnt ({code})")
+
+
+def test_hand_klick_wenn_niemand_lauscht_ist_abgelehnt(server, dienst):
+    dienst.zu()
+    stand, aufgabe, schritt = hand(server)
+    assert (stand["ok"], stand["echt"], stand["grund"]) == (False, True, "dienst_nicht_erreichbar")
+    assert schritt["meldung"] == NIEMAND
+    assert (aufgabe["zustand"], aufgabe["ergebnis"]) == (
+        "fehlgeschlagen", "Hand: Klick abgelehnt (dienst_nicht_erreichbar)")
+
+
+def test_hand_klick_success_false_bleibt_die_aussage_des_dienstes(server, dienst):
+    dienst.wege["/api/mcp/click"] = ok({"success": False, "error": "x"})
+    stand, aufgabe, schritt = hand(server)
+    assert (stand["ok"], stand["echt"], stand["grund"]) == (False, True, "dienst_fehler")
+    assert schritt["meldung"] == "dienst_fehler: der Desktop-Dienst meldet keinen Erfolg"
+    assert aufgabe["ergebnis"] == "Hand: Klick abgelehnt (dienst_fehler)"
+
+
+def test_hand_klick_mit_erfolg_bleibt_wie_er_war(server, dienst):
+    dienst.wege["/api/mcp/click"] = ok({"success": True})
+    stand, aufgabe, schritt = hand(server)
+    assert (stand["ok"], stand["echt"], stand["grund"], schritt["meldung"]) == (True, True, None, "ausgeführt")
+    assert (aufgabe["zustand"], aufgabe["ergebnis"]) == ("fertig", "Hand: Klick durchgereicht")
+
+
+SCHRITTE = {
+    "click": ({"action": "click", "x": 1, "y": 2}, {"x": 1, "y": 2}),
+    "type": ({"action": "type", "text": "hallo"}, {"text": "hallo"}),
+    "key": ({"action": "key", "key": "enter"}, {"key": "enter"}),
+    "hotkey": ({"action": "hotkey", "keys": ["ctrl", "s"]}, {"keys": ["ctrl", "s"]}),
+    "scroll": ({"action": "scroll", "direction": "down", "amount": 1}, {"direction": "down", "amount": 1}),
+}
+
+
+@pytest.mark.parametrize("fall", ["zu langsam", "mittendrin abgerissen", "HTTP 500", "leere Abbildung"])
+@pytest.mark.parametrize("art", SCHRITTE)
+def test_schritt_ohne_brauchbare_antwort_ist_ungewiss(server, dienst, ungeduldig, art, fall):
+    angaben, gesendet = SCHRITTE[art]
+    dienst.wege[f"/api/mcp/{art}"], code = UNGEWISS[fall]
+    schritt, aufgabe = schritt_senden(server, angaben)
+    assert (schritt["ok"], schritt["echt"], aufgabe["zustand"]) == (False, True, "laeuft")
+    assert schritt["meldung"].startswith("schritt_ungewiss: ") and "kann angekommen sein" in schritt["meldung"]
+    assert code in schritt["meldung"]
+    assert dienst.posts() == [(f"/api/mcp/{art}", gesendet)]
+
+
+@pytest.mark.parametrize("fall", SICHER)
+def test_schritt_den_der_dienst_nicht_annimmt_bleibt_wie_er_war(server, dienst, fall):
+    dienst.wege["/api/mcp/click"], _, meldung = SICHER[fall]
+    schritt, aufgabe = schritt_senden(server, SCHRITTE["click"][0])
+    assert (schritt["ok"], schritt["echt"], aufgabe["zustand"]) == (False, True, "laeuft")
+    assert schritt["meldung"] == meldung.format(pfad="/api/mcp/click")
+
+
+def test_schritt_wenn_niemand_mehr_lauscht_bleibt_wie_er_war(server, dienst):
+    dienst.nur_noch = 1    # die Fensterprüfung bekommt noch ihre Antwort, der Klick nicht mehr
+    schritt, _ = schritt_senden(server, SCHRITTE["click"][0])
+    assert (schritt["ok"], schritt["echt"], schritt["meldung"]) == (False, True, NIEMAND)
+    assert dienst.posts() == []
+
+
+@pytest.mark.parametrize("art, inhalt, echt, meldung", [
+    ("click", {"success": False}, True, "der Desktop-Dienst meldet keinen Erfolg"),
+    ("type", {"success": False, "sent": False, "error": "kein_textziel"}, False,
+     "kein_textziel: kein Textfeld hat den Fokus; nichts gesendet"),
+])
+def test_schritt_success_false_bleibt_die_aussage_des_dienstes(server, dienst, art, inhalt, echt, meldung):
+    dienst.wege[f"/api/mcp/{art}"] = ok(inhalt)
+    schritt, _ = schritt_senden(server, SCHRITTE[art][0])
+    assert (schritt["ok"], schritt["echt"], schritt["meldung"]) == (False, echt, meldung)
+
+
+@pytest.mark.parametrize("fall, meldung", [
+    ("vor der Antwort geschlossen", NIEMAND),
+    ("HTTP 500", "dienst_fehler: HTTP 500 bei /api/mcp/read-screen"),
+    ("kein JSON", "dienst_fehler: unlesbare Antwort bei /api/mcp/read-screen"),
+])
+def test_wer_nur_liest_bekommt_dieselben_texte_wie_bisher(server, dienst, fall, meldung):
+    dienst.wege["/api/mcp/read-screen"] = UNGEWISS[fall][0]
+    ergebnis = server.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                      "params": {"name": "desktop_screen_read", "arguments": {}}})["result"]
+    assert ergebnis["isError"] is True and json.loads(ergebnis["content"][0]["text"]) == {"error": meldung}

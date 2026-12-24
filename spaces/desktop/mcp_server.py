@@ -252,6 +252,13 @@ class ToolError(Exception):
     """Fehler, dessen Text an den Aufrufer zurück darf."""
 
 
+class AusgangUngewiss(ToolError):
+    """Der Dienst kann die Anfrage bekommen und ausgeführt haben; eine brauchbare Antwort kam nicht.
+
+    Text und Code sind die eines gewöhnlichen ``ToolError``: Wer nur liest, braucht den Unterschied nicht.
+    """
+
+
 class ProgrammUnbekannt(ToolError):
     """Windows nennt das Programm des aktiven Fensters nicht; gesperrt ist es nach Titel und Elementen nicht."""
 
@@ -270,6 +277,11 @@ def _ausfuehren_erlaubt(env: Mapping[str, str]) -> bool:
 
 
 def _http(method: str, pfad: str, body: Mapping[str, Any] | None = None, *, timeout: int) -> Any:
+    """Eine Anfrage an den Desktop-Dienst. Jeder Fehlschlag ist ein ``ToolError``.
+
+    Ein reiner ``ToolError`` heisst: sicher nichts getan (Verbindung abgewiesen, HTTP 4xx). Kann die Anfrage
+    angekommen sein, ist es ``AusgangUngewiss``.
+    """
     daten = None if body is None else json.dumps(body).encode("utf-8")
     request = urllib.request.Request(
         _basis(os.environ) + pfad,
@@ -283,11 +295,26 @@ def _http(method: str, pfad: str, body: Mapping[str, Any] | None = None, *, time
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise ToolError(f"dienst_veraltet: der Desktop-Dienst kennt {pfad} nicht") from None
-        raise ToolError(f"dienst_fehler: HTTP {exc.code} bei {pfad}") from None
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise ToolError("dienst_nicht_erreichbar: der Desktop-Dienst antwortet nicht") from None
-    except (http.client.HTTPException, ValueError):  # auch mittendrin abgerissen oder keine HTTP-Antwort
-        raise ToolError(f"dienst_fehler: unlesbare Antwort bei {pfad}") from None
+        art = ToolError if 400 <= exc.code < 500 else AusgangUngewiss
+        raise art(f"dienst_fehler: HTTP {exc.code} bei {pfad}") from None
+    except OSError as exc:  # auch URLError und TimeoutError
+        abgewiesen = isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, ConnectionRefusedError)
+        art = ToolError if abgewiesen else AusgangUngewiss
+        raise art("dienst_nicht_erreichbar: der Desktop-Dienst antwortet nicht") from None
+    except (http.client.HTTPException, ValueError, RecursionError):
+        # mittendrin abgerissen, keine HTTP-Antwort, kein JSON (RecursionError: endlos verschachtelt)
+        raise AusgangUngewiss(f"dienst_fehler: unlesbare Antwort bei {pfad}") from None
+
+
+def _handeln(pfad: str, angaben: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Klick, Text, Tasten oder Mausrad an den Desktop-Dienst, genau einmal. Die Antwort sagt ja oder nein.
+
+    Sagt sie weder das eine noch das andere, ist der Ausgang so ungewiss wie ganz ohne Antwort.
+    """
+    antwort = _http("POST", pfad, angaben, timeout=SCHRITT_TIMEOUT)
+    if not isinstance(antwort, Mapping) or not isinstance(antwort.get("success"), bool):
+        raise AusgangUngewiss(f"dienst_fehler: Antwort ohne Ergebnis bei {pfad}")
+    return antwort
 
 
 def _nur(arguments: Mapping[str, Any], erlaubt: set[str]) -> None:
@@ -846,7 +873,12 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     beendet oder abgelaufen), ``aufgabenbuch_unlesbar`` (STOP oder Aufgabe nicht pruefbar oder Schritt nicht
     buchbar), ``klick_zu_spaet`` (das Gehirn wartet nicht mehr), ``gesperrt`` (Fenster unter dem Punkt steht
     auf der Sperrliste), ``fenster_unlesbar`` (Fenster oder sein Programm nicht bestimmbar, im Zweifel
-    nicht klicken). Scheitert der Klick selbst, steht der Code des Fehlers da (etwa ``dienst_fehler``).
+    nicht klicken). Nimmt der Dienst den Klick nicht an oder meldet er keinen Erfolg, steht der Code des Fehlers
+    da (etwa ``dienst_fehler``).
+
+    ``klick_ungewiss`` ist keine Ablehnung: Der Klick ging hinaus, eine brauchbare Antwort kam nicht. Er kann
+    angekommen sein, darum steht das so in der Antwort (``echt`` ist wahr), im Schritt und in der Aufgabe.
+
     Liegt STOP schon beim Eintritt oder laeuft eine Aufgabe, laesst sich nichts buchen (das Buch lehnt dann
     selbst ab); das kommt nur in der Antwort zurueck. Was nach dem Buchen ablehnt, steht mit Punkt im Buch.
 
@@ -873,6 +905,7 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     kennung = aufgabe["id"]
     start = time.monotonic()
     ok, echt, grund, meldung = False, False, None, ""
+    ungewiss = ""  # Code des Fehlers, wenn der Klick trotzdem angekommen sein kann
     try:
         _, schritt = aufgaben.schritt_beginnen(
             kennung, art="click", angaben={**punkt, "quelle": "hand"}, braucht_blick=False)
@@ -897,10 +930,12 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
         else:
             echt = True  # ab hier kann der Dienst geklickt haben
             try:
-                ergebnis = _http("POST", "/api/mcp/click", punkt, timeout=SCHRITT_TIMEOUT)
-                ok = isinstance(ergebnis, Mapping) and ergebnis.get("success") is True
+                ok = _handeln("/api/mcp/click", punkt)["success"]
                 meldung = "ausgeführt" if ok else "dienst_fehler: der Desktop-Dienst meldet keinen Erfolg"
                 grund = None if ok else "dienst_fehler"
+            except AusgangUngewiss as exc:
+                ungewiss, grund = str(exc).split(":", 1)[0], "klick_ungewiss"
+                meldung = f"klick_ungewiss: der Klick kann angekommen sein ({exc})"
             except ToolError as exc:
                 meldung, grund = str(exc), str(exc).split(":", 1)[0]
         aufgaben.schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
@@ -908,9 +943,11 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     except (aufgaben.AufgabenFehler, OSError) as exc:
         if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
             grund = (BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)).split(":", 1)[0]
-    _eigene_aufgabe_beenden(
-        kennung, zustand="fertig" if ok else "fehlgeschlagen",
-        ergebnis="Hand: Klick " + ("durchgereicht" if ok and echt else ("gebucht" if ok else f"abgelehnt ({grund})")))
+    if ok:
+        ausgang = "durchgereicht" if echt else "gebucht"
+    else:
+        ausgang = f"ungewiss ({ungewiss})" if ungewiss else f"abgelehnt ({grund})"
+    _eigene_aufgabe_beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen", ergebnis=f"Hand: Klick {ausgang}")
     return {**antwort, "ok": ok, "echt": echt, "task_id": kennung, "grund": grund}
 
 
@@ -1292,11 +1329,11 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             meldung = "trocken: gebucht, nicht ausgeführt"
         else:
             echt = True  # ab hier kann der Dienst gehandelt haben, auch wenn die Antwort ausbleibt
-            antwort = _http("POST", pfad, an_dienst, timeout=SCHRITT_TIMEOUT)
-            ok = isinstance(antwort, Mapping) and antwort.get("success") is True
+            antwort = _handeln(pfad, an_dienst)
+            ok = antwort["success"]
             if not ok:
                 meldung = "der Desktop-Dienst meldet keinen Erfolg"
-            if art == "type" and isinstance(antwort, Mapping):
+            if art == "type":
                 echt, meldung = _tipp_ausgang(antwort, ok, meldung)
             # Tasten gehen an das aktive Fenster, auch wenn ein anderes darueber liegt. Dann sieht
             # niemand, was getippt wurde: Das steht beim Schritt dabei (nur der Programmname).
@@ -1304,6 +1341,8 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 darueber = blick.verdeckt_von(aktiv.get("hwnd"))
                 if darueber:
                     meldung = meldung + VERDECKT_HINWEIS + darueber
+    except AusgangUngewiss as exc:
+        ok, meldung = False, f"schritt_ungewiss: der Schritt kann angekommen sein ({exc})"
     except ToolError as exc:
         ok, meldung = False, str(exc)
     except app_start.AppFehler as exc:
