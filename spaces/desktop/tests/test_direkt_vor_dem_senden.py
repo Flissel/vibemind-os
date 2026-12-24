@@ -297,6 +297,82 @@ class NotAusTests(Aufbau):
         self.assertEqual(self.buch(stand["task_id"])["zustand"], "fehlgeschlagen")
 
 
+class BuchUnlesbarTests(Aufbau):
+    """Ist STOP beim Buchen des Schritts nicht lesbar, wird nicht gehandelt, und die Aufgabe bleibt nicht offen."""
+
+    AUFRUFE = (("desktop_app", {"programm": "editor", "modus": "oeffnen"}),
+               ("desktop_hand_klick", {"x": 1, "y": 2}))
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ersetzen(self.server.time, "sleep", lambda s: None)
+
+    def ruf(self, werkzeug: str, angaben: dict) -> dict:
+        """STOP ist beim Anlegen der Aufgabe lesbar, danach nicht mehr."""
+        for alt in self.ordner.glob("dt-*.json"):
+            alt.unlink()
+        with mock.patch.object(self.server.aufgaben, "not_aus", side_effect=self.stop_lesen):
+            return self.server.call_tool(werkzeug, angaben)
+
+    def stop_lesen(self, env=None) -> bool:
+        if list(self.ordner.glob("dt-*.json")):
+            raise PermissionError("C:/geheim/STOP")
+        return False
+
+    def grund(self, stand: dict) -> str:
+        return stand.get("grund") or stand["meldung"]
+
+    def test_es_wird_nicht_gehandelt_und_die_aufgabe_ist_fehlgeschlagen(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                stand = self.ruf(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"]), (False, False))
+                self.assertTrue(self.grund(stand).startswith("aufgabenbuch_unlesbar"), stand)
+                self.assertEqual((self.posts, self.gestartet), ([], []))
+                buch = self.buch(stand["task_id"])
+                self.assertEqual((buch["zustand"], buch["schritte"]), ("fehlgeschlagen", []))
+                self.assertIn("aufgabenbuch_unlesbar", buch["ergebnis"])
+                self.assertNotIn("geheim", json.dumps([stand, buch]))
+        self.assertEqual(self.ruf("desktop_app", self.AUFRUFE[0][1])["meldung"], self.server.BUCH_UNLESBAR)
+
+    def test_haelt_nur_kurz_jemand_die_datei_wird_das_beenden_wiederholt(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                echt, versuche = self.server.aufgaben.beenden, []
+
+                def beenden(*a, **k):
+                    versuche.append(1)
+                    if len(versuche) < 3:
+                        raise PermissionError("C:/geheim")
+                    return echt(*a, **k)
+
+                with mock.patch.object(self.server.aufgaben, "beenden", beenden):
+                    stand = self.ruf(werkzeug, angaben)
+                self.assertEqual((len(versuche), self.buch(stand["task_id"])["zustand"]), (3, "fehlgeschlagen"))
+
+    def test_scheitert_auch_das_beenden_kommt_nur_die_eigene_meldung_an(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug), \
+                    mock.patch.object(self.server.aufgaben, "beenden", side_effect=PermissionError("C:/geheim")):
+                stand = self.ruf(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"]), (False, False))
+                self.assertTrue(self.grund(stand).startswith("aufgabenbuch_unlesbar"), stand)
+                self.assertNotIn("geheim", json.dumps(stand))
+                self.assertEqual((self.posts, self.gestartet), ([], []))
+
+    def test_ist_das_buch_erst_nach_dem_handeln_unlesbar_heisst_es_nicht_es_sei_nichts_geschehen(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug), \
+                    mock.patch.object(self.server.aufgaben, "schritt_abschliessen", side_effect=PermissionError("C:/geheim")):
+                for alt in self.ordner.glob("dt-*.json"):
+                    alt.unlink()
+                stand = self.server.call_tool(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"]), (True, True))
+                self.assertNotIn("aufgabenbuch_unlesbar", json.dumps(stand))
+                self.assertEqual(self.buch(stand["task_id"])["zustand"], "fertig")
+        self.assertEqual((len(self.gestartet), len(self.posts)), (1, 1))
+
+
 class VordergrundTests(Aufbau):
     """Punkt 2: Tippen, Taste und Tastenkürzel gehen nur in das geprüfte Fenster."""
 

@@ -721,6 +721,29 @@ def _stop_vor_dem_handeln() -> Optional[str]:
         return BUCH_UNLESBAR
 
 
+def _beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
+    """``aufgaben.beenden`` mit mehreren Versuchen; wirft OSError erst nach dem letzten."""
+    for versuch in range(5):
+        try:
+            aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis)
+            return
+        except OSError:           # ein Leser haelt die Datei; Windows laesst dann keinen Tausch zu
+            if versuch == 4:
+                raise
+            time.sleep(0.2)
+
+
+def _eigene_aufgabe_beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
+    """Schliesst die kurze Aufgabe von ``_app`` und ``_hand_klick``. Deren Ausgang steht hier schon fest.
+
+    Laesst sich die Datei nicht schreiben, bleibt es bei der Antwort; die Aufgabe laeuft dann ab.
+    """
+    try:
+        _beenden(kennung, zustand=zustand, ergebnis=ergebnis)
+    except OSError:
+        pass
+
+
 def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Programm starten oder vorholen, gebucht als eigene kurze Aufgabe im Aufgabenbuch.
 
@@ -765,7 +788,10 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
                                       dauer_ms=int((time.monotonic() - start) * 1000))
     except aufgaben.AufgabenFehler as exc:
         meldung = str(exc)
-    aufgaben.beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen", ergebnis=f"{text}: {meldung}")
+    except OSError:
+        if not (ok or echt):  # sonst gilt der Ausgang: Nur das Nachtragen im Buch ist gescheitert
+            meldung = BUCH_UNLESBAR
+    _eigene_aufgabe_beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen", ergebnis=f"{text}: {meldung}")
     return {
         "task_id": kennung, "programm": schluessel, "modus": modus, "trocken": trocken, "ok": ok, "echt": echt,
         "getan": ergebnis["getan"], "fenster_da": ergebnis.get("fenster_da"),
@@ -783,7 +809,7 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     Abgelehnt wird mit einem Grund-Code, nie mit einem Fenstertitel:
     ``not_aus`` (STOP), ``aufgabe_laeuft`` (Agent arbeitet), ``gesperrt`` (Fenster unter dem
     Punkt steht auf der Sperrliste), ``fenster_unlesbar`` (im Zweifel nicht klicken),
-    ``aufgabenbuch_unlesbar`` (STOP nicht pruefbar).
+    ``aufgabenbuch_unlesbar`` (STOP nicht pruefbar oder Schritt nicht buchbar).
     Not-Aus und laufende Aufgabe lassen sich nicht buchen (das Buch lehnt dann selbst ab);
     sie kommen nur in der Antwort zurueck. Gesperrte Fenster werden mit Punkt gebucht.
     """
@@ -829,8 +855,12 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
                                       dauer_ms=int((time.monotonic() - start) * 1000))
     except aufgaben.AufgabenFehler as exc:
         grund, meldung = str(exc).split(":", 1)[0], str(exc)
-    aufgaben.beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen",
-                     ergebnis="Hand: Klick " + ("durchgereicht" if ok and echt else ("gebucht" if ok else f"abgelehnt ({grund})")))
+    except OSError:
+        if not (ok or echt):  # sonst gilt der Ausgang: Nur das Nachtragen im Buch ist gescheitert
+            grund = BUCH_UNLESBAR.split(":", 1)[0]
+    _eigene_aufgabe_beenden(
+        kennung, zustand="fertig" if ok else "fehlgeschlagen",
+        ergebnis="Hand: Klick " + ("durchgereicht" if ok and echt else ("gebucht" if ok else f"abgelehnt ({grund})")))
     return {**antwort, "ok": ok, "echt": echt, "task_id": kennung, "grund": grund}
 
 
@@ -1073,17 +1103,6 @@ def _zu_spaet(eingang: float) -> bool:
     return _uhr() - eingang > ANTWORT_FRIST_S
 
 
-def _zu_spaeten_start_schliessen(kennung: str) -> None:
-    for versuch in range(5):
-        try:
-            aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=START_ZU_SPAET)
-            return
-        except OSError:           # ein Leser haelt die Datei; Windows laesst dann keinen Tausch zu
-            if versuch == 4:
-                raise
-            time.sleep(0.2)
-
-
 def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
     empfangen = _uhr()
     _nur(arguments, {"task", "beleg"})
@@ -1092,7 +1111,7 @@ def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
     arguments = ohne
     aufgabe = aufgaben.beginnen(arguments.get("task"), trocken=not _ausfuehren_erlaubt(os.environ))
     if _zu_spaet(eingang):
-        _zu_spaeten_start_schliessen(aufgabe["id"])
+        _beenden(aufgabe["id"], zustand="abgebrochen", ergebnis=START_ZU_SPAET)
         raise ToolError("start_zu_spaet: der Rechner war zu langsam; die Aufgabe ist geschlossen, getan wurde nichts")
     return aufgabe
 
