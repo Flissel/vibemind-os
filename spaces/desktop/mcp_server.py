@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import sys
@@ -285,7 +286,7 @@ def _http(method: str, pfad: str, body: Mapping[str, Any] | None = None, *, time
         raise ToolError(f"dienst_fehler: HTTP {exc.code} bei {pfad}") from None
     except (urllib.error.URLError, TimeoutError, OSError):
         raise ToolError("dienst_nicht_erreichbar: der Desktop-Dienst antwortet nicht") from None
-    except (ValueError, UnicodeDecodeError):
+    except (http.client.HTTPException, ValueError):  # auch mittendrin abgerissen oder keine HTTP-Antwort
         raise ToolError(f"dienst_fehler: unlesbare Antwort bei {pfad}") from None
 
 
