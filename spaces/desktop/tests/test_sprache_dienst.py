@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -535,6 +537,22 @@ def test_ein_belegter_port_ist_ein_satz_und_rueckgabe_2(umgebung, capsys):
         assert dienst.main([]) == 2
     gesagt = capsys.readouterr().err
     assert str(port) in gesagt and "VIBEMIND_SPRACHE_PORT" in gesagt and "Traceback" not in gesagt
+
+
+def test_der_schluessel_steht_nach_dem_laden_nicht_mehr_in_der_umgebung(umgebung):
+    """Sonst erbten ihn Word und Chrome, wenn die schnelle Spur sie startet."""
+    umgebung.setenv("VIBEMIND_SPRACHE_SCHLUESSEL", SCHLUESSEL)
+    gesehen = []
+
+    def belegt(einstellungen, *_):
+        kind = subprocess.run([sys.executable, "-c", "import os; print('VIBEMIND_SPRACHE_SCHLUESSEL' in os.environ)"],
+                              capture_output=True, text=True, timeout=60)
+        gesehen.append((einstellungen.schluessel, "VIBEMIND_SPRACHE_SCHLUESSEL" in os.environ, kind.stdout.strip()))
+        raise OSError
+
+    umgebung.setattr(dienst, "server_bauen", belegt)
+    assert dienst.main([]) == 2
+    assert gesehen == [(SCHLUESSEL, False, "False")]
 
 
 def test_ohne_mikrofon_laeuft_er_und_endet_sauber_bei_strg_c(umgebung, capsys):

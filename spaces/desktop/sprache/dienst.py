@@ -246,6 +246,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except EinstellungsFehler as fehler:
         _sage(str(fehler))
         return 2
+    os.environ.pop("VIBEMIND_SPRACHE_SCHLUESSEL", None)     # sonst erbt ihn jedes Programm der schnellen Spur
     teile = _bauen(einstellungen)
     try:
         server = server_bauen(einstellungen, teile.ablauf, teile.anzeige, teile.erkenner)

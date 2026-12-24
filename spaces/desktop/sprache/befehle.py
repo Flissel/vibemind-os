@@ -201,13 +201,13 @@ def verstehe(text: str) -> Befehl | Unbekannt | None:
 def _was(treffer: re.Match[str], muster: _Muster) -> Befehl | Unbekannt | None:
     wort, angaben = treffer["programm"], treffer.groupdict()
     klein = wort.lower()
+    artikel = "" if treffer["sorte"] else (treffer["artikel"] or "").lower()    # „die App Krom“ nennt einen Namen
+    # „Die Fahrt“, „die Wörter“: Kein Programm heißt „die“, da ist das Wort selbst gemeint.
     programm = _GENAU.get(klein)
-    if programm is None and muster.modus == "oeffnen":
+    if programm is None and muster.modus == "oeffnen" and artikel != "die":
         programm = _VERHOERT.get(klein)
     # Auf dem Desktop liegen auch Dateien: Dort zählt nur ein genauer Name.
     if programm is None and angaben.get("ort") is None:
-        artikel = "" if treffer["sorte"] else (treffer["artikel"] or "").lower()    # „die App Krom“ nennt einen Namen
-        # „Die Fahrt“, „die Werte“: Kein Programm heißt „die“, da ist das Wort selbst gemeint.
         if muster.klang and artikel != "die":
             programm = _VERHOERT.get(klein) or (_nach_klang(wort) if _kann_programm_sein(wort) else None)
         if programm is None and muster.unbekannt and not artikel and wort.isalpha() and _kann_programm_sein(wort):

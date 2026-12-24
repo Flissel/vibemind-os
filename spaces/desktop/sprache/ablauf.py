@@ -48,9 +48,9 @@ da, während der neue Auftrag schon Maus und Tastatur bedient. Haben das Gehirn 
 Stopp zu sagen, steht es untereinander.
 
 Berichte und Fehler gehen nicht verloren: Was noch keine ``LESEZEIT_S`` stand, kommt nach einer Unterbrechung wieder.
-Der Ausgang eines Befehls ersetzt nur dessen eigenes „Läuft“. Steht schon etwas Neueres da, kommt er danach; ein Hinweis
-entfällt aber, sobald ein neuerer Befehl fertig ist, denn dann ist er überholt. Das gilt nicht, wenn
-der neuere nur „belegt“ meldet.
+Der Ausgang eines Befehls ersetzt nur dessen eigenes „Läuft“. Steht schon etwas Neueres da, kommt er danach.
+Überholt ist er, sobald ein neuerer Befehl fertig ist, außer der meldet nur „belegt“. Ein Hinweis entfällt dann ganz,
+ein Fehler oder „Nichts gestartet“ (``_Fehlstart``) nur, wenn er schon einmal dastand.
 
 Die Sperre schützt den Zustand und die Reihenfolge der Meldungen. Unter ihr wird nie auf Mikrofon, Erkenner,
 Gehirn, Aufgabenbuch, Not-Aus oder das Protokoll gewartet. Im Log steht nie ein Satz, nur der Name der Ausnahme.
@@ -67,8 +67,10 @@ import re
 import threading
 import time
 import traceback
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable
+
+from spaces.desktop.app_start import PROGRAMME
 
 from .anzeige import HOECHSTENS_ZEICHEN as ANZEIGE_ZEICHEN
 from .anzeige import HOECHSTENS_ZEILEN as ANZEIGE_ZEILEN
@@ -108,8 +110,8 @@ _AUFNAHME_ZU_LANG = "Die Aufnahme war zu lang: höchstens 60 Sekunden. Nichts ge
 _SATZ_ZU_LANG = f"Der Satz ist zu lang: höchstens {HOECHSTENS_ZEICHEN} Zeichen. Nichts gestartet."
 _WEG = "Das Gehirn ist nicht erreichbar."
 _WEG_NICHTS = f"{_WEG} Nichts gestartet."
-_UNBEKANNT = ("Das Programm kenne ich nicht: {}. Ich kann Editor, Chrome, Explorer, Word, Excel und PowerPoint "
-              "öffnen.")
+_NAMEN = [eintrag["name"] for eintrag in PROGRAMME.values()]
+_UNBEKANNT = f"Das Programm kenne ich nicht: {{}}. Ich kann {', '.join(_NAMEN[:-1])} und {_NAMEN[-1]} öffnen."
 _KEIN_FADEN = "Der Befehl ließ sich nicht ausführen. Nichts gestartet."
 _UNGEWISS = ("Das Gehirn hat nicht geantwortet. Ob die Aufgabe gestartet ist, weiß ich nicht. "
              "Anhalten: zweimal Esc.")
@@ -202,6 +204,14 @@ class _SpurHinweis(Meldung):
     """Ein Ausgang der schnellen Spur, der kein Fehler ist."""
 
     nummer: int         # wie im ``_Lauf``
+
+
+@dataclass(frozen=True)
+class _Fehlstart(Meldung):
+    """Ein Fehler der schnellen Spur, oder warum schon vor der Übergabe nichts gestartet ist."""
+
+    nummer: int = field(compare=False)      # Stand von ``_uebergaben``: Befehle danach sind neuer
+    gezeigt: bool = field(default=False, compare=False)
 
 
 @dataclass(frozen=True, eq=False)
@@ -465,7 +475,7 @@ class Ablauf:
     def _starte(self, satz: _Satz, text: str) -> None:
         """Entscheidet, wer den Satz ausführt. Ein Stopp kann bis zuletzt dazwischenkommen."""
         if self._liegt_not_aus():
-            self._schliesse_ab(satz, "not_aus", Meldung("fehler", NOT_AUS_LIEGT))
+            self._schliesse_ab(satz, "not_aus", _Fehlstart("fehler", NOT_AUS_LIEGT, self._uebergaben))
             return
         if self._schnell is not None:
             verstanden = verstehe(text)
@@ -476,7 +486,7 @@ class Ablauf:
                 self._schliesse_ab(satz, "unbekanntes_programm", Meldung("hinweis", _UNBEKANNT.format(verstanden.wort)))
                 return
         if not self._klient.erreichbar():
-            self._schliesse_ab(satz, "gehirn_weg", Meldung("fehler", _WEG_NICHTS), spur="gehirn")
+            self._schliesse_ab(satz, "gehirn_weg", _Fehlstart("fehler", _WEG_NICHTS, self._uebergaben), spur="gehirn")
         elif self._bedenkzeit(satz, text):
             self._uebergib(satz, text)
 
@@ -535,7 +545,7 @@ class Ablauf:
             with self._sperre:
                 if isinstance(fehler, LeitstelleWeg) and not fehler.ungewiss:
                     satz.ausgang = "gehirn_weg"
-                    self._melde(Meldung("fehler", _WEG_NICHTS))
+                    self._melde(_Fehlstart("fehler", _WEG_NICHTS, self._uebergaben))
                 else:
                     satz.ausgang = "ungewiss"
                     self._ungewiss = object()
@@ -556,7 +566,8 @@ class Ablauf:
                 spur.beginne(befehl, lambda ausgang: self._ausgefuehrt(lauf, ausgang))
             except RuntimeError as fehler:      # kein Platz für einen Faden
                 LOG.warning("Schnelle Spur nicht begonnen (%s)", type(fehler).__name__)
-                self._schliesse_ab(satz, "gescheitert", Meldung("fehler", _KEIN_FADEN), spur="schnell")
+                self._schliesse_ab(satz, "gescheitert", _Fehlstart("fehler", _KEIN_FADEN, self._uebergaben),
+                                   spur="schnell")
                 return
             satz.spur, satz.befehl_laeuft = "schnell", True
             self._uebergaben = lauf.nummer
@@ -586,11 +597,9 @@ class Ablauf:
 
     def _zeige_ausgang(self, lauf: _Lauf, ausgang: Ausgang) -> None:
         """Nur unter der Sperre."""
-        meldung = Meldung(ausgang.art, ausgang.text)
-        if ausgang.code == "abgebrochen":
-            meldung = _SpurAngehalten(ausgang.art, ausgang.text, lauf.nummer)
-        elif ausgang.art == "hinweis":
-            meldung = _SpurHinweis(ausgang.art, ausgang.text, lauf.nummer)
+        art = _SpurAngehalten if ausgang.code == "abgebrochen" else (
+            _SpurHinweis if ausgang.art == "hinweis" else _Fehlstart)
+        meldung = art(ausgang.art, ausgang.text, lauf.nummer)
         if self._satz is None and self._steht_da(lauf):
             self._melde(meldung)
         elif (isinstance(meldung, _SpurAngehalten) and self._satz is None and self._gilt_noch(meldung)
@@ -846,6 +855,8 @@ class Ablauf:
             return meldung.halt_bei == self._uebergaben
         if isinstance(meldung, _SpurHinweis):
             return meldung.nummer >= self._fertig_bis
+        if isinstance(meldung, _Fehlstart):
+            return not meldung.gezeigt or meldung.nummer >= self._fertig_bis
         if meldung.text in (_SELBST_EINGREIFEN, NOT_AUS_FREMD):
             return self._fehlschlag is not None
         return meldung.text != _UNGEWISS or self._ungewiss is not None
@@ -857,7 +868,8 @@ class Ablauf:
         meldung = Meldung(art, "\n".join(m.text for m in teile))
         with self._sperre:
             if self._wird_gelesen():        # noch nicht zu Ende gelesen: später noch einmal, vor allem anderen
-                self._nachrichten[:0] = [m for m in self._teile if (m.art != "hinweis" or m.text in _ERGEBNISSE)
+                self._nachrichten[:0] = [replace(m, gezeigt=True) if isinstance(m, _Fehlstart) else m
+                                         for m in self._teile if (m.art != "hinweis" or m.text in _ERGEBNISSE)
                                          and not any(m is teil for teil in teile)]
             # Derselbe Fehler steht damit schon da; Berichte gehören dagegen je zu einem Auftrag.
             self._nachrichten = [m for m in self._nachrichten if m.art != "fehler" or m not in teile]

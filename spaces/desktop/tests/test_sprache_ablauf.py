@@ -2064,6 +2064,105 @@ def test_ein_belegter_befehl_ueberholt_den_vorigen_nicht(s):
     s.bis_zeigt("hinweis", "Word ist vorn.")
 
 
+NICHT_OFFEN = "Word ist nicht offen."
+
+
+def test_nach_einem_erfolg_kommt_der_fehler_des_vorigen_befehls_nicht_wieder(s):
+    s.befiehl("Geh zu Word")
+    s.spur.ende("gescheitert", NICHT_OFFEN, art="fehler")
+    assert s.letzte == ("fehler", NICHT_OFFEN)
+    s.jetzt += 2
+    s.befiehl("Öffne Word")
+    s.spur.ende("geoeffnet", "Word ist offen.")
+    s.ruhig()                   # ohne Lesezeit: Es wartet nichts mehr
+    assert s.letzte == ("hinweis", "Word ist offen.") and s.texte("fehler") == [NICHT_OFFEN]
+
+
+@pytest.mark.parametrize("ursache", ["gehirn_weg", "erst_bei_der_uebergabe", "not_aus", "kein_faden"])
+def test_nach_einem_erfolg_kommt_nichts_gestartet_nicht_wieder(buehne, ursache):
+    liegt = [ursache == "not_aus"]
+    s = buehne(schnell=Spur(), not_aus_liegt=lambda: liegt[0])
+    s.klient.da = ursache != "gehirn_weg"
+    s.klient.auftrag_fehler = LeitstelleWeg("aus", ungewiss=False)
+    s.spur.kein_faden = ursache == "kein_faden"
+    s.sprich(SATZ if ursache == "kein_faden" else AUFTRAG)
+    s.satz_vorbei()
+    art, fehler = s.letzte
+    assert art == "fehler" and "Nichts gestartet." in fehler
+    liegt[0] = s.spur.kein_faden = False
+    s.jetzt += 2
+    s.befiehl()
+    s.spur.ende()
+    s.ruhig()
+    assert s.letzte == ("hinweis", "Editor ist offen.") and s.texte("fehler") == [fehler]
+
+
+def test_ein_belegter_befehl_nimmt_den_fehler_davor_nicht_weg(s):
+    s.befiehl("Geh zu Word")
+    s.spur.ende("gescheitert", NICHT_OFFEN, art="fehler")
+    s.befiehl()
+    s.spur.ende("belegt", BELEGT)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("fehler", NICHT_OFFEN)
+
+
+def test_ein_aelterer_befehl_nimmt_einen_neueren_fehler_nicht_weg(s):
+    s.befiehl()
+    s.klient.da = False
+    s.sprich(AUFTRAG)
+    s.bis_zeigt("fehler", WEG)
+    s.satz_vorbei()
+    s.ablauf.druck()
+    s.spur.ende()
+    s.ablauf.abbruch("zu_kurz")
+    s.bis_zeigt("fehler", f"{WEG}\nEditor ist offen.")
+
+
+def test_derselbe_fehler_steht_auch_nach_einer_unterbrechung_nur_einmal_an(s):
+    s.klient.da = False
+    for _ in range(2):
+        s.sprich(AUFTRAG)
+        s.bis_zeigt("fehler", WEG)
+        s.satz_vorbei()
+    s.ruhig()
+    assert s.texte("fehler") == [WEG] * 2
+
+
+def test_zwei_gleiche_fehler_der_spur_stehen_nicht_doppelt_da(s):
+    for _ in range(2):
+        s.befiehl("Geh zu Word")
+    s.ablauf.druck()
+    for _ in range(2):
+        s.spur.ende("gescheitert", NICHT_OFFEN, art="fehler")
+    s.ablauf.abbruch("zu_kurz")
+    s.bis_zeigt("fehler", NICHT_OFFEN)
+
+
+@pytest.mark.parametrize("was", ["ungewiss", "not_aus", "selbst_eingreifen", "bericht"])
+def test_was_noch_gilt_kommt_auch_nach_einem_neueren_befehl_wieder(s, was):
+    if was == "bericht":
+        s.klient.staende[s.gib_auftrag(AUFTRAG)] = stand("fertig", bericht="Erledigt: eins.")
+        s.bis_zeigt("bericht", "Erledigt: eins.")
+    elif was == "ungewiss":
+        s.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+        s.sprich(AUFTRAG)
+        s.satz_vorbei()
+    else:
+        s.klient.stopp_antworten = [LeitstelleWeg("weg")]
+        s.not_aus_ergebnis = was == "not_aus"
+        s.sprich("Stopp")
+        bis(lambda: s.letzte[0] == "fehler")
+        bis(lambda: s.ablauf._halt_bei is None)
+    steht = s.letzte
+    assert steht[1] in (modul._UNGEWISS, NOT_AUS, SELBST, "Erledigt: eins.")
+    s.jetzt += 2
+    s.befiehl()
+    s.spur.ende()
+    assert s.letzte == ("hinweis", "Editor ist offen.")
+    s.lesezeit_vorbei()
+    s.bis_zeigt(*steht)
+
+
 def test_ein_haengender_befehl_haelt_die_berichte_des_gehirns_nicht_ewig_auf(s):
     kennung = s.gib_auftrag(AUFTRAG)
     s.befiehl()

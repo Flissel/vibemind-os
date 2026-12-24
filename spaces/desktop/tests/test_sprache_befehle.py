@@ -380,6 +380,9 @@ VERHOERT = [rahmen.format(wort) for rahmen, wort in itertools.product(
 # Hier öffnet das Gehirn, die schnelle Spur bewusst nicht.
 BEWUSST_ANDERS = {
     "Bitte " * 25 + "öffne Word": "über HOECHSTENS_ZEICHEN: Das ist eher ein Erkenner in der Schleife als ein Befehl",
+    "Öffne die Wörter": "nach „die“: Kein Programm heißt so, da sind die Wörter selbst gemeint",
+    "Kannst du bitte die Wörter öffnen?": "nach „die“, wie oben",
+    "Öffne die Wörter auf dem Desktop": "nach „die“, wie oben",
 }
 
 
