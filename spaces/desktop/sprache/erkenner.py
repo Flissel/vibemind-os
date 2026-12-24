@@ -13,6 +13,7 @@ import os
 import re
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Protocol
@@ -74,14 +75,19 @@ class Erkenner(Protocol):
     def stand(self) -> str: ...
 
 
-def _whisper_modell(modell: str, **angaben: Any) -> Any:
-    from faster_whisper import WhisperModel, download_model    # erst hier: Der Import dauert und braucht Speicher
+def _paket() -> Any:
+    import faster_whisper    # erst hier: Der Import dauert und braucht Speicher
 
-    ordner = modell if Path(modell).is_dir() else download_model(modell, local_files_only=True)
+    return faster_whisper
+
+
+def _whisper_modell(modell: str, **angaben: Any) -> Any:
+    paket = _paket()
+    ordner = modell if Path(modell).is_dir() else paket.download_model(modell, local_files_only=True)
     # Fehlt diese Datei, holt WhisperModel sie trotz local_files_only aus dem Netz.
     if not (Path(ordner) / "tokenizer.json").is_file():
         raise FileNotFoundError("tokenizer.json")
-    return WhisperModel(modell, **angaben)
+    return paket.WhisperModel(modell, **angaben)
 
 
 class WhisperErkenner:
@@ -131,6 +137,9 @@ class WhisperErkenner:
         """Nur unter ``_karte_sperre``. ``None``: Der Prozessor soll es machen; warum, steht im Log."""
         if self._karte_ruht_bis is not None and self._uhr() < self._karte_ruht_bis:
             return None
+        if self._karte is None and self._fabrik is _whisper_modell:
+            with suppress(Exception):    # was hier fehlt, meldet gleich das Laden; vor der Frage, damit sie nicht veraltet
+                _paket()
         frei = self._frei()
         noetig = KARTE_FREI_MIB if self._name in KLEINE_MODELLE else KARTE_FREI_GROSS_MIB
         if frei is None:
@@ -139,6 +148,7 @@ class WhisperErkenner:
         if frei < noetig:
             self._karte_nicht(f"auf der Karte sind weniger als {noetig} MiB frei")
             return None
+        versuch = self._uhr()
         try:
             if self._karte is None:
                 self._karte = self._fabrik(self._name, device="cuda", compute_type="int8_float16", local_files_only=True)
@@ -148,19 +158,30 @@ class WhisperErkenner:
                 self._karte.model.load_model()
             erkannt = self._erkenne_mit(self._karte, ton, beginn, "karte")
         except Exception as fehler:    # Bibliothek, Speicher oder Treiber: Der Satz geht an den Prozessor
-            self._karte_kaputt(fehler)
+            self._karte_kaputt(fehler, versuch)
             return None
         self._stand, self._karte_grund = "geladen", ""
         try:
-            self._karte.model.unload_model(to_cpu=True)
+            self._gib_karte_frei(self._karte.model)
         except Exception as fehler:    # Der Satz ist da, nur die Karte nicht frei: Ohne das Modell wird sie es
-            self._karte_kaputt(fehler)
+            self._karte_kaputt(fehler, versuch)
         return erkannt
 
-    def _karte_kaputt(self, fehler: Exception) -> None:
+    @staticmethod
+    def _gib_karte_frei(modell: Any) -> None:
+        """``unload_model`` kehrt still zurück, wenn der letzte Lauf intern noch als aktiv zählt. Darum nachsehen."""
+        for _ in range(50):
+            modell.unload_model(to_cpu=True)
+            if not modell.model_is_loaded:
+                return
+            time.sleep(0.02)
+        raise RuntimeError("nicht freigegeben")
+
+    def _karte_kaputt(self, fehler: Exception, versuch: float) -> None:
         self._karte = None
         self._karte_ruht_bis = self._uhr() + KARTE_PAUSE_S
-        self._karte_nicht(f"Fehler auf der Karte ({type(fehler).__name__}), neuer Versuch in {KARTE_PAUSE_S:.0f} s")
+        self._karte_nicht(f"Fehler auf der Karte nach {self._uhr() - versuch:.1f} s ({type(fehler).__name__}), "
+                          f"neuer Versuch in {KARTE_PAUSE_S:.0f} s")
 
     def _karte_nicht(self, grund: str, stufe: int = logging.WARNING) -> None:
         if grund != self._karte_grund:

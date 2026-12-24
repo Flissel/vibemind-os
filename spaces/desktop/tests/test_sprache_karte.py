@@ -8,7 +8,7 @@ import threading
 
 import pytest
 
-from spaces.desktop.sprache import karte
+from spaces.desktop.sprache import erkenner as erkenner_modul, karte
 from spaces.desktop.sprache.erkenner import KARTE_PAUSE_S, ErkennerFehler, WhisperErkenner
 from spaces.desktop.tests.test_sprache_erkenner import TON, Modell, Uhr, abschnitt
 
@@ -16,10 +16,14 @@ VIEL = 9000
 
 
 class Karte(Modell):
-    """Ein Modell auf der Karte. ``verlauf`` hält fest, wann es dort lag; ``bruch`` lässt einen Schritt scheitern."""
+    """Ein Modell auf der Karte. ``verlauf`` hält fest, wann es dort lag; ``bruch`` lässt einen Schritt scheitern.
+
+    ``taub``: So oft kehrt das Freigeben still zurück, ohne etwas zu tun, wie ctranslate2 bei einem noch aktiven Lauf.
+    """
 
     def __init__(self, *abschnitte, bruch=None, **mehr):
         super().__init__(*abschnitte, **mehr)
+        self.model_is_loaded, self.taub = True, 0
         self.verlauf, self.bruch, self.model = [], bruch, self
 
     def _schritt(self, name):
@@ -29,10 +33,15 @@ class Karte(Modell):
 
     def load_model(self):
         self._schritt("holen")
+        self.model_is_loaded = True
 
     def unload_model(self, *, to_cpu):
         assert to_cpu is True
+        if self.taub:
+            self.taub -= 1
+            return
         self._schritt("parken")
+        self.model_is_loaded = False
 
     def _lies(self, abschnitte):
         self._schritt("erkennen")
@@ -128,6 +137,42 @@ def test_bricht_die_karte_mitten_im_satz_weg_geht_er_nicht_verloren(bruch):
 def test_laesst_sich_die_karte_nicht_freigeben_gilt_der_satz_trotzdem():
     r = Rechner(bruch="parken")
     assert [r.satz(), r.satz()] == ["Karte", "Prozessor"]
+
+
+def test_kehrt_das_freigeben_still_zurueck_wird_es_wiederholt(monkeypatch):
+    monkeypatch.setattr(erkenner_modul.time, "sleep", lambda _: None)
+    r = Rechner()
+    r.karte.taub = 3
+    assert r.satz() == "Karte"
+    assert r.karte.model_is_loaded is False and r.erkenner._karte is r.karte
+
+
+def test_bleibt_das_modell_auf_der_karte_liegen_wird_es_verworfen_und_der_satz_gilt(monkeypatch, caplog):
+    monkeypatch.setattr(erkenner_modul.time, "sleep", lambda _: None)
+    r = Rechner()
+    r.karte.taub = 10_000
+    assert [r.satz(), r.satz()] == ["Karte", "Prozessor"]
+    assert r.erkenner._karte is None and "Fehler auf der Karte" in caplog.text
+
+
+def test_die_auf_der_karte_verlorene_zeit_steht_im_log(caplog):
+    r = Rechner(bruch="erkennen")
+    schritt = r.karte._schritt
+
+    def langsam(name):
+        r.uhr.jetzt += 15
+        schritt(name)
+
+    r.karte._schritt = langsam
+    assert r.satz() == "Prozessor" and "nach 15.0 s" in caplog.text
+
+
+def test_das_paket_wird_geladen_bevor_nach_dem_freien_speicher_gesehen_wird(monkeypatch):
+    folge = []
+    monkeypatch.setattr(erkenner_modul, "_paket", lambda: folge.append("paket"))
+    erkenner = WhisperErkenner("small", geraet="automatisch", frei=lambda: folge.append("frei"))
+    assert erkenner._auf_der_karte(TON) is None
+    assert folge == ["paket", "frei"]
 
 
 def test_ist_die_karte_gerade_mit_einem_satz_beschaeftigt_wartet_der_naechste_nicht():
