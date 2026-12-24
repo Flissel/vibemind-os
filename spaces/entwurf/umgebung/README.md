@@ -87,12 +87,33 @@ Konnektoren, danach keiner, auch beim direkten Aufruf der CLI ohne die Hülle.
 
 Was bleibt:
 
-- Der Agent kann das Modell über den Vermittler beliebig oft aufrufen, solange Open Design läuft.
+- Der Agent kann das Modell über den Vermittler beliebig oft aufrufen, solange Open Design läuft. Das wird bisher nur
+  gezählt (nächster Abschnitt). Schutz sind bis dahin die Laufzeit von 30 Minuten und zehn Läufe am Tag.
 - Eine Anfrage an das Modell kann dessen eigene Werkzeuge verlangen, etwa das Abrufen einer Internetseite. Auf diesem Weg
   könnte Inhalt eines Projekts nach außen gehen, die Anmeldung nicht. Der Vermittler prüft den Inhalt der Anfragen nicht.
 - Er teilt sich den Benutzer mit Open Design. Er kann also dessen Daten und andere Projekte darin lesen und Open Design
   ohne Schlüssel ansprechen.
 - `anmelden.ps1` und `dienste_messen.ps1` laufen ohne Abteil.
+
+## Modellaufrufe zählen
+
+Der Vermittler schreibt beim Start und je Aufruf eine Zeile mit Zeit (UTC), Weg und Status auf die Fehlerausgabe:
+
+```text
+vermittler: 2026-12-24T16:26:04Z POST /v1/messages 200
+```
+
+Die Ausgabe von `starten.ps1` muss dafür in eine Datei gehen, `*>> <Datei>`. Wie viele Aufrufe ein Lauf gemacht hat, zeigt
+danach, aus dem Ordner, der `spaces` enthält:
+
+```powershell
+python -m spaces.entwurf.umgebung.aufrufe_zaehlen <Datei>
+```
+
+Je Lauf steht dort eine Zeile: Aufrufe, davon ohne Erfolg, davon nach dem Ende des Auftrags, dazu die Vorabfragen
+(`count_tokens`). Zugeordnet wird über die Zeit, denn es läuft immer nur ein Auftrag. Geht die Uhr der Distro anders als die
+des PCs, etwa nach dem Aufwachen, verrutscht die Zuordnung am Rand. `UNVOLLSTAENDIG` heißt: Das Protokoll beginnt erst
+nach dem Beginn des Laufs.
 
 ## Nutzungsdaten
 
