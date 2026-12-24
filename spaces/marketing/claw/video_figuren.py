@@ -16,7 +16,17 @@ Pfad liegt direkt unter seinem Eltern-Ordner der Ablage, keiner Verknuepfung (Sy
 Bild wird nur nach PNG-Signatur, Groesse und der Pruefsumme des ganzen Satzes angenommen und atomar abgelegt
 (temporaere Datei, dann ersetzen). Entfernt werden nur Fassungs-Ordner unter <ablage>/<kennung>/ und darin nur echte
 Dateien. Logzeilen nennen weder Kennung noch Pfad. Wann ein Aufrufer die Ablage an video_slides.figur_dateien gibt,
-entscheidet video_setup.figur_ablage."""
+entscheidet video_setup.figur_ablage.
+
+Personen (Art person, Plan 2026-12-24, Aufgabe 4) liegen in derselben Ablage, erkennbar am Clip:
+
+    <ablage>/<kennung>/<fassung>/clip.mp4, bereit.mp4, zu.png, halb.png, offen.png, lippen/<schluessel>.mp4
+
+Die Fassung ist hier SHA-256 des Clips. `person_dateien` holt den Clip, prueft ihn im Speicher und laesst den
+eingespritzten Vorbereiter in einem temporaeren Ordner neben dem Ziel arbeiten; erst der vollstaendige Satz wird ins
+Ziel geschoben, bereit.mp4 zuletzt (fehlt es, zaehlt der Satz nicht). `personen_aufraeumen` entfernt nur Fassungs-Ordner
+mit einem clip.mp4, die nicht in der gelesenen Liste stehen; Ordner von Bildfiguren fasst es nie an, eine kaputte Liste
+loescht nichts."""
 from __future__ import annotations
 
 import hashlib
@@ -38,6 +48,16 @@ BYTES_MAX = 4 * 1024 * 1024                 # wie api/video_setup.FIGUR_BYTES_MA
 PNG = b"\x89PNG\r\n\x1a\n"
 KENNUNG_MUSTER = re.compile(r"[a-z0-9_]{1,30}")       # wie 117 (video_figuren.kennung)
 FASSUNG_MUSTER = re.compile(r"[0-9a-f]{64}")          # wie 117 (video_figuren.fassung einer Figur der Ablage)
+
+CLIP = "clip.mp4"
+BEREIT = "bereit.mp4"
+CLIP_BYTES_MAX = 48 * 1024 * 1024                    # wie api/video_setup.PERSON_BYTES_MAX
+CLIP_KENNZEICHEN = b"ftyp"                           # wie api/video_setup.PERSON_KENNZEICHEN, Bytes 4 bis 7
+LIPPEN_ORDNER = "lippen"
+LIPPEN_BEHALTEN = 40
+SPERRE = "lippen.sperre"
+SCHLUESSEL_MUSTER = re.compile(r"[0-9a-f]{64}")
+_LESE_BLOCK = 1024 * 1024
 
 
 def ablage() -> Path:
@@ -200,3 +220,252 @@ def dateien(kennung: str, fassung: str, holen) -> dict[str, Path]:
     except OSError as f:
         log.warning("Figuren: Ablage nicht beschreibbar (%s)", type(f).__name__)
         return {}
+
+
+# --- Personen -----------------------------------------------------------------------------------------------------
+
+def _echte_datei(pfad: Path, ordner: Path) -> bool:
+    return pfad.is_file() and not verknuepfung(pfad) and _direkt_unter(pfad, ordner)
+
+
+def _person_satz_in(ordner: Path) -> dict[str, Path]:
+    """{bereit, zu, halb, offen: Pfad}, wenn alle vier als echte Dateien direkt in `ordner` liegen; sonst {}."""
+    pfade = {"bereit": ordner / BEREIT, **{teil: ordner / f"{teil}.png" for teil in BILDER}}
+    if all(_echte_datei(p, ordner) for p in pfade.values()):
+        return pfade
+    return {}
+
+
+def _clip_ok(roh, fassung: str) -> bool:
+    return (isinstance(roh, bytes) and 0 < len(roh) <= CLIP_BYTES_MAX and roh[4:8] == CLIP_KENNZEICHEN
+            and hashlib.sha256(roh).hexdigest() == fassung)
+
+
+def _clip_passt(pfad: Path, ordner: Path, fassung: str) -> bool:
+    """Liegt der Clip als echte Datei im Ordner und ist seine Pruefsumme die Fassung? Liest in Bloecken."""
+    if not _echte_datei(pfad, ordner):
+        return False
+    summe = hashlib.sha256()
+    with open(pfad, "rb") as f:
+        for block in iter(lambda: f.read(_LESE_BLOCK), b""):
+            summe.update(block)
+    return summe.hexdigest() == fassung
+
+
+def _vorbereitung_ok(ordner: Path) -> bool:
+    """Hat der Vorbereiter einen vollstaendigen Satz gelegt: bereit.mp4 nicht leer, drei Standbilder als PNG?"""
+    satz = _person_satz_in(ordner)
+    if not satz or satz["bereit"].stat().st_size == 0:
+        return False
+    for teil in BILDER:
+        with open(satz[teil], "rb") as f:
+            if f.read(len(PNG)) != PNG:
+                return False
+    return True
+
+
+def _nur_dateien_und_lippen(ordner: Path) -> bool:
+    for e in list(os.scandir(ordner)):
+        st = os.lstat(e.path)
+        punkt = getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        if punkt or stat.S_ISLNK(st.st_mode):
+            return False
+        if not stat.S_ISREG(st.st_mode) and not (e.name == LIPPEN_ORDNER and stat.S_ISDIR(st.st_mode)):
+            return False
+    return True
+
+
+def _person_entfernen(ordner: Path, eltern: Path) -> bool:
+    """Fassungs-Ordner einer Person entfernen: ein echter Ordner direkt unter `eltern`, darin nur echte Dateien und
+    ein echter Ordner lippen/ mit nur echten Dateien. Liegt etwas anderes darin, bleibt alles stehen."""
+    try:
+        if not _ordner_ok(ordner, eltern) or not _nur_dateien_und_lippen(ordner):
+            log.warning("Figuren: Ordner einer Person enthaelt Fremdes, bleibt stehen")
+            return False
+        lippen = ordner / LIPPEN_ORDNER
+        if os.path.lexists(lippen) and not _entfernen(lippen, ordner):
+            return False
+        return _entfernen(ordner, eltern)
+    except OSError as f:
+        log.warning("Figuren: Ordner einer Person nicht entfernt (%s)", type(f).__name__)
+        return False
+
+
+def person_vorhandene(kennung: str, fassung: str, wurzel: Path) -> dict[str, Path]:
+    """{bereit, zu, halb, offen: Pfad} genau aus <wurzel>/<kennung>/<fassung>/, wenn dort alle vier als echte Dateien
+    liegen; sonst {}. Liest nur."""
+    if not _gueltig(kennung, fassung):
+        return {}
+    wurzel = Path(wurzel)
+    figur, ordner = wurzel / kennung, wurzel / kennung / fassung
+    try:
+        if not _ordner_ok(figur, wurzel) or not _ordner_ok(ordner, figur):
+            return {}
+        return _person_satz_in(ordner)
+    except OSError as f:
+        log.warning("Figuren: Ablage nicht lesbar (%s)", type(f).__name__)
+        return {}
+
+
+def _vorbereiten_lassen(vorbereiten, quelle: Path, ordner: Path, ausschnitt: str) -> bool:
+    try:
+        return vorbereiten(quelle, ordner, ausschnitt) is True
+    except Exception as e:  # noqa: BLE001 - ein scheiternder Vorbereiter ist ein fehlender Satz
+        log.warning("Figuren: Clip nicht vorbereitet (%s)", type(e).__name__)
+        return False
+
+
+def person_dateien(kennung: str, fassung: str, ausschnitt: str, holen_clip, vorbereiten) -> dict[str, Path]:
+    """{bereit, zu, halb, offen: Pfad} der Person genau in dieser Fassung. Liegt der Satz vollstaendig vor und passt
+    die Pruefsumme von clip.mp4, diesen ohne Holen. Sonst holen_clip(kennung) -> bytes, im Speicher pruefen (bytes,
+    1 bis CLIP_BYTES_MAX, ftyp in den Bytes 4 bis 7, SHA-256 gleich `fassung`), in einem neuen temporaeren Ordner neben
+    dem Ziel als clip.mp4 ablegen und vorbereiten(quelle, ordner, ausschnitt) -> bool rufen. Erst ein vollstaendiger
+    Satz wird ins Ziel geschoben (bereit.mp4 zuletzt), danach gehen die aelteren Fassungen derselben Kennung.
+    Scheitert etwas: {}; der temporaere Ordner wird entfernt. Wirft nie."""
+    if not _gueltig(kennung, fassung):
+        log.warning("Figuren: ungueltige Kennung oder Fassung, kein Clip geholt")
+        return {}
+    try:
+        wurzel = ablage()
+        figur, ordner = wurzel / kennung, wurzel / kennung / fassung
+        vorhanden = person_vorhandene(kennung, fassung, wurzel)
+        if vorhanden and _clip_passt(ordner / CLIP, ordner, fassung):
+            return vorhanden
+        try:
+            roh = holen_clip(kennung)
+        except Exception as e:  # noqa: BLE001 - ein Fehler beim Holen ist ein fehlender Clip
+            log.warning("Figuren: Clip nicht geholt (%s)", type(e).__name__)
+            return {}
+        if not _clip_ok(roh, fassung):
+            log.warning("Figuren: Clip fehlt, ist kein Video, zu gross oder passt nicht zur Fassung")
+            return {}
+        wurzel.mkdir(parents=True, exist_ok=True)
+        if not verknuepfung(figur):
+            figur.mkdir(exist_ok=True)
+        if not _ordner_ok(figur, wurzel):
+            log.warning("Figuren: Ordner der Figur ist eine Verknuepfung oder liegt woanders")
+            return {}
+        zwischen = Path(tempfile.mkdtemp(dir=figur, prefix=".", suffix=".teil"))
+        try:
+            _atomar(zwischen / CLIP, roh)
+            if not _vorbereiten_lassen(vorbereiten, zwischen / CLIP, zwischen, ausschnitt):
+                return {}
+            if not _vorbereitung_ok(zwischen):
+                log.warning("Figuren: Vorbereitung ohne vollstaendigen Satz")
+                return {}
+            if not verknuepfung(ordner):
+                ordner.mkdir(exist_ok=True)
+            if not _ordner_ok(ordner, figur):
+                log.warning("Figuren: Ordner der Fassung ist eine Verknuepfung oder liegt woanders")
+                return {}
+            if os.path.lexists(ordner / BEREIT):
+                os.remove(ordner / BEREIT)          # ab hier zaehlt der alte Satz nicht mehr
+            for name in (CLIP, *(f"{teil}.png" for teil in BILDER), BEREIT):
+                os.replace(zwischen / name, ordner / name)
+        finally:
+            _entfernen(zwischen, figur)
+        satz = _person_satz_in(ordner)
+        if not satz:
+            return {}
+        for e in list(os.scandir(figur)):
+            if e.name != fassung and FASSUNG_MUSTER.fullmatch(e.name):
+                _person_entfernen(figur / e.name, figur)
+        return satz
+    except OSError as f:
+        log.warning("Figuren: Ablage nicht beschreibbar (%s)", type(f).__name__)
+        return {}
+
+
+def _liste_ok(gueltig) -> bool:
+    return isinstance(gueltig, (frozenset, set)) and all(
+        isinstance(paar, tuple) and len(paar) == 2 and all(isinstance(wert, str) for wert in paar) for paar in gueltig)
+
+
+def personen_aufraeumen(gueltig: frozenset[tuple[str, str]], wurzel: Path | None = None) -> int:
+    """Entfernt jeden Fassungs-Ordner einer Person (mit clip.mp4 als echter Datei), dessen (kennung, fassung) nicht in
+    `gueltig` steht, samt lippen/; ein danach leerer Ordner der Kennung geht mit. Ordner ohne clip.mp4 (Bildfiguren)
+    und Verknuepfungen bleiben unberuehrt. Ist `gueltig` keine Menge aus Paaren von Texten, wird nichts entfernt.
+    Gibt die Zahl der entfernten Fassungs-Ordner zurueck. Wirft nie."""
+    if not _liste_ok(gueltig):
+        log.warning("Figuren: Liste der Personen nicht lesbar, nichts aufgeraeumt")
+        return 0
+    entfernt = 0
+    try:
+        wurzel = Path(wurzel) if wurzel is not None else ablage()
+        if not wurzel.is_dir():
+            return 0
+        for k in list(os.scandir(wurzel)):
+            figur = wurzel / k.name
+            if not KENNUNG_MUSTER.fullmatch(k.name) or not _ordner_ok(figur, wurzel):
+                continue
+            weg = 0
+            for e in list(os.scandir(figur)):
+                ordner = figur / e.name
+                if (not FASSUNG_MUSTER.fullmatch(e.name) or (k.name, e.name) in gueltig
+                        or not _ordner_ok(ordner, figur) or not _echte_datei(ordner / CLIP, ordner)):
+                    continue
+                if _person_entfernen(ordner, figur):
+                    weg += 1
+            entfernt += weg
+            if weg and not list(os.scandir(figur)):
+                os.rmdir(figur)
+    except OSError as f:
+        log.warning("Figuren: Personen nicht vollstaendig aufgeraeumt (%s)", type(f).__name__)
+    if entfernt:
+        log.info("Figuren: %d Fassungs-Ordner von Personen entfernt", entfernt)
+    return entfernt
+
+
+def lippen_pfad(kennung: str, fassung: str, schluessel: str, wurzel: Path | None = None) -> Path | None:
+    """<wurzel>/<kennung>/<fassung>/lippen/<schluessel>.mp4; der Ordner lippen/ ist danach angelegt. None, wenn Kennung,
+    Fassung oder Schluessel nicht dem Muster genuegen, der Fassungs-Ordner fehlt oder etwas eine Verknuepfung ist."""
+    if not _gueltig(kennung, fassung) or not isinstance(schluessel, str) or not SCHLUESSEL_MUSTER.fullmatch(schluessel):
+        return None
+    try:
+        wurzel = Path(wurzel) if wurzel is not None else ablage()
+        figur, ordner = wurzel / kennung, wurzel / kennung / fassung
+        if not _ordner_ok(figur, wurzel) or not _ordner_ok(ordner, figur):
+            return None
+        lippen = ordner / LIPPEN_ORDNER
+        if not os.path.lexists(lippen):
+            lippen.mkdir(exist_ok=True)
+        if not _ordner_ok(lippen, ordner):
+            log.warning("Figuren: Ordner der Lippen-Clips ist eine Verknuepfung oder liegt woanders")
+            return None
+        return lippen / f"{schluessel}.mp4"
+    except OSError as f:
+        log.warning("Figuren: Ordner der Lippen-Clips nicht angelegt (%s)", type(f).__name__)
+        return None
+
+
+def lippen_begrenzen(kennung: str, fassung: str, wurzel: Path | None = None) -> int:
+    """Laesst in lippen/ die LIPPEN_BEHALTEN juengsten Lippen-Clips (<schluessel>.mp4, echte Dateien) und entfernt
+    die aelteren; andere Eintraege bleiben. Gibt die Zahl der entfernten zurueck. Wirft nie."""
+    if not _gueltig(kennung, fassung):
+        return 0
+    entfernt = 0
+    try:
+        wurzel = Path(wurzel) if wurzel is not None else ablage()
+        figur, ordner = wurzel / kennung, wurzel / kennung / fassung
+        lippen = ordner / LIPPEN_ORDNER
+        if not _ordner_ok(figur, wurzel) or not _ordner_ok(ordner, figur) or not _ordner_ok(lippen, ordner):
+            return 0
+        clips: list[tuple[float, str]] = []
+        for e in os.scandir(lippen):
+            name, _, endung = e.name.rpartition(".")
+            if endung != "mp4" or not SCHLUESSEL_MUSTER.fullmatch(name):
+                continue
+            st = os.lstat(e.path)
+            if stat.S_ISREG(st.st_mode) and not getattr(st, "st_file_attributes", 0) & getattr(
+                    stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+                clips.append((st.st_mtime, e.path))
+        clips.sort(reverse=True)
+        for _, pfad in clips[LIPPEN_BEHALTEN:]:
+            try:
+                os.remove(pfad)
+                entfernt += 1
+            except OSError as f:
+                log.warning("Figuren: Lippen-Clip nicht entfernt (%s)", type(f).__name__)
+    except OSError as f:
+        log.warning("Figuren: Lippen-Clips nicht begrenzt (%s)", type(f).__name__)
+    return entfernt

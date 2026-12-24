@@ -289,3 +289,325 @@ def test_schild_maskiert():
     html = rahmen(schild="<b>laut</b>", figur_name="<i>Tux</i>")
     assert "&lt;b&gt;laut&lt;/b&gt;" in html and "<b>laut</b>" not in html
     assert "&lt;i&gt;Tux&lt;/i&gt; · <b>&lt;b&gt;laut&lt;/b&gt;</b>" in html
+
+
+# --- Personen: Clip, vorbereiteter Clip, Standbilder --------------------------------------------------------------
+
+CLIP = b"\x00\x00\x00\x18ftypmp42" + b"\x01" * 64
+FASSUNG = hashlib.sha256(CLIP).hexdigest()
+CLIP_NEU = CLIP + b"\x02"
+FASSUNG_NEU = hashlib.sha256(CLIP_NEU).hexdigest()
+PERSON_SATZ = {"bereit": "bereit.mp4", "zu": "zu.png", "halb": "halb.png", "offen": "offen.png"}
+
+
+def _vorbereiten(quelle, ordner, ausschnitt):
+    (ordner / "bereit.mp4").write_bytes(b"bereit-" + ausschnitt.encode())
+    for teil in ("zu", "halb", "offen"):
+        (ordner / f"{teil}.png").write_bytes(video_figuren.PNG + b"x")
+    return True
+
+
+def nie(*a):
+    raise AssertionError("nicht noch einmal")
+
+
+def test_person_dateien_holt_und_bereitet_vor(ablage):
+    gesehen = []
+
+    def vorbereiten(quelle, ordner, ausschnitt):
+        gesehen.append((quelle.name, quelle.read_bytes(), quelle.parent == ordner, ordner.parent))
+        return _vorbereiten(quelle, ordner, ausschnitt)
+
+    aus = video_figuren.person_dateien("sprecherin", FASSUNG, "ende", lambda k: CLIP, vorbereiten)
+    ordner = ablage / "sprecherin" / FASSUNG
+    assert set(aus) == {"bereit", "zu", "halb", "offen"} and aus["bereit"] == ordner / "bereit.mp4"
+    assert (ordner / "clip.mp4").read_bytes() == CLIP and aus["bereit"].read_bytes() == b"bereit-ende"
+    assert aus == {k: ordner / n for k, n in PERSON_SATZ.items()}
+    # vorbereitet wurde in einem eigenen Ordner neben dem Ziel, nicht im Ziel selbst
+    assert gesehen == [("clip.mp4", CLIP, True, ablage / "sprecherin")]
+    assert sorted(p.name for p in (ablage / "sprecherin").iterdir()) == [FASSUNG]           # nichts Temporaeres bleibt
+    assert sorted(p.name for p in ordner.iterdir()) == sorted(["clip.mp4", *PERSON_SATZ.values()])
+    assert video_figuren.person_vorhandene("sprecherin", FASSUNG, ablage) == aus
+
+
+def test_person_dateien_zweiter_aufruf_holt_nichts(ablage):
+    video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: CLIP, _vorbereiten)
+    assert video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", nie, nie)
+
+
+@pytest.mark.parametrize("roh", [None, b"", CLIP + b"anders", b"\x89PNG\r\n\x1a\n" + b"\x00" * 64])
+def test_person_dateien_falscher_clip(ablage, roh):
+    assert video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: roh, _vorbereiten) == {}
+    assert not (ablage / "sprecherin" / FASSUNG / "bereit.mp4").exists()
+
+
+def test_person_dateien_clip_ohne_ftyp_oder_kein_bytes(ablage):
+    ohne = b"\x00\x00\x00\x18moovmp42" + b"\x01" * 64              # passende Fassung, aber kein ftyp
+    assert video_figuren.person_dateien("sprecherin", hashlib.sha256(ohne).hexdigest(), "mitte",
+                                        lambda k: ohne, nie) == {}
+    assert video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: bytearray(CLIP), nie) == {}
+    assert video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", nie, nie) == {}      # holen wirft
+    assert not (ablage / "sprecherin" / FASSUNG).exists()
+
+
+def test_person_dateien_zu_gross(ablage):
+    gross = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * (video_figuren.CLIP_BYTES_MAX + 1 - 12)
+    assert len(gross) == video_figuren.CLIP_BYTES_MAX + 1
+    assert video_figuren.person_dateien("sprecherin", hashlib.sha256(gross).hexdigest(), "mitte",
+                                        lambda k: gross, nie) == {}
+    assert not (ablage / "sprecherin").exists() or list((ablage / "sprecherin").rglob("*")) == []
+
+
+@pytest.mark.parametrize("art", ["falsch", "wirft", "halb"])
+def test_person_dateien_vorbereiten_scheitert(ablage, art):
+    def vorbereiten(quelle, ordner, ausschnitt):
+        (ordner / "bereit.mp4").write_bytes(b"bereit")
+        (ordner / "zu.png").write_bytes(video_figuren.PNG)
+        if art == "wirft":
+            raise RuntimeError("kaputt")
+        if art == "halb":                                         # sagt ja, aber der Satz ist nicht vollstaendig
+            return True
+        for teil in ("halb", "offen"):
+            (ordner / f"{teil}.png").write_bytes(video_figuren.PNG)
+        return False
+
+    assert video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: CLIP, vorbereiten) == {}
+    assert video_figuren.person_vorhandene("sprecherin", FASSUNG, ablage) == {}
+    assert not (ablage / "sprecherin" / FASSUNG).exists()
+    assert [p.name for p in (ablage / "sprecherin").iterdir()] == []           # kein temporaerer Ordner bleibt
+    # danach ein guter Lauf: alles da
+    assert set(video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: CLIP, _vorbereiten)) == set(
+        PERSON_SATZ)
+
+
+def test_person_dateien_standbild_kein_png(ablage):
+    def vorbereiten(quelle, ordner, ausschnitt):
+        _vorbereiten(quelle, ordner, ausschnitt)
+        (ordner / "halb.png").write_bytes(b"GIF89a")
+        return True
+
+    assert video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: CLIP, vorbereiten) == {}
+    assert video_figuren.person_vorhandene("sprecherin", FASSUNG, ablage) == {}
+
+
+def test_person_dateien_alte_fassung_geht(ablage):
+    video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: CLIP, _vorbereiten)
+    assert video_figuren.lippen_pfad("sprecherin", FASSUNG, "a" * 64, ablage) is not None   # alte hat lippen/
+    (ablage / "sprecherin" / FASSUNG / "lippen" / ("a" * 64 + ".mp4")).write_bytes(b"lippen")
+    video_figuren.person_dateien("redner", FASSUNG, "mitte", lambda k: CLIP, _vorbereiten)
+    # ein Fehler beim neuen Satz raeumt die alte Fassung nicht
+    assert video_figuren.person_dateien("sprecherin", FASSUNG_NEU, "mitte", lambda k: None, _vorbereiten) == {}
+    assert sorted(p.name for p in (ablage / "sprecherin").iterdir()) == [FASSUNG]
+    aus = video_figuren.person_dateien("sprecherin", FASSUNG_NEU, "mitte", lambda k: CLIP_NEU, _vorbereiten)
+    assert set(aus) == set(PERSON_SATZ)
+    assert sorted(p.name for p in (ablage / "sprecherin").iterdir()) == [FASSUNG_NEU]
+    assert (ablage / "redner" / FASSUNG / "clip.mp4").is_file()                 # nur Fassungen derselben Kennung
+
+
+def test_person_dateien_unvollstaendiges_ziel_wird_ersetzt(ablage):
+    ordner = ablage / "sprecherin" / FASSUNG
+    ordner.mkdir(parents=True)
+    (ordner / "zu.png").write_bytes(b"alt")
+    (ordner / "clip.mp4").write_bytes(b"verdorben")
+    aus = video_figuren.person_dateien("sprecherin", FASSUNG, "anfang", lambda k: CLIP, _vorbereiten)
+    assert set(aus) == set(PERSON_SATZ)
+    assert (ordner / "clip.mp4").read_bytes() == CLIP and (ordner / "zu.png").read_bytes() == video_figuren.PNG + b"x"
+
+
+def test_person_dateien_verdorbener_clip_wird_neu_geholt(ablage):
+    video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: CLIP, _vorbereiten)
+    (ablage / "sprecherin" / FASSUNG / "clip.mp4").write_bytes(b"verdorben")
+    geholt = []
+    aus = video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: geholt.append(k) or CLIP,
+                                       _vorbereiten)
+    assert set(aus) == set(PERSON_SATZ) and geholt == ["sprecherin"]
+    assert (ablage / "sprecherin" / FASSUNG / "clip.mp4").read_bytes() == CLIP
+
+
+@pytest.mark.parametrize("kennung, fassung_", [("../sprecherin", FASSUNG), ("Sprecherin", FASSUNG), (None, FASSUNG),
+                                               ("sprecherin", FASSUNG.upper()), ("sprecherin", "../x"),
+                                               ("sprecherin", None)])
+def test_person_dateien_ungueltig_holt_nicht(ablage, kennung, fassung_):
+    assert video_figuren.person_dateien(kennung, fassung_, "mitte", nie, nie) == {}
+    assert video_figuren.person_vorhandene(kennung, fassung_, ablage) == {}
+    assert not ablage.exists() or list(ablage.rglob("*")) == []
+
+
+def test_person_vorhandene_nur_echte_dateien(ablage):
+    video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: CLIP, _vorbereiten)
+    ordner = ablage / "sprecherin" / FASSUNG
+    (ordner / "bereit.mp4").unlink()
+    (ordner / "bereit.mp4").mkdir()
+    assert video_figuren.person_vorhandene("sprecherin", FASSUNG, ablage) == {}
+    assert video_figuren.person_vorhandene("sprecherin", FASSUNG, ablage / "fehlt") == {}
+
+
+# --- Personen aufraeumen ------------------------------------------------------------------------------------------
+
+def person_ordner(wurzel, kennung, fassung_, lippen=True):
+    ordner = wurzel / kennung / fassung_
+    ordner.mkdir(parents=True)
+    (ordner / "clip.mp4").write_bytes(CLIP)
+    for name in PERSON_SATZ.values():
+        (ordner / name).write_bytes(b"x")
+    if lippen:
+        (ordner / "lippen").mkdir()
+        (ordner / "lippen" / ("b" * 64 + ".mp4")).write_bytes(b"lippen")
+    return ordner
+
+
+def bild_ordner(wurzel, kennung, fassung_):
+    ordner = wurzel / kennung / fassung_
+    ordner.mkdir(parents=True)
+    for t in TEILE:
+        (ordner / f"{t}.png").write_bytes(SATZ_ALT[t])
+    return ordner
+
+
+def verknuepfen(ziel, link):
+    """Verknuepfung auf einen Ordner: Symlink, auf Windows sonst Junction; geht beides nicht, wird uebersprungen."""
+    try:
+        os.symlink(ziel, link, target_is_directory=True)
+        return
+    except (OSError, NotImplementedError):
+        pass
+    if os.name == "nt":
+        import _winapi
+        try:
+            _winapi.CreateJunction(str(ziel), str(link))
+            return
+        except OSError:
+            pass
+    pytest.skip("Verknuepfungen lassen sich hier nicht anlegen")
+
+
+def test_aufraeumen_nur_personen(ablage):
+    bleibt = person_ordner(ablage, "sprecherin", FASSUNG)
+    weg = person_ordner(ablage, "redner", FASSUNG_NEU)
+    bild = bild_ordner(ablage, "eule", ALT)
+    vorher = {p: p.read_bytes() for p in ablage.rglob("*") if p.is_file() and weg not in p.parents}
+    assert video_figuren.personen_aufraeumen(frozenset({("sprecherin", FASSUNG)}), ablage) == 1
+    assert not weg.exists() and bleibt.is_dir() and bild.is_dir()
+    assert {p: p.read_bytes() for p in ablage.rglob("*") if p.is_file()} == vorher
+    assert (bleibt / "lippen" / ("b" * 64 + ".mp4")).is_file()
+
+
+def test_aufraeumen_andere_fassung_derselben_kennung(ablage, monkeypatch):
+    alt = person_ordner(ablage, "sprecherin", FASSUNG, lippen=False)
+    neu = person_ordner(ablage, "sprecherin", FASSUNG_NEU)
+    monkeypatch.setenv("WERKBANK_FIGUREN_ABLAGE", str(ablage))
+    assert video_figuren.personen_aufraeumen(frozenset({("sprecherin", FASSUNG_NEU)})) == 1   # Vorgabe: ablage()
+    assert not alt.exists() and neu.is_dir()
+
+
+def test_aufraeumen_leere_liste_raeumt_alle_personen(ablage):
+    person_ordner(ablage, "sprecherin", FASSUNG)
+    person_ordner(ablage, "redner", FASSUNG_NEU, lippen=False)
+    bild = bild_ordner(ablage, "eule", ALT)
+    assert video_figuren.personen_aufraeumen(frozenset(), ablage) == 2
+    assert sorted(p.relative_to(ablage).as_posix() for p in ablage.rglob("*")) == sorted(
+        ["eule", f"eule/{ALT}", *(f"eule/{ALT}/{t}.png" for t in TEILE)])
+    assert bild.is_dir()
+
+
+@pytest.mark.parametrize("gueltig", [None, [("sprecherin", FASSUNG)], {"sprecherin": FASSUNG},
+                                     frozenset({("sprecherin",)}), frozenset({("sprecherin", FASSUNG, "x")}),
+                                     frozenset({("sprecherin", None)}), frozenset({"sprecherin"}), "kaputt"],
+                         ids=["none", "liste", "dict", "einzeln", "dreifach", "none_fassung", "text_element", "text"])
+def test_aufraeumen_kaputte_liste_loescht_nichts(ablage, gueltig):
+    person_ordner(ablage, "sprecherin", FASSUNG)
+    person_ordner(ablage, "redner", FASSUNG_NEU)
+    vorher = sorted(p.relative_to(ablage).as_posix() for p in ablage.rglob("*"))
+    assert video_figuren.personen_aufraeumen(gueltig, ablage) == 0
+    assert sorted(p.relative_to(ablage).as_posix() for p in ablage.rglob("*")) == vorher
+
+
+def test_aufraeumen_ohne_ablage(tmp_path):
+    assert video_figuren.personen_aufraeumen(frozenset(), tmp_path / "fehlt") == 0
+    assert not (tmp_path / "fehlt").exists()
+
+
+def test_aufraeumen_fremder_inhalt_bleibt(ablage):
+    ordner = person_ordner(ablage, "redner", FASSUNG_NEU)
+    (ordner / "notiz").mkdir()                                       # mehr als Dateien und lippen/: bleibt stehen
+    kein_name = person_ordner(ablage, "sprecherin", "keine_fassung")
+    assert video_figuren.personen_aufraeumen(frozenset(), ablage) == 0
+    assert (ordner / "clip.mp4").is_file() and (kein_name / "clip.mp4").is_file()
+
+
+def test_aufraeumen_folgt_keiner_verknuepfung(ablage, tmp_path):
+    draussen = tmp_path / "draussen"
+    person_ordner(draussen, "x", FASSUNG)                            # sieht aus wie eine Person, liegt aber draussen
+    ablage.mkdir()
+    verknuepfen(draussen / "x", ablage / "sprecherin")               # Ordner der Kennung ist eine Verknuepfung
+    redner = ablage / "redner"
+    redner.mkdir()
+    verknuepfen(draussen / "x" / FASSUNG, redner / FASSUNG_NEU)      # Ordner der Fassung ist eine Verknuepfung
+    lippen_draussen = tmp_path / "lippen_draussen"
+    lippen_draussen.mkdir()
+    (lippen_draussen / ("c" * 64 + ".mp4")).write_bytes(b"fremd")
+    ordner = person_ordner(ablage, "sprecher", FASSUNG, lippen=False)
+    verknuepfen(lippen_draussen, ordner / "lippen")                  # lippen/ ist eine Verknuepfung
+    vorher = sorted(p.relative_to(tmp_path).as_posix() for p in draussen.rglob("*"))
+
+    assert video_figuren.personen_aufraeumen(frozenset(), ablage) == 0
+    assert video_figuren.verknuepfung(ablage / "sprecherin") and video_figuren.verknuepfung(redner / FASSUNG_NEU)
+    assert sorted(p.relative_to(tmp_path).as_posix() for p in draussen.rglob("*")) == vorher
+    assert (lippen_draussen / ("c" * 64 + ".mp4")).read_bytes() == b"fremd"
+    assert (ordner / "clip.mp4").is_file() and video_figuren.verknuepfung(ordner / "lippen")
+
+
+# --- Lippen-Clips -------------------------------------------------------------------------------------------------
+
+SCHLUESSEL = "d" * 64
+
+
+def test_lippen_pfad(ablage):
+    video_figuren.person_dateien("sprecherin", FASSUNG, "mitte", lambda k: CLIP, _vorbereiten)
+    ordner = ablage / "sprecherin" / FASSUNG
+    assert not (ordner / "lippen").exists()
+    pfad = video_figuren.lippen_pfad("sprecherin", FASSUNG, SCHLUESSEL, ablage)
+    assert pfad == ordner / "lippen" / f"{SCHLUESSEL}.mp4" and (ordner / "lippen").is_dir() and not pfad.exists()
+    assert video_figuren.lippen_pfad("sprecherin", FASSUNG, SCHLUESSEL, ablage) == pfad        # zweimal geht
+    falsch = [("sprecherin", FASSUNG, "../x"), ("sprecherin", FASSUNG.upper(), SCHLUESSEL),
+              ("sprecherin", FASSUNG_NEU, SCHLUESSEL), ("../sprecherin", FASSUNG, SCHLUESSEL),
+              ("sprecherin", FASSUNG, SCHLUESSEL.upper()), ("sprecherin", FASSUNG, None), ("redner", FASSUNG, SCHLUESSEL)]
+    for kennung, fassung_, schluessel in falsch:
+        assert video_figuren.lippen_pfad(kennung, fassung_, schluessel, ablage) is None
+    assert not (ablage / "sprecherin" / FASSUNG_NEU).exists() and not (ablage / "redner").exists()
+
+
+def test_lippen_pfad_vorgabe_und_verknuepfung(ablage, tmp_path):
+    ordner = person_ordner(ablage, "sprecherin", FASSUNG, lippen=False)
+    assert video_figuren.lippen_pfad("sprecherin", FASSUNG, SCHLUESSEL) == ordner / "lippen" / f"{SCHLUESSEL}.mp4"
+    (ordner / "lippen").rmdir()
+    draussen = tmp_path / "draussen"
+    draussen.mkdir()
+    verknuepfen(draussen, ordner / "lippen")
+    assert video_figuren.lippen_pfad("sprecherin", FASSUNG, SCHLUESSEL, ablage) is None
+
+
+def test_lippen_begrenzen(ablage):
+    lippen = person_ordner(ablage, "sprecherin", FASSUNG, lippen=False) / "lippen"
+    lippen.mkdir()
+    namen = [f"{i:064x}.mp4" for i in range(43)]
+    for i, name in enumerate(namen):
+        (lippen / name).write_bytes(b"x")
+        os.utime(lippen / name, (1_000_000 + i * 10, 1_000_000 + i * 10))
+    zwischen = lippen / ".teil-1.mp4"                                 # wird gerade geschrieben: kein Lippen-Clip
+    zwischen.write_bytes(b"x")
+    os.utime(zwischen, (1, 1))
+    assert video_figuren.lippen_begrenzen("sprecherin", FASSUNG, ablage) == 3
+    assert sorted(p.name for p in lippen.iterdir()) == sorted(namen[3:] + [zwischen.name])
+    assert video_figuren.LIPPEN_BEHALTEN == 40
+    assert video_figuren.lippen_begrenzen("sprecherin", FASSUNG, ablage) == 0
+    assert video_figuren.lippen_begrenzen("sprecherin", FASSUNG_NEU, ablage) == 0             # kein Ordner
+    assert video_figuren.lippen_begrenzen("../sprecherin", FASSUNG, ablage) == 0
+
+
+def test_personen_werte():
+    assert (video_figuren.CLIP, video_figuren.BEREIT, video_figuren.LIPPEN_ORDNER, video_figuren.SPERRE) == (
+        "clip.mp4", "bereit.mp4", "lippen", "lippen.sperre")
+    assert video_figuren.CLIP_BYTES_MAX == 48 * 1024 * 1024
+    assert video_figuren.SCHLUESSEL_MUSTER.fullmatch("0" * 64) and not video_figuren.SCHLUESSEL_MUSTER.fullmatch(
+        "0" * 63)
