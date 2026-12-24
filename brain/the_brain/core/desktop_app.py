@@ -248,13 +248,21 @@ def app(value: Any = None, _intent: Any = None, **_: Any) -> dict:
         "task_id": str(antwort.get("task_id") or "")[:40], "plan_id": kontext_.plan_id,
     }
     if not ergebnis["success"]:
-        ergebnis["error"] = fehlerart(str(antwort.get("meldung") or ergebnis["getan"]))
+        art = fehlerart(str(antwort.get("meldung") or ergebnis["getan"]))
+        # Der Werkzeug-Dienst hat geantwortet und sagt selbst, ob Windows gehandelt haben kann ("echt").
+        ergebnis["error"] = "nicht_ausgefuehrt" if art == "unlesbar" and antwort.get("echt") is False else art
     logger.info("desktop_app %s/%s: %s (Aufgabe %s, Spur %s)", schluessel, modus, ergebnis["getan"],
                 ergebnis["task_id"], ergebnis["plan_id"])
     return ergebnis
 
 
+# "Nichts geändert" darf nur dastehen, wo es sicher ist: Der Aufruf kam nicht an, oder der Werkzeug-Dienst hat mit einem
+# Grund abgelehnt. Was hier fehlt, gilt als unlesbar; der Satz dazu behauptet nichts.
 _FEHLERARTEN = (
+    # Der Aufruf kann angekommen sein. "OpenFang unavailable at" steht bei abgelaufener Frist, Abriss und 5xx, aber
+    # auch bei abgewiesener Verbindung. "werkzeug_fehler": Fehler von OpenFang auf dem Weg zum Werkzeug-Dienst.
+    ("ausgang_unbekannt", ("openfang unavailable at", "outcome_unknown", "in_progress", "timed out", "timeout",
+                           "werkzeug_fehler")),
     ("nur_getippt", ("nur aus getippter eingabe", "nur_getippt")),
     # Werkzeug-Dienst aelteren Stands: kennt den Beleg nicht (erst den Werkzeug-Dienst ausrollen).
     ("werkzeug_veraltet", ("unbekannte angabe beleg",)),
@@ -268,8 +276,14 @@ _FEHLERARTEN = (
     ("nicht_vorn", ("nicht_vorn",)),
     ("fenster_unlesbar", ("fenster_unlesbar",)),
     ("start_fehlgeschlagen", ("start_fehlgeschlagen",)),
-    ("dienst_aus", ("connection", "refused", "verweigert", "unreachable", "not reachable", "timed out",
-                    "timeout", "openfang_url", "no mcp server", "not connected", "unknown server")),
+    ("dienst_aus", ("refused", "verweigert", "unreachable", "not reachable", "openfang_url", "no mcp server",
+                    "not connected", "unknown server")),
+    ("nicht_ausgefuehrt", (
+        # vor dem Senden oder von OpenFang an der Tuer abgelehnt (core/capability_targets, openfang_runtime_authority)
+        "openfang runtime ", "openfang agent resolution", "/api/agents returned", "openfang_api_key",
+        "openfang request failed at", "runtime authority denied", "runtime authority context", "execution denied",
+        # vom Werkzeug-Dienst abgelehnt, bevor er etwas tat (spaces/desktop/mcp_server.py)
+        "eingabe_ungueltig", "aufgabenbuch_unlesbar", "konfiguration", "werkzeug_unbekannt", "start_zu_spaet")),
 )
 
 
@@ -278,7 +292,7 @@ def fehlerart(meldung: str) -> str:
     for art, teile in _FEHLERARTEN:
         if any(teil in text for teil in teile):
             return art
-    return "werkzeug_fehler"
+    return "unlesbar"
 
 
 def _ergebnis(ergebnis: Any) -> Any:
@@ -316,6 +330,9 @@ def antwort(ergebnis: Any) -> Optional[str]:
 
 
 FEHLERSAETZE = {
+    "ausgang_unbekannt": ("Ob ich {name} {getan} habe, weiß ich nicht: Der Werkzeug-Dienst hat nicht rechtzeitig "
+                          "geantwortet. Bitte sieh am Bildschirm nach."),
+    "nicht_ausgefuehrt": "Das hat nicht geklappt. Ich habe {name} nicht angefasst.",
     "nicht_offen": "{nom} ist nicht offen, darum habe ich nichts nach vorn geholt. „Öffne …“ startet es.",
     "nicht_vorn": "Windows hat {name} nicht nach vorn gelassen. Geändert habe ich sonst nichts.",
     "not_aus": "Die Desktop-Steuerung ist angehalten (Not-Aus). Ich habe {name} nicht angefasst.",
@@ -335,7 +352,9 @@ FEHLERSAETZE = {
     "auftrag_unklar": "Welches Programm? Ich kann den Editor, Chrome, den Explorer, Word, Excel und PowerPoint öffnen "
                       "oder nach vorn holen.",
 }
-ALLGEMEIN = "Das hat nicht geklappt. Am Desktop habe ich nichts geändert."
+# Fuer jeden Rest, auch eine unlesbare Antwort: Ob etwas geschah, ist dann nicht bekannt.
+ALLGEMEIN = "Ob das geklappt hat, weiß ich nicht. Bitte sieh am Bildschirm nach."
+_GETAN = {"oeffnen": "geöffnet", "vorholen": "nach vorn geholt"}
 
 
 def fehlersatz(ergebnis: Any, fehler: Any = None) -> str:
@@ -346,8 +365,10 @@ def fehlersatz(ergebnis: Any, fehler: Any = None) -> str:
     satz = FEHLERSAETZE.get(str(art))
     if satz is None:
         return ALLGEMEIN
-    programm = str(ergebnis.get("programm")) if isinstance(ergebnis, Mapping) else ""
-    satz = satz.format(name=ANZEIGE.get(programm, "das Programm"), nom=NOMINATIV.get(programm, "das Programm"))
+    angaben = ergebnis if isinstance(ergebnis, Mapping) else {}
+    programm, modus = str(angaben.get("programm")), str(angaben.get("modus"))
+    satz = satz.format(name=ANZEIGE.get(programm, "das Programm"), nom=NOMINATIV.get(programm, "das Programm"),
+                       getan=_GETAN.get(modus, "geöffnet oder nach vorn geholt"))
     return satz[0].upper() + satz[1:]
 
 
