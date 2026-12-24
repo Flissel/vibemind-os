@@ -4,17 +4,24 @@ Geschrieben werden nur die festen Felder, und ``spur``, ``ausgang`` und ``progra
 unbekanntes Feld fällt weg; mit einem unbekannten Code entsteht keine Zeile.
 
 Über der Grenze wird die Datei umbenannt (``protokoll.jsonl.1``) und ersetzt die ältere: Es bleiben höchstens zwei.
+
+``Protokoll`` schreibt sofort und kann dabei hängen, etwa an einem Laufwerk, das nicht antwortet. ``Schreiber`` stellt
+einen eigenen Faden davor.
 """
 from __future__ import annotations
 
 import json
 import logging
+import math
+import numbers
 import os
 import threading
 import time
+from collections import deque
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from spaces.desktop.app_start import PROGRAMME
 
@@ -39,15 +46,16 @@ class Protokoll:
         self._datei, self._uhr, self._hoechstens = datei, uhr, hoechstens_bytes
         self._sperre = threading.Lock()
 
-    def schreibe(self, **werte: object) -> None:
-        """Wirft nie: Ein volles Laufwerk darf keinen Satz aufhalten. Was fehlt, wird ``null``."""
+    def schreibe(self, *, zeit: float | None = None, **werte: object) -> None:
+        """Wirft nie. Was fehlt, wird ``null``. ``zeit`` in Sekunden seit 1970, ohne Angabe: jetzt."""
         try:
             if (werte.get("ausgang") not in AUSGAENGE or werte.get("spur") not in SPUREN
                     or werte.get("programm") not in (None, *PROGRAMME)):
                 LOG.warning("Protokoll: unbekannter Code, keine Zeile geschrieben")
                 return
-            werte["zeit"] = datetime.fromtimestamp(self._uhr()).astimezone().isoformat(timespec="milliseconds")
-            zeile = json.dumps({feld: _gerundet(werte.get(feld)) for feld in FELDER}).encode("ascii") + b"\n"
+            sekunden = self._uhr() if zeit is None else zeit
+            werte["zeit"] = datetime.fromtimestamp(sekunden).astimezone().isoformat(timespec="milliseconds")
+            zeile = json.dumps({feld: _schreibbar(werte.get(feld)) for feld in FELDER}).encode("ascii") + b"\n"
             with self._sperre:
                 self._anhaengen(zeile)
         except Exception as fehler:
@@ -56,10 +64,60 @@ class Protokoll:
     def _anhaengen(self, zeile: bytes) -> None:
         self._datei.parent.mkdir(parents=True, exist_ok=True)
         if self._datei.is_file() and self._datei.stat().st_size + len(zeile) > self._hoechstens:
-            os.replace(self._datei, self._datei.with_name(self._datei.name + ".1"))
+            with suppress(OSError):     # Windows lehnt ab, solange jemand die Datei liest: lieber zu groß als lückenhaft
+                os.replace(self._datei, self._datei.with_name(self._datei.name + ".1"))
         with self._datei.open("ab") as datei:
             datei.write(zeile)
 
 
-def _gerundet(wert: object) -> object:
-    return round(wert, 3) if isinstance(wert, float) else wert
+def _schreibbar(wert: object) -> object:
+    """Auch Zahlen von numpy. ``nan`` und unendlich kennt JSON nicht."""
+    if isinstance(wert, numbers.Integral):
+        return int(wert)
+    if isinstance(wert, numbers.Real):
+        return round(float(wert), 3) if math.isfinite(wert) else None
+    return wert
+
+
+class Schreiber:
+    """Schreibt in einem eigenen Faden. Der lebt nur, solange etwas in der Reihe steht; so geht auch nach ``warte`` noch
+    eine Zeile hinaus."""
+
+    def __init__(self, protokoll: Protokoll, *, uhr: Callable[[], float] = time.time, hoechstens: int = 100) -> None:
+        self._protokoll, self._uhr, self._hoechstens = protokoll, uhr, hoechstens
+        self._sperre = threading.Lock()         # nie beim Schreiben gehalten
+        self._reihe: deque[dict[str, Any]] = deque()
+        self._laeuft = False
+        self._faden: threading.Thread | None = None     # der letzte; er kann gerade noch enden
+
+    def reihe_ein(self, **werte: object) -> None:
+        """Kehrt sofort zurück und wirft nie. Ist die Reihe voll, fällt diese Zeile weg."""
+        with self._sperre:
+            if len(self._reihe) >= self._hoechstens:
+                LOG.warning("Protokoll kommt nicht nach, eine Zeile fällt weg")
+                return
+            self._reihe.append({**werte, "zeit": self._uhr()})
+            if not self._laeuft:
+                faden = threading.Thread(target=self._schreiben, name="sprache-protokoll", daemon=True)
+                try:
+                    faden.start()
+                except RuntimeError:        # kein Platz für einen Faden: Die nächste Zeile versucht es wieder
+                    LOG.warning("Protokoll wartet, es startet kein Faden")
+                    return
+                self._faden, self._laeuft = faden, True
+
+    def warte(self, sekunden: float) -> None:
+        """Bis alles geschrieben ist, aber höchstens so lange."""
+        with self._sperre:
+            faden = self._faden
+        if faden is not None:
+            faden.join(sekunden)
+
+    def _schreiben(self) -> None:
+        while True:
+            with self._sperre:
+                if not self._reihe:
+                    self._laeuft = False
+                    return
+                werte = self._reihe.popleft()
+            self._protokoll.schreibe(**werte)

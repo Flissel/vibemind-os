@@ -8,6 +8,7 @@ Fäden:
   nicht gelesen. Darum öffnet dort nur ``druck`` das Mikrofon; alles andere läuft in eigenen Fäden.
 - Der Arbeiter schließt das Mikrofon, erkennt und übergibt. Hängt der Treiber, hängt nur er.
 - Der Verfolger fragt den Stand aller offenen Aufträge ab.
+- Ins Protokoll schreibt ein eigener Faden (``Schreiber``). Hängt das Laufwerk, hängt nur er.
 - Je Stopp ein kurzer Faden. Er hält sofort an, ohne auf Mikrofon oder Erkenner zu warten; ist gerade eine Übergabe
   unterwegs, nach ihr noch einmal.
 
@@ -37,8 +38,8 @@ Berichte und Fehler gehen nicht verloren: Was noch keine ``LESEZEIT_S`` stand, k
 Die Sperre schützt den Zustand und die Reihenfolge der Meldungen. Unter ihr wird nie auf Mikrofon, Erkenner,
 Gehirn, Not-Aus oder das Protokoll gewartet. Im Log steht nie ein Satz, nur der Name der Ausnahme.
 
-Je Satz schreibt der Arbeiter eine Zeile ins Protokoll, sobald sein Ausgang feststeht; ``uebergeben`` heißt, das Gehirn
-hat den Auftrag angenommen. Was es daraus macht, steht dort nicht. Wer die Taste nur antippt, hat keinen Satz gesprochen.
+Je Satz kommt eine Zeile ins Protokoll, sobald sein Ausgang feststeht; ``uebergeben`` heißt, das Gehirn hat den Auftrag
+angenommen. Was es daraus macht, steht dort nicht. Wer die Taste nur antippt, hat keinen Satz gesprochen.
 """
 from __future__ import annotations
 
@@ -56,7 +57,7 @@ from .anzeige import HOECHSTENS_ZEILEN as ANZEIGE_ZEILEN
 from .anzeige import Meldung
 from .aufnahme import ABTASTRATE, AufnahmeFehler, Mikrofon
 from .erkenner import Erkannt, Erkenner, ErkennerFehler, unsinn
-from .protokoll import Protokoll
+from .protokoll import Protokoll, Schreiber
 from .taste import MINDESTDAUER_S
 from .uebergabe import Klient, LeitstelleSagtNein, LeitstelleWeg
 
@@ -71,7 +72,8 @@ LESEZEIT_S = 6.0                # so lange verdrängt die Verfolgung keinen Beri
 VERWERFEN_S = 0.5               # so lange wartet ein Druck darauf, dass das Mikrofon nach einem Antippen schließt
 UEBERGABE_S = 10.0              # so lange wartet ein Stopp auf eine Übergabe; sie selbst gibt nach 5 s auf
 STOPP_ENDE_S = 35.0             # beim Schließen: zwei Stopps zu 12 s und dazwischen UEBERGABE_S
-SCHLIESSEN_S = 10.0             # danach für Arbeiter und Verfolger zusammen
+SCHLIESSEN_S = 10.0             # danach für Arbeiter, Verfolger und Protokoll zusammen
+PROTOKOLL_ENDE_S = 2.0          # davon höchstens für das Protokoll
 
 _STOPP = ("stopp", "stop", "halt", "anhalten", "abbrechen", "cancel")
 _BERICHT = ("was ist fertig", "was ist erledigt", "bericht", "what is done", "status report")
@@ -147,7 +149,7 @@ class _Satz:
         # Für das Protokoll. Alle Zeiten nach der Uhr des Ablaufs, None: So weit kam er nicht.
         self.ausgang: str | None = None         # None am Ende: abgebrochen
         self.spur = "keine"
-        self.angetippt = False                  # niemand hat gesprochen
+        self.angetippt = False                  # so kurz, dass niemand gesprochen hat
         self.ton_s: float | None = None
         self.erkannt: Erkannt | None = None     # nur die Messwerte, ohne den Text
         self.losgelassen: float | None = None
@@ -184,7 +186,8 @@ class Ablauf:
         self._zeige, self._not_aus = zeige, not_aus
         self._bedenkzeit_s, self._abfrage_s = bedenkzeit_s, abfrage_s
         self._warten = warten or threading.Event.wait
-        self._uhr, self._protokoll = uhr, protokoll
+        self._uhr = uhr
+        self._schreiber = Schreiber(protokoll) if protokoll is not None else None
         self.letzte = Meldung("bereit", "")
         self._teile: list[Meldung] = []             # die Meldungen, aus denen ``letzte`` besteht
         self._gezeigt_um = 0.0
@@ -231,10 +234,6 @@ class Ablauf:
         except Exception as fehler:
             self._gescheitert(satz, fehler)
             self._beende(satz)
-            with self._sperre:
-                if not self._zu:
-                    self._arbeit.put(satz)          # nur noch fürs Protokoll: Hier hielte das Schreiben Esc auf
-                    return
             self._protokolliere(satz)
             return
         with self._sperre:
@@ -262,14 +261,13 @@ class Ablauf:
             if satz is None or satz.phase != _NIMMT_AUF:
                 return
             self._verwirf(satz)
+            satz.angetippt = kurz = self._uhr() - satz.aufnahme_seit < MINDESTDAUER_S
             if grund == "zu_lang":
                 satz.ausgang = "zu_lang"
                 self._melde(Meldung("hinweis", _AUFNAHME_ZU_LANG))
-            elif grund == "kombination" and (self._etwas_offen()
-                                             or self._uhr() - satz.aufnahme_seit >= MINDESTDAUER_S):
+            elif grund == "kombination" and (self._etwas_offen() or not kurz):
                 self._melde(Meldung("hinweis", _ANDERE_TASTE))      # da kann schon jemand gesprochen haben
             else:       # nach Antippen oder Strg+C hat niemand gesprochen; da stört ein Hinweis nur
-                satz.angetippt = True
                 self._melde(Meldung("bereit", ""))
 
     def stopp(self, *, zuruf: bool = False) -> None:
@@ -330,6 +328,8 @@ class Ablauf:
             ende = time.monotonic() + sekunden
             for faden in faeden:
                 faden.join(max(0.0, ende - time.monotonic()))
+        if self._schreiber is not None:     # zuletzt: Bis eben konnte noch eine Zeile kommen
+            self._schreiber.warte(min(PROTOKOLL_ENDE_S, max(0.0, ende - time.monotonic())))
 
     # --- Satz ------------------------------------------------------------------------------
 
@@ -350,10 +350,7 @@ class Ablauf:
 
     def _arbeiten(self) -> None:
         while (satz := self._arbeit.get()) is not None:
-            if satz.vorbei.is_set():        # das Mikrofon ging gar nicht erst auf
-                self._protokolliere(satz)
-            else:
-                self._fuehre(satz, self._mikrofon.beenden)
+            self._fuehre(satz, self._mikrofon.beenden)
 
     def _fuehre(self, satz: _Satz, ton_holen: Callable[[], numpy.ndarray]) -> None:
         try:
@@ -368,7 +365,7 @@ class Ablauf:
             self._gescheitert(satz, fehler)
         finally:
             self._beende(satz)
-        self._protokolliere(satz)       # erst jetzt: Der nächste Satz muss nicht darauf warten
+        self._protokolliere(satz)
 
     @staticmethod
     def _gemessen(satz: _Satz, ton: numpy.ndarray) -> numpy.ndarray:
@@ -466,8 +463,8 @@ class Ablauf:
                 self._melde(meldung)
 
     def _protokolliere(self, satz: _Satz) -> None:
-        """Nie unter der Sperre und erst nach ``_beende``: Danach ändert niemand mehr den Satz."""
-        if self._protokoll is None or (satz.angetippt and satz.ausgang is None):
+        """Erst nach ``_beende``: Danach ändert niemand mehr den Satz."""
+        if self._schreiber is None or (satz.angetippt and satz.ausgang is None):
             return
 
         def seit_loslassen(zeit: float | None) -> int | None:
@@ -477,8 +474,8 @@ class Ablauf:
         messwerte: dict[str, object] = {} if e is None else {
             "erkennung_s": e.dauer_s, "durchgaenge": e.durchgaenge, "geraten": e.geraten, "anteil": e.anteil,
             "sprache": e.sprache, "sicherheit": e.sicherheit, "kein_ton": e.kein_ton}
-        self._protokoll.schreibe(ton_s=satz.ton_s, **messwerte, spur=satz.spur, ausgang=satz.ausgang or "abgebrochen",
-                                 bis_start_ms=seit_loslassen(satz.start), seit_loslassen_ms=seit_loslassen(satz.ende))
+        self._schreiber.reihe_ein(ton_s=satz.ton_s, **messwerte, spur=satz.spur, ausgang=satz.ausgang or "abgebrochen",
+                                  bis_start_ms=seit_loslassen(satz.start), seit_loslassen_ms=seit_loslassen(satz.ende))
 
     # --- Anhalten --------------------------------------------------------------------------
 

@@ -7,9 +7,11 @@ import logging
 import threading
 from datetime import datetime
 
+import numpy as np
 import pytest
 
 from spaces.desktop.app_start import PROGRAMME
+from spaces.desktop.sprache import protokoll as modul
 from spaces.desktop.sprache.protokoll import AUSGAENGE, FELDER, Protokoll
 
 GEHEIM = "Kirschbaum"
@@ -39,7 +41,8 @@ def test_eine_zeile_hat_genau_die_festen_felder_und_was_fehlt_ist_null(datei):
 def test_unbekanntes_feld_und_unbekannter_ausgang_werden_nicht_geschrieben(datei, caplog):
     """So kommt auch aus Versehen kein Satz hinein."""
     protokoll = Protokoll(datei)
-    protokoll.schreibe(ausgang="stopp", spur="keine", satz=GEHEIM, zeit=GEHEIM)
+    protokoll.schreibe(ausgang="stopp", spur="keine", satz=GEHEIM)
+    protokoll.schreibe(ausgang="stopp", spur="keine", zeit=GEHEIM)
     protokoll.schreibe(ausgang=GEHEIM, spur="keine")
     protokoll.schreibe(ausgang="stopp", spur=GEHEIM)
     protokoll.schreibe(ausgang="geoeffnet", spur="schnell", programm=GEHEIM)
@@ -84,6 +87,34 @@ def test_schreiben_wirft_nie_und_sagt_nur_die_art(datei, caplog, werte):
     assert str(datei.parent) not in caplog.text and datei.name not in caplog.text     # im Pfad steht der Benutzer
 
 
+def test_laesst_sich_an_der_grenze_nicht_umbenennen_wird_trotzdem_angehaengt(datei, monkeypatch):
+    """Windows lehnt es ab, solange jemand die Datei liest."""
+    def gesperrt(*_):
+        raise PermissionError
+
+    protokoll = Protokoll(datei, hoechstens_bytes=1)
+    with monkeypatch.context() as m:
+        m.setattr(modul.os, "replace", gesperrt)
+        for nummer in (1, 2):
+            protokoll.schreibe(ausgang="stopp", spur="keine", durchgaenge=nummer)
+    assert [z["durchgaenge"] for z in zeilen(datei)] == [1, 2]
+    protokoll.schreibe(ausgang="stopp", spur="keine", durchgaenge=3)     # danach geht es wieder
+    assert [z["durchgaenge"] for z in zeilen(datei)] == [3]
+
+
+@pytest.mark.parametrize("wert, erwartet", [
+    (float("nan"), None), (float("inf"), None), (float("-inf"), None), (np.float32("nan"), None),
+    (np.float32(0.25), 0.25), (np.float64(0.12345), 0.123), (np.int64(3), 3)])
+def test_jede_zahl_wird_gueltiges_json(datei, wert, erwartet):
+    Protokoll(datei).schreibe(ausgang="stopp", spur="keine", sicherheit=wert)
+
+    def ungueltig(name):
+        raise AssertionError(name)
+
+    zeile = json.loads(datei.read_text(encoding="utf-8"), parse_constant=ungueltig)
+    assert zeile["sicherheit"] == erwartet
+
+
 def test_zwei_faeden_schreiben_ganze_zeilen(datei):
     protokoll = Protokoll(datei)
 
@@ -97,3 +128,63 @@ def test_zwei_faeden_schreiben_ganze_zeilen(datei):
     for f in faeden:
         f.join(10)
     assert len(zeilen(datei)) == 200
+
+
+# --- Schreiber ---
+
+
+class Haengt:
+    """Ein Protokoll, dessen Schreiben erst weitergeht, wenn der Test es will."""
+
+    def __init__(self) -> None:
+        self.da, self.weiter = threading.Event(), threading.Event()
+        self.zeilen: list[tuple] = []
+
+    def schreibe(self, *, zeit, nummer) -> None:
+        self.da.set()
+        assert self.weiter.wait(10)
+        self.zeilen.append((nummer, zeit))
+
+
+def test_der_schreiber_haelt_niemanden_auf_und_merkt_sich_die_zeit_des_einreihens():
+    jetzt = [100.0]
+    ziel = Haengt()
+    schreiber = modul.Schreiber(ziel, uhr=lambda: jetzt[0])
+    for nummer in range(3):
+        schreiber.reihe_ein(nummer=nummer)
+        jetzt[0] += 10
+    assert ziel.da.wait(5) and ziel.zeilen == []
+    schreiber.warte(0.01)               # begrenzt, auch wenn es hängt
+    ziel.weiter.set()
+    schreiber.warte(5)
+    assert ziel.zeilen == [(0, 100.0), (1, 110.0), (2, 120.0)]
+    schreiber.reihe_ein(nummer=3)       # auch nach dem Warten kann noch eine kommen
+    schreiber.warte(5)
+    assert ziel.zeilen[-1] == (3, 130.0)
+    assert not [f for f in threading.enumerate() if f.name == "sprache-protokoll"]
+
+
+def test_ist_die_reihe_voll_faellt_die_neue_zeile_weg(caplog):
+    ziel = Haengt()
+    schreiber = modul.Schreiber(ziel, hoechstens=2)
+    schreiber.reihe_ein(nummer=0)
+    assert ziel.da.wait(5)              # sie ist aus der Reihe heraus und hängt
+    for nummer in range(1, 5):
+        schreiber.reihe_ein(nummer=nummer)
+    ziel.weiter.set()
+    schreiber.warte(5)
+    assert [nummer for nummer, _ in ziel.zeilen] == [0, 1, 2]
+    assert caplog.text.count("Protokoll") == 2
+
+
+def test_startet_kein_faden_kommt_die_zeile_mit_der_naechsten(monkeypatch):
+    ziel = Haengt()
+    ziel.weiter.set()
+    schreiber = modul.Schreiber(ziel)
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", lambda faden: (_ for _ in ()).throw(RuntimeError("kein Speicher")))
+        schreiber.reihe_ein(nummer=0)
+        schreiber.warte(5)
+    schreiber.reihe_ein(nummer=1)
+    schreiber.warte(5)
+    assert [nummer for nummer, _ in ziel.zeilen] == [0, 1]

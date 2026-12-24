@@ -293,7 +293,7 @@ def test_das_protokoll_liegt_wo_die_einstellung_es_will(tmp_path):
 def test_ohne_angabe_schreibt_der_ablauf_kein_protokoll():
     teile = dienst._bauen(angaben())
     try:
-        assert teile.ablauf._protokoll is None
+        assert teile.ablauf._schreiber is None
     finally:
         teile.ablauf.schliessen()
 

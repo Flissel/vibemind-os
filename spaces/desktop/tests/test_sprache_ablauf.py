@@ -1650,7 +1650,9 @@ def mit_protokoll(buehne, tmp_path):
 
         def zeilen() -> list[dict]:
             b.ende()
-            b.ablauf._arbeiter.join(5)
+            for name in ("sprache-arbeiter", "sprache-protokoll"):      # erst wer einreiht, dann wer schreibt
+                for faden in [f for f in threading.enumerate() if f.name == name]:
+                    faden.join(5)
             return [json.loads(z) for z in datei.read_text(encoding="utf-8").splitlines()] if datei.exists() else []
 
         b.zeilen, b.datei = zeilen, datei
@@ -1792,6 +1794,19 @@ def test_verworfene_aufnahmen_zaehlen_nur_wenn_jemand_gesprochen_haben_kann(mit_
     assert [z["ausgang"] for z in b.zeilen()] == ausgaenge
 
 
+@pytest.mark.parametrize("gehalten_s, ausgaenge", [(0.1, ["uebergeben"]), (0.4, ["uebergeben", "abgebrochen"])])
+def test_ob_jemand_gesprochen_hat_sagt_allein_die_dauer(mit_protokoll, gehalten_s, ausgaenge):
+    """Ist etwas offen, zeigt auch eine kurze Kombination einen Hinweis. Gesprochen hat trotzdem niemand."""
+    b = mit_protokoll()
+    b.gib_auftrag()
+    b.ablauf.druck()
+    b.jetzt += gehalten_s
+    b.ablauf.abbruch("kombination")
+    assert ANDERE_TASTE in b.texte("hinweis")
+    b.satz_vorbei()
+    assert [z["ausgang"] for z in b.zeilen()] == ausgaenge
+
+
 def test_laesst_sich_das_mikrofon_nach_dem_antippen_nicht_schliessen_steht_es_da(mit_protokoll):
     b = mit_protokoll()
     b.mikrofon.fehler["verwerfen"] = AufnahmeFehler(NICHT_ZU)
@@ -1833,8 +1848,66 @@ def test_ein_schreibfehler_haelt_keinen_satz_auf(mit_protokoll, caplog):
     assert "Protokoll" in caplog.text and SATZ not in caplog.text
 
 
-def test_geschrieben_wird_ohne_sperre_und_nie_im_tasten_faden(buehne):
-    """Hängt die Platte, müssen Esc und der Verfolger weiter gehen."""
+class HaengendesProtokoll:
+    def __init__(self) -> None:
+        self.tor = Tor()
+        self.tor.zu()
+
+    def schreibe(self, **werte) -> None:
+        self.tor.durch()
+
+
+def test_haengt_das_schreiben_kommt_ein_gesprochenes_stopp_trotzdem_an(buehne):
+    protokoll = HaengendesProtokoll()
+    b = buehne(protokoll=protokoll)
+    try:
+        b.sprich(Erkannt("", "de", -9.0, 1.0))
+        assert protokoll.tor.da.wait(5)
+        b.satz_vorbei()
+        b.sprich("Stopp")
+        b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+        assert b.klient.verlauf == ["stopp"] and b.mikrofon.verlauf == ["beginnen", "beenden"] * 2
+        b.mikrofon.fehler["beginnen"] = AufnahmeFehler("Geht nicht auf.")
+        beginn = time.monotonic()
+        b.ablauf.druck()                # auch der Tasten-Faden wartet nicht
+        assert time.monotonic() - beginn < 1
+        b.gib_auftrag()
+    finally:
+        protokoll.tor.auf()
+
+
+def test_ein_haengendes_schreiben_haelt_das_beenden_nicht_auf(buehne, monkeypatch):
+    monkeypatch.setattr(modul, "PROTOKOLL_ENDE_S", 0.05, raising=False)
+    protokoll = HaengendesProtokoll()
+    b = buehne(protokoll=protokoll)
+    try:
+        b.sprich(SATZ)
+        assert protokoll.tor.da.wait(5)
+        beginn = time.monotonic()
+        b.ablauf.schliessen()
+        assert time.monotonic() - beginn < 2
+    finally:
+        protokoll.tor.auf()
+        monkeypatch.undo()
+
+
+def test_schliessen_wartet_auf_die_letzte_zeile(buehne):
+    geschrieben = []
+
+    class Traege:
+        def schreibe(self, **werte):
+            time.sleep(0.2)
+            geschrieben.append(werte["ausgang"])
+
+    b = buehne(protokoll=Traege(), bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    b.ablauf.schliessen()
+    assert geschrieben == ["abgebrochen"]
+
+
+def test_geschrieben_wird_ohne_sperre_und_nur_im_eigenen_faden(buehne):
+    """Hängt die Platte, müssen Esc, der Arbeiter und der Verfolger weiter gehen."""
     frei, faeden = [], []
 
     class Langsam:
@@ -1859,4 +1932,4 @@ def test_geschrieben_wird_ohne_sperre_und_nie_im_tasten_faden(buehne):
     b.mikrofon.fehler["beginnen"] = AufnahmeFehler("Geht nicht auf.")
     b.ablauf.druck()
     b.ende()
-    assert frei == [True] * 5 and faeden == ["sprache-arbeiter"] * 5
+    assert frei == [True] * 5 and faeden == ["sprache-protokoll"] * 5
