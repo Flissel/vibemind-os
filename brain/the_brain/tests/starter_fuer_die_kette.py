@@ -52,10 +52,11 @@ def main(ort: Path, hoechstens_s: float = HOECHSTENS_S) -> int:
         merken("apps.jsonl", pfad.name)
         (ort / "fenster.json").write_text(json.dumps([*liste(), {"programm": pfad.stem, "titel": "Neu"}]), "utf-8")
 
-    app_start.starten = blick.sichtbare_fenster = verboten
+    app_start.starten = app_start.fensterklasse = blick.sichtbare_fenster = verboten
     zielapp.programmdatei = lambda name: Path(f"C:/erfunden/{name}.exe")
     dienst.Starter = partial(Starter, programm=programm, abo_da=lambda _: True,
-                             vorbereiten=partial(zielapp.vorbereiten, liste=liste, starten=starten))
+                             vorbereiten=partial(zielapp.vorbereiten, liste=liste, starten=starten),
+                             nachsehen=partial(zielapp.nachsehen, liste=liste))
     netz = threading.Timer(hoechstens_s, os._exit, [98])      # hart: Sein Programm endet mit dem Job
     netz.daemon = True
     netz.start()

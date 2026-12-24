@@ -904,7 +904,8 @@ class Echt:
         e = Einstellungen(port=0, gehirn_port=8184, exe=exe, abo_url="http://127.0.0.1:9/v1", modell="sonnet",
                           runden=10, schluessel=SCHLUESSEL)
         self.starter = Starter(e, programm=self._programm, vorbereiten=lambda app, *, trocken, halt: None,
-                               abo_da=lambda url: True, port_frei=lambda port: True, not_aus=lambda: False)
+                               nachsehen=lambda app: None, abo_da=lambda url: True, port_frei=lambda port: True,
+                               not_aus=lambda: False)
         self.server = dienst.server_bauen(e, self.starter)
         self.port = self.server.server_address[1]
         self.faden = threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True)

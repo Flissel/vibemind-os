@@ -369,7 +369,7 @@ Freefall entstehen kann; andere Gründe betreffen jede Desktop-Aufgabe.
 | `zweiter_beschaeftigt` | Der letzte Auftrag ist noch nicht zu Ende; warten oder anhalten |
 | `zweiter_anderer_laeuft` | Ein von Hand geöffnetes Freefall beenden |
 | `keine_ziel_app` | Im Auftrag genau eine App nennen, und zwar am Anfang: „In Word …“, „Schreibe im Editor …“, „Öffne Excel und …“ |
-| `ziel_app_nicht_offen` | Trockenlauf: Die App vorher selbst öffnen |
+| `ziel_app_nicht_offen` | Trockenlauf: Die App vorher selbst öffnen. Sonst: Sie ging gleich nach dem Start wieder zu; selbst öffnen |
 | `ziel_app_startet_nicht` | Die App von Hand öffnen und den Auftrag noch einmal geben |
 | `fenster_gesperrt` | Ein Fenster der App steht auf der Sperrliste; dieses Fenster schließen |
 | `zweiter_gescheitert` | Freefall hat es nicht geschafft. Am Bildschirm nachsehen, wie weit es kam, dann einfacher sagen oder von Hand erledigen |
@@ -431,9 +431,12 @@ heikle Knöpfe meiden) gelten hier nicht.
 der Sperrliste (Kennwörter, Bank, Privates), startet nichts, auch wenn es minimiert ist. Nicht bemerkt werden:
 
 - Fenster, die zu einem anderen gehören (etwa ein Kennwort-Dialog), und Fenster auf einem anderen virtuellen Desktop,
-- Fenster ohne Titel, ohne Programmnamen oder solche, die sich nicht auslesen lassen,
+- Fenster ohne Titel oder ohne Programmnamen,
+- Fenster, die sich nicht auslesen lassen: Sie sperren nur, wenn die Fensterliste sie meldet, und das tut sie noch nicht,
 - Reiter, die gerade nicht vorn sind,
-- ein gesperrtes Fenster, das erst während des Auftrags aufgeht.
+- ein gesperrtes Fenster, das erst während des Auftrags aufgeht. Öffnet der Starter die App selbst, wartet er nach ihrem Fenster
+  2 Sekunden und sieht unmittelbar vor Freefall noch einmal alle Fenster durch. Ein altes Dokument, das noch später
+  aufgeht, bemerkt er nicht.
 
 **Sonst noch:**
 
@@ -441,7 +444,8 @@ der Sperrliste (Kennwörter, Bank, Privates), startet nichts, auch wenn es minim
 - „Fertig“ ist die Meldung von Freefall. Auch ein Auftrag, der mit einer Rückfrage endete, kann so gemeldet werden. Am
   Bildschirm nachsehen.
 - „Nie zwei zugleich“ gilt je Gehirn-Prozess. Der Starter selbst nimmt immer nur einen Auftrag an.
-- Der Not-Aus wirkt während des App-Starts bis zu 20 Sekunden später. Freefall startet danach nicht mehr.
+- Öffnet der Starter die App, wartet er bis zu 25 Sekunden auf ihr Fenster. Diese Zeit fehlt dem Auftrag. Der Not-Aus wirkt
+  so lange erst danach, also bis zu 27 Sekunden später. Freefall startet dann nicht mehr.
 - Fällt der Starter mitten im Auftrag aus, stehen 0 Schritte im Bericht, auch wenn schon etwas geschehen ist.
 - Jeder Auftrag an den Starter gilt nur einmal und nur 60 Sekunden lang. Nach seinem Neustart weiß er nicht mehr, welche schon
   da waren; ein mitgelesener ließe sich in dieser Minute noch einmal schicken.
@@ -459,8 +463,8 @@ Schlüssel und ein Starter, der mitten im Auftrag stirbt. Fenster, App-Start und
 - ob Freefall mit der gestreamten Antwort zurechtkommt, die der Abo-Zugang mit `SHIM_TOOL_CALLS=1` gibt
 - ob das Modell trotz allem Konnektoren des Abo-Kontos (Post, Kalender, Ablage) als Werkzeuge bekommt; vor dem ersten Lauf zu
   prüfen, siehe [Ausroll-Schritt 4](#was-zum-ausrollen-gehört-und-nicht-getan-ist)
-- der echte Start von Word, Excel und Editor: Ob das Startbild von Office schon als Fenster zählt, und was geschieht, wenn die
-  App dabei eine frühere Sitzung mit alten Dokumenten wiederherstellt
+- der echte Start von Word, Excel und Editor: Ob das Programmfenster von Word und Excel wirklich an seiner Fensterklasse zu
+  erkennen ist und das Ladebild nicht zählt, und ob 2 Sekunden reichen, bis eine wiederhergestellte Sitzung ihre Dokumente zeigt
 - der Weg aus dem Container als Ganzes. Gemessen ist dort nur ein einzelner Ruf an einen Starter, der nicht läuft: Er wird in
   etwa 10 Millisekunden abgewiesen
 - der Starter im Dauerbetrieb, mit Ruhezustand und Bildschirmsperre

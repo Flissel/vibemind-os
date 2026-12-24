@@ -100,6 +100,7 @@ class Buehne:
         self.abo = lambda: True
         self.port = lambda: True
         self.vorbereitung = lambda halt: None
+        self.letzter_blick = lambda app: None
         self.beim_start = lambda: None
         self.port_fragen = 0
         self.vorbereitet: list[tuple[str, bool]] = []
@@ -109,7 +110,8 @@ class Buehne:
         self.starter = self.bauen(self.e)
 
     def bauen(self, e: Einstellungen) -> Starter:
-        return Starter(e, programm=self._programm, vorbereiten=self._vorbereiten, abo_da=lambda url: self.abo(),
+        return Starter(e, programm=self._programm, vorbereiten=self._vorbereiten,
+                       nachsehen=lambda app: self.letzter_blick(app), abo_da=lambda url: self.abo(),
                        port_frei=self._port_frei, not_aus=lambda: self.not_aus(), uhr=lambda: self.jetzt)
 
     def _port_frei(self, port: int) -> bool:
@@ -382,7 +384,7 @@ def test_ohne_ziel_app_startet_kein_programm(buehne, grund):
 
 
 def test_der_port_wird_vor_dem_programm_noch_einmal_geprueft(buehne):
-    """Der Start der App dauert bis zu 20 s."""
+    """Der Start der App dauert bis zu 27 s."""
     def vorbereitung(halt):
         buehne.port = lambda: False
 
@@ -390,6 +392,25 @@ def test_der_port_wird_vor_dem_programm_noch_einmal_geprueft(buehne):
     assert buehne.beginnen() is None
     assert buehne.grund() == ("fehlgeschlagen", "zweiter_port_belegt")
     assert buehne.programme == []
+
+
+@pytest.mark.parametrize("trocken", [True, False])
+@pytest.mark.parametrize("grund", ["fenster_gesperrt", "ziel_app_nicht_offen", "ziel_app_startet_nicht"])
+def test_unmittelbar_vor_dem_programm_wird_noch_einmal_nach_den_fenstern_gesehen(buehne, grund, trocken):
+    """Wiederhergestellte Dokumente kommen erst nach dem ersten Fenster."""
+    def letzter_blick(app):
+        assert app == "editor" and buehne.vorbereitet and buehne.port_fragen == 2       # nichts Langsames mehr danach
+        return grund
+
+    buehne.letzter_blick = letzter_blick
+    assert buehne.beginnen(trocken=trocken) is None
+    assert buehne.grund() == ("fehlgeschlagen", grund) and buehne.programme == []
+
+
+def test_stopp_waehrend_des_letzten_blicks(buehne):
+    buehne.letzter_blick = lambda app: buehne.starter.stoppen(A, frist_s=0) and None
+    assert buehne.beginnen() is None
+    assert buehne.grund() == ("abgebrochen", "gestoppt") and buehne.programme == []
 
 
 @pytest.mark.parametrize("verbraucht, grenze_s, sekunden", [
@@ -547,7 +568,7 @@ def test_eine_fremde_kennung_haelt_nichts_an(buehne):
 
 
 def test_was_noch_haelt_haelt_den_starter_an(buehne):
-    """Port oder Ausgabe sind noch belegt: Der Lauf ist nicht vorbei, und nichts Neues beginnt."""
+    """Ein Rest des Programms ist noch da: Der Lauf ist nicht vorbei, und nichts Neues beginnt."""
     buehne.rest = True
     buehne.laufen()
     assert buehne.starter.stoppen(A, frist_s=0.1) is False

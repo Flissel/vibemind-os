@@ -78,12 +78,14 @@ def abo_da(abo_url: str, zeit_s: float = 2.0) -> bool:
 
 class Starter:
     def __init__(self, e: Einstellungen, *, programm: Callable[..., Programm] = Programm,
-                 vorbereiten: Callable[..., str | None] = zielapp.vorbereiten, abo_da: Callable[[str], bool] = abo_da,
+                 vorbereiten: Callable[..., str | None] = zielapp.vorbereiten,
+                 nachsehen: Callable[[str], str | None] = zielapp.nachsehen, abo_da: Callable[[str], bool] = abo_da,
                  port_frei: Callable[[int], bool] = port_frei, not_aus: Callable[[], bool] = aufgaben.not_aus,
                  uhr: Callable[[], float] = time.monotonic) -> None:
         self._e = e
         self._programm = programm
         self._vorbereiten = vorbereiten
+        self._nachsehen = nachsehen
         self._abo_da = abo_da
         self._port_frei = port_frei
         self._not_aus = not_aus
@@ -188,8 +190,10 @@ class Starter:
         grund = (self._anlass(lauf)
                  or self._vorbereiten(lauf.app, trocken=lauf.trocken, halt=lauf.halt)
                  or self._anlass(lauf))
-        if grund is None and not self._port_frei(self._e.gehirn_port):     # Der Start der App kann 20 s gedauert haben.
+        if grund is None and not self._port_frei(self._e.gehirn_port):     # Der Start der App kann 27 s gedauert haben.
             grund = "zweiter_port_belegt"
+        if grund is None:                        # zuletzt: Danach kommt nichts mehr, das Zeit braucht
+            grund = self._nachsehen(lauf.app) or self._anlass(lauf)
         if grund is not None:
             return _ohne_programm(grund)
         ordner = Path(tempfile.mkdtemp(prefix="vibemind-starter-"))

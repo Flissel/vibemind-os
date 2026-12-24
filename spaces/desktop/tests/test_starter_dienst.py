@@ -547,8 +547,8 @@ def eingerichtet(tmp_path):
 
 
 def echter_starter(e: Einstellungen, abo_da=lambda url: True) -> Starter:
-    return Starter(e, programm=Programm, vorbereiten=lambda *_, **__: None, abo_da=abo_da, port_frei=lambda port: True,
-                   not_aus=lambda: False)
+    return Starter(e, programm=Programm, vorbereiten=lambda *_, **__: None, nachsehen=lambda app: None, abo_da=abo_da,
+                   port_frei=lambda port: True, not_aus=lambda: False)
 
 
 @pytest.mark.parametrize("methode, weg, danach", [("GET", "/stand", 200), ("POST", "/lauf", 409)])
