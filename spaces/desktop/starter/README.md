@@ -14,8 +14,9 @@ Auftrag → Gehirn (Leitstelle) → Starter, Port 8183 → Freefall mit eigenem 
 ```
 
 - **Ein Auftrag nennt genau eine App:** Word, Excel oder den Editor. Nennt er keine oder zwei, startet nichts. Die App gehört
-  an den Anfang, vor den Text: „Schreibe im Editor Hallo Welt“. Steht sie nur dahinter („Schreibe Hallo, die Zahlen stehen in
-  Excel“) oder kommt eine zweite irgendwo vor, startet im Zweifel auch nichts.
+  an den Anfang, vor den Text, und der Satz muss ein Befehl oder eine Bitte sein: „Schreibe im Editor Hallo Welt“. Steht sie nur
+  dahinter („Schreibe Hallo, die Zahlen stehen in Excel“), ist es eine Aussage („In Excel findest du die Zahlen“) oder kommt
+  eine zweite irgendwo vor, startet im Zweifel auch nichts.
 - **Es läuft höchstens ein Auftrag.** Kann Freefall nicht, endet die Aufgabe mit einem Grund. Die Schleife springt nicht ein.
 - **Der Starter installiert nichts,** sucht nichts und beendet nur, was er selbst gestartet hat.
 
@@ -385,7 +386,7 @@ Freefall entstehen kann; andere Gründe betreffen jede Desktop-Aufgabe.
 | `zweiter_abo_nicht_erreichbar` | Die eigene Instanz des Abo-Zugangs starten |
 | `zweiter_beschaeftigt` | Der letzte Auftrag ist noch nicht zu Ende; warten oder anhalten |
 | `zweiter_anderer_laeuft` | Ein von Hand geöffnetes Freefall beenden |
-| `keine_ziel_app` | Im Auftrag genau eine App nennen, und zwar am Anfang: „In Word …“, „Schreibe im Editor …“, „Öffne Excel und …“ |
+| `keine_ziel_app` | Im Auftrag genau eine App nennen, und zwar am Anfang: „In Word schreibe …“, „Schreibe im Editor …“, „Öffne Excel und …“ |
 | `ziel_app_nicht_offen` | Trockenlauf: Die App vorher selbst öffnen. Sonst: Sie ging gleich nach dem Start wieder zu; selbst öffnen |
 | `ziel_app_startet_nicht` | Die App von Hand öffnen und den Auftrag noch einmal geben |
 | `fenster_gesperrt` | Ein Fenster der App steht auf der Sperrliste; dieses Fenster schließen |

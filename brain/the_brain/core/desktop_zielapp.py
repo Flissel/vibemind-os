@@ -5,8 +5,10 @@ Tabellen gleich. Geraten wird nie:
 
 - Nennt der Satz Wörter zweier Apps, ist es keine, auch wenn eine davon nur im Text steht, der geschrieben werden soll.
   Ausgenommen ist, was in Anführungszeichen steht: Das ist sicher nur Text.
-- Die eine App zählt nur, wo die Anweisung am Anfang des Satzes sie nennt (``_ANWEISUNG``). „Schreibe Hallo, die Zahlen
-  stehen in Excel“ erwähnt Excel nur. Was in keine dieser Formen passt, nennt keine App.
+- Die eine App zählt nur, wo eine Anweisung am Anfang des Satzes sie nennt (``_ANWEISUNG``): eine Befehlsform („Öffne
+  Word“, „In Excel schreibe …“), eine Bitte („bitte“, „kannst du“, „ich möchte“), „Word: …“ oder kurz „Word
+  öffnen“ und „Word“. „Schreibe Hallo, die Zahlen stehen in Excel“ und „In Excel findest du die Zahlen“ erwähnen Excel
+  nur. Was in keine dieser Formen passt, nennt keine App.
 """
 from __future__ import annotations
 
@@ -34,32 +36,59 @@ _DAVOR = (r"(?:(?:der|die|das|dem|den|ein|eine[mnrs]?|meine?[mnrs]?|neue[mnrs]?|
 _GENANNT = rf"{_DAVOR}@(?: {_DATEI})?(?= |$)"
 _ORT = rf"(?:in|im|ins|into) {_GENANNT}"
 _FUELL = r"(?:(?:bitte|mal|mir|jetzt|nun|please|now) )*"
-_BEGINN = (r"(?:(?:bitte|mal|jetzt|nun|ok|okay|hey|please|now|kannst|könntest|würdest|du|ich|möchte|will|can|could|you"
-           r"|mir|,) )*")
-_SCHREIBEN = r"(?:(?:schreib|tipp|trag|übertrag|füg|fueg|setz)(?:en?)?|gib|geben|type|write|enter|insert|put)"
-_AENDERN = (r"(?:(?:lösch|loesch|entfern|markier|formatier|sortier|berechn|leg|erstell|speicher|kopier|verschieb"
-            r"|öffn|oeffn)(?:en?)?|änder[en]|aendere|delete|select|format|sort|create|save|copy|open)")
-_NEHMEN = (r"(?:(?:öffn|oeffn|start|benutz|nutz|verwend|speicher|leg|erstell|mach|hol|bring|geh|schliess|bearbeit)(?:en?)?"
-           r"|nimm|wechsel|wechsle|open|launch|start|use|save|create|make|switch|go|close|edit)")
-_SUCHEN = r"(?:(?:such|find|ersetz|rechn|zähl|zeichn)(?:en?)?|klicke?|search|replace|click)"
+_BEGINN = r"(?:(?:bitte|mal|jetzt|nun|ok|okay|hey|du|please|now|,) )*"
+_BITTE = r"(?:bitte|please|(?:kannst|könntest|würdest) du|ich (?:möchte|will)|(?:can|could|will) you)"
 _SAGEN = (r"(?:(?:schreib|tipp|antwort|sag|send|schick|frag|teil|erzähl|erklär|meld|notier|diktier|such|find)\w*"
           r"|gib|type|write|answer|reply|tell|search)")
 _AUSSAGE = (r"(?:ich|du|er|sie|es|wir|ihr|man|bin|bist|ist|sind|war|waren|steht|stehen|liegt|liegen|hat|habe|haben|gibt"
             r"|fehlt|fehlen)")
+_NICHT = r"(?:nicht|nie|niemals|kein\w*|kann|können|not|never)"
 _WORT = r"(?![,:] )[^ ]+"
-_ANWEISUNG = re.compile(rf"{_BEGINN}(?:" + "|".join((
-    # „In Excel …“, „Schreibe im Editor …“: der Ort gleich am Anfang oder gleich hinter dem Verb
-    rf"(?:{_SCHREIBEN}|{_AENDERN}|{_NEHMEN}|{_SUCHEN}) {_FUELL}{_ORT}",
-    rf"{_ORT}(?! {_AUSSAGE} )",
-    # „Öffne Word …“, „Lege ein neues Word-Dokument an“
-    rf"{_NEHMEN} {_FUELL}(?:(?:zu|zum|zur|nach|to) )?{_GENANNT}",
-    # „Word: …“, „Word öffnen …“
-    rf"{_GENANNT}(?= :| (?:öffnen|starten|nehmen|benutzen|anlegen|erstellen|speichern)(?: |$)|$)",
+
+# Befehlsformen, je Gruppe zuerst die eindeutigen, dann die, die auch ein Hauptwort sein können.
+_SCHREIBEN = (r"(?:(?:schreib|trag|übertrag|füg|fueg|setz)e?|tippe|gib|type|write|put)", r"(?:tipp|enter|insert)")
+_AENDERN = (r"(?:(?:lösch|loesch|entfern|markier|formatier|sortier|berechn|leg|erstell|kopier|verschieb|öffn|oeffn)e?"
+            r"|speichere|ändere|aendere|create)", r"(?:speicher|delete|select|format|sort|save|copy|open)")
+_NEHMEN = (r"(?:(?:öffn|oeffn|benutz|nutz|verwend|leg|erstell|mach|hol|bring|geh|schliess|bearbeit)e?"
+           r"|starte|speichere|nimm|wechsle|create|make|go)",
+           r"(?:start|speicher|wechsel|open|launch|use|save|switch|close|edit)")
+_SUCHEN = r"(?:such|(?:find|ersetz|rechn|zähl|zeichn)e?|klicke)", r"(?:suche|klick|search|replace|click)"
+_KLAR, _HAUPTWORT = ("(?:" + "|".join(teil) + ")" for teil in zip(_SCHREIBEN, _AENDERN, _NEHMEN, _SUCHEN))
+# „Suche in Excel nach Müller“ ist ein Befehl, „Suche in Excel dauert lange“ nicht.
+_WEITER = (r"(?= (?::|#|und|and|bitte|please|nach|for|unter|als|as|die|den|das|eine?n?|the|an?|\d[^ ]*)(?: |$)|$)")
+_TUN = (r"(?:(?:ein|aus|an|hin|hinzu|rein)?(?:schreib|tipp|trag|füg|setz|geb|lösch|entfern|markier|formatier|sortier"
+        r"|berechn|rechn|leg|erstell|kopier|verschieb|öffn|such|ersetz|zeichn|mach|schliess)en|speichern|ändern)")
+_OEFFNEN = r"(?:öffnen|starten|nehmen|benutzen|anlegen|erstellen|speichern)"
+_DAVOR_TUN = rf"(?:(?!(?:{_AUSSAGE}|{_NICHT}) ){_WORT} )"
+_ENDE = r"(?= bitte$|$)"
+
+
+def _befehl(verben: tuple[str, str], rest: str) -> str:
+    klar, hauptwort = verben
+    return rf"{klar} {rest}|{hauptwort} {rest}{_WEITER}"
+
+
+_ANWEISUNG = re.compile(rf"{_BEGINN}(?:(?:{_BITTE} {_FUELL})?(?:" + "|".join((
+    # „Schreibe im Editor …“, „Öffne Word …“, „Lege ein neues Word-Dokument an“
+    _befehl((_KLAR, _HAUPTWORT), _FUELL + _ORT),
+    _befehl(_NEHMEN, rf"{_FUELL}(?:(?:zu|zum|zur|nach|to) )?{_GENANNT}"),
     # „Schreibe Hallo in Word“: nur ein Wort oder ein Zitat, und danach kommt nichts mehr vom Text
-    rf"{_SCHREIBEN} {_FUELL}(?:(?:eine?|einen|an?) )?(?!{_AUSSAGE} ){_WORT} {_ORT}"
+    rf"(?:{'|'.join(_SCHREIBEN)}) {_FUELL}(?:(?:eine?|einen|an?) )?(?!{_AUSSAGE} ){_WORT} {_ORT}"
     r"(?= (?:ein|rein|hinein|bitte|und|and|please|,)(?: |$)|$)",
     # „Lösche die erste Zeile in Excel“: solche Verben haben keinen Text, der die App nur erwähnen könnte
-    rf"{_AENDERN} (?:(?!(?:und|and|oder|or|in|im|ins|into|{_SAGEN}|{_AUSSAGE}) ){_WORT} ){{1,4}}{_ORT}",
+    _befehl(_AENDERN, rf"(?:(?!(?:und|and|oder|or|in|im|ins|into|{_SAGEN}|{_AUSSAGE}) ){_WORT} ){{1,4}}{_ORT}"),
+    # „Word: …“, „In Excel: …“ oder nur „Word“
+    rf"{_ORT}(?= :)|{_GENANNT}(?= :|$)",
+    # „In Excel schreibe …“, aber nicht „In Excel suche ich …“
+    rf"{_ORT} (?!(?:{_WORT} )*ich(?: |$)){_FUELL}(?:{_KLAR}(?= )|{_HAUPTWORT}(?= ){_WEITER})",
+    # „In Excel Summe berechnen“, „In Excel eine neue Tabelle anlegen“: Mehr Wörter nur nach „eine“, „die“ und so weiter,
+    # sonst ist es vielleicht eine Aussage wie „In Excel lernt Erika Zeilen löschen“.
+    rf"{_ORT} (?:{_DAVOR_TUN}?|(?=(?:eine?[nmrs]?|die|den|das|neue[nmrs]?|\d[^ ]*) ){_DAVOR_TUN}{{2,4}}){_TUN}{_ENDE}",
+    rf"{_GENANNT} {_OEFFNEN}(?: und {_DAVOR_TUN}{{0,4}}{_TUN})?{_ENDE}",
+)) + ")|" + "|".join((
+    # „Kannst du in Excel …“, „In Word bitte …“, „Kannst du Word öffnen …“
+    rf"(?:{_BITTE} {_FUELL}{_ORT}|{_ORT} (?:bitte|please))(?! {_AUSSAGE} )(?! ,)(?!(?: {_WORT})* (?:{_NICHT}|ich|du|man|you)(?: |$))",
+    rf"{_BITTE} {_FUELL}{_GENANNT} {_OEFFNEN}(?= (?:und|and|bitte|,|:)(?: |$)|$)",
 )) + ")")
 
 

@@ -48,6 +48,18 @@ TEXT, TABELLE, EDITOR = "textverarbeitung", "tabellenkalkulation", "editor"
     ("Schreibe „Die Zahlen stehen in Excel“ in den Editor", EDITOR),       # Zitiertes ist nur Text
     ("Write hello in Notepad", EDITOR),
     ("Open Notepad and type the word hello", EDITOR),
+    ("In Excel schreibe 5 in A1", TABELLE),
+    ("In Excel: Summe berechnen", TABELLE),
+    ("In Word bitte einen Brief schreiben", TEXT),
+    ("Bitte in Word einen Brief schreiben", TEXT),
+    ("Ich möchte in Word einen Brief schreiben", TEXT),
+    ("Kannst du Excel öffnen", TABELLE),
+    ("Excel", TABELLE),
+    ("In Excel suche nach Müller", TABELLE),
+    ("In Excel Summe berechnen", TABELLE),
+    ("Suche in Excel nach Müller", TABELLE),
+    ("Word öffnen und Hallo schreiben", TEXT),
+    ("Can you open Excel", TABELLE),
 ])
 def test_eine_app(auftrag, app):
     assert ziel_app(auftrag) == app
@@ -71,6 +83,29 @@ def test_eine_app(auftrag, app):
 ])
 def test_eine_nur_erwaehnte_app_ist_keine(auftrag):
     """Gemeint ist nur die App in der Anweisung, nicht die in dem, was geschrieben oder gesucht werden soll."""
+    assert ziel_app(auftrag) is None
+
+
+@pytest.mark.parametrize("auftrag", [
+    "In Excel findest du die Zahlen, schreib sie im Chat", "In Word schreibt man das groß, sag das Erika",
+    "In Excel suche ich die Zahlen immer zuerst, schreib sie im Chat",
+    "In Excel suche nach Zahlen immer ich, sag das Erika", "In Word schreibe jeden Brief ich, sag das Erika",
+    "In Excel, da findest du die Zahlen, schreib sie im Chat", "In Excel kann man Zeilen löschen, sag das Erika",
+    "In Excel kann man Zeilen löschen", "In Excel das kann jeder löschen", "In Excel lernt Erika Zeilen löschen",
+    "In Excel bitte ich immer Erika um Hilfe", "Bitte in Excel findest du die Zahlen, sag das Erika",
+    "In Excel you find the numbers, write them in the chat",
+    "Schreiben in Word ist mühsam, sag das Erika", "Löschen der Zeilen in Excel ist mühsam, sag das Erika",
+    "Suche in Excel dauert lange, sag das Erika", "Format in Excel passt nicht, sag das Erika",
+    "In Excel Suche geht nicht, sag das Erika", "Bitte in Excel ist alles falsch, sag das Erika",
+    "Ich möchte in Excel, sag das Erika", "Enter in Excel geht nicht, sag das Erika",
+    "Start Excel dauert lange, sag das Erika",
+    "Wechsel zu Excel ist mühsam, sag das Erika", "Excel öffnen dauert lange, sag das Erika",
+    "Excel öffnen, das dauert ewig, sag das Erika", "Excel öffnen und Zeilen löschen ist mühsam, sag das Erika",
+    "Ich schreibe in Word immer Briefe, sag das Erika", "Ich öffne Excel jeden Tag, sag das Erika",
+    "Du kannst in Excel Zeilen löschen, sag das Erika", "You can open Excel, tell Erika",
+    "Ich möchte in Word nicht schreiben, sag das Erika", "Ich möchte in Word schreiben können, sag das Erika",
+])
+def test_ein_aussagesatz_ist_kein_auftrag(auftrag):
     assert ziel_app(auftrag) is None
 
 
