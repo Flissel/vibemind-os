@@ -435,6 +435,81 @@ class BuchUnlesbarTests(Aufbau):
                     if dazwischen is beendet:
                         self.assertEqual(self.buch(stand["task_id"])["ergebnis"], "Stopp")
 
+    ENDE = {"state": "fertig", "result": "Erledigt."}
+
+    def test_das_werkzeug_zum_beenden_wiederholt_bei_kurzem_lesefehler(self) -> None:
+        kennung = self.aufgabe()
+        noch = self.lesen_scheitert(2)
+        stand = self.server.call_tool("desktop_task_finish", {"task_id": kennung, **self.ENDE})
+        self.assertEqual(noch, [0])
+        self.assertEqual(stand, self.buch(kennung))
+        self.assertEqual((stand["zustand"], stand["ergebnis"]), ("fertig", "Erledigt."))
+
+    def test_das_werkzeug_zum_beenden_behaelt_seine_fehlermeldungen(self) -> None:
+        schlaf = mock.Mock()
+        self.ersetzen(self.server.time, "sleep", schlaf)
+        kennung = self.aufgabe()
+        for angaben, meldung in (({"task_id": "dt-20260101-000000-abcdef"}, "aufgabe_unbekannt: keine Aufgabe mit dieser Kennung"),
+                                 ({"task_id": kennung, "state": "offen"},
+                                  "eingabe_ungueltig: zustand muss fertig, fehlgeschlagen oder abgebrochen sein"),
+                                 ({"task_id": kennung}, None),
+                                 ({"task_id": kennung}, "aufgabe_beendet: Zustand ist fertig")):
+            with self.subTest(meldung):
+                if meldung is None:
+                    self.server.call_tool("desktop_task_finish", {**self.ENDE, **angaben})
+                    continue
+                with self.assertRaises(self.server.ToolError) as fehler:
+                    self.server.call_tool("desktop_task_finish", {**self.ENDE, **angaben})
+                self.assertEqual(str(fehler.exception), meldung)
+        schlaf.assert_not_called()
+        kennung = self.aufgabe()
+        noch = self.lesen_scheitert(9)
+        with self.assertRaises(self.server.ToolError) as fehler:
+            self.server.call_tool("desktop_task_finish", {"task_id": kennung, **self.ENDE})
+        self.assertEqual((str(fehler.exception), noch, schlaf.call_count),
+                         ("aufgabenbuch_unlesbar: die Datei der Aufgabe ist nicht lesbar", [4], 4))
+        noch[0] = 0
+        with mock.patch.object(self.server.aufgaben.os, "replace", side_effect=PermissionError("C:/geheim")), \
+                self.assertRaises(self.server.ToolError) as fehler:
+            self.server.call_tool("desktop_task_finish", {"task_id": kennung, **self.ENDE})
+        self.assertEqual(str(fehler.exception), self.server.BUCH_UNLESBAR)
+
+    def gesperrter_schritt(self, nach: str, dazwischen) -> str:
+        """Ein Klick auf ein gesperrtes Fenster; ``dazwischen`` geschieht direkt nach der Buchfunktion ``nach``."""
+        kennung = self.aufgabe()
+        self.waehrend = dazwischen
+        with mock.patch.object(self.server, "_fenster_pruefen", lambda: (None, {"grund": "fenster"})), \
+                self.nach(self.server.aufgaben, nach), self.assertRaises(self.server.ToolError) as fehler:
+            self.schritt(kennung, MAUS[0])
+        self.assertEqual(str(fehler.exception), f"gesperrt: {self.server.SCHRITT_GESPERRT} [grund=fenster]")
+        self.assertEqual(self.posts, [])
+        return kennung
+
+    def test_ein_gesperrter_schritt_schliesst_die_aufgabe_auch_nach_kurzem_lesefehler(self) -> None:
+        for nach in ("schritt_beginnen", "schritt_abschliessen"):   # trifft erst das Nachtragen oder nur das Beenden
+            with self.subTest(nach):
+                noch: list = []
+                kennung = self.gesperrter_schritt(nach, lambda: noch.append(self.lesen_scheitert(3)))
+                self.assertEqual(noch, [[0]])
+                buch = self.buch(kennung)
+                self.assertEqual((buch["zustand"], buch["ergebnis"]), ("abgebrochen", self.server.SCHRITT_GESPERRT))
+
+    def test_scheitert_beim_gesperrten_schritt_das_beenden_ganz_bleibt_der_grund(self) -> None:
+        for fehler in (PermissionError("C:/geheim"),
+                       self.server.aufgaben.AufgabenFehler("aufgabenbuch_unlesbar: belegt")):
+            with self.subTest(type(fehler).__name__):
+                with mock.patch.object(self.server.aufgaben, "beenden", side_effect=fehler) as beenden:
+                    self.gesperrter_schritt("schritt_abschliessen", lambda: None)
+                self.assertEqual(beenden.call_count, 5)
+
+    def test_ist_die_aufgabe_beim_gesperrten_schritt_schon_beendet_gilt_das_fremde_ende(self) -> None:
+        schlaf = mock.Mock()
+        self.ersetzen(self.server.time, "sleep", schlaf)
+        kennung = self.gesperrter_schritt("schritt_abschliessen", lambda: self.server.aufgaben.beenden(
+            self.server.aufgaben.letzte()["id"], zustand="abgebrochen", ergebnis="Stopp"))
+        self.assertEqual(self.buch(kennung)["ergebnis"], "Stopp")
+        schlaf.assert_not_called()
+
     def test_scheitert_nach_dem_handeln_das_lesen_beim_nachtragen_bleibt_der_wahre_ausgang(self) -> None:
         wege = {"desktop_app": (self.server.app_start, "ausfuehren"), "desktop_hand_klick": (self.server, "_http")}
         for werkzeug, angaben in self.AUFRUFE:

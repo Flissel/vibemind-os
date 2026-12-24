@@ -721,15 +721,14 @@ def _stop_vor_dem_handeln() -> Optional[str]:
         return BUCH_UNLESBAR
 
 
-def _beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
+def _beenden(kennung: Any, *, zustand: Any, ergebnis: str) -> dict[str, Any]:
     """``aufgaben.beenden`` mit mehreren Versuchen, solange die Datei nicht lesbar oder nicht schreibbar ist.
 
     Nach dem letzten Versuch kommt der Fehler durch. Jede andere Ablehnung (schon beendet, unbekannt) sofort.
     """
     for versuch in range(5):
         try:
-            aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis)
-            return
+            return aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis)
         except (aufgaben.AufgabenFehler, OSError) as exc:
             # Jemand haelt die Datei; Windows laesst dann keinen Tausch zu. Beim Lesen macht das Buch daraus
             # einen eigenen Fehler.
@@ -737,6 +736,7 @@ def _beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
             if versuch == 4 or not belegt:
                 raise
             time.sleep(0.2)
+    raise AssertionError("unerreichbar: der letzte Versuch kehrt zurueck oder wirft")
 
 
 def _eigene_aufgabe_beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
@@ -1165,11 +1165,14 @@ def _noch_erlaubt(kennung: str, nr: int, start: float) -> None:
 
 def _schritt_gesperrt(kennung: str, nr: int, start: float, sperre: Optional[Mapping[str, str]]) -> NoReturn:
     """Das Fenster steht auf der Sperrliste: Schritt und Aufgabe schließen, dann ToolError."""
-    _schritt_ablehnen(kennung, nr, start, FENSTER_GESPERRT)
     try:
-        aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
-    except aufgaben.AufgabenFehler:
-        pass  # schon beendet: der Schritt bleibt abgelehnt
+        _schritt_ablehnen(kennung, nr, start, FENSTER_GESPERRT)
+    except (aufgaben.AufgabenFehler, OSError):
+        pass  # nur das Nachtragen ist gescheitert; der Grund geht vor, und die Aufgabe endet trotzdem
+    try:
+        _beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
+    except (aufgaben.AufgabenFehler, OSError):
+        pass  # schon beendet oder die Datei bleibt belegt: der Schritt bleibt abgelehnt
     # In Klammern der Grund fuer die Meldung des Gehirns, feste Form (siehe _fenster_pruefen).
     zusatz = " ".join(f"{k}={v}" for k, v in (sperre or {}).items())
     raise ToolError(f"gesperrt: {SCHRITT_GESPERRT} [{zusatz}]")
@@ -1306,7 +1309,7 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
             return _task_step(arguments)
         if name == "desktop_task_finish":
             _nur(arguments, {"task_id", "state", "result"})
-            return aufgaben.beenden(
+            return _beenden(
                 arguments.get("task_id"), zustand=arguments.get("state"), ergebnis=str(arguments.get("result") or "")
             )
         if name == "desktop_task_status":
