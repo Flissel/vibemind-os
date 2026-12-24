@@ -752,8 +752,10 @@ scp -q spaces/rowboat/deploy/headless/skills/zentrale-werkzeuge/SKILL.md <Zentra
 ```
 
 Die Sicherung liegt mit Absicht neben dem Skill-Ordner und nicht darin. Kein Neustart: Rowboat beobachtet die
-Skill-Ordner und liest geänderte Dateien neu (`runtime/assembly/skills/watcher.ts`). Ob das im Server an der Zentrale
-so greift, ist nicht gemessen; die Probe deshalb in einem **neuen** Chat machen.
+Skill-Ordner und liest geänderte Dateien neu (`runtime/assembly/skills/watcher.ts`). Stand 24.12.: so ausgerollt
+(14:02, ohne Neustart); danach liefen Aufrufe aus neuen Chats über die Brücke. Ob der Server die Datei selbst neu
+gelesen hat oder erst der neue Chat sie las, ist dabei nicht getrennt gemessen; die Probe deshalb weiter in einem
+**neuen** Chat machen.
 
 Probe, vom Betreiber in einem eigenen Chat: „Öffne https://example.org im Chrome am PC und sag mir die
 Überschrift.“ Erwartet: das Fenster der Brücke am PC, danach die Antwort „Example Domain“ als Text, im Log der
@@ -783,7 +785,7 @@ dem Trennen einer Erweiterung auf sie. Am ersten Tag kam die Meldung zweimal: ei
 und dem Neuverbinden der Erweiterung (rund 20 Sekunden), einmal, weil Chrome geschlossen war. Die Brücke startet
 Chrome nicht; der Betreiber öffnet ihn, danach läuft der nächste Aufruf. (Mit 7.10 startet die Brücke ihn selbst.)
 
-**Das Log nennt, woran die Prüfung der Befehle scheiterte** (gebaut, noch nicht am PC). Lehnt die Brücke einen
+**Das Log nennt, woran die Prüfung der Befehle scheiterte** (am PC seit 24.12. 15:04). Lehnt die Brücke einen
 Aufruf schon beim Prüfen der Befehle ab, endet die Zeile mit „gescheitert an: …“:
 
 - ein Befehlswort des Programms (`scroll`, `eval`, `goto` …),
@@ -798,7 +800,7 @@ Ausrollen am PC: wie 7.3 und 7.4 (drei Dateien unter `spaces/rowboat/pc_browser`
 `pcb_befehle.py`, `pcb_werkzeug.py`; Aufgabe stoppen, auf `Ready` warten, starten; neu anlegen ist nicht nötig).
 Zurück: dieselben drei Dateien auf den Stand davor, Aufgabe neu starten.
 
-#### 7.10 Chrome starten und schließen (gebaut, noch nicht am PC)
+#### 7.10 Chrome starten und schließen (am PC seit 24.12. 15:57, am echten Chrome noch ungesehen)
 
 Läuft Chrome nicht, startet die Brücke ihn selbst, aber erst nachdem der Betreiber im Fenster „Erlauben“ geklickt
 hat; das Fenster sagt vorher in einer eigenen, hervorgehobenen Zeile, dass Chrome für diesen Aufruf gestartet und
