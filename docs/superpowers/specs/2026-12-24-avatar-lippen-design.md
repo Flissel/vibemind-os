@@ -1,7 +1,9 @@
 # Avatar einer Person mit Lippen-Bewegung als Baustein der Werkbank: Entwurf
 
-Stand 24.12.2026. Abgenommen vom Betreiber am 24.12.2026 mit „Ja, so planen“ auf die vorgelegten Wege. Die drei
-Punkte unter „Festlegungen ohne sein Wort“ hat er nicht beantwortet; sie sind meine Wahl und stehen zur Durchsicht.
+Stand 24.12.2026. Abgenommen vom Betreiber am 24.12.2026 mit „Ja, so planen“ auf die vorgelegten Wege und mit
+„Ja, bauen“ auf den Bauplan. Am Nachmittag des 24.12. hat er über die Koordination weitere Antworten gegeben; sie
+stehen unter „Antworten des Betreibers vom 24.12.“. Was unter „Festlegungen ohne sein Wort“ steht, ist meine Wahl und
+steht zur Durchsicht.
 
 ## Wozu
 
@@ -13,7 +15,8 @@ Video-Regie nutzen können.
 
 ## Ziele
 
-- Eine Marke kann eine Person als Figur anlegen: ein kurzer Clip, hochgeladen auf der Markenseite.
+- Eine Marke kann Personen als Figuren anlegen, auch mehrere und auch andere Menschen als den Betreiber: je Person
+  ein kurzer Clip, hochgeladen auf der Markenseite. Eine der Figuren ist die Figur der Marke.
 - Ohne dokumentierte Einwilligung gibt es keine Personen-Figur. Ein Widerruf entfernt Clip und alles daraus Gebaute.
 - Der Werkbank-Arbeiter nimmt die Figur der Marke aus dem Video-Setup (der offene Rest aus dem Plan vom 16.12.2026).
 - Wo die Figur groß im Bild steht, bewegt die Person die Lippen zum gesprochenen Ton der Szene.
@@ -27,7 +30,10 @@ Video-Regie nutzen können.
 - Das Gesicht im Clip von selbst finden. Der Zuschnitt ist die Mitte oder eine von drei Lagen, die man wählt.
 - Abholen aus einer Foto-Mediathek. Der Clip wird hochgeladen.
 - Umbau der Lippen-Laufzeit (sie liegt in einem privaten Repository). Stufe 1 ruft sie auf, wie sie ist.
-- Stimm-Aufnahmen für geklonte Stimmen. Eigener Entwurf, siehe Abschnitt „Danach“.
+- Je Video eine andere Person der Marke wählen. In Stufe 1 gilt die Figur, die im Video-Setup der Marke gewählt
+  ist; ein Wechsel dort wirkt für das nächste Video. Siehe Abschnitt „Danach“.
+- Stimm-Aufnahmen für geklonte Stimmen. Eigener Entwurf:
+  `docs/superpowers/specs/2026-12-24-stimme-aus-aufnahme-design.md`.
 - Der Anschluss der Video-Regie selbst. Hier steht nur ihre Schnittstelle.
 
 ## Was auf keinen Fall passieren darf
@@ -200,11 +206,26 @@ vorbereiteter 10-Sekunden-Clip, einmal mit 8 und einmal mit 30 Sekunden Ton; gem
 Stand des freien Speichers der VM. Passt der Lauf neben die anderen Dienste, darf die Laufzeit dauerhaft laufen. Wenn
 nicht, bleibt es beim Zeitfenster: Die Laufzeit wird von Hand gestartet, wartende Videos entstehen dann von selbst.
 
+## Antworten des Betreibers vom 24.12.
+
+Über die Koordination, sinngemäß und ohne Namen wiedergegeben:
+
+- **Die Figur gehört zur Marke**, wie Unterlagen und Stimmen. Das ist der gewählte Weg; er ist damit bestätigt.
+- **Es geht um mehrere Personen und um andere Menschen.** Je Marke kann es mehrere Personen geben. Der Entwurf
+  trägt das: Die Sammlung der Marke fasst beliebig viele Personen, das Video-Setup nennt eine davon.
+- **Die Einwilligung je Person ist Pflicht.** Ohne sie gibt es keine Personen-Figur, und was es nicht gibt, kann
+  keine Szene bestellen: Die Tabelle nimmt eine Person nur mit Art der Einwilligung, Bestätiger und Zeitpunkt an,
+  und das Hochladen speichert ohne das Kästchen nichts. Festgehalten wird, wer wann bestätigt hat. Die Einwilligung
+  selbst (das Schriftstück) liegt in Stufe 1 nicht im Haus; siehe „Danach“.
+- **Clips gibt der Betreiber her.** Niemand lädt Videos aus dem Netz oder aus seinen Konten. Der Entwurf kennt
+  nur das Hochladen auf der Markenseite.
+- **Stimmen sollen per Sprache bestellbar sein.** Dafür gibt es einen eigenen Entwurf (siehe „Danach“).
+
 ## Festlegungen ohne sein Wort
 
 - **Kleiner Kreis:** Standbild. Lippen dort würden die Rechenzeit vervielfachen.
-- **Andere Personen:** erlaubt, mit der Bestätigung „schriftliche Einwilligung liegt vor“. So steht es in den Regeln
-  des Hauses für synthetische Medien.
+- **Eine Figur je Marke zur Zeit:** Welche Person ein Video zeigt, bestimmt das Video-Setup der Marke, nicht das
+  einzelne Video.
 - **Zuschnitt:** Mitte, wählbar Anfang oder Ende der längeren Kante. Ein Paket zur Gesichtserkennung wäre neu im
   Arbeiter und ist nicht Teil dieses Baus.
 
@@ -222,7 +243,12 @@ Nachbarsätze; wie viele Lippen-Clips je Fassung im Speicher bleiben (Vorgabe: d
 ## Danach
 
 1. Anschluss der Video-Regie (ihre Sitzung).
-2. Stimm-Aufnahmen: ein eigener Weg auf der Markenseite (aufnehmen oder hochladen, mit Einwilligung, Stimmen gehören
-   der Marke, das Anlegen beim Stimm-Anbieter ist ein eigener bestätigter Schritt). Der Werkzeug-Anschluss des
-   Stimm-Anbieters im Marketing-Agenten wurde verworfen: Der Agent hätte alle bezahlten Funktionen in der Hand.
+2. Stimm-Aufnahmen und Stimmen der Marke, auch per Sprache bestellt: eigener Entwurf in
+   `docs/superpowers/specs/2026-12-24-stimme-aus-aufnahme-design.md`. Der Agent bekommt ein schmales Werkzeug und
+   nicht den ganzen Werkzeug-Anschluss des Stimm-Anbieters; sonst hätte er alle bezahlten Funktionen in der Hand.
 3. Umbau der Laufzeit (Hebel 2), wenn der Messlauf es verlangt.
+4. Je Video eine andere Person der Marke: Der Auftrag nennt eine Figur, der Server prüft, dass sie der Marke gehört,
+   und gibt dem Arbeiter deren Angaben statt der gewählten. Das ändert die Funktion, die dem Arbeiter das Setup
+   gibt, und ist deshalb ein eigener kleiner Bau nach Stufe 1.
+5. Das Schriftstück der Einwilligung bei der Person ablegen (eine Datei im Ordner der Marke, nur auf ihrer
+   Markenseite sichtbar, beim Widerruf mit gelöscht).
