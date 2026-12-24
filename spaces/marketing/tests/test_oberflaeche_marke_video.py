@@ -844,15 +844,18 @@ def test_widerruf_person_clip_blieb_hier_liegen(c, v, caplog):
     satz = marke_video.TEXTE["de"]["m_widerrufen_blieb"]
     assert f'<p class="fehler">{satz}</p>' in a and '<p class="erfolg">' not in a
     for teil in ("Einwilligung ist widerrufen", "Eintrag ist gelöscht", "liegt aber noch an diesem Zugang",
-                 "nicht entfernen", "noch einmal", "von Hand"):
+                 "nicht entfernen", "Betreiber muss ihn von Hand entfernen"):
         assert teil in satz, teil
+    # ein zweiter Widerruf geht ueber die Seite nicht (der Eintrag ist geloescht): kein "noch einmal"
+    assert "noch einmal" not in satz and "versuch" not in satz.lower()
     assert marke_video.TEXTE["de"]["m_widerrufen_anderswo"] not in a and "anderen Zugang" not in satz
     c.cookies.set("sprache", "en")
     a = _abschnitt(c.get(f"{SEITE}?video=widerrufen_blieb", headers=H).text)
     en = marke_video.TEXTE["en"]["m_widerrufen_blieb"]
     assert en in a and satz not in a
-    for teil in ("still stored at this access point", "could not be removed", "again", "by hand"):
+    for teil in ("still stored at this access point", "could not be removed", "operator has to remove it by hand"):
         assert teil in en, teil
+    assert not re.search(r"\b(again|try)\b", en, re.IGNORECASE)
 
 
 def test_loeschen_bildfigur_bleibt_beim_alten_weg(c, v):

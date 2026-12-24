@@ -378,8 +378,8 @@ entfernt dann der Betreiber an der API, über die hochgeladen wurde (eigenes Ja)
 
 Liegt der Ordner an diesem Zugang, lässt sich aber nicht entfernen (gesperrte Datei, fehlendes Recht, eine
 Verknüpfung an seiner Stelle), sagt die Markenseite: „Die Einwilligung ist widerrufen und der Eintrag ist gelöscht.
-Der hochgeladene Clip liegt aber noch an diesem Zugang: Er ließ sich nicht entfernen. Bitte versuche es noch einmal
-oder lass ihn von Hand entfernen (Betreiber).“ Im Log steht ein Fehler mit der Art der Störung (Klasse der Ausnahme),
+Der hochgeladene Clip liegt aber noch an diesem Zugang: Er ließ sich nicht entfernen. Der Betreiber muss ihn von Hand
+entfernen.“ Im Log steht ein Fehler mit der Art der Störung (Klasse der Ausnahme),
 ohne Kennung, Marke und Pfad. Ein zweiter Widerruf findet den Eintrag nicht mehr; den Ordner
 `<Ablage>\_figuren\<kennung>` entfernt dann der Betreiber an dieser API von Hand (eigenes Ja).
 

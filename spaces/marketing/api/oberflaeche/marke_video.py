@@ -162,8 +162,8 @@ TEXTE = {
                                  "liegt aber nicht an diesem Zugang und muss am anderen Zugang gelöscht werden. Bitte "
                                  "gib dem Betreiber Bescheid.",
         "m_widerrufen_blieb": "Die Einwilligung ist widerrufen und der Eintrag ist gelöscht. Der hochgeladene Clip "
-                              "liegt aber noch an diesem Zugang: Er ließ sich nicht entfernen. Bitte versuche es "
-                              "noch einmal oder lass ihn von Hand entfernen (Betreiber).",
+                              "liegt aber noch an diesem Zugang: Er ließ sich nicht entfernen. Der Betreiber muss "
+                              "ihn von Hand entfernen.",
         "f_person_zu_gross": f"Der Clip ist zu groß. Erlaubt sind bis zu {PERSON_MB} MB. Hochgeladen wurde nichts.",
         "f_firma": "Die Marke wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal versuchen. "
                    "Geändert wurde nichts.",
@@ -296,8 +296,8 @@ TEXTE = {
                                  "not stored at this access point and must be deleted at the other one. Please let "
                                  "the operator know.",
         "m_widerrufen_blieb": "The consent is withdrawn and the entry is deleted. The uploaded clip, however, is "
-                              "still stored at this access point: it could not be removed. Please try again or have "
-                              "it removed by hand (operator).",
+                              "still stored at this access point: it could not be removed. The operator has to "
+                              "remove it by hand.",
         "f_person_zu_gross": f"The clip is too large. Up to {PERSON_MB} MB is allowed. Nothing was uploaded.",
         "f_firma": "The brand was switched in the meantime. Please reload the page and try again. Nothing was "
                    "changed.",
