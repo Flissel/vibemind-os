@@ -15,6 +15,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from spaces.desktop import aufgaben
 from spaces.desktop.sprache import ablauf as modul
 from spaces.desktop.sprache import dienst
 from spaces.desktop.sprache.ablauf import Ablauf, befehl
@@ -1686,7 +1687,9 @@ def test_ohne_schnelle_spur_geht_jeder_befehl_ans_gehirn(b):
 EDITOR = Befehl("editor", "oeffnen")
 UNBEKANNT = ("Das Programm kenne ich nicht: Xylofon. Ich kann Editor, Chrome, Explorer, Word, Excel und PowerPoint "
              "öffnen.")
-BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Anhalten: zweimal Esc."
+BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Nichts gestartet. Anhalten: „Stopp“ sagen."
+NICHT_ABGESCHLOSSEN = ("Der vorige Befehl ist noch nicht abgeschlossen. Nichts gestartet. Bitte gleich noch einmal "
+                       "sprechen.")
 FEHLT = "Word ließ sich nicht öffnen: Es ist auf diesem Rechner nicht installiert."
 
 
@@ -1947,6 +1950,109 @@ def test_ein_ausgang_waehrend_das_mikrofon_oeffnet_geht_nicht_verloren(s):
     s.bis_zeigt("hinweis", "Editor ist offen.")
 
 
+@pytest.mark.parametrize("grund", ["zu_kurz", "kombination"])
+def test_nach_dem_antippen_steht_der_laufende_befehl_wieder_da(s, grund):
+    s.befiehl()
+    s.ablauf.druck()
+    s.ablauf.abbruch(grund)
+    s.bis_zeigt("laeuft", SATZ)
+    s.spur.ende()
+    assert s.letzte == ("hinweis", "Editor ist offen.")
+
+
+def test_nach_dem_antippen_geht_ein_auftrag_beim_gehirn_dem_befehl_vor(s):
+    s.gib_auftrag(AUFTRAG)
+    s.befiehl()
+    s.ablauf.druck()
+    s.ablauf.abbruch("zu_kurz")
+    s.bis_zeigt("laeuft", AUFTRAG)
+
+
+def test_nach_einem_gescheiterten_alten_stopp_steht_der_neuere_befehl_wieder_da(s):
+    s.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    s.klient.tore["stopp"].zu()
+    s.ablauf.stopp(zuruf=True)
+    assert s.klient.tore["stopp"].da.wait(5)
+    s.befiehl()
+    s.klient.tore["stopp"].auf()
+    s.bis_zeigt("fehler", NOT_AUS)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("laeuft", SATZ)
+
+
+def test_ein_angehaltener_befehl_verdraengt_den_fehlschlag_des_gehirns_nicht(s):
+    """Er hängt noch in Windows. „Läuft“ stünde sonst da, wo „Not-Aus gesetzt“ stehen bleiben soll."""
+    s.befiehl()
+    s.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    s.sprich("Stopp")
+    s.bis_zeigt("fehler", NOT_AUS)
+    s.lesezeit_vorbei()
+    with s.ablauf._sperre:
+        s.ablauf._zeige_stand()
+    assert s.letzte == ("fehler", NOT_AUS)
+    s.spur.angehalten()
+    assert s.letzte == ("fehler", f"{NOT_AUS}\nAngehalten.")
+
+
+def test_ein_abgeloester_befehl_nimmt_sein_laeuft_wieder_weg(s):
+    """Er hing in Windows, der neuere war belegt. Danach stand der ältere wieder da."""
+    s.befiehl("Öffne Word")
+    s.befiehl()
+    s.spur.ende("belegt", NICHT_ABGESCHLOSSEN, nr=1)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("laeuft", "Öffne Word")
+    s.spur.ende("abgeloest", "")
+    assert s.letzte == ("bereit", "")
+    s.ruhig()
+
+
+def test_kurz_vor_seinem_ende_kommt_das_laeuft_eines_befehls_nicht_zurueck(mit_protokoll):
+    """Zwischen Ausgang und Ende schreibt er seine Zeile. Genau da dreht der Verfolger eine Runde."""
+    b = mit_protokoll(schnell=Spur())
+    reihe_ein = b.ablauf._schreiber.reihe_ein
+
+    def dazwischen(**werte):
+        with b.ablauf._sperre:
+            b.ablauf._zeige_stand()
+        reihe_ein(**werte)
+
+    b.ablauf._schreiber.reihe_ein = dazwischen
+    b.befiehl()
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("laeuft", SATZ)
+    b.spur.ende("abgeloest", "")
+    b.ruhig()
+    assert b.letzte == ("bereit", "")
+
+
+OHNE_FENSTER = "Word ist gestartet, das Fenster ist noch nicht zu sehen."
+
+
+def test_ein_ueberholter_hinweis_entfaellt_sobald_der_neuere_befehl_fertig_ist(mit_protokoll):
+    b = mit_protokoll(schnell=Spur())
+    b.befiehl("Öffne Word")
+    b.erkenner.saetze.append("Hol Word nach vorn")
+    b.ablauf.druck()
+    b.spur.ende("gestartet_ohne_fenster", OHNE_FENSTER)
+    b.ablauf.los()
+    bis(lambda: b.spur.laufend)
+    b.satz_vorbei()
+    b.spur.ende("vorgeholt", "Word ist vorn.")
+    b.ruhig()                   # ohne Lesezeit: Es wartet nichts mehr
+    assert b.texte("hinweis") == ["Word ist vorn."]
+    assert [z["ausgang"] for z in b.zeilen()] == ["gestartet_ohne_fenster", "vorgeholt"]
+
+
+def test_auch_ein_hinweis_der_erst_nach_dem_neueren_befehl_kommt_entfaellt(s):
+    s.befiehl("Öffne Word")
+    s.befiehl()
+    s.spur.ende(nr=1)
+    s.spur.ende("vorgeholt", "Word ist vorn.")
+    s.ruhig()
+    assert s.texte("hinweis") == ["Editor ist offen."]
+
+
 def test_ein_haengender_befehl_haelt_die_berichte_des_gehirns_nicht_ewig_auf(s):
     kennung = s.gib_auftrag(AUFTRAG)
     s.befiehl()
@@ -2000,7 +2106,7 @@ def test_wer_in_der_bedenkzeit_verwirft_loest_nichts_ab(buehne):
 def test_laesst_sich_die_spur_nicht_abloesen_wird_nichts_uebergeben(s):
     s.spur.geloest = False
     s.sprich(AUFTRAG)
-    s.bis_zeigt("hinweis", BELEGT)
+    s.bis_zeigt("hinweis", NICHT_ABGESCHLOSSEN)
     s.ruhig()
     assert s.klient.verlauf == []
 
@@ -2062,10 +2168,28 @@ def test_schliessen_haelt_die_spur_an_bevor_es_auf_einen_stopp_wartet(s, monkeyp
     assert gehalten == ["halte_an"]
 
 
-def test_mit_der_echten_schnellen_spur(buehne, tmp_path, monkeypatch):
-    """Eigenes Aufgabenbuch, eine Attrappe statt Windows: Der wartende Befehl weicht dem Auftrag ans Gehirn."""
+@pytest.fixture
+def eigenes_buch(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBEMIND_DESKTOP_AUFGABEN_DIR", str(tmp_path / "buch"))
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
+
+
+def test_eine_fremde_aufgabe_haelt_der_zuruf_an_und_nicht_esc(buehne, eigenes_buch):
+    """Sie kommt aus dem Chat oder von einem anderen Agenten: Hier ist nichts offen, also bliebe Esc örtlich."""
+    aufgaben.beginnen("Probe", trocken=True)
+    rufe = []
+    b = buehne(schnell=SchnelleSpur(trocken=False, starten=lambda *a, **k: rufe.append(a)))
+    b.sprich(SATZ)
+    b.bis_zeigt("hinweis", BELEGT)
+    b.ruhig()
+    assert rufe == [] and b.klient.verlauf == []
+    b.sprich("Stopp")
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf == ["stopp"]
+
+
+def test_mit_der_echten_schnellen_spur(buehne, eigenes_buch):
+    """Eigenes Aufgabenbuch, eine Attrappe statt Windows: Der wartende Befehl weicht dem Auftrag ans Gehirn."""
     rufe = []
 
     def starten(programm, modus, *, darf):

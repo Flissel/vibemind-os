@@ -32,7 +32,10 @@ SCHLIESSEN_VERSUCHE = 5
 SCHLIESSEN_TAKT_S = 0.2
 
 NOT_AUS = "Der Not-Aus ist gesetzt. Nichts gestartet. Zum Weitermachen die Datei STOP im Aufgaben-Ordner löschen."
-BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Anhalten: zweimal Esc."
+# Nicht „zweimal Esc“: Das bliebe örtlich, wenn die Aufgabe aus dem Chat oder von einem anderen Agenten kommt.
+BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Nichts gestartet. Anhalten: „Stopp“ sagen."
+NICHT_ABGESCHLOSSEN = ("Der vorige Befehl ist noch nicht abgeschlossen. Nichts gestartet. Bitte gleich noch einmal "
+                       "sprechen.")
 _VERDECKT = " Ein anderes Fenster liegt darüber."
 _NICHT_VORN = " Das Fenster kam nicht nach vorn."
 _ABGELOEST_IM_BUCH = "Ein neuer Befehl hat diesen abgelöst."
@@ -195,7 +198,7 @@ class SchnelleSpur:
             if lauf.grund is not None:
                 return _aufgehoert(lauf.grund)
         if not frei:
-            return Ausgang("belegt", "hinweis", BELEGT)
+            return Ausgang("belegt", "hinweis", NICHT_ABGESCHLOSSEN)
         nachgeholt = self._hole_nach()
         if lauf.grund is not None:
             return _aufgehoert(lauf.grund)

@@ -48,7 +48,8 @@ da, während der neue Auftrag schon Maus und Tastatur bedient. Haben das Gehirn 
 Stopp zu sagen, steht es untereinander.
 
 Berichte und Fehler gehen nicht verloren: Was noch keine ``LESEZEIT_S`` stand, kommt nach einer Unterbrechung wieder.
-Der Ausgang eines Befehls ersetzt nur dessen eigenes „Läuft“. Steht schon etwas Neueres da, kommt er danach.
+Der Ausgang eines Befehls ersetzt nur dessen eigenes „Läuft“. Steht schon etwas Neueres da, kommt er danach; ein Hinweis
+entfällt aber, sobald ein neuerer Befehl fertig ist, denn dann ist er überholt.
 
 Die Sperre schützt den Zustand und die Reihenfolge der Meldungen. Unter ihr wird nie auf Mikrofon, Erkenner,
 Gehirn, Aufgabenbuch, Not-Aus oder das Protokoll gewartet. Im Log steht nie ein Satz, nur der Name der Ausnahme.
@@ -75,7 +76,7 @@ from .aufnahme import ABTASTRATE, AufnahmeFehler, Mikrofon
 from .befehle import Befehl, Unbekannt, verstehe
 from .erkenner import Erkannt, Erkenner, ErkennerFehler, unsinn
 from .protokoll import Protokoll, Schreiber
-from .schnell import BELEGT, Ausgang, SchnelleSpur
+from .schnell import NICHT_ABGESCHLOSSEN, Ausgang, SchnelleSpur
 from .schnell import NOT_AUS as NOT_AUS_LIEGT
 from .taste import MINDESTDAUER_S
 from .uebergabe import Klient, LeitstelleSagtNein, LeitstelleWeg
@@ -195,6 +196,13 @@ class _SpurAngehalten(_Angehalten):
     """„Angehalten.“ der schnellen Spur. Steht neben der Antwort des Gehirns auf denselben Stopp, nie statt ihrer."""
 
 
+@dataclass(frozen=True)
+class _SpurHinweis(Meldung):
+    """Ein Ausgang der schnellen Spur, der kein Fehler ist."""
+
+    nummer: int         # wie im ``_Lauf``
+
+
 @dataclass(frozen=True, eq=False)
 class _Lauf:
     """Ein Befehl der schnellen Spur, bis sein Ausgang gemeldet ist."""
@@ -245,6 +253,8 @@ class Ablauf:
         self._ungewiss: object | None = None        # gesetzt, solange etwas laufen kann, das niemand verfolgt
         self._fehlschlag: object | None = None      # gesetzt, solange weder Stopp noch Not-Aus sicher wirkt
         self._uebergaben = 0                        # zählt auch die Befehle der schnellen Spur
+        self._spur_halt_bei = 0                     # Stand von _uebergaben beim letzten Stopp der schnellen Spur
+        self._fertig_bis = 0                        # Nummer des neuesten Befehls, der schon fertig ist
         self._halt_bei: int | None = None           # Stand von _uebergaben, als der laufende Stopp begann
         self._stopps: list[threading.Thread] = []
 
@@ -333,6 +343,7 @@ class Ablauf:
         """Nur unter der Sperre. Kehrt sofort zurück; was daraus wurde, sagt der Ausgang."""
         if self._schnell is not None:
             self._schnell.halte_an()
+            self._spur_halt_bei = self._uebergaben
 
     def anzeige_ausgefallen(self) -> None:
         """Ab jetzt startet nichts Gesprochenes mehr. Was schon übergeben ist, bleibt unberührt."""
@@ -494,7 +505,7 @@ class Ablauf:
             if satz.abbruch.is_set():
                 return False
             if not frei:
-                self._schliesse_ab(satz, "belegt", Meldung("hinweis", BELEGT), spur="gehirn")
+                self._schliesse_ab(satz, "belegt", Meldung("hinweis", NICHT_ABGESCHLOSSEN), spur="gehirn")
                 return False
             satz.phase, satz.spur, satz.start = _UEBERGABE, "gehirn", self._uhr()
             self._uebergaben += 1
@@ -559,8 +570,11 @@ class Ablauf:
                 satz.ausgang, satz.ende = ausgang.code, self._uhr()
                 if ausgang.wartezeit_ms is not None:
                     satz.start = lauf.beginn + ausgang.wartezeit_ms / 1000
+                self._fertig_bis = max(self._fertig_bis, lauf.nummer)
                 if ausgang.text:
                     self._zeige_ausgang(lauf, ausgang)
+                elif self._steht_da(lauf):      # der Verfolger hatte sein „Läuft“ wieder hingestellt
+                    self._melde(Meldung("bereit", ""))
             self._protokolliere(satz)
         finally:
             with self._sperre:
@@ -572,6 +586,8 @@ class Ablauf:
         meldung = Meldung(ausgang.art, ausgang.text)
         if ausgang.code == "abgebrochen":
             meldung = _SpurAngehalten(ausgang.art, ausgang.text, lauf.nummer)
+        elif ausgang.art == "hinweis":
+            meldung = _SpurHinweis(ausgang.art, ausgang.text, lauf.nummer)
         if self._satz is None and self._steht_da(lauf):
             self._melde(meldung)
         elif (isinstance(meldung, _SpurAngehalten) and self._satz is None and self._gilt_noch(meldung)
@@ -738,7 +754,7 @@ class Ablauf:
                 if self._zu:
                     return
                 self._zeige_stand()
-                ruhe = not self._offen and not self._nachrichten
+                ruhe = not self._offen and not self._nachrichten and not self._befehle
             if ruhe:
                 self._weiter.wait()
             else:
@@ -776,7 +792,8 @@ class Ablauf:
                 self._ungewiss = object()
 
     def _zeige_stand(self) -> None:
-        """Nur unter der Sperre. Nachrichten gehen vor, danach steht wieder da, was gerade läuft und wartet."""
+        """Nur unter der Sperre. Nachrichten gehen vor, danach steht wieder da, was gerade läuft und wartet: erst das
+        beim Gehirn, sonst der letzte Befehl, der noch läuft."""
         self._nachrichten = [m for m in self._nachrichten if self._gilt_noch(m)]
         if self._satz is not None or self._wird_gelesen() or self._befehl_steht_da():
             return
@@ -790,6 +807,10 @@ class Ablauf:
         elif laufend:
             meldung = Meldung("laeuft", "\n".join(laufend))
         else:
+            # Einen angehaltenen nicht: Was zum Stopp dasteht, soll stehen bleiben.
+            laeufe = [b for b in self._befehle if b.satz.ausgang is None and b.nummer > self._spur_halt_bei]
+            if laeufe and not self._steht_da(laeufe[-1]):
+                self._melde(laeufe[-1].steht)
             return
         if meldung != self.letzte:
             self._melde(meldung)
@@ -797,7 +818,7 @@ class Ablauf:
     def _befehl_steht_da(self) -> bool:
         """Nur unter der Sperre. Sein „Läuft“ bleibt bis zum Ausgang stehen; hängt er, aber nicht für immer."""
         return (bool(self._befehle) and self._steht_da(self._befehle[-1])
-                and self._uhr() - self._gezeigt_um < BEFEHL_S)
+                and self._uhr() - self._befehle[-1].beginn < BEFEHL_S)
 
     def _naechste_nachrichten(self) -> list[Meldung]:
         """So viele auf einmal, wie ganz in die Anzeige passen; mindestens eine. Der Rest bleibt in der Reihe."""
@@ -820,6 +841,8 @@ class Ablauf:
     def _gilt_noch(self, meldung: Meldung) -> bool:
         if isinstance(meldung, _Angehalten):
             return meldung.halt_bei == self._uebergaben
+        if isinstance(meldung, _SpurHinweis):
+            return meldung.nummer >= self._fertig_bis
         if meldung.text in (_SELBST_EINGREIFEN, NOT_AUS_FREMD):
             return self._fehlschlag is not None
         return meldung.text != _UNGEWISS or self._ungewiss is not None

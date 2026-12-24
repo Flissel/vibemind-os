@@ -24,7 +24,9 @@ from spaces.desktop.sprache.schnell import Ausgang, SchnelleSpur
 WORD, EXCEL, CHROME = Befehl("word", "oeffnen"), Befehl("excel", "oeffnen"), Befehl("chrome", "oeffnen")
 WORD_VOR = Befehl("word", "vorholen")
 NOT_AUS = "Der Not-Aus ist gesetzt. Nichts gestartet. Zum Weitermachen die Datei STOP im Aufgaben-Ordner löschen."
-BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Anhalten: zweimal Esc."
+BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Nichts gestartet. Anhalten: „Stopp“ sagen."
+NICHT_ABGESCHLOSSEN = ("Der vorige Befehl ist noch nicht abgeschlossen. Nichts gestartet. Bitte gleich noch einmal "
+                       "sprechen.")
 UNERWARTET = "Word ließ sich nicht öffnen: Es gab einen unerwarteten Fehler."
 BUCH_KAPUTT = "Word ließ sich nicht öffnen: Das Aufgabenbuch lässt sich gerade nicht lesen oder schreiben."
 GEHEIM = "Kirschbaum"
@@ -402,7 +404,7 @@ def test_wird_der_vorgaenger_nicht_fertig_ist_belegt(baue, rufe, buch, monkeypat
     spur.beginne(WORD, rufe.fuer("a"))
     bis(lambda: starter.gestartet, "Start")
     spur.beginne(EXCEL, rufe.fuer("b"))
-    assert rufe.warte("b") == Ausgang("belegt", "hinweis", BELEGT, None)
+    assert rufe.warte("b") == Ausgang("belegt", "hinweis", NICHT_ABGESCHLOSSEN, None)
     assert starter.gestartet == ["word"] and len(eintraege(buch)) == 1
     starter.weiter.set()
     assert rufe.warte("a").code == "abgeloest"
