@@ -845,12 +845,12 @@ def _mit_gemerkten(aufgabe: dict[str, Any]) -> dict[str, Any]:
 def _eigene_aufgabe_beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
     """Schliesst die kurze Aufgabe von ``_app`` und ``_hand_klick``. Deren Ausgang steht hier schon fest.
 
-    Laesst sich die Datei nicht lesen oder nicht schreiben, bleibt es bei der Antwort; die Aufgabe laeuft dann
-    ab. Hat sie jemand waehrend des Wartens beendet, gilt dessen Eintrag.
+    Laesst sich die Datei nicht lesen oder nicht schreiben oder hat sie jemand veraendert, bleibt es bei der
+    Antwort; die Aufgabe laeuft dann ab. Hat sie jemand waehrend des Wartens beendet, gilt dessen Eintrag.
     """
     try:
         _beenden(kennung, zustand=zustand, ergebnis=ergebnis)
-    except (aufgaben.AufgabenFehler, OSError):
+    except Exception:  # noqa: BLE001 - gleich warum: Der Ausgang steht fest
         pass
 
 
@@ -899,11 +899,13 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
             meldung = str(exc)
         except OSError:
             meldung = "start_fehlgeschlagen: Windows hat das Programm nicht gestartet"
-        _schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
-                              dauer_ms=int((time.monotonic() - start) * 1000))
+        try:
+            _schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
+                                  dauer_ms=int((time.monotonic() - start) * 1000))
+        except Exception:  # noqa: BLE001 - gleich warum: Der Ausgang steht fest, nur das Nachtragen ist gescheitert
+            pass
     except (aufgaben.AufgabenFehler, OSError) as exc:
-        if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
-            meldung = BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)
+        meldung = BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)
     _eigene_aufgabe_beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen", ergebnis=f"{text}: {meldung}")
     return {
         "task_id": kennung, "programm": schluessel, "modus": modus, "trocken": trocken, "ok": ok, "echt": echt,
@@ -989,11 +991,13 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 meldung = f"klick_ungewiss: der Klick kann angekommen sein ({exc})"
             except ToolError as exc:
                 meldung, grund = str(exc), str(exc).split(":", 1)[0]
-        _schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
-                              dauer_ms=int((time.monotonic() - start) * 1000))
+        try:
+            _schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
+                                  dauer_ms=int((time.monotonic() - start) * 1000))
+        except Exception:  # noqa: BLE001 - gleich warum: Der Ausgang steht fest, nur das Nachtragen ist gescheitert
+            pass
     except (aufgaben.AufgabenFehler, OSError) as exc:
-        if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
-            grund = (BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)).split(":", 1)[0]
+        grund = (BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)).split(":", 1)[0]
     if ok:
         ausgang = "durchgereicht" if echt else "gebucht"
     else:

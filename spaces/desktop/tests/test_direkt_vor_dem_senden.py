@@ -767,6 +767,37 @@ class NachtragenTests(Aufbau):
                 self.assertEqual((schritt["ok"], schritt["echt"]), (True, True))
                 self.assertNotIn("nicht_im_buch", json.dumps([stand, buch]))
 
+    def test_hand_klick_und_app_behalten_den_ausgang_auch_bei_veraendertem_buch(self) -> None:
+        def buch_mit(**felder):
+            def stoerung() -> None:
+                [pfad] = self.ordner.glob("dt-*.json")
+                pfad.write_text(json.dumps({**json.loads(pfad.read_text(encoding="utf-8")), **felder}), encoding="utf-8")
+            return stoerung
+
+        for werkzeug, angaben in BuchUnlesbarTests.AUFRUFE:
+            for felder in ({"schritte": []}, {"schritte": ["x"]}, {"begonnen": "x"}):
+                with self.subTest(werkzeug, **felder):
+                    for alt in self.ordner.glob("dt-*.json"):
+                        alt.unlink()
+                    self.posts.clear()
+                    self.gestartet.clear()
+                    self.stoerung = buch_mit(**felder)
+                    stand = self.server.call_tool(werkzeug, angaben)
+                    self.assertEqual((stand["ok"], stand["echt"], stand["grund"] if "grund" in stand else None),
+                                     (True, True, None))
+                    self.assertEqual(len(self.posts) + len(self.gestartet), 1)
+                    if "schritte" in felder:
+                        self.assertEqual(self.buch(stand["task_id"])["zustand"], "fertig")
+
+    def test_scheitert_schon_das_buchen_an_etwas_unerwartetem_bleibt_es_ein_fehler(self) -> None:
+        for werkzeug, angaben in BuchUnlesbarTests.AUFRUFE:
+            for alt in self.ordner.glob("dt-*.json"):
+                alt.unlink()
+            with self.subTest(werkzeug), self.assertRaises(IndexError), \
+                    mock.patch.object(self.server.aufgaben, "schritt_beginnen", side_effect=IndexError):
+                self.server.call_tool(werkzeug, angaben)
+        self.assertEqual((self.posts, self.gestartet), ([], []))
+
     def nicht_gebucht(self) -> str:
         """Eine Aufgabe, deren Klick hinausging und nicht ins Buch kam; die Datei ist noch gesperrt."""
         self.noch = 0
