@@ -1073,6 +1073,7 @@ def _vordergrund_pruefen(aktiv: Mapping[str, Any], art: str) -> Optional[str]:
 
     Fuer Klick und Scrollen gilt ``_punkt_pruefen``. Im selben Fenster kann inzwischen etwas Gesperrtes stehen
     (Reiterwechsel): Dann ``FENSTER_GESPERRT``. Geprueft werden hier nur Programm und Titel, nicht die Elemente.
+    Kam der Titel nicht an (``unlesbar``), reicht das Programm fuer die Sperre, aber nie zum Senden.
     """
     if art not in ("type", "key", "hotkey"):
         return None
@@ -1083,7 +1084,9 @@ def _vordergrund_pruefen(aktiv: Mapping[str, Any], art: str) -> Optional[str]:
         return FENSTER_UNPRUEFBAR
     if jetzt != geprueft:
         return FENSTER_GEWECHSELT
-    return FENSTER_GESPERRT if blick.gesperrt(vorn.get("programm"), vorn.get("titel")) else None
+    if blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
+        return FENSTER_GESPERRT
+    return FENSTER_UNPRUEFBAR if vorn.get("unlesbar") else None
 
 
 # Das Gehirn wartet 60 s auf eine Antwort (CAPABILITY_HTTP_TIMEOUT_S). Dauert es hier laenger, gilt der Aufruf dort

@@ -303,7 +303,7 @@ def verdeckt_von(hwnd: Any) -> Optional[str]:
     mitte = fenster_mitte(hwnd)
     if mitte is None:
         return None
-    unter = fenster_unter_punkt(mitte[0], mitte[1])
+    unter = _unter_punkt(mitte[0], mitte[1])
     if not isinstance(unter, Mapping) or not isinstance(unter.get("hwnd"), int) or unter["hwnd"] == hwnd:
         return None
     return programm_kurz(unter.get("programm"))
@@ -344,6 +344,12 @@ def fenster_unter_punkt(x: int, y: int) -> Optional[dict[str, Any]]:
     Fuer die Sperrliste vor einem durchgereichten Klick: geprueft wird das Fenster, das den Klick
     bekaeme, nicht das gerade aktive.
     """
+    unter = _unter_punkt(x, y)
+    return None if unter is None or unter.get("unlesbar") else unter
+
+
+def _unter_punkt(x: int, y: int) -> Optional[dict[str, Any]]:
+    """Wie ``fenster_unter_punkt``, aber ein Fenster, dessen Titel nicht ankam, steht als ``unlesbar`` da."""
     if sys.platform != "win32":
         return None
     try:
@@ -360,17 +366,21 @@ def fenster_unter_punkt(x: int, y: int) -> Optional[dict[str, Any]]:
         hwnd = user32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT
         laenge = user32.GetWindowTextLengthW(hwnd)
         puffer = ctypes.create_unicode_buffer(max(laenge, 0) + 1)
-        if not user32.GetWindowTextW(hwnd, puffer, laenge + 1) and laenge > 0:
-            return None
+        unlesbar = not user32.GetWindowTextW(hwnd, puffer, laenge + 1) and laenge > 0
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        return {"hwnd": int(hwnd), "titel": puffer.value, "programm": programm_aus_pid(int(pid.value))}
+        return {"hwnd": int(hwnd), "titel": puffer.value, "programm": programm_aus_pid(int(pid.value)),
+                **({"unlesbar": True} if unlesbar else {})}
     except Exception:  # noqa: BLE001
         return None
 
 
 def vordergrund() -> Optional[dict[str, Any]]:
-    """Das aktive Fenster: hwnd, titel, pid, programm, monitor. None, wenn nicht lesbar (auch nur der Titel)."""
+    """Das aktive Fenster: hwnd, titel, pid, programm, monitor. None, wenn nicht lesbar.
+
+    Hat es einen Titel, der nicht ankam, steht ``unlesbar`` dabei und ``titel`` ist leer: Das Programm bleibt so
+    fuer die Sperrliste bekannt, aber wer handeln will, darf den leeren Titel nicht fuer geprueft halten.
+    """
     if sys.platform != "win32":
         return None
     try:
@@ -385,8 +395,7 @@ def vordergrund() -> Optional[dict[str, Any]]:
         griff = wintypes.HWND(hwnd)  # als Zahl lehnte ctypes eine Kennung ueber 32 Bit ab
         laenge = user32.GetWindowTextLengthW(griff)
         puffer = ctypes.create_unicode_buffer(laenge + 1)
-        if not user32.GetWindowTextW(griff, puffer, laenge + 1) and laenge > 0:
-            return None
+        unlesbar = not user32.GetWindowTextW(griff, puffer, laenge + 1) and laenge > 0
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(griff, ctypes.byref(pid))
         try:
@@ -396,6 +405,7 @@ def vordergrund() -> Optional[dict[str, Any]]:
         return {
             "hwnd": int(hwnd), "titel": puffer.value, "pid": int(pid.value),
             "programm": programm_aus_pid(int(pid.value)), "monitor": monitor,
+            **({"unlesbar": True} if unlesbar else {}),
         }
     except Exception:  # noqa: BLE001
         return None

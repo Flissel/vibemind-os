@@ -241,7 +241,8 @@ class NachgebautesWindowsTests(unittest.TestCase):
     """blick.sichtbare_fenster gegen nachgebaute Funktionen von Windows."""
 
     def setUp(self) -> None:
-        self.blick = load_server().blick
+        self.server = load_server()
+        self.blick = self.server.blick
         # hwnd -> Eigenschaften; "fehler" nennt die Funktion, die bei diesem Fenster scheitert.
         self.fenster: dict = {}
         self.enum_ergebnis = 1
@@ -329,8 +330,42 @@ class NachgebautesWindowsTests(unittest.TestCase):
     def test_ein_nicht_gelesener_titel_macht_vordergrund_und_punkt_unlesbar(self) -> None:
         # Ein leerer Titel hiesse: geprueft und unverfaenglich. Dabei kam er nur nicht an.
         self.fenster = {1: {"titel": "Geheim", "gelesen": "", "pid": 10}}
-        self.assertIsNone(self.blick.vordergrund())
+        self.assertEqual(self.blick.vordergrund(), {"hwnd": 1, "titel": "", "pid": 10, "programm": "prog10",
+                                                    "monitor": None, "unlesbar": True})
         self.assertIsNone(self.blick.fenster_unter_punkt(5, 6))
+
+    def _lesen(self, programm: str, titel_vom_dienst: str = "") -> tuple:
+        """desktop_elements und desktop_blick, wenn der Titel des aktiven Fensters nicht ankommt und der
+        Desktop-Dienst keinen lesbaren Prozess nennt. Dazu, wie oft der Dienst gefragt wurde."""
+        self.fenster = {1: {"titel": "Tresor", "gelesen": "", "pid": 10}}
+        dienst = mock.Mock(return_value={"success": True, "window": {"title": titel_vom_dienst, "hwnd": 1, "pid": None},
+                                         "elements": [{"name": "Eintrag 1", "control_type": "ButtonControl",
+                                                       "bounds": {"left": 1, "top": 1, "width": 9, "height": 9}}]})
+        with mock.patch.object(self.blick, "programm_aus_pid", lambda pid: programm if pid == 10 else ""), \
+                mock.patch.object(self.server, "_http", dienst):
+            ergebnisse = [self.server.call_tool(name, {}) for name in ("desktop_elements", "desktop_blick")]
+        return (*ergebnisse, dienst.call_count)
+
+    def test_ein_gesperrtes_programm_bleibt_auch_ohne_gelesenen_titel_gesperrt(self) -> None:
+        elemente, blick, gefragt = self._lesen("keepass")
+        self.assertEqual((elemente["gesperrt"], elemente["sperre"], elemente["elemente"]), (True, {"grund": "fenster"}, []))
+        self.assertEqual(set(blick), {"gesperrt", "zeitpunkt", "dauer_ms"})
+        self.assertIs(blick["gesperrt"], True)
+        self.assertEqual(gefragt, 0)   # schon am Programm erkannt
+
+    def test_ohne_gelesenen_titel_gilt_beim_lesen_der_titel_vom_dienst(self) -> None:
+        elemente, blick, _ = self._lesen("editor", "Notizen")
+        self.assertEqual((elemente["gesperrt"], elemente["programm"], elemente["fenster"]), (False, "editor", "Notizen"))
+        self.assertEqual((blick["gesperrt"], blick["programm"], blick["fenstertitel"]), (False, "editor", "Notizen"))
+        elemente, blick, _ = self._lesen("editor", "Beispielbank - Banking")
+        self.assertEqual((elemente["gesperrt"], blick["gesperrt"]), (True, True))
+
+    def test_auch_ohne_gelesenen_titel_steht_dabei_wer_das_fenster_verdeckt(self) -> None:
+        # Fuer den Hinweis reicht der Programmname; sonst hiesse es, nichts liege darueber.
+        self.fenster = {1: {"titel": "Geheim", "gelesen": "", "pid": 10}}
+        with mock.patch.object(self.blick, "fenster_mitte", lambda hwnd: (5, 6)):
+            self.assertEqual(self.blick.verdeckt_von(2), "prog10")
+            self.assertIsNone(self.blick.verdeckt_von(1))   # es liegt selbst oben
 
     def test_ein_fenster_ohne_titel_bleibt_lesbar(self) -> None:
         self.fenster = {1: {"titel": "", "pid": 10}}

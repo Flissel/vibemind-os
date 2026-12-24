@@ -63,7 +63,7 @@ class PunktTests(unittest.TestCase):
                                  (self.server.blick, "vordergrund", lambda: self.vorn),
                                  (self.server.blick, "sichtbare_fenster", lambda: []),
                                  (self.server.blick, "programm_aus_pid", lambda pid: "editor"),
-                                 (self.server.blick, "fenster_unter_punkt", unter_punkt),
+                                 (self.server.blick, "_unter_punkt", unter_punkt),
                                  (self.server.blick, "mauszeiger", lambda: self.maus),
                                  (self.server.blick, "fenster_mitte", lambda hwnd: self.mitte)):
             p = mock.patch.object(ziel, name, wert)

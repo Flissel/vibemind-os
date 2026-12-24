@@ -404,6 +404,21 @@ class VordergrundTests(Aufbau):
                 self.vorn_wird(vorn)
                 self.abgelehnt(TASTATUR[0], meldung)
 
+    def test_kommt_der_titel_direkt_vor_dem_senden_nicht_an_geht_nichts_hinaus(self) -> None:
+        for angaben in TASTATUR:
+            with self.subTest(angaben["action"]):
+                self.vorn = self.fenster()
+                self.vorn_wird({**self.fenster(titel=""), "unlesbar": True})
+                self.abgelehnt(angaben, self.server.FENSTER_UNPRUEFBAR)
+
+    def test_ein_gesperrtes_programm_ohne_gelesenen_titel_bricht_die_aufgabe_ab(self) -> None:
+        self.vorn_wird({**self.fenster(titel="", programm="keepass"), "unlesbar": True})
+        kennung = self.aufgabe()
+        with self.assertRaisesRegex(self.server.ToolError, "^gesperrt: "):
+            self.schritt(kennung, TASTATUR[0])
+        self.nichts_gesendet(kennung, "gesperrt: ")
+        self.assertEqual(self.buch(kennung)["zustand"], "abgebrochen")
+
     def test_nennt_niemand_das_gepruefte_fenster_geht_nichts_hinaus(self) -> None:
         self.dienst_hwnd = None
         for angaben in TASTATUR:
