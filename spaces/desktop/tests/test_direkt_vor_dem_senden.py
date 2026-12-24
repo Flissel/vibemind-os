@@ -372,6 +372,111 @@ class BuchUnlesbarTests(Aufbau):
                 self.assertEqual(self.buch(stand["task_id"])["zustand"], "fertig")
         self.assertEqual((len(self.gestartet), len(self.posts)), (1, 1))
 
+    def lesen_scheitert(self, mal: int) -> list:
+        """Die nächsten ``mal`` Leseversuche an einer Aufgabendatei scheitern, als hielte sie jemand fest."""
+        echt, noch = Path.read_text, [mal]
+
+        def lesen(pfad, *a, **k):
+            if pfad.name.startswith("dt-") and noch[0] > 0:
+                noch[0] -= 1
+                raise PermissionError("C:/geheim")
+            return echt(pfad, *a, **k)
+
+        self.ersetzen(Path, "read_text", lesen)
+        return noch
+
+    def neu(self) -> None:
+        for alt in self.ordner.glob("dt-*.json"):
+            alt.unlink()
+        self.stop_weg()
+
+    def test_ist_die_datei_beim_beenden_kurz_nicht_lesbar_wird_es_wiederholt(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                self.neu()
+                noch: list = []
+                self.waehrend = lambda: noch.append(self.lesen_scheitert(2))
+                with self.nach(self.server.aufgaben, "schritt_abschliessen"):
+                    stand = self.server.call_tool(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"], noch), (True, True, [[0]]))
+                self.assertEqual(self.buch(stand["task_id"])["zustand"], "fertig")
+
+    def test_bleibt_die_datei_beim_beenden_unlesbar_endet_es_nach_fuenf_versuchen(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                self.neu()
+                noch: list = []
+                self.waehrend = lambda: noch.append(self.lesen_scheitert(9))
+                with self.nach(self.server.aufgaben, "schritt_abschliessen"):
+                    stand = self.server.call_tool(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"], noch), (True, True, [[4]]))
+                self.assertNotIn("aufgabenbuch_unlesbar", json.dumps(stand))
+                noch[0][0] = 0
+
+    def test_eine_schon_beendete_oder_unbekannte_aufgabe_wird_nicht_wiederholt(self) -> None:
+        def beendet() -> None:
+            kennung = self.server.aufgaben.letzte()["id"]
+            self.server.aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis="Stopp")
+
+        def weg() -> None:
+            next(self.ordner.glob("dt-*.json")).unlink()
+
+        schlaf = mock.Mock()
+        self.ersetzen(self.server.time, "sleep", schlaf)
+        for werkzeug, angaben in self.AUFRUFE:
+            for dazwischen in (beendet, weg):
+                with self.subTest(werkzeug, dazwischen=dazwischen.__name__):
+                    self.neu()
+                    self.waehrend = dazwischen
+                    with self.nach(self.server.aufgaben, "schritt_abschliessen"):
+                        stand = self.server.call_tool(werkzeug, angaben)
+                    self.assertEqual((stand["ok"], stand["echt"]), (True, True))
+                    schlaf.assert_not_called()
+                    if dazwischen is beendet:
+                        self.assertEqual(self.buch(stand["task_id"])["ergebnis"], "Stopp")
+
+    def test_scheitert_nach_dem_handeln_das_lesen_beim_nachtragen_bleibt_der_wahre_ausgang(self) -> None:
+        wege = {"desktop_app": (self.server.app_start, "ausfuehren"), "desktop_hand_klick": (self.server, "_http")}
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                self.neu()
+                self.waehrend = lambda: self.lesen_scheitert(1)
+                with self.nach(*wege[werkzeug]):
+                    stand = self.server.call_tool(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"]), (True, True))
+                self.assertEqual((stand.get("meldung"), stand.get("grund")),
+                                 ("vorgeholt" if werkzeug == "desktop_app" else None, None))
+                buch = self.buch(stand["task_id"])
+                self.assertEqual(buch["zustand"], "fertig")
+                self.assertNotIn("aufgabenbuch_unlesbar", json.dumps([stand, buch]))
+
+    def test_scheitert_das_nachtragen_bleibt_der_genauere_grund_der_ablehnung(self) -> None:
+        """Nichts getan, aber der Grund steht fest: Ein Fehler beim Nachtragen ersetzt ihn nicht."""
+        app, klick = self.AUFRUFE
+        fehler = (PermissionError("C:/geheim"),
+                  self.server.aufgaben.AufgabenFehler("aufgabenbuch_unlesbar: die Datei der Aufgabe ist nicht lesbar"))
+        stop = mock.Mock()      # erst beim zweiten Lesen da: nach dem Buchen, direkt vor dem Handeln
+        faelle = (("not_aus", app, (self.server.aufgaben, "not_aus", stop)),
+                  ("start_zu_spaet", app, (self.server, "_zu_spaet", lambda eingang: True)),
+                  ("not_aus", klick, (self.server.aufgaben, "not_aus", stop)),
+                  ("fenster_unlesbar", klick, (self.server.blick, "fenster_unter_punkt", lambda x, y: None)),
+                  ("gesperrt", klick, (self.server.blick, "gesperrt", lambda programm, titel: True)))
+        for grund, (werkzeug, angaben), (ziel, name, ersatz) in faelle:
+            for ausnahme in fehler:
+                with self.subTest(werkzeug, grund=grund, ausnahme=type(ausnahme).__name__):
+                    self.neu()
+                    stop.side_effect = [False] * (2 if werkzeug == "desktop_app" else 3) + [True]
+                    with mock.patch.object(ziel, name, ersatz), \
+                            mock.patch.object(self.server.aufgaben, "schritt_abschliessen", side_effect=ausnahme):
+                        stand = self.server.call_tool(werkzeug, angaben)
+                    self.assertEqual((stand["ok"], stand["echt"]), (False, False))
+                    self.assertTrue(self.grund(stand).startswith(grund), stand)
+                    buch = self.buch(stand["task_id"])
+                    self.assertEqual(buch["zustand"], "fehlgeschlagen")
+                    self.assertIn(grund, buch["ergebnis"])
+                    self.assertNotIn("aufgabenbuch_unlesbar", json.dumps([stand, buch["ergebnis"]]))
+        self.assertEqual((self.posts, self.gestartet), ([], []))
+
 
 class VordergrundTests(Aufbau):
     """Punkt 2: Tippen, Taste und Tastenkürzel gehen nur in das geprüfte Fenster."""

@@ -163,6 +163,22 @@ class ZuSpaetTests(unittest.TestCase):
             self.server.call_tool("desktop_task_start", {"task": "Öffne Word"})
         self.assertEqual((self.server.aufgaben.letzte()["zustand"], len(versuche)), ("abgebrochen", 2))
 
+    def test_ist_die_datei_beim_schliessen_kurz_nicht_lesbar_wird_es_noch_einmal_versucht(self) -> None:
+        echt, versuche = Path.read_text, []
+
+        def lesen(pfad, *a, **k):
+            if pfad.name.startswith("dt-"):
+                versuche.append(1)
+                if len(versuche) <= 2:
+                    raise PermissionError("gesperrt")
+            return echt(pfad, *a, **k)
+
+        self.ersetzen(self.server.time, "sleep", lambda s: None)
+        with self.dauert("beginnen", 161), mock.patch.object(Path, "read_text", lesen), \
+                self.assertRaisesRegex(self.server.ToolError, "^start_zu_spaet: "):
+            self.server.call_tool("desktop_task_start", {"task": "Öffne Word"})
+        self.assertEqual((self.server.aufgaben.letzte()["zustand"], len(versuche)), ("abgebrochen", 3))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -722,13 +722,19 @@ def _stop_vor_dem_handeln() -> Optional[str]:
 
 
 def _beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
-    """``aufgaben.beenden`` mit mehreren Versuchen; wirft OSError erst nach dem letzten."""
+    """``aufgaben.beenden`` mit mehreren Versuchen, solange die Datei nicht lesbar oder nicht schreibbar ist.
+
+    Nach dem letzten Versuch kommt der Fehler durch. Jede andere Ablehnung (schon beendet, unbekannt) sofort.
+    """
     for versuch in range(5):
         try:
             aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis)
             return
-        except OSError:           # ein Leser haelt die Datei; Windows laesst dann keinen Tausch zu
-            if versuch == 4:
+        except (aufgaben.AufgabenFehler, OSError) as exc:
+            # Jemand haelt die Datei; Windows laesst dann keinen Tausch zu. Beim Lesen macht das Buch daraus
+            # einen eigenen Fehler.
+            belegt = isinstance(exc, OSError) or str(exc).startswith("aufgabenbuch_unlesbar")
+            if versuch == 4 or not belegt:
                 raise
             time.sleep(0.2)
 
@@ -736,8 +742,8 @@ def _beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
 def _eigene_aufgabe_beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
     """Schliesst die kurze Aufgabe von ``_app`` und ``_hand_klick``. Deren Ausgang steht hier schon fest.
 
-    Laesst sich die Datei nicht schreiben, bleibt es bei der Antwort; die Aufgabe laeuft dann ab. Hat sie jemand
-    waehrend des Wartens beendet, gilt dessen Eintrag.
+    Laesst sich die Datei nicht lesen oder nicht schreiben, bleibt es bei der Antwort; die Aufgabe laeuft dann
+    ab. Hat sie jemand waehrend des Wartens beendet, gilt dessen Eintrag.
     """
     try:
         _beenden(kennung, zustand=zustand, ergebnis=ergebnis)
@@ -768,7 +774,7 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     aufgabe = aufgaben.beginnen(text, trocken=trocken)
     kennung = aufgabe["id"]
     start = time.monotonic()
-    ok, echt = False, False
+    ok, echt, meldung = False, False, ""
     ergebnis = {"getan": "trocken" if trocken else "nichts", "fenster_da": None, "vorn": None, "gesperrt_uebersprungen": 0}
     try:
         _, schritt = aufgaben.schritt_beginnen(
@@ -792,11 +798,9 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
             meldung = "start_fehlgeschlagen: Windows hat das Programm nicht gestartet"
         aufgaben.schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
                                       dauer_ms=int((time.monotonic() - start) * 1000))
-    except aufgaben.AufgabenFehler as exc:
-        meldung = str(exc)
-    except OSError:
-        if not (ok or echt):  # sonst gilt der Ausgang: Nur das Nachtragen im Buch ist gescheitert
-            meldung = BUCH_UNLESBAR
+    except (aufgaben.AufgabenFehler, OSError) as exc:
+        if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
+            meldung = BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)
     _eigene_aufgabe_beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen", ergebnis=f"{text}: {meldung}")
     return {
         "task_id": kennung, "programm": schluessel, "modus": modus, "trocken": trocken, "ok": ok, "echt": echt,
@@ -859,11 +863,9 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 meldung, grund = str(exc), str(exc).split(":", 1)[0]
         aufgaben.schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
                                       dauer_ms=int((time.monotonic() - start) * 1000))
-    except aufgaben.AufgabenFehler as exc:
-        grund, meldung = str(exc).split(":", 1)[0], str(exc)
-    except OSError:
-        if not (ok or echt):  # sonst gilt der Ausgang: Nur das Nachtragen im Buch ist gescheitert
-            grund = BUCH_UNLESBAR.split(":", 1)[0]
+    except (aufgaben.AufgabenFehler, OSError) as exc:
+        if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
+            grund = (BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)).split(":", 1)[0]
     _eigene_aufgabe_beenden(
         kennung, zustand="fertig" if ok else "fehlgeschlagen",
         ergebnis="Hand: Klick " + ("durchgereicht" if ok and echt else ("gebucht" if ok else f"abgelehnt ({grund})")))
