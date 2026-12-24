@@ -221,8 +221,14 @@ def _lippen_einsetzen(lippen, szene: dict, plan: list, erklaer: dict | None, ges
     ein Aufruf lippen(wav, start_s, dauer_s); ein gelieferter Pfad liegt danach als lippen-<i>.mp4 im `ordner` (i =
     Index des Schritts, 0 fuer den Rahmen) und steht als `figur_clip` im Rahmen bzw. in den Feldern des Schritts.
     None, eine Ausnahme oder eine Datei, die sich nicht kopieren laesst, lassen das Fenster beim Standbild: der Ton der
-    Szene ist schon bezahlt, ein gescheiterter Lippen-Lauf bricht sie nie ab. Gibt den (kopierten) Rahmen zurueck."""
-    for i, start_s, dauer_s in video_slides.figur_fenster(plan, gesprochen.dauer_s, erklaer, szene):
+    Szene ist schon bezahlt, ein gescheiterter Lippen-Lauf bricht sie nie ab; ebenso heisst ein Fehler beim Bestimmen
+    der Fenster: keine Fenster. Gibt den (kopierten) Rahmen zurueck."""
+    try:
+        fenster = video_slides.figur_fenster(plan, gesprochen.dauer_s, erklaer, szene)
+    except Exception as e:  # noqa: BLE001 - die Fenster brechen die Szene nie ab
+        LOG.warning("Fenster der Figur nicht bestimmt (%s), Standbild", type(e).__name__)
+        return erklaer
+    for i, start_s, dauer_s in fenster:
         name = f"lippen-{0 if i is None else i}.mp4"
         ziel = ordner / name
         with contextlib.suppress(OSError):               # kein alter Clip zaehlt als neuer (gesetzt wird er nur unten)

@@ -561,6 +561,25 @@ def test_lippen_clip_der_sich_nicht_kopieren_laesst(monkeypatch, tmp_path):
     assert not (tmp_path / "o" / "lippen-0.mp4").exists() and (tmp_path / "z.mp4").is_file()
 
 
+def test_fehler_beim_bestimmen_der_fenster_heisst_keine_fenster(monkeypatch, tmp_path):
+    """Wirft figur_fenster, gibt es keine Fenster: kein Lauf, Standbild, die Szene wird fertig wie ohne `lippen`."""
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "ohne", tmp_path / "ohne.mp4")
+
+    def kaputt(*a, **k):
+        raise ValueError("kaputt")
+
+    monkeypatch.setattr(video_rendern.video_slides, "figur_fenster", kaputt)
+    lippen = _Lippen(_lippen_datei(tmp_path))
+    szene = _erklaer_szene(figur_clip="lippen-0.mp4")
+    dauer = video_rendern.szene_rendern(szene, sprache, {}, tmp_path / "o", tmp_path / "z.mp4", lippen=lippen)
+    assert lippen.aufrufe == [] and dauer == sprache.dauer_s and (tmp_path / "z.mp4").is_file()
+    html = (tmp_path / "o" / "index.html").read_bytes()
+    assert b"figurclip" not in html and html == (tmp_path / "ohne" / "index.html").read_bytes()
+    assert all((tmp_path / "o" / name).is_file() for name in FIGUR_BILDER)
+
+
 def test_figur_der_ablage_wird_kopiert(monkeypatch, tmp_path):
     fassung = "a" * 64
     ablage = tmp_path / "ablage"
@@ -601,17 +620,27 @@ FIGUR_INNEN = "200:200:1510:620"
 
 @pytest.mark.skipif(not video_rendern.eingerichtet(), reason="HyperFrames nicht installiert")
 def test_echter_render_zeigt_clip(tmp_path):
-    """Der Renderer zeichnet den Lippen-Clip wirklich in die Figur: ein Testbild, das nach einer Sekunde die Farben
-    umkehrt, macht den Bereich der Figur bei 0,5 s und 1,5 s deutlich verschieden."""
-    clip = tmp_path / "speicher" / "testclip.mp4"
-    clip.parent.mkdir()
-    _ffmpeg("-f", "lavfi", "-i", "testsrc=duration=2:size=480x480:rate=25", "-vf", "negate=enable='gte(t,1)'",
-            "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip))
-    sprache = _sprache(tmp_path, (1.0, 1.0))                  # 2,15 s
-    lippen = _Lippen(clip)
-    ziel = tmp_path / "clip.mp4"
-    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "szene", ziel, lippen=lippen)
-    assert lippen.aufrufe == [(sprache.wav, 0.0, sprache.dauer_s)]
-    assert 'class="figurclip"' in (tmp_path / "szene" / "index.html").read_text(encoding="utf-8")
-    abweichung = _abweichung(_ausschnitt(ziel, 0.5, FIGUR_INNEN), _ausschnitt(ziel, 1.5, FIGUR_INNEN))
-    assert abweichung > 10, f"Bereich der Figur fast gleich (mittlere Abweichung {abweichung:.1f})"
+    """Der Renderer zeichnet den Lippen-Clip wirklich in die Figur und spielt ihn ab. Zwei Renders derselben Szene,
+    jeweils mit einem Clip: A kehrt nach einer Sekunde die Farben um, B ist dasselbe Testbild ohne Umkehr. Die Figur
+    bewegt sich in beiden gleich, verglichen wird darum A mit B zur selben Zeit: bei 0,5 s fast gleich, bei 1,5 s
+    deutlich verschieden. Ein Standbild statt des Videos und ein Video, das auf dem ersten Bild steht, gaeben bei
+    1,5 s fast keinen Unterschied."""
+    (tmp_path / "speicher").mkdir()
+    ziele = {}
+    for art, filter_ in (("a", ["-vf", "negate=enable='gte(t,1)'"]), ("b", [])):
+        clip = tmp_path / "speicher" / f"testclip-{art}.mp4"
+        _ffmpeg("-f", "lavfi", "-i", "testsrc=duration=2:size=480x480:rate=25", *filter_,
+                "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip))
+        sprache = _sprache(tmp_path / art, (1.0, 1.0))         # 2,15 s
+        lippen = _Lippen(clip)
+        ziele[art] = tmp_path / f"{art}.mp4"
+        video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / art / "szene", ziele[art], lippen=lippen)
+        if art == "a":
+            assert lippen.aufrufe == [(sprache.wav, 0.0, sprache.dauer_s)]
+            assert 'class="figurclip"' in (tmp_path / art / "szene" / "index.html").read_text(encoding="utf-8")
+    frueh, spaet = (_abweichung(_ausschnitt(ziele["a"], t, FIGUR_INNEN), _ausschnitt(ziele["b"], t, FIGUR_INNEN))
+                    for t in (0.5, 1.5))
+    text = f"mittlere Abweichung A gegen B im Bereich der Figur: frueh {frueh:.1f}, spaet {spaet:.1f}"
+    assert spaet > 10, text
+    assert spaet > 3 * frueh, text
+    print(text)
