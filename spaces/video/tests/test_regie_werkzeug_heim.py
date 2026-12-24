@@ -114,7 +114,8 @@ def test_soul_der_regie_sagt_was_vorgeht() -> None:
 
 def test_soul_des_pruefers_nennt_die_werte_des_befunds() -> None:
     text = soul("pruefer")
-    for wort in (NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL, "offen", "lehren", "genau einen Befund", "zum ersten Mal"):
+    for wort in (NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL, "offen", "lehren", "genau einen Befund", "zum ersten Mal",
+                 "im_video", "nie der Szene an"):
         assert wort in text, wort
 
 

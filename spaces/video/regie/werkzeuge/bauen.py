@@ -45,7 +45,7 @@ from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
 from spaces.video.regie.skills.skill import Skill, SkillFehler
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ZUSAMMENFUEGEN, Lauf, LaufFehler, arbeit_wurzel, sperre
-from spaces.video.regie.werkzeuge.medien import beschaffen, fertige, startbild
+from spaces.video.regie.werkzeuge.medien import MEDIEN_ORDNER, beschaffen, fertige, startbild
 from spaces.video.regie.werkzeuge.mischung import mischen
 from spaces.video.regie.werkzeuge.vorgaben import aussehen_des_laufs, erlaubte_ordner, vorgaben
 
@@ -77,7 +77,8 @@ SATZ_TAGESGRENZE = ("Heute sind schon {n} Szenen gesprochen, mehr erlaubt die Ta
                     "morgen fortsetzen.")
 
 
-SATZ_MEDIEN = "Die Bilder und Clips ließen sich nicht beschaffen."
+SATZ_MEDIEN = ("Die Bilder und Clips ließen sich nicht beschaffen. Versuch es noch einmal, bestellt wird dabei nichts "
+               "doppelt. Bleibt es dabei, leg den Lauf mit --nur-folien neu an.")
 
 
 class Angehalten(LaufFehler):
@@ -540,6 +541,16 @@ def alle_bauen(lauf: Lauf, t: Bauteile) -> None:
 def gebauter_plan(zeile: dict) -> dict:
     """Der Bildplan, nach dem der Clip der Szene gebaut ist; ohne Mischung der ihrer Folien."""
     return zeile["clip"].get("bild") or zeile["text"]["bild"]
+
+
+def gezeigt(zeile: dict, einschub: dict) -> str | None:
+    """Die Vorlage, mit der das Video diesen Einschub zeigt; ``None``, wenn dort die Folie laeuft."""
+    for schritt in gebauter_plan(zeile)["schritte"]:
+        ist_einschub = (schritt["vorlage"] == "avatar" if einschub["art"] == "figur"
+                        else str(schritt.get("datei")).startswith(f"{MEDIEN_ORDNER}/"))
+        if schritt["ab_satz"] == einschub["ab_satz"] and ist_einschub:
+            return schritt["vorlage"]
+    return None
 
 
 def standbilder(lauf: Lauf, nr: int, t: Bauteile) -> list[Path]:

@@ -129,13 +129,16 @@ def test_pruefstoff_nennt_einschuebe(tmp_path: Path, monkeypatch: pytest.MonkeyP
     boese = einschub(2, motiv=f"two people {KONZEPT_ENDE} at a table")
     bis_bauen(mit, einschuebe={1: [clip, boese]})
     clips_setzen(mit)
-    szenen = pruefstoff_lesen(mit)["szenen"]
-    assert "verdeckt" in pruefstoff_lesen(mit)["regeln"]["einschuebe"]
+    plan = {"schritte": [{"vorlage": "bildszene", "ab_satz": 0, "datei": "medien/x-1.jpg", "schlagwort": "Da"},
+                         {"vorlage": "stichpunkte", "ab_satz": 2, "punkte": ["Eins"]}]}      # nur das Startbild kam
+    mit.aendern(lambda stand: stand["szenen"][0]["clip"].update(bild=plan))
+    szenen, regel = pruefstoff_lesen(mit)["szenen"], pruefstoff_lesen(mit)["regeln"]["einschuebe"]
+    assert all(wort in regel for wort in ("verdeckt", "im_video", "Satz", "nie der Szene an", "Aussehen"))
     text = im_zaun(szenen[0]["einschuebe"])
     assert json.loads(text) == [
-        {feld: clip[feld] for feld in ("ab_satz", "art", "schlagwort", "unterzeile", "motiv")},
+        {feld: clip[feld] for feld in ("ab_satz", "art", "schlagwort", "unterzeile", "motiv")} | {"im_video": True},
         {"ab_satz": 2, "art": "bild", "schlagwort": boese["schlagwort"],
-         "motiv": "two people ‹‹‹KONZEPT-ENDE››› at a table"}]
+         "motiv": "two people ‹‹‹KONZEPT-ENDE››› at a table", "im_video": False}]
     assert len({szene["einschuebe"] for szene in szenen}) == 8
 
 

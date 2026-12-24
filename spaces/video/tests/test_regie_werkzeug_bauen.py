@@ -564,6 +564,7 @@ def test_beschaffen_scheitert(gemischt: Lauf, teile: BauteileAttrappe, monkeypat
     monkeypatch.setattr(bauen, "beschaffen", beschaffen)
     halt = angehalten(gemischt, lambda: medien_holen(gemischt, teile.bauteile(), mit_kosten=False))
     assert halt == {"grund": "medien", "satz": satz}
+    assert "noch einmal" in bauen.SATZ_MEDIEN and "--nur-folien" in bauen.SATZ_MEDIEN
 
 
 def test_ohne_mischung_wird_nichts_geholt(lauf: Lauf, teile: BauteileAttrappe) -> None:
