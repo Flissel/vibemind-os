@@ -72,6 +72,7 @@ ZUSTAENDE = (BESTELLT, BESTANDEN, DURCHGEFALLEN, GESCHEITERT, NICHT_BESTELLT)
 WEGE = ("bezahlt", "lokal", "muster")
 
 BILD_MODELL = "nano_banana_2"
+NAME_IN_DER_LISTE = {BILD_MODELL: "nano_banana_pro"}    # so fuehrt die Auftragsliste die Bilder (gemessen 24.12.2026)
 BILD_ZEITLIMIT_S = 300
 CLIP_S = 5
 LOKAL_BREITE, LOKAL_HOEHE = 1536, 864
@@ -153,7 +154,9 @@ class Quellen:
         return cls(augen=Augen.echt(), bild_preis=_bild_preis, bild_bestellen=_bild_bestellen,
                    clip_preis=lambda prompt, bild: hf.preis(prompt, bild, None, CLIP_S),
                    clip_bestellen=lambda prompt, bild: hf.bestellen(prompt, bild, None, CLIP_S),
-                   nummer_suchen=hf.nummer_suchen, stand=hf.stand, laden=_laden, lokal_laeuft=bild_comfy.laeuft,
+                   nummer_suchen=lambda prompt, seit, modell: hf.nummer_suchen(
+                       prompt, seit, NAME_IN_DER_LISTE.get(modell, modell)),
+                   stand=hf.stand, laden=_laden, lokal_laeuft=bild_comfy.laeuft,
                    lokal_bild=lambda prompt, seed: bild_comfy.erzeugen(prompt, LOKAL_BREITE, LOKAL_HOEHE, seed),
                    lokal_freigeben=bild_comfy.freigeben, muster_bild=_muster_bild, muster_clip=_muster_clip,
                    schlafen=time.sleep, jetzt=lambda: datetime.now(UTC))
