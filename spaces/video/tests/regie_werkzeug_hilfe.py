@@ -13,6 +13,7 @@ import shutil
 import wave
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,6 +24,7 @@ from spaces.marketing.workers.video_stimme import Gesprochen, Tageszaehler
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Auftragsdaten, Lauf
 from spaces.video.regie.werkzeuge.medien import Quellen
+from spaces.video.regie.werkzeuge.person import Personen
 from spaces.video.regie.werkzeuge.sichtpruefung import Augen, PruefungFehlt
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorbereiten, vorgaben
@@ -48,7 +50,8 @@ MARKE = {"akzent": "#1F6FEB", "schrift_anzeige": "manrope", "schrift_text": "man
 BELEG = {"aussage": "Wir liefern 12 Schichten.", "quelle": "Marke.md"}
 UMGEBUNG = ("VIDEO_SKILL_ABLAGE", "WERKBANK_FIGUR", "WERKBANK_ERKLAER", "WERKBANK_STIMME", "TON_ELEVENLABS_STIMMEN",
             "TON_STIMMEN_ORDNER", "MARKETING_BILD_URL", "MARKETING_BILD_KEY", "MARKETING_STIL_ABLAGE",
-            "WERKBANK_ROWBOAT_QUELLEN", "WERKBANK_BILD_WURZELN", "WERKBANK_CODE_WURZELN")
+            "WERKBANK_ROWBOAT_QUELLEN", "WERKBANK_BILD_WURZELN", "WERKBANK_CODE_WURZELN", "WERKBANK_LIPPEN_URL",
+            "WERKBANK_LIPPEN_MAX_S")
 
 
 def umgebung_leeren(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -272,6 +275,49 @@ class QuellenAttrappe:
 
 
 @dataclasses.dataclass
+class PersonenAttrappe:
+    """Keine Person, solange ``felder`` leer ist. Ihre Lippen-Clips sind ein paar Bytes; ``grund`` laesst sie ausfallen
+    (``ausgefallen``, ``gekappt``, ``eingestellt``). Zaehlt wie ``lippen.Lippen``."""
+
+    felder: dict[str, Any] = dataclasses.field(default_factory=dict)
+    laeuft: bool = True
+    grund: str | None = None
+    aufrufe: list[tuple] = dataclasses.field(default_factory=list)
+
+    def personen(self) -> Personen:
+        return Personen(felder=self._felder, laeuft=self._laeuft, laeufe=self._laeufe)
+
+    def von(self, name: str) -> list[tuple]:
+        return [aufruf[1:] for aufruf in self.aufrufe if aufruf[0] == name]
+
+    def _felder(self, mandant: str) -> dict[str, Any]:
+        self.aufrufe.append(("felder", mandant))
+        return dict(self.felder)
+
+    def _laeuft(self) -> bool:
+        self.aufrufe.append(("laeuft",))
+        return self.laeuft
+
+    def _laeufe(self, felder: dict[str, Any]) -> Any:
+        self.aufrufe.append(("laeufe", felder["figur"]))
+        zaehler = SimpleNamespace(ausfaelle=0, gekappt=0, eingestellt=False)
+
+        def clip(wav: Path, ab_s: float, dauer_s: float) -> Path | None:
+            self.aufrufe.append(("clip", wav, ab_s, dauer_s))
+            if self.grund is None:
+                ziel = Path(felder["figur_bereit"]).with_name("lippen.mp4")
+                ziel.write_bytes(b"lippen")
+                return ziel
+            zaehler.gekappt += self.grund == "gekappt"
+            zaehler.ausfaelle += self.grund != "gekappt"
+            zaehler.eingestellt = self.grund == "eingestellt"
+            return None
+
+        zaehler.clip = clip
+        return zaehler
+
+
+@dataclasses.dataclass
 class BauteileAttrappe:
     """Alle Bauteile ohne Netz, HyperFrames und ffmpeg; ``aufrufe`` haelt je Aufruf ``(Bauteil, *Argumente)``.
 
@@ -290,6 +336,7 @@ class BauteileAttrappe:
     seiten: list[dict[str, bytes]] = dataclasses.field(default_factory=list)
     quellen: QuellenAttrappe = dataclasses.field(default_factory=QuellenAttrappe)
     zuschnitt_fehler: Exception | None = None
+    personen: PersonenAttrappe = dataclasses.field(default_factory=PersonenAttrappe)
 
     def bauteile(self) -> Bauteile:
         return Bauteile(sprechen=self._sprechen, rendern=self._rendern, normalisieren=self._normalisieren,
@@ -297,7 +344,7 @@ class BauteileAttrappe:
                         standbild=self._standbild, zaehler=Tageszaehler(self.ordner), werkbank=lambda: self.werkbank,
                         speicher_frei=lambda: self.speicher, schlafen=self._schlafen, jetzt=lambda: self.uhr,
                         stimme_bereit=lambda: self.bereit, quellen=self.quellen.quellen(),
-                        clip_zuschneiden=self._clip_zuschneiden)
+                        clip_zuschneiden=self._clip_zuschneiden, personen=self.personen.personen())
 
     def von(self, name: str) -> list[tuple]:
         return [aufruf[1:] for aufruf in self.aufrufe if aufruf[0] == name]

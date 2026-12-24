@@ -1,5 +1,5 @@
 """Was beim Bauen nach aussen wirkt: Stimme, HyperFrames, ffmpeg, die Frage an die Werkbank, Speicher und Uhr, die
-Quellen der Bilder und Clips.
+Quellen der Bilder und Clips, die Person der Marke.
 
 ``bauen`` ruft alles nur ueber ``Bauteile``; ``Bauteile.echt()`` sind die echten, Tests setzen Attrappen ein. Dieses
 Modul kennt weder Lauf noch Stand."""
@@ -27,6 +27,7 @@ from spaces.marketing.workers.video_stimme import Gesprochen, Satz, StimmeFehler
 from spaces.video.regie.skills.probe import WerkbankRenderer
 
 from .medien import Quellen
+from .person import Personen
 
 WERKBANK_URL = "http://127.0.0.1:8155/healthz"      # nie localhost: das kostet je Aufruf rund zwei Sekunden
 WERKBANK_ZEITLIMIT_S = 5                            # schon eine abgelehnte Verbindung dauert hier rund 2 s
@@ -46,7 +47,8 @@ class Bauteile:
     ``normalisieren(roh, ziel, ton)``; ``pruefen(pfad)`` nennt mindestens ``dauer_s``;
     ``zusammenfuegen(clips, ziel, musik, stumm)``; ``standbild(clip, sekunde, ziel)``; ``werkbank()`` ist die Antwort
     des Arbeiters, ``None`` ohne Arbeiter und ``{}``, wenn sie nicht zu lesen ist; ``speicher_frei()`` in Bytes;
-    ``quellen`` liefern Bilder und Clips; ``clip_zuschneiden(quelle, ziel, dauer_s)``."""
+    ``quellen`` liefern Bilder und Clips; ``clip_zuschneiden(quelle, ziel, dauer_s)``;
+    ``personen`` liefern die Person der Marke und ihre Lippen-Clips."""
 
     sprechen: Callable[..., Gesprochen]
     rendern: Callable[[Path, Path], None]
@@ -62,6 +64,7 @@ class Bauteile:
     stimme_bereit: Callable[[], bool]
     quellen: Quellen
     clip_zuschneiden: Callable[[Path, Path, float], None]
+    personen: Personen
 
     @classmethod
     def echt(cls) -> Bauteile:
@@ -70,7 +73,7 @@ class Bauteile:
                    standbild=WerkbankRenderer().standbild, zaehler=Tageszaehler(), werkbank=_werkbank_fragen,
                    speicher_frei=lambda: psutil.virtual_memory().available, schlafen=time.sleep, jetzt=datetime.now,
                    stimme_bereit=video_stimme.stimme_bereit, quellen=Quellen.echt(),
-                   clip_zuschneiden=_clip_zuschneiden)
+                   clip_zuschneiden=_clip_zuschneiden, personen=Personen.echt())
 
 
 def _werkbank_fragen() -> dict | None:

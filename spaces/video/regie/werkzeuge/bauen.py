@@ -12,6 +12,10 @@ In einem Lauf mit Mischung liegen Bilder, Clips und die grosse Figur ueber den F
 ``medien_holen`` beschafft sie vor dem Bauen; was beim Bauen fehlt, faellt weg, und die Folie laeuft weiter. Der
 gebaute Plan steht als ``bild`` beim Clip im Stand.
 
+Ist die Figur der Marke eine Person (``person``), bewegt sie in der gesprochenen Szene die Lippen, wo sie gross ist.
+Antwortet die Laufzeit nicht, haelt der Lauf vor dem Sprechen; ist der Ton schon da oder scheitert ein Lauf, steht dort
+ihr Standbild, und ``lippen`` beim Clip im Stand sagt es. Von ihr bleibt nach dem Bauen nur der fertige Clip.
+
 Dieser Weg wartet auf die Werkbank: Gebaut wird nur, wenn sie nichts tut und genug Speicher frei ist, und immer nur
 eine Szene zur Zeit ueber alle Laeufe (``bau.sperre``). Geht es nicht weiter, haelt der Lauf an, und der Aufrufer
 bekommt ``Angehalten``; der Satz dazu steht im Stand.
@@ -29,7 +33,7 @@ import os
 import shutil
 import uuid
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -40,13 +44,16 @@ from spaces.marketing.workers import video_rendern, video_stimme, video_zusammen
 from spaces.marketing.workers.video_rendern import DAUER_TOLERANZ_S, RenderFehler
 from spaces.marketing.workers.video_stimme import Gesprochen, Satz, StimmeFehler, ZaehlerFehler
 from spaces.marketing.workers.video_zusammen import ZusammenFehler
-from spaces.marketing.workers.werkbank_arbeiter import an_wortgrenze
+from spaces.marketing.workers.werkbank_arbeiter import (SATZ_LIPPEN_AUSGEFALLEN, SATZ_LIPPEN_GEKAPPT,
+                                                        an_wortgrenze)
 from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
 from spaces.video.regie.skills.skill import Skill, SkillFehler
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ZUSAMMENFUEGEN, Lauf, LaufFehler, arbeit_wurzel, sperre
 from spaces.video.regie.werkzeuge.medien import MEDIEN_ORDNER, beschaffen, fertige, startbild
 from spaces.video.regie.werkzeuge.mischung import mischen
+from spaces.video.regie.werkzeuge.person import (RAHMEN_FELDER, SATZ_LIPPEN, lippen_bereit, pause_merken,
+                                                 person_des_laufs)
 from spaces.video.regie.werkzeuge.vorgaben import aussehen_des_laufs, erlaubte_ordner, vorgaben
 
 # Der Arbeiter meldet einen Durchlauf erst an dessen Ende und ruht dann 30 s. Eine aeltere Meldung heisst, dass er wohl
@@ -60,6 +67,7 @@ SPERRE_WARTEN_S = 1800.0
 
 STANDBILDER_MAX = 3
 ENGINE_NAMEN = {"elevenlabs": "ElevenLabs", "chatterbox": "Chatterbox"}
+LIPPEN_SAETZE = {"ausfaelle": SATZ_LIPPEN_AUSGEFALLEN, "gekappt": SATZ_LIPPEN_GEKAPPT}     # Zaehler von lippen.Lippen
 VOR_ENDE_S = 0.25           # so weit vor dem Ende eines Bildschritts: alles steht da, die Blende (0,2 s) kommt erst
 
 # An jeder Grenze eines Schritts, der das ganze Bild fuellt: wie die Blende am Rand einer Szene, nur auf und wieder zu.
@@ -193,8 +201,9 @@ def _ton_ablegen(lauf: Lauf, ordner: str, schluessel: str, gesprochen: Gesproche
     return Gesprochen(gesprochen.saetze, gesprochen.engine, False, wav, gesprochen.dauer_s)
 
 
-def _ton(lauf: Lauf, zeile: dict, stimme: str, t: Bauteile) -> Gesprochen:
-    """Der Ton der Szene, der abgelegte oder ein neuer. Stumme Laeufe beruehren weder Zaehler noch Dienst."""
+def _ton(lauf: Lauf, zeile: dict, stimme: str, t: Bauteile, *, mit_lippen: bool = False) -> Gesprochen:
+    """Der Ton der Szene, der abgelegte oder ein neuer. Stumme Laeufe beruehren weder Zaehler noch Dienst.
+    ``mit_lippen``: neu gesprochen wird nur, wenn die Lippen-Laufzeit bereit ist."""
     text = zeile["text"]["sprechtext"]
     if lauf.daten.stimme == "stumm":
         weg = "stumm"
@@ -209,6 +218,8 @@ def _ton(lauf: Lauf, zeile: dict, stimme: str, t: Bauteile) -> Gesprochen:
     ziel.mkdir(parents=True, exist_ok=True)
     if weg == "stumm":
         return _ton_ablegen(lauf, ordner, schluessel, stille_sprechen(text, ziel))
+    if mit_lippen and not lippen_bereit(lauf, t.personen, t.jetzt()):
+        raise _halten(lauf, "lippen", SATZ_LIPPEN)
     _sprechen_erlaubt(lauf, weg, t)
     return _sprechen_gezaehlt(lauf, zeile["nr"], text, stimme, weg, t, ordner, schluessel)
 
@@ -337,14 +348,18 @@ def _html(szene: dict, plan: list[video_slides.Schritt], marke: dict, dauer_s: f
 
 def _clip(szene: dict, gesprochen: Gesprochen, marke: dict, ordner: Path, ziel: Path, t: Bauteile, *,
           aussehen: Skill | None = None, erklaer: dict | None = None,
-          bild_ordner: frozenset[str] | None = None, medien: dict[str, Path] | None = None) -> float:
+          bild_ordner: frozenset[str] | None = None, medien: dict[str, Path] | None = None,
+          lippen: Callable[[Path, float, float], Path | None] | None = None) -> float:
     """Eine gesprochene Szene als Clip ``ziel``; die Schritte von ``video_rendern.szene_rendern``. ``medien`` nennt je
-    ``datei`` eines Einschubs, wo sie liegt; alle anderen Bilder kommen aus ``bild_ordner``. ``ordner`` wird vorher
-    geleert. Gibt die gemessene Dauer zurueck."""
+    ``datei`` eines Einschubs, wo sie liegt; alle anderen Bilder kommen aus ``bild_ordner``. ``lippen(wav,
+    ab_s, dauer_s)`` gibt je Strecke mit grosser Figur einen Clip oder ``None``. ``ordner`` wird vorher geleert. Gibt
+    die gemessene Dauer zurueck."""
     ziel.unlink(missing_ok=True)
     if ordner.exists():
         shutil.rmtree(ordner)
     (ordner / "schriften").mkdir(parents=True)
+    if (erklaer or {}).get("figur_art") == "person":        # nach einem Absturz raeumt die Werkbank den Spiegel weg
+        (ordner / video_rendern.PERSON_MARKE).touch()
     plan = video_slides.zeitplan(szene["bild"], gesprochen.saetze, gesprochen.dauer_s)
     shutil.copyfile(gesprochen.wav, ordner / "ton.wav")
     gesamt = marke_mit_skill(marke, aussehen)
@@ -353,7 +368,7 @@ def _clip(szene: dict, gesprochen: Gesprochen, marke: dict, ordner: Path, ziel: 
     logo = video_slides.logo_name(gesamt)
     if logo:
         shutil.copyfile(gesamt["logo"], ordner / logo)
-    figur = {} if erklaer is None else video_slides.figur_dateien(erklaer["figur"])
+    figur = video_slides.figur_von(erklaer)
     for name, quelle in figur.items():
         shutil.copyfile(quelle, ordner / name)
     mund_css = video_mund.keyframes(video_mund.wechsel(gesprochen.wav), gesprochen.dauer_s) if figur else ""
@@ -370,18 +385,20 @@ def _clip(szene: dict, gesprochen: Gesprochen, marke: dict, ordner: Path, ziel: 
             schritt.felder = {**schritt.felder, "bild_name": name}
     if plan[0].vorlage in video_slides.VOLLBILD_VORLAGEN:       # bei der Bildart clip wuerde daraus ein Titel
         szene = szene | {"bildart": "slide"}
+    if lippen is not None:              # zuletzt: ein Lauf dauert Minuten, davor ist alles andere da
+        erklaer = video_rendern._lippen_einsetzen(lippen, szene, plan, erklaer, gesprochen, ordner)
     html = _html(szene, plan, marke, gesprochen.dauer_s, aussehen, erklaer, mund_css)
     html = _wechsel_blenden(html, plan, szene, gesprochen.dauer_s)
     (ordner / "index.html").write_text(html, encoding="utf-8")
 
     # HyperFrames nimmt nur Seiten im Projektordner der Werkbank an, der Lauf liegt immer anderswo
-    spiegel = video_rendern.WERKBANK / "renders" / f"szene-{uuid.uuid4().hex[:8]}"
+    spiegel = video_rendern.WERKBANK / video_rendern.SPIEGEL_NAME.format(uuid.uuid4().hex)
     try:
-        shutil.copytree(ordner, spiegel)
+        video_rendern._spiegeln(ordner, spiegel)
         t.rendern(spiegel / "index.html", spiegel / "roh.mp4")
         t.normalisieren(spiegel / "roh.mp4", ziel, spiegel / "ton.wav")
     finally:
-        shutil.rmtree(spiegel, ignore_errors=True)
+        video_rendern._spiegel_entfernen(spiegel)
     if not ziel.is_file():
         raise RenderFehler("Der Clip ließ sich nicht normalisieren.")
     dauer_s = t.pruefen(ziel)["dauer_s"]
@@ -391,9 +408,10 @@ def _clip(szene: dict, gesprochen: Gesprochen, marke: dict, ordner: Path, ziel: 
     return dauer_s
 
 
-def _rahmen(stand: dict, zeile: dict, daten: dict) -> dict:
+def _rahmen(stand: dict, zeile: dict, daten: dict, person: dict) -> dict:
     """Der Rahmen wie ``werkbank_arbeiter.erklaer_rahmen``, aber ohne Beschriftung der Figur (Wunsch des Betreibers).
-    Gross ist sie in der ersten und letzten Szene und bei der Bildart ``avatar_gross``."""
+    Gross ist sie in der ersten und letzten Szene und bei der Bildart ``avatar_gross``. ``person`` ersetzt die Figur
+    der Vorgaben."""
     gliederung = stand["gliederung"]
     stufen = [stufe["name"] for stufe in gliederung["stufen"]]
     nummern = [szene["nr"] for szene in stand["szenen"]]
@@ -401,7 +419,8 @@ def _rahmen(stand: dict, zeile: dict, daten: dict) -> dict:
             "stufe": an_wortgrenze(zeile["stufe"]),
             "stufe_nr": stufen.index(zeile["stufe"]) + 1 if zeile["stufe"] in stufen else None, "stufen": len(stufen),
             "figur": daten["figur"], "figur_name": "",
-            "figur_gross": zeile["nr"] in (min(nummern), max(nummern)) or zeile["bildart"] == "avatar_gross"}
+            "figur_gross": zeile["nr"] in (min(nummern), max(nummern)) or zeile["bildart"] == "avatar_gross",
+            **{name: person[name] for name in RAHMEN_FELDER if name in person}}
 
 
 # --- Szenen --------------------------------------------------------------------------------------------------------
@@ -445,35 +464,56 @@ def _szene_pruefen(szene: dict, daten: dict) -> None:
         raise RenderFehler(f"Der Bildplan der Szene ist ungültig: {fehler[0]}")
 
 
+def _person(lauf: Lauf, t: Bauteile) -> dict:
+    try:
+        return person_des_laufs(lauf, t.personen)
+    except LaufFehler as fehler:
+        raise _halten(lauf, "figur", str(fehler)) from None
+
+
 def _bauen(lauf: Lauf, stand: dict, zeile: dict, t: Bauteile) -> dict:
     """Ton und Clip einer Szene; gibt den Eintrag ``clip`` fuer den Stand zurueck."""
     daten, aussehen = vorgaben(lauf), aussehen_des_laufs(lauf)
     szene = copy.deepcopy(zeile["text"]) | {"nr": zeile["nr"], "variante": 0}
     _szene_pruefen(szene, daten)
-    gesprochen = _ton(lauf, zeile, daten["stimme"], t)
+    person = _person(lauf, t)
+    mit_lippen = bool(person) and lauf.daten.stimme != "stumm"
+    gesprochen = _ton(lauf, zeile, daten["stimme"], t, mit_lippen=mit_lippen)
+    lippen = t.personen.laeufe(person) if mit_lippen else None
     ordner = _szenenordner(zeile)
     bau = lauf.pfad(ordner, "bau")
     einschuebe = zeile["text"].get("mischung") or [] if lauf.daten.mischung else []
     medien = fertige(lauf) if einschuebe else {}
-    while True:
-        bild = mischen(szene["bild"], einschuebe, medien)
-        if einschuebe and video_slides.bild_pruefen(bild, len(saetze(szene["sprechtext"]))):
-            lauf.protokoll("mischung_ungueltig", nr=zeile["nr"])        # lieber nur die Folien als ein Halt
-            einschuebe = []
-            continue
-        try:
-            dauer_s = _clip(szene | {"bild": bild}, gesprochen, daten["marke"] or {}, bau,
-                            lauf.pfad(ordner, "clip.mp4"), t, aussehen=aussehen, erklaer=_rahmen(stand, zeile, daten),
-                            bild_ordner=erlaubte_ordner(daten["bild_ordner"]),
-                            medien={datei: lauf.pfad(datei) for _, datei in medien.values()})
-            break
-        except _MediumFehlt as fehlt:           # noch einmal mit dem Startbild statt des Clips, sonst mit der Folie
-            medien = _ohne(lauf, medien, fehlt.datei)
-            lauf.protokoll("medium_fehlt", nr=zeile["nr"], datei=fehlt.datei, ausnahme=fehlt.typ)
+    try:
+        while True:
+            bild = mischen(szene["bild"], einschuebe, medien)
+            if einschuebe and video_slides.bild_pruefen(bild, len(saetze(szene["sprechtext"]))):
+                lauf.protokoll("mischung_ungueltig", nr=zeile["nr"])    # lieber nur die Folien als ein Halt
+                einschuebe = []
+                continue
+            try:
+                dauer_s = _clip(szene | {"bild": bild}, gesprochen, daten["marke"] or {}, bau,
+                                lauf.pfad(ordner, "clip.mp4"), t, aussehen=aussehen,
+                                erklaer=_rahmen(stand, zeile, daten, person),
+                                bild_ordner=erlaubte_ordner(daten["bild_ordner"]),
+                                medien={datei: lauf.pfad(datei) for _, datei in medien.values()},
+                                lippen=None if lippen is None else lippen.clip)
+                break
+            except _MediumFehlt as fehlt:       # noch einmal mit dem Startbild statt des Clips, sonst mit der Folie
+                medien = _ohne(lauf, medien, fehlt.datei)
+                lauf.protokoll("medium_fehlt", nr=zeile["nr"], datei=fehlt.datei, ausnahme=fehlt.typ)
+    finally:
+        if person:                              # ihre Bilder bleiben auch nach einem Fehler nicht liegen
+            shutil.rmtree(bau, ignore_errors=True)
+        if lippen is not None and lippen.eingestellt:
+            pause_merken(lauf, t.jetzt())
     shutil.rmtree(bau, ignore_errors=True)
     clip = {"datei": f"{ordner}/clip.mp4", "dauer_s": dauer_s, "engine": gesprochen.engine, "stimme": daten["stimme"]}
     if lauf.daten.mischung:
         clip["bild"] = mischen(zeile["text"]["bild"], einschuebe, medien)       # ohne die Zeilen der Code-Folien
+    if lippen is not None and (lippen.ausfaelle or lippen.gekappt):
+        clip["lippen"] = [name for name in LIPPEN_SAETZE if getattr(lippen, name)]
+        lauf.protokoll("lippen", nr=zeile["nr"], ausfaelle=lippen.ausfaelle, gekappt=lippen.gekappt)
     return clip
 
 
@@ -604,6 +644,12 @@ def _stimmen_hinweise(szenen: list[dict]) -> list[str]:
     return [f"Nicht alle Szenen haben dieselbe Stimme: {', '.join(teile)}."]
 
 
+def _lippen_hinweise(szenen: list[dict]) -> list[str]:
+    """Je Grund ein Satz, wenn die Person in einer Szene stillsteht, wo sie sprechen sollte."""
+    gruende = {grund for szene in szenen for grund in szene["clip"].get("lippen", [])}
+    return [satz for grund, satz in LIPPEN_SAETZE.items() if grund in gruende]
+
+
 def video_zusammenfuegen(lauf: Lauf, t: Bauteile) -> dict:
     """Verbindet die Clips aller Szenen zum Video, wenn das der naechste Schritt ist, und legt ``video.json`` ab
     (Datei, Dauer, ``probe``, der Kopf fuer die Veroeffentlichung und ``hinweise``). Geht es nicht, wie
@@ -617,6 +663,7 @@ def video_zusammenfuegen(lauf: Lauf, t: Bauteile) -> dict:
         fehlt = [szene["nr"] for szene, clip in clips if clip is None]
         if fehlt:
             raise _halten(lauf, "bau", f"Der Clip von Szene {fehlt[0]} fehlt. Beim Fortsetzen wird er neu gebaut.")
+        _person(lauf, t)                        # sie kann ihre Freigabe seit der letzten Szene verloren haben
         dauern = [{"dauer_s": szene["clip"]["dauer_s"]} for szene in stand["szenen"]]
         name = "probe-video.mp4" if daten["probe"] else "video.mp4"
         try:
@@ -629,7 +676,7 @@ def video_zusammenfuegen(lauf: Lauf, t: Bauteile) -> dict:
             raise _halten(lauf, "bau", video_zusammen.SATZ_VIDEO) from None
         video = {"datei": name, "dauer_s": dauer_s, "probe": daten["probe"]}
         ergebnis = video | video_texte.kopf(stand["gliederung"], dauern) | {
-            "hinweise": _stimmen_hinweise(stand["szenen"])}
+            "hinweise": _stimmen_hinweise(stand["szenen"]) + _lippen_hinweise(stand["szenen"])}
         lauf.schreiben_json("video.json", ergebnis)
         lauf.aendern(lambda stand: stand.update(video=video))
         lauf.protokoll("video_fertig", **video)

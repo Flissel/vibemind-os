@@ -55,9 +55,9 @@ README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
 # Obergrenze der README. Sie traegt nur, was die Anbindung wissen muss; eigene Saetze brauchen die Bildpruefung fuer
 # jeden Skill (Ersatzwerte, Render der Marke allein, die Ausnahme fuer ein leeres Stilblatt), "freigegeben heisst
 # nicht nutzbar", die Liste aus dem Register, der Fehler in Stufe 3 und Transkript und Messung aus dem Katalog. Dazu
-# kommt, was der Betreiber fuer einen Lauf der Regie, fuer das Vertonen und fuer die Mischung samt ihren Kosten wissen
-# muss.
-ZEILEN_MAX = 392
+# kommt, was der Betreiber fuer einen Lauf der Regie, fuer das Vertonen, fuer die Mischung samt ihren Kosten und fuer
+# eine Person als Figur wissen muss.
+ZEILEN_MAX = 397
 _PAKETE = ("spaces.video.regie.skills", "spaces.video.regie.katalog", "spaces.video.regie.werkzeuge")
 SCHEMA_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "schema"
 
@@ -69,6 +69,8 @@ _KEINE_CODENAMEN = {
     "MARKETING_VIDEO_MUSIK_ORDNER": "Umgebungsvariable, gelesen in spaces/marketing (video_zusammen)",
     "TON_DIENST_URL": "Umgebungsvariable, gelesen in spaces/marketing (video_stimme)",
     "TON_STIMMEN_ORDNER": "Umgebungsvariable, gelesen in spaces/marketing (video_stimme)",
+    "WERKBANK_LIPPEN_MAX_S": "Umgebungsvariable, gelesen in spaces/marketing (lippen)",
+    "WERKBANK_LIPPEN_URL": "Umgebungsvariable, gelesen in spaces/marketing (lippen)",
     "WERKBANK_ROWBOAT_QUELLEN": "Umgebungsvariable, gelesen in spaces/marketing (video_kontext)",
 }
 _CSS_FUNKTION = "CSS-Funktion"

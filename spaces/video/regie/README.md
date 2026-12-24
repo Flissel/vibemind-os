@@ -77,6 +77,7 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 | `WERKBANK_STIMME`, `TON_ELEVENLABS_STIMMEN`, `ELEVENLABS_API_KEY` | Stimme direkt über ElevenLabs |
 | `TON_DIENST_URL`, `TON_STIMMEN_ORDNER` | Stimme über den Sprech-Dienst |
 | `WERKBANK_ELEVENLABS_TAG`, `MARKETING_VIDEO_MUSIK_ORDNER` | mit Stimme: Szenen am Tag, Musik je Marke |
+| `WERKBANK_LIPPEN_URL`, `WERKBANK_LIPPEN_MAX_S` | Lippen-Laufzeit am PC, nur `http://127.0.0.1:<port>`; Sekunden je Szene |
 | `FASTEMBED_CACHE_PATH` | Ordner mit dem Messmodell, ohne das keine Bilder kommen |
 
 **Ergebnis** in `<VIDEO_REGIE_ARBEIT>/<kennung>/`: `video.mp4` (Probe: `probe-video.mp4`), `bericht.md`, `bericht.json`
@@ -129,6 +130,10 @@ still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `n
   von selbst. Fehlt eines, wird kein Bild beschafft, auch kein bezahltes.
 - **Was sie nicht sieht:** oft sehr große Schrift (ab etwa 140 Punkt Höhe) und stark verkürzte oder winzige Schrift auf
   Bildschirmen. Ob Hände stimmen und das Bild zum Satz passt, beurteilt sie nicht. Vor dem Veröffentlichen ansehen.
+- **Person als Figur:** nur mit `WERKBANK_LIPPEN_URL` und einer Person im Setup der Marke. Sie spricht in der ersten und
+  letzten Szene mit bewegten Lippen, sonst steht sie klein in der Ecke; Einschübe mit ihr gibt es noch nicht. Antwortet
+  die Laufzeit nicht, hält der Lauf vor dem Sprechen. Ist der Ton schon da, steht sie still, und der Bericht sagt es.
+  Ändert sich die Person oder verliert sie ihre Freigabe, hält der Lauf; fertige Clips und Videos löscht er nicht.
 - **Bericht:** Sekunden je Art, Bilder und Clips nach Herkunft, Credits (auch die des Films, wenn er mehr ausgab), jeder
   entfallene Einschub mit Grund. Er nennt, was das Video zeigt; Bezahltes, das darin fehlt, steht als eigener Satz da.
 
@@ -384,7 +389,7 @@ Skill-Machers liegt in `profile/video-skill-macher/` (ohne Werkzeuge, ein Modell
 
 ## Offene Nähte
 
-- Regie: keine eigene Figur der Marke, keine Anbindung an Rowboat und Datenbank (Stufe 4).
+- Regie: keine eigene Bildfigur der Marke, keine Anbindung an Rowboat und Datenbank (Stufe 4).
 - Wie die Standbilder eines Vorbilds zum Skill-Macher kommen, ist offen; bis dahin ist im Profil auch `vision` gesperrt.
 - Holen aus Adressen: Es gibt nur `KeinDownload`. `aus_adresse` nimmt jeden `holer`, den ein Aufrufer gibt; jeder
   Download braucht das Ja des Betreibers, darum gibt die Anbindung keinen. Bis dahin: Dateien aus `eingang/`.
