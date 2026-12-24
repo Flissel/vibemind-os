@@ -878,9 +878,13 @@ class NachtragenTests(Aufbau):
         kennung = self.aufgabe()
         self.stoerung = self.halten(10**6)
         self.assertIs(self.schritt(kennung, MAUS[0])["echt"], True)
+        # Hingesehen ist: Sonst hielte schon der fehlende Blick Maus und Tastatur auf, nicht das gesperrte Buch.
+        (self.ordner / f"{kennung}.json").write_text(json.dumps({**self.buch(kennung), "blick": True}), encoding="utf-8")
         for angaben in TASTATUR + MAUS + APPS:
-            with self.subTest(angaben["action"]), self.assertRaises(self.server.ToolError):
-                self.schritt(kennung, angaben)
+            with self.subTest(angaben["action"]):
+                with self.assertRaises(self.server.ToolError) as fehler:
+                    self.schritt(kennung, angaben)
+                self.assertEqual(str(fehler.exception), self.server.BUCH_UNLESBAR)
         self.assertEqual((len(self.posts), self.gestartet), (1, []))
 
 
