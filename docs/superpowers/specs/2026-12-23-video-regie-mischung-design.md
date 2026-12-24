@@ -44,12 +44,20 @@ Verstöße sind Ablehnungen der Szene wie bisher. Ohne Mischung (alte Läufe, `-
 
 ## Beschaffen
 
-Vor dem Bauen einer Runde beschafft das Programm alles, was offene Szenen brauchen, Clips zuerst. Je Motiv:
+Vor dem Bauen einer Runde beschafft das Programm alles, was offene Szenen brauchen: zuerst die Clips samt Startbild,
+dann je Szene den ersten Einschub, dann die übrigen. Reicht es nicht für alle, hat so doch jede Szene ein Bild. Je
+Motiv:
 
 1. **Bezahlt**, wenn der Lauf eine Obergrenze hat und der abgefragte Preis in den Rest passt.
 2. Sonst **lokal** über die Bilderzeugung am PC, wenn sie läuft. Sie wird nie gestartet und nie gestoppt, danach wird
    nur ihr Speicher freigegeben. Clips gibt es lokal nicht: Dort steht das Startbild als Bild.
 3. Sonst bleibt die Folie.
+
+Einen reinen Folienfilm soll es nur mit `--nur-folien` geben. Solange noch keine Szene gebaut ist, halten `starten` und
+`fortsetzen` darum vor jedem Modellaufruf, wenn ein Bild fehlen kann und weder der PC es erzeugt noch die Obergrenze es
+bezahlt. Der Satz nennt die Auswege: die Bilderzeugung am PC starten, den Lauf mit `--credits N` oder mit `--nur-folien`
+neu anlegen. Dasselbe gilt, wenn die Bildprüfung nicht bereit ist. Kein Halt bei `--trocken` und wenn alles schon da
+ist. Fällt etwas erst während des Laufs aus, bleibt es bei der Folie und einem Hinweis im Bericht.
 
 Regeln für Geld:
 
@@ -57,6 +65,10 @@ Regeln für Geld:
 - Jede Bestellung steht mit Preis im Bestellbuch (`medien/bestellbuch.json`), bevor sie abgeht. Steht sie dort, wird sie
   nie ein zweites Mal abgeschickt. Ohne Auftragsnummer wird nur gesucht.
 - Als ausgegeben zählt jede Bestellung, von der nicht sicher ist, dass sie nie abging. Verworfene Bilder zählen mit.
+- Darf der Lauf bezahlen, kann aber nicht zählen, was der Film schon ausgab, hält er beim Start, solange noch etwas zu
+  beschaffen sein kann. Der Satz nennt den Lauf, an dem es liegt, und was zu tun ist.
+- Ein Bild hängt nur am Motiv, ein Clip an Motiv und Bewegung: Ändert sich nur die Bewegung oder die Art, gilt das
+  Startbild weiter, mit seinen Versuchen.
 - Eine neue Runde nach dem Prüfer benutzt vorhandene Motive weiter. `vertonen` übernimmt sie samt Bestellbuch.
 - Der Trockenlauf bestellt nichts und ruft kein Modell; er zeichnet Musterbilder selbst.
 
@@ -72,7 +84,8 @@ Kein Bild und kein Clip kommt ohne bestandene Prüfung ins Video. Alles läuft a
 - **Doppelt:** fast gleiche Bilder im selben Lauf fallen durch.
 - **Clip:** mindestens 4,5 Sekunden, Querformat, bewegt sich, keine Schrift am Anfang, in der Mitte und am Ende.
 
-Kann die Prüfung selbst nicht laufen, wird nichts beschafft und nichts bestellt, und der Bericht sagt es. Fällt ein Bild
+Kann die Prüfung selbst nicht laufen, wird nichts beschafft und nichts bestellt: Schon der Start hält mit einem Satz zur
+Abhilfe; fällt sie erst während des Laufs aus, sagt es der Bericht. Fällt ein Bild
 durch, gibt es genau einen zweiten Versuch, danach bleibt die Folie. Das Schlagwort ist immer lesbar: Es steht weiß auf
 dem festen dunklen Streifen der Werkbank, selbst über einem weißen Bild rund 9 zu 1.
 
@@ -82,7 +95,10 @@ der Betreiber der letzte Blick.
 ## Bericht
 
 Anteile in Sekunden (Folien, Bilder, Clips, Figur), Zahl der Bilder und Clips je Weg, Credits ausgegeben und Obergrenze,
-dazu jeder Einschub, der entfiel, mit seinem Grund.
+dazu jeder Einschub, der entfiel, mit seinem Grund. Warum gar nichts bezahlt werden durfte, steht einmal oben.
+
+Der Prüfer erfährt je Einschub, ob ihn das Video zeigt (`im_video`). Er misst das Motiv am Satz, lastet ein fehlendes
+Bild nie der Szene an und urteilt nicht über das Aussehen der Bilder.
 
 ## Offen beim Betreiber
 

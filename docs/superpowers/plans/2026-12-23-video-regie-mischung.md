@@ -33,7 +33,8 @@ ffmpeg, pytest.
 
 1. Absturz zwischen Eintrag im Bestellbuch und Antwort: der nächste Start bestellt nicht noch einmal, sondern sucht.
 2. Obergrenze kleiner als ein Clip, aber größer als ein Bild: Startbild wird bezahlt, der Clip nicht, Bild statt Clip.
-3. Bilderzeugung am PC aus und Obergrenze 0: der Lauf wird ohne Halt fertig, nur mit Folien und Figur, Hinweis im Bericht.
+3. Bilderzeugung am PC fällt während des Laufs aus, Obergrenze 0: der Lauf wird ohne Halt fertig, nur mit Folien und
+   Figur, Hinweis im Bericht. Ist sie schon beim Start aus, hält er vor dem ersten Modellaufruf und nennt die Auswege.
 4. Medium verschwindet zwischen Beschaffen und Bauen (Datei gelöscht): Folie statt Halt.
 5. Der Agent schickt Unsinn in `mischung` (Text statt Liste, Zahl statt Objekt, `ab_satz` true): Ablehnungssatz, nie ein
    interner Fehler.
