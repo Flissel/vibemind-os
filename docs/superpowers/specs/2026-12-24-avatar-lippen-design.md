@@ -121,7 +121,14 @@ kurzer Ausgangsclip spart. Das klärt der Messlauf (Abschnitt „Speicher“), b
   Start und danach stündlich die Liste und entfernt aus seinem Zwischenspeicher jede Person, die nicht mehr darin
   steht, samt vorbereitetem Clip und allen Lippen-Clips. Die Stunde betrifft also nur liegende Dateien, nie die
   Verwendung. Scheitert das Lesen, bleibt alles stehen.
-- Fertige Videos entfernt der Widerruf nicht; die Markenseite sagt das beim Löschen.
+- Fertige Videos entfernt der Widerruf nicht; die Markenseite sagt das beim Löschen. Auch Videos, die beim Widerruf in
+  Arbeit sind, behalten die schon gebauten Szenen mit der Person und werden damit fertig; nur noch nicht gebaute
+  Szenen entstehen ohne sie. Die Markenseite sagt auch das und rät, solche Videos vorher zu verwerfen. Anhalten ist
+  ein Folgebau (siehe „Danach“).
+- Die beiden `marketing-api` teilen die Datenbank, nicht die Ablage. Liegt der Clip beim Widerruf nicht in der Ablage
+  der API, über die widerrufen wird, oder bleibt er dort liegen, sagt die Markenseite das (der Clip muss am anderen
+  Zugang gelöscht werden), und das Log warnt ohne Kennung und Namen. Ein Abgleich der Ablage gegen die Datenbank ist
+  ein Folgebau (siehe „Danach“).
 
 ### Vorbereitung am Rechner des Arbeiters
 
@@ -186,7 +193,11 @@ Die Regie ruft dieselben Funktionen wie der Arbeiter:
 - `lippen.figur_felder(werte, holen_bild, holen_clip) -> dict`: die Felder der Figur für `erklaer` (Kennung, Name,
   Schild, Ablage, Fassung, Art, Pfad von `bereit.mp4`, Kennzeichen) oder leer mit Grund.
 - `lippen.Lippen(url, kennung, fassung, bereit, max_s)` mit `clip(wav, ab_s, dauer_s) -> Path | None` und den
-  Zählern `ausfaelle` und `gekappt`.
+  Zählern `ausfaelle` und `gekappt`. `clip` antwortet aus drei Gründen mit nichts: Obergrenze je Szene erreicht
+  (`gekappt` steigt), Lauf gescheitert (`ausfaelle` steigt) oder eingestellt nach einem Zeitlimit oder einem
+  aufgegebenen Warten auf die Sperre (`ausfaelle` steigt, und die nur lesbare Eigenschaft `eingestellt` ist True;
+  danach läuft diese Instanz nicht mehr). Wer `Lippen` ruft, unterscheidet die Gründe an den Zählern und an
+  `eingestellt`. Der Arbeiter hält die Laufzeit nach `eingestellt` `lippen.SPERRE_S` lang für nicht bereit.
 - `video_slides.figur_von(erklaer)` statt `figur_dateien(erklaer["figur"])`, `video_slides.figur_fenster(plan,
   dauer_s, erklaer)` und das Feld `figur_clip` an Rahmen und Avatar-Schritt.
 
@@ -252,3 +263,11 @@ Nachbarsätze; wie viele Lippen-Clips je Fassung im Speicher bleiben (Vorgabe: d
    gibt, und ist deshalb ein eigener kleiner Bau nach Stufe 1.
 5. Das Schriftstück der Einwilligung bei der Person ablegen (eine Datei im Ordner der Marke, nur auf ihrer
    Markenseite sichtbar, beim Widerruf mit gelöscht).
+6. Videos in Arbeit beim Widerruf anhalten, statt sie mit den schon gebauten Szenen der Person fertig zu bauen.
+7. Die Ablage beider `marketing-api` gegen die Datenbank abgleichen: Clips von Personen, die es nicht mehr gibt,
+   entfernen (etwa nach einem Widerruf über die andere API).
+8. Ein Hinweis am fertigen Video, wenn es eine Person zeigt, deren Einwilligung inzwischen widerrufen ist. In der
+   Schlusswelle nicht gebaut: Die Prüfseite zeigt gespeicherte Hinweise nur für bekannte Schlüssel, dafür bräuchte
+   es eine Änderung an der Seite.
+9. Die Hinweise zu Lippen, Person und Bildfigur auf der Prüfseite zeigen (ihre Schlüssel in
+   `werkbank_pruefen.gespeicherte_hinweise` aufnehmen).
