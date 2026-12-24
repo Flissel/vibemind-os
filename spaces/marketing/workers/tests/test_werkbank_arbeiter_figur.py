@@ -13,8 +13,10 @@ import pytest
 from spaces.marketing.workers import werkbank_ablage
 from spaces.marketing.workers import werkbank_arbeiter as wa
 from spaces.marketing.workers.bild_worker import ApiFehler
+from spaces.marketing.workers.tests.kurzform_hilfen import KONZEPT, bilder_anlegen
 from spaces.marketing.workers.tests.test_werkbank_arbeiter import (AID_A, BILD, SATZ, F, FakeApi, Fragen,  # noqa: F401
                                                                     sprechen_fake, werk, wirft, zeile)
+from spaces.marketing.workers.tests.test_werkbank_arbeiter_kurzform import KurzApi
 from spaces.marketing.workers.tests.test_werkbank_arbeiter_motive import (ALLE_ERLEDIGT, REEL_MOTIVE,  # noqa: F401
                                                                           BildNeuApi, bild_neu, ohne_schlaf, reel_szene)
 from spaces.marketing.workers.werkbank_arbeiter import (PERSONEN_ABSTAND_S, PERSONEN_FEHLER_ABSTAND_S,
@@ -27,6 +29,7 @@ NAME = "Figurname Probe"                      # nie in einer Logzeile
 FASSUNG = "c" * 64
 TAG = f"{date.today():%Y_%m_%d}"
 ERKLAER = {"thema": "Thema", "beschreibung": "Text", "stil": "erklaer"}
+REEL_KURZ = {"thema": "Sauerteig", "kurzvideo": KONZEPT}
 SETUP_PERSON = {"figur": {"kennung": KENNUNG, "name": NAME, "schild": "KI-generiert", "fassung": FASSUNG,
                           "quelle": "ablage", "art": "person", "ausschnitt": "mitte"}, "figuren_gesperrt": []}
 SETUP_ABLAGE = {"figur": {"kennung": "eule", "name": "Eule", "schild": "Maskottchen", "fassung": "b" * 64,
@@ -283,7 +286,7 @@ def test_lippen_clips_weg_nach_renderfehler(F, tmp_path):
     assert ein_durchlauf(api, figur_felder=felder, lippen_bereit=lambda: True, personen=lambda: None,
                          **{**F, "rendern": render}) == "fehler"
     ordner = tmp_path / "0123abcd" / "s3"
-    assert (ordner / "index.html").is_file() and (ordner / "stimme.wav").is_file()   # der letzte Versuch bleibt
+    assert not (ordner / "index.html").exists() and (ordner / "stimme.wav").is_file()   # der Ton bleibt
     assert _ohne_lippen_clips(ordner) and api.rufe("szene_fehler")
 
 
@@ -304,6 +307,234 @@ def test_lippen_clips_weg_nach_einer_ausnahme_beim_melden(F, tmp_path):
     assert ein_durchlauf(api, figur_felder=felder, lippen_bereit=lambda: True, personen=lambda: None,
                          **{**F, "rendern": render}) == "fehler"
     assert _ohne_lippen_clips(tmp_path / "0123abcd" / "s3")
+
+
+# --- Fix-Runde 1, Punkt 1: nichts, was die Person zeigt, bleibt im Ordner einer gescheiterten Szene ----------------
+
+RENDER_DATEIEN = ["figur_zu.png", "figur_halb.png", "figur_offen.png", "index.html", "roh.mp4", "lippen-0.mp4"]
+
+
+class HochladenApi(SzenenApi):
+    hochladen_fehler = None
+
+    def hochladen(self, aid, name, pfad):
+        super().hochladen(aid, name, pfad)
+        if self.hochladen_fehler is not None:
+            raise self.hochladen_fehler
+
+
+def _scheitern(fall: str, setup: dict, felder: Felder, F) -> tuple[HochladenApi, Path]:
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    w = werk(szenen=[{**z, "stand": "text_ok"}], stand="text_ok", eingabe=dict(ERKLAER), setup=setup)
+    api = HochladenApi([w], nehmen={AID_A: z})
+    render = Render(dateien=RENDER_DATEIEN, fehler=RuntimeError("kaputt") if fall == "rendern" else None)
+    if fall == "hochladen":
+        api.hochladen_fehler = ApiFehler(503, "nicht erreichbar")
+    if fall == "melden":
+        api.clip_fehler = ApiFehler(503, "nicht erreichbar")
+    assert ein_durchlauf(api, figur_felder=felder, lippen_bereit=lambda: True, personen=lambda: None,
+                         **{**F, "rendern": render}) == "fehler"
+    assert len(render.aufrufe) == 1 and api.rufe("szene_fehler")
+    return api, tmp_ordner(F)
+
+
+def tmp_ordner(F) -> Path:
+    return Path(F["ordner"]("0123abcd", 3))
+
+
+@pytest.mark.parametrize("fall", ["rendern", "hochladen", "melden"])
+def test_person_scheitert_ordner_ohne_bilder_und_videos(F, tmp_path, fall):
+    _, ordner = _scheitern(fall, SETUP_PERSON, Felder(person_felder(tmp_path / "ablage")), F)
+    assert sorted(p.name for p in ordner.iterdir()) == ["stimme.wav"]     # nur der Ton der Szene
+    assert not (ordner / wa.PERSON_MARKE).exists()
+
+
+@pytest.mark.parametrize("fall", ["rendern", "hochladen", "melden"])
+def test_bildfigur_scheitert_ordner_wie_bisher(F, tmp_path, fall):
+    felder = Felder({"figur": "eule", "figur_name": "Eule", "schild": "Maskottchen", "figur_art": "mundbilder",
+                     "figur_ablage": str(tmp_path / "ablage"), "figur_fassung": "b" * 64})
+    _, ordner = _scheitern(fall, SETUP_ABLAGE, felder, F)
+    namen = sorted(p.name for p in ordner.iterdir())
+    erwartet = sorted({*RENDER_DATEIEN, "stimme.wav"} - {"lippen-0.mp4"})     # nur Lippen-Clips gehen (Regel 2)
+    videos = [n for n in namen if n.endswith(".mp4") and n not in RENDER_DATEIEN]
+    assert [n for n in namen if n not in videos] == erwartet
+    assert len(videos) == (0 if fall == "rendern" else 1)                  # das fertige Video der Szene bleibt
+
+
+def test_person_marke_vor_dem_rendern(F, tmp_path):
+    gesehen = []
+
+    def rendern(szene, gesprochen, marke, ordner, ziel, *rest, **kw):
+        pfad = Path(ordner) / wa.PERSON_MARKE
+        gesehen.append((pfad.is_file(), pfad.read_bytes() if pfad.is_file() else None))
+        Path(ziel).write_bytes(b"mp4")
+        return 12.0
+    api = _api(SETUP_PERSON)
+    assert ein_durchlauf(api, figur_felder=Felder(person_felder(tmp_path)), lippen_bereit=lambda: True,
+                         personen=lambda: None, **{**F, "rendern": rendern}) == "clip"
+    assert gesehen == [(True, b"")]                     # fester Name, leer: nichts, was jemanden kennzeichnet
+    api2 = _api(SETUP_ABLAGE)
+    gesehen.clear()
+    ein_durchlauf(api2, figur_felder=Felder({"figur": "eule", "figur_name": "Eule", "figur_art": "mundbilder"}),
+                  personen=lambda: None, **{**F, "rendern": rendern})
+    assert gesehen == [(False, None)]                   # eine Bildfigur bekommt keine Marke
+
+
+def _marke(szene: Path, mtime: float) -> None:
+    szene.mkdir(parents=True, exist_ok=True)
+    (szene / wa.PERSON_MARKE).write_bytes(b"")
+    os.utime(szene / wa.PERSON_MARKE, (mtime, mtime))
+
+
+def _dateien(szene: Path, mtime: float, namen=("figur_zu.png", "index.html", "szene-3-v1.mp4", "stimme.wav",
+                                                    "ablauf.json")) -> None:
+    szene.mkdir(parents=True, exist_ok=True)
+    for name in namen:
+        (szene / name).write_bytes(b"x")
+        os.utime(szene / name, (mtime, mtime))
+
+
+def test_aufraeumen_leert_alten_markierten_ordner(tmp_path):
+    jetzt = 100000.0
+    alt, frisch, ohne = (tmp_path / "0123abcd" / "s1", tmp_path / "0123abcd" / "s2", tmp_path / "0123abcd" / "s3")
+    for szene in (alt, frisch, ohne):
+        _dateien(szene, jetzt - 7200)
+    _marke(alt, jetzt - 3601)
+    _marke(frisch, jetzt - 60)
+    (alt / "zukunft.png").write_bytes(b"x")
+    os.utime(alt / "zukunft.png", (jetzt + 600, jetzt + 600))           # Zeitstempel in der Zukunft: bleibt
+    (alt / "schriften").mkdir()
+    assert wa._lippen_reste_aufraeumen(tmp_path, jetzt) == 4             # figur_zu, index, Video, Marke
+    assert sorted(p.name for p in alt.iterdir()) == ["ablauf.json", "schriften", "stimme.wav", "zukunft.png"]
+    voll = ["ablauf.json", "figur_zu.png", "index.html", "stimme.wav", "szene-3-v1.mp4"]
+    assert sorted(p.name for p in frisch.iterdir()) == sorted([*voll, wa.PERSON_MARKE])
+    assert sorted(p.name for p in ohne.iterdir()) == voll                 # ohne Marke: nur die Lippen-Regel
+
+
+def test_aufraeumen_marke_in_der_zukunft_und_als_ordner(tmp_path):
+    jetzt = 100000.0
+    zukunft, als_ordner = tmp_path / "0123abcd" / "s1", tmp_path / "0123abcd" / "s2"
+    for szene in (zukunft, als_ordner):
+        _dateien(szene, jetzt - 7200)
+    _marke(zukunft, jetzt + 3600)
+    (als_ordner / wa.PERSON_MARKE).mkdir()
+    assert wa._lippen_reste_aufraeumen(tmp_path, jetzt) == 0
+    assert (zukunft / "figur_zu.png").is_file() and (als_ordner / "figur_zu.png").is_file()
+
+
+def test_aufraeumen_markierter_ordner_hinter_verknuepfung(tmp_path, tmp_path_factory):
+    jetzt = time.time()
+    aussen = tmp_path_factory.mktemp("aussen_marke")
+    _dateien(aussen, jetzt - 7200)
+    _marke(aussen, jetzt - 7200)
+    (tmp_path / "0123abcd").mkdir()
+    link = tmp_path / "0123abcd" / "s5"
+    _verbinden(link, aussen)
+    try:
+        assert wa._lippen_reste_aufraeumen(tmp_path, jetzt) == 0
+        assert (aussen / "figur_zu.png").is_file() and (aussen / wa.PERSON_MARKE).is_file()
+    finally:
+        os.rmdir(link)
+
+
+def test_aufraeumen_markierter_ordner_im_durchlauf(F, tmp_path, monkeypatch):
+    monkeypatch.setattr(wa.video_figuren, "personen_aufraeumen", lambda gueltig, wurzel=None: 0)
+    szene = tmp_path / "0123abcd" / "s3"
+    _dateien(szene, time.time() - 7200)
+    _marke(szene, time.time() - 7200)
+    assert ein_durchlauf(FakeApi([]), personen=lambda: None, **F) == "leer"
+    assert sorted(p.name for p in szene.iterdir()) == ["ablauf.json", "stimme.wav"]
+
+
+def test_neuer_versuch_aus_behaltenem_ton_spricht_nicht_noch_einmal(bild_neu, tmp_path, monkeypatch):
+    """Nach "Bild neu" scheitert das Rendern aus dem behaltenen Ton; der Ordner der Szene wird geleert. Der naechste
+    Versuch liest den Ton aus der Ablage (nicht aus dem Ordner der Szene) und spricht nicht noch einmal."""
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    F = bild_neu
+    render = Render(dateien=RENDER_DATEIEN)
+    F["rendern"] = render
+    felder = Felder(person_felder(tmp_path / "ablage"))
+    api = BildNeuApi(motive=ALLE_ERLEDIGT)
+
+    def erzeugt(z):
+        api.werke = [werk(eingabe=REEL_MOTIVE, stand="text_ok", szenen=[{**z, "stand": "text_ok"}],
+                          setup=SETUP_PERSON)]
+        api.nehmen[AID_A] = z
+        return ein_durchlauf(api, fragen=wirft(AssertionError("Modell beruehrt")), figur_felder=felder,
+                             lippen_bereit=lambda: True, personen=lambda: None, **F)
+
+    assert erzeugt(reel_szene()) == "clip" and len(F["sprechen"].gerufen) == 1
+    z2 = reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)
+    render.fehler = RuntimeError("kaputt")
+    assert erzeugt(z2) == "fehler"
+    ordner = Path(F["ordner"](AID_A[:8], 1))
+    assert not [p.name for p in ordner.iterdir() if p.suffix in (".png", ".mp4", ".html")]
+    render.fehler = None
+    assert erzeugt(z2) == "clip"
+    assert len(F["sprechen"].gerufen) == 1 and len(render.aufrufe) == 3
+
+
+# --- Fix-Runde 1, Punkt 2: behaltener Ton und eine Person, deren Clip nicht bereit ist -----------------------------
+
+def test_behaltener_ton_person_nicht_bereit_wartet(bild_neu, tmp_path, monkeypatch):
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    F = bild_neu
+    render = Render()
+    F["rendern"] = render
+    felder = Felder(person_felder(tmp_path / "ablage"))
+    api = BildNeuApi(motive=ALLE_ERLEDIGT)
+
+    def erzeugt(z):
+        api.werke = [werk(eingabe=REEL_MOTIVE, stand="text_ok", szenen=[{**z, "stand": "text_ok"}],
+                          setup=SETUP_PERSON)]
+        api.nehmen[AID_A] = z
+        return ein_durchlauf(api, fragen=wirft(AssertionError("Modell beruehrt")), figur_felder=felder,
+                             lippen_bereit=lambda: True, personen=lambda: None, **F)
+
+    assert erzeugt(reel_szene()) == "clip" and len(F["sprechen"].gerufen) == 1
+    ton = werkbank_ablage.ton_ordner(AID_A, 1)
+    vorher = sorted(p.name for p in ton.iterdir())
+    z2 = reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)
+    felder.antwort = {"grund": "person_nicht_bereit"}
+    nehmen_vorher = len(api.rufe("szene_nehmen"))
+    assert erzeugt(z2) == "wartet"
+    assert len(F["sprechen"].gerufen) == 1 and len(render.aufrufe) == 1
+    assert len(api.rufe("szene_nehmen")) == nehmen_vorher                 # keine Leihe
+    assert sorted(p.name for p in ton.iterdir()) == vorher                # der behaltene Ton bleibt
+    assert [k for k, _ in _hinweise(api) if k.startswith("person_nicht_bereit")] == [f"person_nicht_bereit_{TAG}"]
+    assert (f"person_nicht_bereit_{TAG}", SATZ_PERSON_NICHT_BEREIT) in _hinweise(api)
+    felder.antwort = person_felder(tmp_path / "ablage")
+    assert erzeugt(z2) == "clip"
+    assert len(F["sprechen"].gerufen) == 1 and callable(render.aufrufe[1].kw["lippen"])
+
+
+# --- Fix-Runde 1, Punkt 3: Texte und Reel-Plan warten auf die Person ------------------------------------------------
+
+def test_texte_warten_auf_person(F, tmp_path):
+    z = [zeile(n, format="hoch") for n in (1, 2)]
+    api = FakeApi([werk(stand="text_ok", szenen=z, eingabe=dict(ERKLAER), setup=SETUP_PERSON)])
+    felder, fragen = Felder({"grund": "person_nicht_bereit"}), Fragen()
+    kw = dict(fragen=fragen, figur_felder=felder, lippen_bereit=lambda: True, personen=lambda: None, **F)
+    ein_durchlauf(api, **kw)
+    assert fragen.nachrichten == [] and api.zaehlt("aufruf") == 0
+    assert not [k for k, _ in _hinweise(api) if not k.startswith("person_nicht_bereit")]   # kein eigener Hinweis
+    felder.antwort = person_felder(tmp_path)
+    ein_durchlauf(api, **kw)
+    assert fragen.nachrichten                            # der naechste Durchlauf prueft gegen die Person
+
+
+def test_reel_plan_wartet_auf_person(F, tmp_path, monkeypatch):
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    bilder_anlegen(tmp_path, monkeypatch)
+    api = KurzApi([werk(eingabe=REEL_KURZ, setup=SETUP_PERSON)])
+    felder = Felder({"grund": "person_nicht_bereit"})
+    kw = dict(fragen=wirft(AssertionError("Modell beruehrt")), figur_felder=felder, lippen_bereit=lambda: True,
+              personen=lambda: None, **F)
+    assert ein_durchlauf(api, **kw) != "fehler"
+    assert api.zaehlt("kurzform") == 0 and not api.rufe("gliederung_aufgegeben")
+    assert not [k for k, _ in _hinweise(api) if not k.startswith("person_nicht_bereit")]
+    felder.antwort = person_felder(tmp_path / "ablage")
+    assert ein_durchlauf(api, **kw) == "gliederung" and api.zaehlt("kurzform") == 1
 
 
 # --- Aufraeumen -----------------------------------------------------------------------------------------------------
