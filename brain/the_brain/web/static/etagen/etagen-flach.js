@@ -106,7 +106,7 @@
       '</tbody></table>' + (rest > 0 ? '<a class="etg-mehr" data-mehr>weitere ' + rest + ' zeigen</a>' : '');
   }
 
-  const QUELLEN_KOPF = { ideen_aenderungen: 'Änderungen an der Datenbank der Ideen', desktop_aufgabenbuch: 'Desktop-Schleife',
+  const QUELLEN_KOPF = { ideen_aenderungen: 'Änderungen an der Datenbank der Ideen', desktop_aufgabenbuch: 'Desktop-Aufgabe',
     mirofish_dienst: 'MiroFish-Bewertung' };
   function uhrzeit(sekunden) {
     if (typeof sekunden !== 'number') return '';

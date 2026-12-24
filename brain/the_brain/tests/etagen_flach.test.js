@@ -274,7 +274,7 @@ test('Stufe 3 zeigt zwei Auftraege nacheinander und benennt die Quelle in Worten
   assert.equal((html.match(/Auftrag an /g) || []).length, 2);
   assert.match(F.spur([spurMit({ quelle: 'ideen_aenderungen', agent: 'ideen-werkzeuge', bereich: 'ideas', stand: 'fertig' })], '', {}),
     /Änderungen an der Datenbank der Ideen/);
-  assert.match(F.spur([spurMit({ quelle: 'desktop_aufgabenbuch', agent: 'desktop-schleife', bereich: 'desktop' })], '', {}), /Desktop-Schleife/);
+  assert.match(F.spur([spurMit({ quelle: 'desktop_aufgabenbuch', agent: 'desktop-schleife', bereich: 'desktop' })], '', {}), /Desktop-Aufgabe/);
 });
 
 test('Stufe 3: laufender Auftrag ohne Ende nennt den Beginn', () => {

@@ -228,9 +228,10 @@ Bestätigt das Gehirn einen Stopp nicht, legt der Sprachdienst die Datei `STOP` 
 liegt, führt der Werkzeug-Dienst keinen Schritt aus, auch keinen getippten.
 
 Ein [zweiter Ausführer](#zweiter-ausführer) klickt selbst, am Werkzeug-Dienst vorbei. Reagiert er auf den Stopp nicht, steht
-im Fenster: „Not-Aus gesetzt, aber das fremde Programm reagiert nicht. Bitte selbst eingreifen.“ Dann das Programm von Hand
-beenden. Das Gehirn versucht das Anhalten weiter, und zweimal Esc wirkt, bis es bestätigt ist. Nimmt das Gehirn danach
-keinen Auftrag an, das Gehirn neu starten.
+im Fenster: „Not-Aus gesetzt, aber das fremde Programm reagiert nicht. Bitte selbst eingreifen.“ Dann seinen
+[Starter neu starten](../starter/README.md#wenn-der-desktop-belegt-bleibt): Das Programm endet mit ihm. Das Gehirn
+versucht das Anhalten auch von selbst weiter, und zweimal Esc wirkt, bis es bestätigt ist. Neue Aufträge laufen erst wieder,
+wenn auch die Datei `STOP` weg ist.
 
 Den Ordner bestimmen:
 
@@ -258,18 +259,21 @@ Beide Einstellungen gehören in die Umgebung des **Gehirns**, nicht in die des S
 | Name | Vorgabe | Bedeutung |
 |---|---|---|
 | `VIBEMIND_DESKTOP_AUSFUEHRER` | `schleife` | `schleife` oder `zweiter`. Ein einzelner Auftrag an die Leitstelle kann es anders wünschen, der Sprachdienst tut das nicht |
-| `VIBEMIND_DESKTOP_ZWEITER_URL` | leer | Adresse des Programms auf diesem Rechner, vorgesehen ist `http://127.0.0.1:8183`. Läuft das Gehirn im Container, heißt derselbe Rechner von dort aus `http://host.docker.internal:8183` |
+| `VIBEMIND_DESKTOP_ZWEITER_URL` | leer | Adresse seines Starters auf diesem Rechner, vorgesehen ist `http://127.0.0.1:8183`. Läuft das Gehirn im Container, heißt derselbe Rechner von dort aus `http://host.docker.internal:8183` |
 
-**Bisher ist das nur ein Platzhalter.** Mit `zweiter` endet jede Aufgabe mit einem Grund, und die Schleife springt nicht ein:
+Das fremde Programm startet und beendet der [Starter](../starter/README.md), ein eigener kleiner Dienst. Dort stehen
+Einrichten, Ausprobieren und Grenzen. Ausgerollt ist er nicht, und mit dem echten Programm lief noch nichts.
 
-- Echte Klicks sind aus: „Der zweite Ausführer kann keinen Trockenlauf; echte Klicks sind aus.“
-- Keine Adresse eingetragen: „Der zweite Ausführer ist nicht eingerichtet.“
+Kann der zweite Ausführer nicht, endet die Aufgabe mit einem Grund, und die Schleife springt nicht ein. Zum Beispiel:
+
+- Keine Adresse eingetragen: „Der zweite Ausführer ist nicht eingerichtet.“ Sind dazu echte Klicks aus: „Der zweite
+  Ausführer kann keinen Trockenlauf; echte Klicks sind aus.“
 - Die Adresse zeigt nicht auf diesen Rechner: „Die Adresse des zweiten Ausführers ist nicht zulässig.“
 - Dort antwortet niemand: „Der zweite Ausführer läuft nicht.“
-- Dort antwortet jemand: „Der zweite Ausführer läuft, ist aber noch nicht angebunden.“
 
-**Vorsicht, bevor ein echtes Programm dahinterkommt:** Die Sperrliste (Kennwortmanager, Bank, private Fenster) und die
-Prüfung jedes einzelnen Schritts gelten für ein fremdes Programm nicht. Es klickt, was es will.
+**Vorsicht:** Die Prüfung jedes einzelnen Schritts gilt für das fremde Programm nicht. Es klickt, was es will. Die Sperrliste
+(Kennwortmanager, Bank, private Fenster) prüft der Starter nur vor dem Start und nur für die Fenster der einen App, die es
+bedienen soll.
 
 Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../probeaufgaben/README.md).
 
@@ -278,7 +282,8 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 - **Programme öffnen:** „Öffne Word“, „Kannst du bitte Excel starten?“ oder „Open the editor“ öffnet Editor, Chrome,
   Explorer, Word, Excel oder PowerPoint, sonst nichts. Das Programm startet ohne Datei und ohne Angaben aus dem Satz. Ist es
   schon offen, kommt es nach vorn. Dabei wird kein Modell gefragt, und es geht auch, wenn vorn ein gesperrtes Fenster
-  liegt, denn dort geschieht nichts. Was danach im Satz steht, läuft im neuen Fenster mit allen Prüfungen.
+  liegt, denn dort geschieht nichts. Was danach im Satz steht, läuft im neuen Fenster mit allen Prüfungen. Das alles gilt
+  für die Schleife. Der zweite Ausführer kennt nur Word, Excel und den Editor und fragt auch zum Öffnen das Modell.
 - **Word, Excel und PowerPoint im Text:** „Schreibe Hallo in Word“ und „Schreibe, die Zahlen stehen in der Excel-Tabelle“
   sind gleich gebaut. Darum holen solche Sätze kein Office-Programm nach vorn: Ist es nicht schon vorn, wird nichts getippt.
   Sicher geht „Öffne Word und schreibe Hallo“. Für ein anderes Ziel zuerst den Ort nennen: „Schreibe im Chat, die Zahlen
@@ -367,6 +372,5 @@ geprüft sind:
 ## Was zum Ausrollen gehört und nicht getan ist
 
 - den Schlüssel im Gehirn und beim Sprachdienst hinterlegen, `BRAIN_HTTP_WORKERS=1` sicherstellen
-- die Zeilen `"desktop_sprache": 8182` und `"desktop_zweiter_ausfuehrer": 8183` in die Port-Registry
-  `vibemind.config.json` eintragen
 - den Dienst mit dem Space starten lassen. Es gibt keine geplante Aufgabe und keinen Autostart
+- für den zweiten Ausführer die [Liste beim Starter](../starter/README.md#was-zum-ausrollen-gehört-und-nicht-getan-ist)

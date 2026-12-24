@@ -6,6 +6,7 @@ zu Sockets dieses Tests keine Verbindung.
 """
 from __future__ import annotations
 
+import ast
 import logging
 import re
 import socket
@@ -18,6 +19,7 @@ import pytest
 
 from core import desktop_ausfuehrer as modul
 from core import desktop_leitstelle
+from core.desktop_antwort import antwort_fuer_desktop
 from core.desktop_ausfuehrer import (
     ADRESSE, SCHALTER, SCHLEIFE, ZWEITER, ZweiterAusfuehrer, fahrer, fremd_fahren, gewaehlt, haengt, halt_setzen,
 )
@@ -480,6 +482,103 @@ def test_stopp_und_not_aus_und_zeitgrenze_rufen_stoppen(
     assert attrappe.gestoppt >= 1 and attrappe.zurueck.is_set()
 
 
+KLICKS = "VIBEMIND_DESKTOP_AUSFUEHREN"                     # liest der Werkzeug-Dienst, hier im selben Prozess
+
+
+@pytest.mark.parametrize("ueber_datei", [True, False], ids=["datei", "dienst"])
+def test_wer_echte_klicks_ausschaltet_haelt_den_laufenden_auftrag_an(echt, bauen, monkeypatch, ueber_datei):  # noqa: F811
+    if not ueber_datei:
+        monkeypatch.setattr(modul, "ordner", lambda: None)
+    attrappe = bauen("wartet")
+
+    def ausschalten():
+        attrappe.begonnen.wait(5)
+        monkeypatch.setenv(KLICKS, "0")
+
+    faden = im_faden(ausschalten)
+    ergebnis, buch = fahren(echt, attrappe)
+    faden.join(5)
+    assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == ("abgebrochen", "klicks_ausgeschaltet", "abgebrochen")
+    assert ergebnis["trocken"] is False and attrappe.gestoppt >= 1 and attrappe.zurueck.is_set()
+    assert buch["ergebnis"] == "Echte Klicks wurden ausgeschaltet, darum wurde der Auftrag angehalten."
+
+
+@pytest.mark.parametrize("wann", ["vor der Fahrt", "bei der Vorprüfung"])
+def test_sind_echte_klicks_vor_dem_start_schon_aus_beginnt_nichts(echt, bauen, monkeypatch, wann):  # noqa: F811
+    monkeypatch.setattr(modul, "ordner", lambda: None)
+    attrappe, kennung = bauen(), echt.start()              # im Buch steht: echte Klicks
+    if wann == "vor der Fahrt":
+        monkeypatch.setenv(KLICKS, "0")
+    else:
+        attrappe.beim_bereit = lambda: monkeypatch.setenv(KLICKS, "0")
+    ergebnis = fremd_fahren(attrappe)(kennung, AUFTRAG, werkzeug=echt.werkzeug)
+    assert (ergebnis["grund"], attrappe.auftraege) == ("klicks_ausgeschaltet", [])
+
+
+@pytest.mark.parametrize("angabe", ["fehlt", None, 0, "", "nein", True])
+@pytest.mark.parametrize("ueber_datei", [True, False], ids=["datei", "dienst"])
+def test_nur_ein_klares_aus_haelt_an(echt, bauen, monkeypatch, angabe, ueber_datei):  # noqa: F811
+    """Ein älterer Werkzeug-Dienst nennt den Schalter nicht: Dann bleibt alles wie bisher."""
+    if not ueber_datei:
+        monkeypatch.setattr(modul, "ordner", lambda: None)
+    attrappe, fragen = bauen("taub"), []
+
+    def werkzeug(name, argumente):
+        antwort = echt.werkzeug(name, argumente)
+        if name == "desktop_task_status":
+            antwort = {k: v for k, v in antwort.items() if k != "ausfuehren"}
+            if angabe != "fehlt":
+                antwort["ausfuehren"] = angabe
+            if attrappe.begonnen.is_set():
+                fragen.append(1)
+                if len(fragen) == 4:
+                    attrappe.loslassen.set()
+        return antwort
+
+    ergebnis, _ = fahren(echt, attrappe, werkzeug=werkzeug)
+    assert ergebnis["zustand"] == "fertig" and len(fragen) >= 4 and attrappe.gestoppt == 0
+
+
+@pytest.mark.parametrize("schalter", ["0", "1"])
+def test_der_schalter_aendert_an_einem_trockenlauf_nichts(trocken, bauen, monkeypatch, schalter):  # noqa: F811
+    attrappe = bauen("taub")
+    attrappe.kann_trocken = True
+
+    def spaeter():
+        attrappe.begonnen.wait(5)
+        monkeypatch.setenv(KLICKS, schalter)
+        time.sleep(0.2)
+        attrappe.loslassen.set()
+
+    faden = im_faden(spaeter)
+    ergebnis, _ = fahren(trocken, attrappe)
+    faden.join(5)
+    assert (ergebnis["zustand"], ergebnis["trocken"], attrappe.gestoppt) == ("fertig", True, 0)
+
+
+def test_haengt_die_frage_nach_dem_schalter_wirkt_ein_stopp_trotzdem_sofort(echt, bauen, monkeypatch):  # noqa: F811
+    attrappe, frei, fragen = bauen("wartet"), threading.Event(), []
+
+    def werkzeug(name, argumente):
+        if name == "desktop_task_status" and attrappe.begonnen.is_set():
+            fragen.append(1)
+            frei.wait(10)
+        return echt.werkzeug(name, argumente)
+
+    def anhalten_():
+        warte_bis(lambda: fragen)
+        time.sleep(0.2)                                    # viele Takte: Es bleibt bei der einen Frage
+        halt_setzen(kennung_im_ordner(echt))
+
+    faden, beginn = im_faden(anhalten_), time.monotonic()
+    try:
+        ergebnis, _ = fahren(echt, attrappe, werkzeug=werkzeug)
+        assert ergebnis["grund"] == "gestoppt" and time.monotonic() - beginn < 3 and len(fragen) == 1
+    finally:
+        frei.set()
+        faden.join(5)
+
+
 def test_wird_das_buch_unterwegs_unlesbar_wird_angehalten(echt, bauen, monkeypatch):  # noqa: F811
     monkeypatch.setattr(modul, "ordner", lambda: None)
     attrappe = bauen("wartet")
@@ -638,9 +737,11 @@ def test_ein_haengender_fremder_haelt_die_maus_und_sperrt_auch_die_schleife(echt
 
     anderer = bauen()
     for fahrer_ in (None, fremd_fahren(anderer)):          # Schleife und zweiter, im Hintergrund
-        ok, ergebnis, _ = start(echt, fahrer_)
+        ok, ergebnis, fehler = start(echt, fahrer_)
         assert (ok, ergebnis["grund"]) == (False, "maus_nicht_frei")
-        assert echt.buch(ergebnis["task_id"])["zustand"] == "abgebrochen"
+        assert antwort_fuer_desktop("desktop_task_start", ok, ergebnis, fehler) == grund_satz("maus_nicht_frei", ZWEITER)
+        buch = echt.buch(ergebnis["task_id"])              # auch der Schleife sagt das Buch, was hilft
+        assert (buch["zustand"], buch["ergebnis"]) == ("abgebrochen", grund_satz("maus_nicht_frei", ZWEITER))
     ok, ergebnis, _ = nach_aufgabenstart(                  # die Schleife ohne Hintergrund
         _start_umschlag(echt), herkunft="getippt", tagesrest=5,
         bindungen=lambda tagesrest: {"werkzeug": echt.werkzeug, "agent": echt.agent_mit(), "budget_rest": tagesrest})
@@ -699,8 +800,10 @@ def test_wirft_er_und_scheitert_das_anhalten_bleibt_der_platz_belegt(echt, bauen
         ergebnis, buch = fahren(echt, attrappe)
         assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == (
             "fehlgeschlagen", "reagiert_nicht", "fehlgeschlagen")
+        assert buch["ergebnis"] == grund_satz("reagiert_nicht", ZWEITER)
         assert haengt() and modul.reagiert_nicht() and modul.steht(ergebnis["task_id"]) is False
-        assert fahren(echt, bauen())[0]["grund"] == "maus_nicht_frei"
+        ergebnis, buch = fahren(echt, bauen())
+        assert (ergebnis["grund"], buch["ergebnis"]) == ("maus_nicht_frei", grund_satz("maus_nicht_frei", ZWEITER))
         warte_bis(lambda: len(rufe) >= 5)
         assert haengt() and caplog.text.count("stoppen: OSError") == 1 and "geheim" not in caplog.text
     finally:
@@ -846,7 +949,9 @@ def test_haengt_der_zweite_ist_kein_stopp_ok_und_nichts_neues_startet(brain, pe,
     naechster = bestellen(brain, {"text": AUFTRAG})[1]["id"]
     warte_bis(lambda: leitstelle().stand(naechster)["fertig"])
     assert leitstelle().stand(naechster)["zustand"] == "abgelehnt"
-    assert grund_satz("maus_nicht_frei") in leitstelle().stand(naechster)["bericht"]
+    # Der Auftrag ging an die Schleife. Aufgehalten hat ihn der zweite, und den Ausweg liest man auch hier.
+    bericht = leitstelle().stand(naechster)["bericht"]
+    assert grund_satz("maus_nicht_frei", ZWEITER) in bericht and "(zweiter Ausführer)" not in bericht
     assert openfang.nachrichten == [] and len(attrappe.auftraege) == 1
 
     attrappe.loslassen.set()
@@ -1028,6 +1133,235 @@ def test_jeder_grund_hat_einen_satz():
     ("zweiter_nicht_erreichbar", "Der zweite Ausführer läuft nicht."),
     ("zweiter_anbindung_fehlt", "Der zweite Ausführer läuft, ist aber noch nicht angebunden."),
     ("trockenlauf_nicht_moeglich", "Der zweite Ausführer kann keinen Trockenlauf; echte Klicks sind aus."),
+    ("klicks_ausgeschaltet", "Echte Klicks wurden ausgeschaltet, darum wurde der Auftrag angehalten."),
 ])
 def test_die_saetze_sind_woertlich_vereinbart(code, satz):
     assert grund_satz(code) == satz
+
+
+# --- Trockenlauf, Gründe und Schritte des zweiten --------------------------------------------
+
+
+class Anschluss(Verbindung):
+    """Eine Verbindung, die Trockenlauf kann und wie der Starter antwortet."""
+
+    kann_trocken = True
+
+    def __init__(self, antwort=None, grund=None):
+        super().__init__()
+        self.antwort = {"zustand": "fertig", "ergebnis": "ok"} if antwort is None else antwort
+        self.grund, self.trocken = grund, []
+
+    def bereit(self):
+        return self.grund
+
+    def auftrag(self, text, melden, halt, **mehr):
+        self.auftraege.append(text)
+        self.trocken.append(mehr)
+        melden("läuft seit 15 s")
+        return self.antwort
+
+
+@pytest.fixture
+def angeschlossen(monkeypatch):
+    monkeypatch.setattr(modul, "_erreichbar", lambda ziel, zeit_s: True)
+    return lambda verbindung: ZweiterAusfuehrer("http://127.0.0.1:8183", verbindung=verbindung)
+
+
+@pytest.mark.parametrize(("angabe", "kann"), [(True, True), (False, False), (1, False), ("ja", False), (None, False)])
+def test_trockenlauf_kann_er_nur_wenn_seine_verbindung_es_klar_sagt(angabe, kann):
+    verbindung = Anschluss()
+    verbindung.kann_trocken = angabe
+    zweiter_ = ZweiterAusfuehrer("http://127.0.0.1:8183", verbindung=verbindung)
+    assert (zweiter_.nimmt_trocken, zweiter_.kann_trocken) == (kann, kann)
+    zweiter_.fuehre("A", melden=print, halt=threading.Event(), trocken=False)
+    assert verbindung.trocken == [{"trocken": False} if kann else {}]
+
+
+def test_ohne_verbindung_oder_ohne_angabe_kann_er_keinen_trockenlauf():
+    for verbindung in (None, Verbindung()):
+        zweiter_ = ZweiterAusfuehrer("http://127.0.0.1:8183", verbindung=verbindung)
+        assert (zweiter_.nimmt_trocken, zweiter_.kann_trocken) == (False, False)
+
+
+def test_ohne_angabe_beim_aufruf_ist_es_ein_trockenlauf():
+    verbindung = Anschluss()
+    ZweiterAusfuehrer("x", verbindung=verbindung).fuehre("A", melden=print, halt=threading.Event())
+    assert verbindung.trocken == [{"trocken": True}]
+
+
+@pytest.mark.parametrize(("im_buch", "erwartet"), [
+    (True, True), (False, False), (None, True), ("nein", True), ("False", True), (0, True)])
+def test_nur_ein_klares_nein_im_buch_ist_kein_trockenlauf(echt, angeschlossen, im_buch, erwartet):  # noqa: F811
+    def werkzeug(name, argumente):
+        antwort = echt.werkzeug(name, argumente)
+        return {**antwort, "trocken": im_buch} if name == "desktop_task_status" else antwort
+
+    verbindung = Anschluss()
+    ergebnis, buch = fahren(echt, angeschlossen(verbindung), werkzeug=werkzeug)
+    assert verbindung.trocken == [{"trocken": erwartet}] and ergebnis["zustand"] == "fertig"
+    assert buch["ergebnis"] == ("Trockenlauf – nichts ausgeführt. ok" if erwartet else "ok")
+
+
+def test_fehlt_die_angabe_im_buch_ist_es_ein_trockenlauf(echt, angeschlossen):  # noqa: F811
+    def werkzeug(name, argumente):
+        antwort = echt.werkzeug(name, argumente)
+        return {k: v for k, v in antwort.items() if k != "trocken"} if name == "desktop_task_status" else antwort
+
+    verbindung = Anschluss()
+    ergebnis, _ = fahren(echt, angeschlossen(verbindung), werkzeug=werkzeug)
+    assert (verbindung.trocken, ergebnis["trocken"]) == ([{"trocken": True}], None)
+
+
+@pytest.mark.parametrize("nimmt", [None, False, 1, "ja"])
+def test_wer_trocken_nicht_klar_nimmt_bekommt_es_nicht(trocken, bauen, nimmt):  # noqa: F811
+    attrappe = bauen()                                     # ihr ``fuehre`` würfe bei einer Angabe mehr
+    attrappe.kann_trocken = True
+    if nimmt is not None:
+        attrappe.nimmt_trocken = nimmt
+    assert fahren(trocken, attrappe)[0]["zustand"] == "fertig" and attrappe.auftraege == [AUFTRAG]
+
+
+GRUENDE = {
+    "keine_ziel_app", "braucht_bestaetigung", "ziel_app_startet_nicht", "ziel_app_nicht_offen", "fenster_gesperrt",
+    "zweiter_beschaeftigt", "zweiter_nicht_eingerichtet", "zweiter_unvollstaendig", "zweiter_port_belegt",
+    "zweiter_abo_nicht_erreichbar", "zweiter_nicht_erreichbar", "zweiter_schluessel", "zweiter_aufruf_falsch",
+    "zweiter_anderer_laeuft", "zweiter_abgebrochen", "budget_erschoepft", "zeitgrenze", "gestoppt", "not_aus",
+}
+# Gründe der Schleife und dieses Moduls, ein erfundener und was gar kein Text ist.
+FREMDE_GRUENDE = ["rundengrenze", "agent_meldet_fertig", "von_aussen_beendet", "reagiert_nicht", "maus_nicht_frei",
+                  "zweiter_meldet_fertig", "ganz_neu", " gestoppt", "Not_Aus", "", None, True, ["gestoppt"], {"a": 1}]
+
+
+def test_die_erlaubten_gruende_sind_vereinbart():
+    assert modul.GRUENDE_DES_ZWEITEN == GRUENDE and isinstance(modul.GRUENDE_DES_ZWEITEN, frozenset)
+
+
+@pytest.mark.parametrize("grund", sorted(GRUENDE))
+def test_ein_erlaubter_grund_kommt_durch(echt, bauen, grund):  # noqa: F811
+    ergebnis, buch = fahren(echt, bauen(antwort={"zustand": "fehlgeschlagen", "grund": grund, "ergebnis": ""}))
+    assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == ("fehlgeschlagen", grund, "fehlgeschlagen")
+    assert buch["ergebnis"] == ergebnis["ergebnis"] == grund_satz(grund, ZWEITER)
+
+
+@pytest.mark.parametrize("grund", FREMDE_GRUENDE, ids=repr)
+@pytest.mark.parametrize("zustand", ["fehlgeschlagen", "abgebrochen"])
+def test_ein_anderer_grund_kommt_nie_durch(echt, bauen, zustand, grund):  # noqa: F811
+    ergebnis, buch = fahren(echt, bauen(antwort={"zustand": zustand, "grund": grund, "ergebnis": "x"}))
+    assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == (
+        "fehlgeschlagen", "zweiter_gescheitert", "fehlgeschlagen")
+    assert buch["ergebnis"] == "x"
+
+
+def test_zu_einem_erlaubten_grund_bleibt_der_text_des_programms(echt, bauen):  # noqa: F811
+    antwort = {"zustand": "fehlgeschlagen", "grund": "braucht_bestaetigung", "ergebnis": "Soll\nich senden?"}
+    assert fahren(echt, bauen(antwort=antwort))[1]["ergebnis"] == "Soll ich senden?"
+
+
+@pytest.mark.parametrize("grund", ["gestoppt", "not_aus", "budget_erschoepft", "rundengrenze"])
+def test_fertig_mit_einem_grund_bleibt_fertig(echt, bauen, grund):  # noqa: F811
+    ergebnis, _ = fahren(echt, bauen(antwort={"zustand": "fertig", "grund": grund, "ergebnis": "ok"}))
+    assert (ergebnis["zustand"], ergebnis["grund"]) == ("fertig", "zweiter_meldet_fertig")
+
+
+@pytest.mark.parametrize("grund", sorted(GRUENDE))
+def test_abgebrochen_ist_nur_was_angehalten_wurde(echt, bauen, grund):  # noqa: F811
+    attrappe = bauen(antwort={"zustand": "abgebrochen", "grund": grund, "schritte": 2})
+    ergebnis, buch = fahren(echt, attrappe)
+    zustand = "abgebrochen" if grund in ("gestoppt", "not_aus") else "fehlgeschlagen"
+    assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == (zustand, grund, zustand)
+    assert attrappe.gestoppt == 1
+    if grund == "gestoppt":                                # etwa zweimal Esc, vom Programm selbst bemerkt
+        assert einzelbericht(eintrag_aus_abschluss({**ergebnis, "aufgabe": buch})) == (
+            f"Angehalten: {AUFTRAG}. Bis dahin: 2 Schritte (zweiter Ausführer).")
+
+
+@pytest.mark.parametrize(("grund", "erwartet"), [
+    (None, None), *((g, g) for g in sorted(GRUENDE)),
+    *((g, "zweiter_gescheitert") for g in FREMDE_GRUENDE if g is not None),
+    ("zweiter_anbindung_fehlt", "zweiter_gescheitert"), (False, "zweiter_gescheitert")], ids=repr)
+def test_die_verbindung_sagt_ob_sie_bereit_ist(angeschlossen, grund, erwartet):
+    assert angeschlossen(Anschluss(grund=grund)).bereit() == erwartet
+
+
+def test_die_verbindung_wird_erst_nach_den_eigenen_pruefungen_gefragt(monkeypatch):
+    verbindung, gefragt = Anschluss(), []
+    verbindung.bereit = lambda: gefragt.append(1)
+    monkeypatch.setattr(modul, "_erreichbar", lambda ziel, zeit_s: False)
+    adressen = ("", "http://192.0.2.7", "http://127.0.0.1:1")
+    assert [ZweiterAusfuehrer(a, verbindung=verbindung).bereit() for a in adressen] == [
+        "zweiter_nicht_eingerichtet", "zweiter_adresse_unzulaessig", "zweiter_nicht_erreichbar"]
+    assert gefragt == []
+
+
+def test_ist_die_verbindung_nicht_bereit_faehrt_nichts(echt, angeschlossen):  # noqa: F811
+    verbindung = Anschluss(grund="zweiter_port_belegt")
+    ergebnis, buch = fahren(echt, angeschlossen(verbindung))
+    assert (ergebnis["zustand"], ergebnis["grund"], verbindung.auftraege) == ("fehlgeschlagen", "zweiter_port_belegt", [])
+    assert buch["ergebnis"] == "Der Port, den der zweite Ausführer braucht, ist belegt."
+
+
+@pytest.mark.parametrize("zustand", ["fertig", "fehlgeschlagen"])
+@pytest.mark.parametrize(("schritte", "erwartet"), [
+    (3, 3), (0, 0), (True, 2), (False, 2), (-1, 2), ("5", 2), (3.0, 2), (None, 2), ([1], 2)], ids=repr)
+def test_echte_schritte_gehen_vor_der_zahl_der_meldungen(echt, bauen, schritte, erwartet, zustand):  # noqa: F811
+    attrappe = bauen(meldungen=["läuft seit 15 s", "läuft seit 30 s"],
+                     antwort={"zustand": zustand, "ergebnis": "ok", "schritte": schritte})
+    assert fahren(echt, attrappe)[0]["aufrufe"] == erwartet
+
+
+def test_auch_nach_einem_stopp_zaehlen_die_echten_schritte(echt, bauen):  # noqa: F811
+    attrappe = bauen("wartet", meldungen=["läuft seit 15 s"], antwort={"zustand": "abgebrochen", "schritte": 4})
+    im_faden(lambda: attrappe.begonnen.wait(5) and halt_setzen(kennung_im_ordner(echt)))
+    ergebnis, _ = fahren(echt, attrappe)
+    assert (ergebnis["grund"], ergebnis["aufrufe"]) == ("gestoppt", 4)
+
+
+def test_jeder_grund_des_starters_ist_bekannt_und_hat_einen_satz():
+    """Alles, was dort wie ein Grund aussieht. Kommt einer dazu, fällt er hier auf."""
+    andere = {"haelt_an", "seit_s"}               # ein Zustand und ein Feld
+    gefunden = set()
+    for name in ("auswertung", "lauf", "zielapp", "einstellungen"):
+        baum = ast.parse((ROOT / f"spaces/desktop/starter/{name}.py").read_text(encoding="utf-8"))
+        texte = {k.value for k in ast.walk(baum) if isinstance(k, ast.Constant) and isinstance(k.value, str)}
+        gefunden |= {s for s in texte if re.fullmatch(r"[a-z]+(_[a-z]+)+|gestoppt|zeitgrenze", s)}
+    gefunden -= andere
+    assert {"ziel_app_nicht_offen", "zweiter_port_belegt", "zweiter_unvollstaendig", "gestoppt"} <= gefunden
+    assert gefunden <= GRUENDE | {"zweiter_gescheitert", "zweiter_meldet_fertig"}
+    assert [g for g in GRUENDE | {"zweiter_gescheitert"} if grund_satz(g).startswith(GRUND_UNBEKANNT)] == []
+
+
+# --- Lebenszeichen und Fehler mit Grund ------------------------------------------------------
+
+
+@pytest.mark.parametrize("antwort", [{"zustand": "fehlgeschlagen", "grund": "zeitgrenze"}, {"zustand": "fertig"}, None])
+def test_lebenszeichen_einer_verbindung_sind_nie_schritte(echt, angeschlossen, antwort):  # noqa: F811
+    verbindung = Anschluss()
+    verbindung.antwort = antwort
+    ergebnis, _ = fahren(echt, angeschlossen(verbindung))
+    assert ergebnis["aufrufe"] == 0
+
+
+@pytest.mark.parametrize(("angabe", "erwartet"), [
+    ("zweiter_abgebrochen", "zweiter_abgebrochen"), ("nur_lokal", "zweiter_gescheitert"),
+    (None, "zweiter_gescheitert"), (5, "zweiter_gescheitert")])
+def test_ein_fehler_kann_einen_erlaubten_grund_tragen(echt, bauen, angabe, erwartet):  # noqa: F811
+    class MitGrund(RuntimeError):
+        grund = angabe
+
+    attrappe = bauen()
+
+    def fuehre(auftrag, *, melden, halt):
+        raise MitGrund("geheimer Satz")
+
+    attrappe.fuehre = fuehre
+    ergebnis, buch = fahren(echt, attrappe)
+    assert (ergebnis["zustand"], ergebnis["grund"], buch["zustand"]) == ("fehlgeschlagen", erwartet, "fehlgeschlagen")
+    assert attrappe.gestoppt == 1 and "geheim" not in str(ergebnis) + str(buch)
+
+
+def test_ein_gesperrtes_fenster_heisst_beim_zweiten_anders(echt, bauen, angeschlossen):  # noqa: F811
+    satz = "Ein Fenster der App steht auf der Sperrliste."
+    antwort = {"zustand": "fehlgeschlagen", "grund": "fenster_gesperrt", "ergebnis": ""}
+    for ausfuehrer in (bauen(antwort=antwort), angeschlossen(Anschluss(grund="fenster_gesperrt"))):
+        assert fahren(echt, ausfuehrer)[1]["ergebnis"] == satz

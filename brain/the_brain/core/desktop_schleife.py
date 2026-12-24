@@ -1031,11 +1031,11 @@ def nach_aufgabenstart(
                          "desktop.task: nur aus getippter Eingabe")
     gebunden = {**gebunden, "spur": spur, "herkunft": str(herkunft)}
     nachweis = {k: (laufzeit or {}).get(k) for k in ("plan_id", "plan_revision", "correlation_id", "step_id")}
-    from .desktop_ausfuehrer import haengt  # erst hier: Das Modul braucht dieses
+    from .desktop_ausfuehrer import ZWEITER, haengt  # erst hier: Das Modul braucht dieses
+    from .desktop_bericht import grund_satz
 
     def maus_nicht_frei() -> tuple[bool, Any, Optional[str]]:
-        return abbrechen("maus_nicht_frei", "Der zweite Ausführer hat nicht angehalten, die Maus ist nicht frei.",
-                         "desktop.task: maus_nicht_frei")
+        return abbrechen("maus_nicht_frei", grund_satz("maus_nicht_frei", ZWEITER), "desktop.task: maus_nicht_frei")
 
     if not hintergrund:
         if haengt():

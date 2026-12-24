@@ -243,3 +243,53 @@ def test_die_gruende_der_leitstelle_haben_einen_satz(code):
 def test_unbekannter_grund_nennt_den_code():
     assert grund_satz("etwas_neues") == "Der Grund ist nicht bekannt. (etwas_neues)"
     assert grund_satz(None) == UNBEKANNT
+
+
+@pytest.mark.parametrize(("code", "satz"), [
+    ("keine_ziel_app", "Der Auftrag nennt nicht klar genau eine App als Ziel. "
+                       "Am besten so: „Schreibe im Editor …“ oder „Öffne Word und …“."),
+    ("braucht_bestaetigung", "Ein Schritt hätte eine Bestätigung gebraucht und wurde deshalb nicht ausgeführt."),
+    ("ziel_app_startet_nicht", "Die gemeinte App ließ sich nicht öffnen."),
+    ("ziel_app_nicht_offen", "Die gemeinte App ist nicht offen; im Trockenlauf wird sie nicht gestartet."),
+    ("zweiter_beschaeftigt", "Der zweite Ausführer ist mit seinem letzten Lauf noch nicht zu Ende."),
+    ("zweiter_unvollstaendig", "Das Programm des zweiten Ausführers ist nicht vollständig installiert."),
+    ("zweiter_port_belegt", "Der Port, den der zweite Ausführer braucht, ist belegt."),
+    ("zweiter_abo_nicht_erreichbar", "Der Abo-Zugang für den zweiten Ausführer antwortet nicht."),
+    ("zweiter_schluessel",
+     "Der zweite Ausführer nimmt den Schlüssel nicht an, oder die Uhren gehen mehr als eine Minute auseinander."),
+    ("zweiter_aufruf_falsch", "Der zweite Ausführer wurde falsch aufgerufen; das ist ein Fehler im Starter."),
+    ("zweiter_anderer_laeuft", "Es läuft schon ein anderes Freefall."),
+    ("zweiter_abgebrochen", "Der zweite Ausführer brach unerwartet ab."),
+])
+def test_die_saetze_des_zweiten_sind_woertlich_vereinbart(code, satz):
+    assert grund_satz(code) == satz
+
+
+def test_beim_zweiten_genuegt_irgendein_gesperrtes_fenster_der_app():
+    alt, neu = "Das aktive Fenster steht auf der Sperrliste.", "Ein Fenster der App steht auf der Sperrliste."
+    assert [grund_satz("fenster_gesperrt", a) for a in (None, "schleife", "drittes", "zweiter")] == [alt, alt, alt, neu]
+    assert grund_satz("fenster_gesperrt") == alt
+    assert grund_satz("zeitgrenze", "zweiter") == grund_satz("zeitgrenze")
+    gesperrt = eintrag(zustand="fehlgeschlagen", grund="fenster_gesperrt")
+    assert alt in einzelbericht(gesperrt) and alt in sammelbericht([gesperrt])
+    zweiter = {**gesperrt, "ausfuehrer": "zweiter"}
+    assert neu in einzelbericht(zweiter) and neu in sammelbericht([zweiter]) and alt not in einzelbericht(zweiter)
+
+
+HILFE = "Bleibt es dabei, hilft ein Neustart des Starters."
+
+
+def test_haelt_der_zweite_nicht_an_sagt_der_satz_was_hilft():
+    assert grund_satz("reagiert_nicht", "zweiter") == f"{grund_satz('reagiert_nicht')} {HILFE}"
+    assert "Starter" not in grund_satz("reagiert_nicht") + grund_satz("reagiert_nicht", "schleife")
+    haengt = eintrag(zustand="fehlgeschlagen", grund="reagiert_nicht", ausfuehrer="zweiter")
+    assert HILFE in einzelbericht(haengt)
+    assert HILFE not in einzelbericht({**haengt, "ausfuehrer": None})
+
+
+@pytest.mark.parametrize("ausfuehrer", [None, "schleife", "zweiter"])
+def test_ist_die_maus_nicht_frei_steht_der_ausweg_bei_jedem_auftrag(ausfuehrer):
+    """Aufgehalten hat ihn immer der zweite, auch einen Auftrag für die Schleife."""
+    assert grund_satz("maus_nicht_frei", ausfuehrer).endswith(f"die Maus ist nicht frei. {HILFE}")
+    abgelehnt = eintrag(zustand="abgelehnt", grund="maus_nicht_frei", ausfuehrer=ausfuehrer)
+    assert HILFE in einzelbericht(abgelehnt) and HILFE in sammelbericht([abgelehnt])

@@ -126,9 +126,10 @@ class Leitstelle:
     def __init__(self, *, starten: Callable[[Auftrag], dict], anhalten: Callable[[str], bool],
                  laufende: Callable[[], Optional[str]], haelt_maus: Callable[[], Optional[str]] = lambda: None,
                  reagiert_nicht: Callable[[], bool] = lambda: False,
+                 rest_anhalten: Callable[[], Optional[bool]] = lambda: None,
                  uhr: Callable[[], float] = time.time, pause: float = 0.2, mit_faden: bool = True) -> None:
         self._starten, self._anhalten, self._laufende = starten, anhalten, laufende
-        self._haelt_maus, self._reagiert_nicht = haelt_maus, reagiert_nicht
+        self._haelt_maus, self._reagiert_nicht, self._rest_anhalten = haelt_maus, reagiert_nicht, rest_anhalten
         self._uhr, self._pause, self._mit_faden = uhr, pause, mit_faden
         self._sperre = threading.Lock()
         self._faden: Optional[threading.Thread] = None
@@ -226,6 +227,9 @@ class Leitstelle:
         Sein Ausgang zählt. Der Aufrufer muss ihn erfahren, also wartet der Stopp darauf, aber
         nicht endlos: Ein offener Ausgang ist kein Erfolg. Scheitert schon das sofortige Anhalten,
         wartet er nicht: Der Aufrufer soll gleich zum Not-Aus greifen können.
+
+        Zuletzt der Starter des zweiten Ausführers: Dort kann noch ein Lauf klicken, den dieses Gehirn nach einem
+        Neustart nicht mehr kennt. Bestätigt er das Anhalten nicht, ist es kein Erfolg.
         """
         with self._sperre:
             start, aktiv = self._start, self._aktiv
@@ -247,8 +251,15 @@ class Leitstelle:
                 ok, zuletzt = start.ausgang
                 angehalten = (zuletzt or angehalten) if ok else None
                 verworfen += start.verworfen if erster_stopp else 0
+        rest = self._rest_anhalten() if ok else None
+        if rest is False:
+            ok, angehalten = False, None
         blind = ok and angehalten is None and mehrere_prozesse()
-        if blind:
+        if ok and rest and not blind:
+            angehalten = angehalten or desktop_ausfuehrer.ZWEITER
+        if rest is False:
+            text = "Beim Starter des zweiten Ausführers läuft vielleicht noch ein Auftrag; das Anhalten ist nicht bestätigt."
+        elif blind:
             ok = False
             text = ("Hier lief keine Desktop-Aufgabe. Das Gehirn hat aber mehrere Prozesse, und ob in einem anderen "
                     "eine läuft, ist nicht bekannt.")
@@ -559,7 +570,8 @@ def leitstelle(plan_executor: Any = None) -> Leitstelle:
         if _EINZIGE is None:
             _EINZIGE = Leitstelle(starten=_starten_im_betrieb, anhalten=anhalten, laufende=laufende_aufgabe,
                                   haelt_maus=desktop_ausfuehrer.haelt_maus,
-                                  reagiert_nicht=desktop_ausfuehrer.reagiert_nicht)
+                                  reagiert_nicht=desktop_ausfuehrer.reagiert_nicht,
+                                  rest_anhalten=desktop_ausfuehrer.rest_anhalten)
         return _EINZIGE
 
 

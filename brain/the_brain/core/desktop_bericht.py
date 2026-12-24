@@ -29,6 +29,7 @@ _TROCKEN_VORSATZ = re.compile(r"^Trockenlauf – nichts ausgeführt[.,]\s*")
 # Die Schleife ist der Regelfall und wird nicht genannt.
 _FREMD = {"zweiter": "zweiter Ausführer"}
 
+# Nur feste Texte: Der Rahmen für Probeaufgaben liest diese Tabelle aus dem Quelltext.
 _GRUND = {
     # Leitstelle und Start
     "gestoppt": "Die Aufgabe wurde angehalten.",
@@ -81,15 +82,38 @@ _GRUND = {
     "zweiter_nicht_erreichbar": "Der zweite Ausführer läuft nicht.",
     "zweiter_anbindung_fehlt": "Der zweite Ausführer läuft, ist aber noch nicht angebunden.",
     "trockenlauf_nicht_moeglich": "Der zweite Ausführer kann keinen Trockenlauf; echte Klicks sind aus.",
+    "klicks_ausgeschaltet": "Echte Klicks wurden ausgeschaltet, darum wurde der Auftrag angehalten.",
     "zweiter_gescheitert": "Der zweite Ausführer hat die Aufgabe nicht geschafft.",
+    "keine_ziel_app": "Der Auftrag nennt nicht klar genau eine App als Ziel. "
+                      "Am besten so: „Schreibe im Editor …“ oder „Öffne Word und …“.",
+    "braucht_bestaetigung": "Ein Schritt hätte eine Bestätigung gebraucht und wurde deshalb nicht ausgeführt.",
+    "ziel_app_startet_nicht": "Die gemeinte App ließ sich nicht öffnen.",
+    "ziel_app_nicht_offen": "Die gemeinte App ist nicht offen; im Trockenlauf wird sie nicht gestartet.",
+    "zweiter_beschaeftigt": "Der zweite Ausführer ist mit seinem letzten Lauf noch nicht zu Ende.",
+    "zweiter_unvollstaendig": "Das Programm des zweiten Ausführers ist nicht vollständig installiert.",
+    "zweiter_port_belegt": "Der Port, den der zweite Ausführer braucht, ist belegt.",
+    "zweiter_abo_nicht_erreichbar": "Der Abo-Zugang für den zweiten Ausführer antwortet nicht.",
+    "zweiter_schluessel": "Der zweite Ausführer nimmt den Schlüssel nicht an, oder die Uhren gehen mehr als eine "
+                          "Minute auseinander.",
+    "zweiter_aufruf_falsch": "Der zweite Ausführer wurde falsch aufgerufen; das ist ein Fehler im Starter.",
+    "zweiter_anderer_laeuft": "Es läuft schon ein anderes Freefall.",
+    "zweiter_abgebrochen": "Der zweite Ausführer brach unerwartet ab.",
     "reagiert_nicht": "Der zweite Ausführer hat nicht angehalten; bis er endet, startet keine neue Desktop-Aufgabe.",
-    "maus_nicht_frei": "Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.",
+    # Trifft jeden weiteren Auftrag, auch einen für die Schleife. Darum steht der Ausweg hier für alle.
+    "maus_nicht_frei": "Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei. "
+                       "Bleibt es dabei, hilft ein Neustart des Starters.",
+}
+
+# Fährt ein fremdes Programm, genügt irgendein gesperrtes Fenster der App. Hält es nicht an, endet es mit dem Starter.
+_GRUND_FREMD = {
+    "fenster_gesperrt": "Ein Fenster der App steht auf der Sperrliste.",
+    "reagiert_nicht": _GRUND["reagiert_nicht"] + " Bleibt es dabei, hilft ein Neustart des Starters.",
 }
 
 
-def grund_satz(grund: Optional[str]) -> str:
+def grund_satz(grund: Optional[str], ausfuehrer: Optional[str] = None) -> str:
     """Der Grund als Satz; ein unbekannter Code steht in Klammern dahinter."""
-    satz = _GRUND.get(str(grund or ""))
+    satz = (_GRUND_FREMD.get(str(grund)) if ausfuehrer in _FREMD else None) or _GRUND.get(str(grund or ""))
     if satz:
         return satz
     code = _zitat(grund, MAX_GRUND_ZEICHEN)
@@ -124,7 +148,7 @@ def eintrag_aus_abschluss(abschluss: Mapping[str, Any]) -> dict[str, Any]:
     anzahl = len(schritte) if isinstance(schritte, (list, tuple)) else 0
     fremd = {}
     if abschluss.get("ausfuehrer") in _FREMD:
-        # Ein fremdes Programm schreibt nicht ins Buch; gezählt sind seine Meldungen.
+        # Ein fremdes Programm schreibt nicht ins Buch; gezählt sind die Schritte, die es selbst nennt.
         fremd, anzahl = {"ausfuehrer": abschluss["ausfuehrer"]}, int(abschluss.get("aufrufe") or 0)
     if grund == abschluss.get("grund") and abschluss.get("hinweis"):
         fremd["hinweis"] = str(abschluss["hinweis"])    # eigener Satz der Schleife, genauer als der feste zum Grund
@@ -173,7 +197,8 @@ def _teile(eintrag: Mapping[str, Any]) -> tuple[str, str]:
         return vorsatz, " ".join(teil for teil in (titel, _ergebnis(eintrag), umfang) if teil)
     if eintrag.get("zustand") == "abgebrochen" and eintrag.get("grund") in ANGEHALTEN:
         return "Angehalten: ", f"{titel} Bis dahin: {schritte}{f' ({fremd})' if fremd else ''}."
-    warum = _satz(eintrag.get("hinweis"), MAX_ERGEBNIS_ZITAT) or grund_satz(eintrag.get("grund"))
+    warum = (_satz(eintrag.get("hinweis"), MAX_ERGEBNIS_ZITAT)
+             or grund_satz(eintrag.get("grund"), eintrag.get("ausfuehrer")))
     return _NICHT_GESCHAFFT, f"{titel} {warum} {umfang}"
 
 
