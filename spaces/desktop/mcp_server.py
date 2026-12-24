@@ -364,6 +364,15 @@ def _sichtbare_fenster() -> tuple[list[dict[str, Any]], bool]:
     return liste[:FENSTER_HOECHSTENS], any(f["gesperrt"] or not f["programm"] for f in liste)
 
 
+def _ohne_programm(programm: Any) -> bool:
+    """Nennt Windows das Programm nicht (``blick.programm_aus_pid`` gibt dann ""), prueft die Sperrliste nur den Titel.
+
+    Wer handelt, muss das Fenster dann fuer nicht pruefbar halten, aber erst nach der Sperrliste: Was am Titel oder
+    an einem Element schon gesperrt ist, bleibt gesperrt.
+    """
+    return not str(programm or "").strip()
+
+
 def _aktives_fenster() -> Optional[dict[str, Any]]:
     """Wie ``_fenster_pruefen``, ohne den Grund der Sperre."""
     return _fenster_pruefen()[0]
@@ -380,7 +389,7 @@ def _fenster_pruefen() -> tuple[Optional[dict[str, Any]], Optional[dict[str, str
 
     Geprueft werden bis zu 200 Elemente (ein Kennwortfeld steht oft erst weit
     hinten). Ist das Fenster schon am Programm oder Titel gesperrt, wird der Dienst nicht gefragt.
-    Wirft ToolError, wenn der Dienst die Elemente nicht liefert.
+    Wirft ToolError, wenn der Dienst die Elemente nicht liefert oder das Programm des Fensters nicht bekannt ist.
     """
     vorn = blick.vordergrund()
     if vorn is not None and blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
@@ -401,6 +410,8 @@ def _fenster_pruefen() -> tuple[Optional[dict[str, Any]], Optional[dict[str, str
         return None, {"grund": "fenster"}
     if blick.gesperrt(programm, titel, alle):
         return None, {"grund": "inhalt", "programm": blick.programm_kurz(programm)}
+    if _ohne_programm(programm):
+        raise ToolError("fenster_nicht_pruefbar: Windows nennt das Programm des aktiven Fensters nicht")
     # hwnd des Fensters, das der Dienst gelesen und das die Sperrliste geprueft hat (fuer die Pruefung,
     # ob ein Klick wirklich dieses Fenster trifft). None, wenn weder Dienst noch Windows es nennen.
     hwnd = fenster.get("hwnd") if isinstance(fenster.get("hwnd"), int) and not isinstance(fenster.get("hwnd"), bool) else None
@@ -423,7 +434,7 @@ def _bildschirm_gesperrt() -> bool:
     Die Element-Pruefung kann bis zu 45 s dauern. Danach wird die Fensterliste noch einmal gelesen: Was in
     dieser Zeit dazukam, staende sonst mit im Bild.
 
-    Lassen sich die Elemente des aktiven Fensters nicht pruefen, ist das ein Fehler (ToolError):
+    Lassen sich Elemente oder Programm des aktiven Fensters nicht pruefen, ist das ein Fehler (ToolError):
     ebenfalls nichts, und der Blick zaehlt nicht als Hinsehen.
 
     Grenze: Die Elemente anderer sichtbarer Fenster kann der Dienst nicht liefern; dort prueft nur
@@ -820,8 +831,8 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     ``not_aus`` (STOP), ``aufgabe_laeuft`` (Agent arbeitet), ``aufgabe_beendet`` (inzwischen von aussen
     beendet oder abgelaufen), ``aufgabenbuch_unlesbar`` (STOP oder Aufgabe nicht pruefbar oder Schritt nicht
     buchbar), ``klick_zu_spaet`` (das Gehirn wartet nicht mehr), ``gesperrt`` (Fenster unter dem Punkt steht
-    auf der Sperrliste), ``fenster_unlesbar`` (im Zweifel nicht klicken). Scheitert der Klick selbst, steht der
-    Code des Fehlers da (etwa ``dienst_fehler``).
+    auf der Sperrliste), ``fenster_unlesbar`` (Fenster oder sein Programm nicht bestimmbar, im Zweifel
+    nicht klicken). Scheitert der Klick selbst, steht der Code des Fehlers da (etwa ``dienst_fehler``).
     Liegt STOP schon beim Eintritt oder laeuft eine Aufgabe, laesst sich nichts buchen (das Buch lehnt dann
     selbst ab); das kommt nur in der Antwort zurueck. Was nach dem Buchen ablehnt, steht mit Punkt im Buch.
 
@@ -863,6 +874,8 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 meldung = "fenster_unlesbar: das Fenster unter dem Punkt ist nicht lesbar"
             elif blick.gesperrt(unter.get("programm"), unter.get("titel")):
                 meldung = "gesperrt: das Fenster unter dem Punkt steht auf der Sperrliste"
+            elif _ohne_programm(unter.get("programm")):
+                meldung = "fenster_unlesbar: das Programm des Fensters unter dem Punkt ist nicht bekannt"
         if meldung:
             grund = meldung.split(":", 1)[0]
         elif trocken:
@@ -1048,7 +1061,8 @@ PUNKT_UNPRUEFBAR = "punkt_nicht_pruefbar: das Fenster unter dem Punkt ist nicht 
 def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, Any]) -> Optional[str]:
     """None, wenn der Klick (oder das Scrollen) das gepruefte aktive Fenster trifft; sonst die Meldung.
 
-    Steht in genau diesem Fenster inzwischen etwas Gesperrtes (Reiterwechsel), ist es ``FENSTER_GESPERRT``.
+    Steht in genau diesem Fenster inzwischen etwas Gesperrtes (Reiterwechsel), ist es ``FENSTER_GESPERRT``; ist
+    sein Programm nicht bekannt, ``PUNKT_UNPRUEFBAR``.
     """
     if art == "click":
         punkt: Any = (an_dienst.get("x"), an_dienst.get("y"))
@@ -1064,7 +1078,9 @@ def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, A
         return PUNKT_UNPRUEFBAR
     if unter["hwnd"] != hwnd:
         return punkt_verdeckt_meldung(unter.get("programm"))
-    return FENSTER_GESPERRT if blick.gesperrt(unter.get("programm"), unter.get("titel")) else None
+    if blick.gesperrt(unter.get("programm"), unter.get("titel")):
+        return FENSTER_GESPERRT
+    return PUNKT_UNPRUEFBAR if _ohne_programm(unter.get("programm")) else None
 
 
 # Tasten gehen an das Fenster, das im Moment des Sendens vorn liegt. Geprueft wurde das, was zu Beginn der
@@ -1090,7 +1106,8 @@ def _vordergrund_pruefen(aktiv: Mapping[str, Any], art: str) -> Optional[str]:
 
     Fuer Klick und Scrollen gilt ``_punkt_pruefen``. Im selben Fenster kann inzwischen etwas Gesperrtes stehen
     (Reiterwechsel): Dann ``FENSTER_GESPERRT``. Geprueft werden hier nur Programm und Titel, nicht die Elemente.
-    Kam der Titel nicht an (``unlesbar``), reicht das Programm fuer die Sperre, aber nie zum Senden.
+    Kam der Titel nicht an (``unlesbar``), reicht das Programm fuer die Sperre, aber nie zum Senden. Ebenso reicht
+    der Titel, wenn das Programm nicht bekannt ist.
     """
     if art not in ("type", "key", "hotkey"):
         return None
@@ -1103,7 +1120,7 @@ def _vordergrund_pruefen(aktiv: Mapping[str, Any], art: str) -> Optional[str]:
         return FENSTER_GEWECHSELT
     if blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
         return FENSTER_GESPERRT
-    return FENSTER_UNPRUEFBAR if vorn.get("unlesbar") else None
+    return FENSTER_UNPRUEFBAR if vorn.get("unlesbar") or _ohne_programm(vorn.get("programm")) else None
 
 
 # Das Gehirn wartet 60 s auf eine Antwort (CAPABILITY_HTTP_TIMEOUT_S). Dauert es hier laenger, gilt der Aufruf dort
@@ -1216,7 +1233,7 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
         try:
             aktiv, sperre = _fenster_pruefen()
         except ToolError as exc:
-            # Elemente nicht pruefbar: kein Schritt, die Aufgabe laeuft weiter (wie ein Dienstfehler).
+            # Elemente oder Programm nicht pruefbar: kein Schritt, die Aufgabe laeuft weiter (wie ein Dienstfehler).
             return _schritt_ablehnen(kennung, begonnen["nr"], start, str(exc))
         if aktiv is None:
             _schritt_gesperrt(kennung, begonnen["nr"], start, sperre)

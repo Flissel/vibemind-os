@@ -46,6 +46,7 @@ class Aufbau(unittest.TestCase):
         self.gestartet: list = []
         self.waehrend = lambda: None      # geschieht, während die Prüfung läuft
         self.dienst_hwnd: object = GEPRUEFT
+        self.dienst_titel, self.elemente = "Notizen", []
         self.vorn: object = self.fenster()
         self.unter: object = self.fenster()
 
@@ -54,7 +55,8 @@ class Aufbau(unittest.TestCase):
                 self.posts.append((pfad, body))
                 return {"success": True}
             self.waehrend()
-            return {"success": True, "window": {"title": "Notizen", "hwnd": self.dienst_hwnd}, "elements": []}
+            return {"success": True, "window": {"title": self.dienst_titel, "hwnd": self.dienst_hwnd},
+                    "elements": self.elemente}
 
         def ausfuehren(programm, modus, **_):
             self.gestartet.append((programm, modus))
@@ -753,6 +755,134 @@ class VordergrundTests(Aufbau):
         folge.clear()
         self.schritt(kennung, TASTATUR[0])
         self.assertEqual(folge, ["GET", "noch_erlaubt", "_zu_spaet", "_vordergrund_pruefen", "POST"])
+
+
+class OhneProgrammTests(Aufbau):
+    """Nennt Windows das Programm nicht, ist die halbe Sperrliste ungeprüft: Dann wird dort nicht gehandelt."""
+
+    UNPRUEFBAR = "fenster_nicht_pruefbar: "
+    KENNWORTFELD = {"name": "", "control_type": "EditControl", "is_password": True}
+
+    def namenlos(self, hwnd: object = GEPRUEFT, titel: str = "Mein Fenstertitel") -> list[dict]:
+        """Dasselbe Fenster ohne Programmnamen in jeder Form: leer, ``None``, nur Leerraum, Angabe fehlt."""
+        fehlt = self.fenster(hwnd, titel)
+        del fehlt["programm"]
+        return [*({**fehlt, "programm": p} for p in ("", None, " \t ")), fehlt]
+
+    def lesen(self, werkzeug: str) -> str:
+        with self.assertRaises(self.server.ToolError) as fehler:
+            self.server.call_tool(werkzeug, {"text": "Speichern"} if werkzeug == "desktop_find" else {})
+        self.assertNotIn("Fenstertitel", str(fehler.exception))
+        return str(fehler.exception)
+
+    # ── aktives Fenster ─────────────────────────────────────────────────────
+
+    def test_kein_lesen_am_aktiven_fenster_und_kein_hinsehen(self) -> None:
+        self.dienst_titel = "Mein Fenstertitel"
+        self.ersetzen(self.server.blick, "sichtbare_fenster", lambda: [self.fenster()])   # die Liste allein ist frei
+        kennung = self.aufgabe()
+        self.schritt(kennung, TASTATUR[1])   # verbraucht den Blick
+        self.posts.clear()
+        for vorn in self.namenlos():
+            self.vorn = vorn
+            for werkzeug in ("desktop_elements", "desktop_screen_read", "desktop_find", "desktop_screenshot"):
+                with self.subTest(werkzeug, vorn=vorn):
+                    self.assertTrue(self.lesen(werkzeug).startswith(self.UNPRUEFBAR))
+        self.vorn = self.fenster()
+        with self.assertRaisesRegex(self.server.ToolError, "^nicht_hingesehen"):
+            self.schritt(kennung, TASTATUR[1])
+        self.assertEqual((self.posts, list(self.ordner.glob("bilder/*"))), ([], []))
+
+    def test_auch_wenn_der_dienst_ein_anderes_fenster_gelesen_hat(self) -> None:
+        self.dienst_hwnd = ANDERES
+        for vorn in (self.fenster(), None):
+            self.vorn = vorn
+            with mock.patch.object(self.server.blick, "programm_aus_pid", lambda pid: ""):
+                self.assertTrue(self.lesen("desktop_elements").startswith(self.UNPRUEFBAR))
+            self.assertIs(self.server.call_tool("desktop_elements", {})["gesperrt"], False)
+
+    def test_kein_schritt_und_die_aufgabe_laeuft_weiter(self) -> None:
+        for angaben in TASTATUR + MAUS:
+            for vorn in self.namenlos():
+                with self.subTest(angaben["action"], vorn=vorn):
+                    kennung = self.aufgabe()
+                    self.vorn, self.dienst_titel = vorn, "Mein Fenstertitel"
+                    self.schritt(kennung, angaben)
+                    self.nichts_gesendet(kennung, self.UNPRUEFBAR)
+                    self.assertEqual(self.buch(kennung)["zustand"], "laeuft")   # der Aufrufer entscheidet
+                    self.assertNotIn("Fenstertitel", json.dumps(self.buch(kennung)))
+
+    def test_titel_oder_element_auf_der_sperrliste_bleiben_gesperrt_mit_ihrem_grund(self) -> None:
+        for titel, elemente, sperre in (("Beispielbank - Banking", [], {"grund": "fenster"}),
+                                        ("Notizen", [self.KENNWORTFELD],
+                                         {"grund": "inhalt", "programm": "einem anderen Programm"})):
+            for vorn_titel in (titel, "Notizen"):   # die Sperre kommt von Windows oder erst vom Dienst
+                with self.subTest(titel=titel, vorn=vorn_titel):
+                    self.dienst_titel, self.elemente = titel, elemente
+                    self.vorn = self.fenster(titel=vorn_titel, programm="")
+                    stand = self.server.call_tool("desktop_elements", {})
+                    self.assertEqual((stand["gesperrt"], stand["sperre"]), (True, sperre))
+                    kennung = self.aufgabe()
+                    with self.assertRaisesRegex(self.server.ToolError, "^gesperrt: "):
+                        self.schritt(kennung, TASTATUR[0])
+                    self.nichts_gesendet(kennung, "gesperrt: ")
+                    self.assertEqual(self.buch(kennung)["zustand"], "abgebrochen")
+
+    # ── direkt vor dem Senden ───────────────────────────────────────────────
+
+    def test_verschwindet_der_name_waehrend_der_pruefung_geht_keine_taste_hinaus(self) -> None:
+        for angaben in TASTATUR:
+            for vorn in self.namenlos():
+                with self.subTest(angaben["action"], vorn=vorn):
+                    self.vorn = self.fenster()
+                    self.waehrend = lambda vorn=vorn: setattr(self, "vorn", vorn)
+                    kennung = self.aufgabe()
+                    self.assertEqual(self.schritt(kennung, angaben)["meldung"], self.server.FENSTER_UNPRUEFBAR)
+                    self.nichts_gesendet(kennung, self.server.FENSTER_UNPRUEFBAR)
+                    self.assertEqual(self.buch(kennung)["zustand"], "laeuft")
+
+    def test_verschwindet_der_name_unter_dem_punkt_wird_nicht_geklickt_und_nicht_gescrollt(self) -> None:
+        for angaben in MAUS:
+            for unter in self.namenlos():
+                with self.subTest(angaben["action"], unter=unter):
+                    self.unter = unter
+                    kennung = self.aufgabe()
+                    self.assertEqual(self.schritt(kennung, angaben)["meldung"], self.server.PUNKT_UNPRUEFBAR)
+                    self.nichts_gesendet(kennung, self.server.PUNKT_UNPRUEFBAR)
+                    self.assertEqual(self.buch(kennung)["zustand"], "laeuft")
+
+    def test_ein_anderes_fenster_ohne_namen_ueber_dem_punkt_bleibt_verdeckt(self) -> None:
+        for unter in self.namenlos(ANDERES):
+            self.unter = unter
+            kennung = self.aufgabe()
+            self.assertEqual(self.schritt(kennung, MAUS[0])["meldung"], self.server.punkt_verdeckt_meldung(""))
+            self.nichts_gesendet(kennung, "punkt_verdeckt: ")
+
+    def test_ein_gesperrter_titel_ohne_programmnamen_geht_auch_direkt_vor_dem_senden_vor(self) -> None:
+        bank = self.fenster(titel="Beispielbank - Banking", programm="")
+        for angaben, name in ((TASTATUR[0], "vorn"), (MAUS[0], "unter")):
+            with self.subTest(angaben["action"]):
+                self.vorn = self.unter = self.fenster()
+                self.waehrend = lambda name=name: setattr(self, name, bank)
+                kennung = self.aufgabe()
+                with self.assertRaisesRegex(self.server.ToolError, "^gesperrt: "):
+                    self.schritt(kennung, angaben)
+                self.nichts_gesendet(kennung, "gesperrt: ")
+                self.assertEqual(self.buch(kennung)["zustand"], "abgebrochen")
+
+    def test_hand_klick_auf_ein_fenster_ohne_programmnamen(self) -> None:
+        for schalter in ("1", ""):
+            for unter, grund in (*((u, "fenster_unlesbar") for u in self.namenlos()),
+                                 (self.fenster(titel="Beispielbank - Banking", programm=""), "gesperrt")):
+                with self.subTest(ausfuehren=schalter, unter=unter), \
+                        mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUSFUEHREN": schalter}):
+                    self.unter = unter
+                    stand = self.server.call_tool("desktop_hand_klick", {"x": 1, "y": 2})
+                    self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, grund))
+                    self.nichts_gesendet(stand["task_id"], f"{grund}: ")
+                    self.assertEqual(self.buch(stand["task_id"])["zustand"], "fehlgeschlagen")
+                    for teil in ("Fenstertitel", "Beispielbank"):
+                        self.assertNotIn(teil, json.dumps([stand, self.buch(stand["task_id"])]))
 
 
 if __name__ == "__main__":
