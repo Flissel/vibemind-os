@@ -709,10 +709,10 @@ def fuehre_aufgabe(
                 if meldung.startswith("not_aus"):
                     return abschluss("abgebrochen", "not_aus", "Angehalten ueber die Datei STOP.")
                 if meldung.startswith("gesperrt"):
-                    # Der Werkzeug-Dienst hat im Moment des Schritts ein gesperrtes Fenster gefunden
-                    # und die Aufgabe selbst beendet.
-                    return abschluss("abgebrochen", "fenster_gesperrt", _gesperrt_text(_sperre_aus(meldung)),
-                                     schon_beendet=True)
+                    # Der Werkzeug-Dienst hat im Moment des Schritts ein gesperrtes Fenster gefunden und beendet
+                    # die Aufgabe selbst. Konnte er die Datei nicht schreiben, bliebe sie offen und sperrte die
+                    # naechste; darum schliesst die Schleife nach. Ist sie schon zu, bleibt der Eintrag des Dienstes.
+                    return abschluss("abgebrochen", "fenster_gesperrt", _gesperrt_text(_sperre_aus(meldung)))
                 if meldung.startswith("aufgabe_beendet") or meldung.startswith("schritte_erschoepft"):
                     return abschluss("abgebrochen", "von_aussen_beendet", meldung, schon_beendet=True)
                 if meldung.startswith("nur_getippt"):

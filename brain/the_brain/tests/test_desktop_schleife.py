@@ -2219,6 +2219,48 @@ def test_fenster_wird_nach_dem_blick_gesperrt_kein_schritt_und_ende_mit_grund(ec
     assert [(s["ok"], s["echt"]) for s in buch["schritte"]] == [(False, False)]
 
 
+@pytest.mark.parametrize("fehlschlaege, eintrag", [
+    (0, "dienst"),       # der Werkzeug-Dienst schliesst selbst; der Abschluss der Schleife aendert daran nichts
+    (6, "schleife"),     # Schritt (1) und Aufgabe (5 Versuche) sind nicht schreibbar, danach geht es wieder
+])
+def test_eine_gesperrte_aufgabe_ist_danach_immer_geschlossen(echt, monkeypatch, fehlschlaege, eintrag):
+    from core.desktop_bericht import einzelbericht, eintrag_aus_abschluss
+    aufgaben, noch = echt.server.aufgaben, []
+    schreiben, beginnen = aufgaben._schreiben, aufgaben.schritt_beginnen
+
+    def belegt(pfad, aufgabe):
+        if noch and noch[0] > 0:
+            noch[0] -= 1
+            raise PermissionError("belegt")
+        return schreiben(pfad, aufgabe)
+
+    def gebucht(*a, **k):
+        schritt = beginnen(*a, **k)
+        noch.append(fehlschlaege)       # ab hier haelt jemand die Datei
+        return schritt
+
+    monkeypatch.setattr(aufgaben, "_schreiben", belegt)
+    monkeypatch.setattr(aufgaben, "schritt_beginnen", gebucht)
+    monkeypatch.setattr(echt.server.time, "sleep", lambda s: None)
+    kennung = echt.start()
+
+    def agent(nachricht):
+        echt.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+        return j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen")
+
+    ergebnis = echt.lauf(kennung, agent)
+    assert noch == [0] and echt.dienst_aufrufe == []
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("abgebrochen", "fenster_gesperrt", 1)
+    assert echt.aufrufe.count("desktop_task_finish") == 1
+    buch = echt.buch(kennung)
+    satz = {"dienst": echt.server.SCHRITT_GESPERRT, "schleife": ergebnis["ergebnis"]}[eintrag]
+    assert (buch["zustand"], buch["ergebnis"]) == ("abgebrochen", satz)
+    assert len(set((echt.server.SCHRITT_GESPERRT, ergebnis["ergebnis"]))) == 2     # sonst sagte der Vergleich nichts
+    bericht = einzelbericht(eintrag_aus_abschluss({**ergebnis, "aufgabe": buch}))
+    assert bericht.startswith("Nicht geschafft: ") and ergebnis["ergebnis"][:60] in bericht and "Tresor" not in bericht
+    assert echt.start()         # und die naechste Aufgabe beginnt sofort
+
+
 def test_reiter_mit_zugangsdaten_taucht_nach_dem_blick_auf_kein_schritt(echt):
     kennung = echt.start()
 
@@ -2319,9 +2361,10 @@ def test_ein_alter_werkzeug_dienst_ohne_not_aus_im_stand_laeuft_wie_bisher(echt)
 
 
 @pytest.mark.parametrize("lage, zustand, grund, abschluesse", [
-    # abschluesse: wie oft die Schleife selbst schliesst; am gesperrten Fenster tut es der Werkzeug-Dienst.
+    # abschluesse: wie oft die Schleife selbst schliesst. Am gesperrten Fenster tut es zuerst der Werkzeug-Dienst, und
+    # ihr Abschluss bleibt folgenlos (``beendet`` zaehlt nur die gelungenen).
     ("fensterwechsel", "fehlgeschlagen", "schritt_fehlgeschlagen", 1),
-    ("gesperrter_titel", "abgebrochen", "fenster_gesperrt", 0),
+    ("gesperrter_titel", "abgebrochen", "fenster_gesperrt", 1),
     ("stop", "abgebrochen", "not_aus", 1),
 ])
 def test_eine_aenderung_waehrend_der_fensterpruefung_haelt_das_tippen_auf(
