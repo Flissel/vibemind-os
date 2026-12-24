@@ -24,6 +24,7 @@ ARTEN = ("bild", "clip", "figur")
 EINSCHUEBE_MAX, CLIPS_MAX = 3, 2        # je Szene, je Video
 FOLIEN_ANTEIL_MAX = 0.55
 SCHRITT_WOERTER_MIN, CLIP_WOERTER_MAX = 5, 18
+FIGUR_WOERTER_MAX = 18                  # die Figur steht still: laenger waere sie die Folie unter anderem Namen
 MOTIV_MIN, MOTIV_MAX, BEWEGUNG_MIN, BEWEGUNG_MAX = 20, 400, 10, 300
 _ANTEIL = f"{round(FOLIEN_ANTEIL_MAX * 100)} %"
 _NAMEN_MAX, _NAME_MAX = 5, 40           # so viele unbekannte Felder nennt ein Satz, so lang ist jedes hoechstens
@@ -54,7 +55,9 @@ def regel(mit_figur: bool, clip_szenen: list[int] | None) -> str:
         wo = "" if clip_szenen is None else f", nur in diesen Szenen: {', '.join(map(str, clip_szenen))}"
         clips = (f"Im Video gibt es höchstens {CLIPS_MAX} Clips, je Szene höchstens einen{wo}. Ein Clip trägt "
                  f"höchstens {CLIP_WOERTER_MAX} Wörter.")
-    figur = ("figur zeigt die Figur der Marke groß, höchstens einmal je Szene." if mit_figur else
+    figur = (f"figur zeigt die Figur der Marke groß, höchstens einmal je Szene. Sie steht still und trägt darum "
+             f"höchstens {FIGUR_WOERTER_MAX} Wörter: Setz sie auf den letzten Satz oder lass gleich danach ein bild "
+             "oder eine Folie beginnen." if mit_figur else
              "Diese Marke hat keine Figur, also gibt es die art figur nicht.")
     return (
         f"Jede Szene trägt neben bild das Feld mischung: eine Liste mit 1 bis {EINSCHUEBE_MAX} Einschüben in der Form "
@@ -165,6 +168,9 @@ def _plan_fehler(bild: dict, mischung: list[dict], woerter: list[int]) -> list[s
                           f"{SCHRITT_WOERTER_MIN}.")
         if plan[ab] == "clip" and anzahl > CLIP_WOERTER_MAX:
             fehler.append(f"Der Clip ab Satz {ab} trägt {anzahl} Wörter, erlaubt sind höchstens {CLIP_WOERTER_MAX}.")
+        if plan[ab] == "figur" and anzahl > FIGUR_WOERTER_MAX:
+            fehler.append(f"Die Figur ab Satz {ab} trägt {anzahl} Wörter, erlaubt sind höchstens {FIGUR_WOERTER_MAX}. "
+                          "Lass früher ein bild oder eine Folie beginnen oder setz sie auf einen kurzen Satz.")
     return fehler
 
 

@@ -99,7 +99,7 @@ def test_schluessel_haengt_an_art_motiv_und_bewegung() -> None:
 
 @pytest.mark.parametrize("gut", [
     szene(einschub(2)),
-    szene(einschub(0, "clip"), einschub(2, "figur"), nr=1),
+    szene(einschub(0, "clip"), einschub(3, "figur"), nr=1),
     szene(einschub(3, "figur"), einschub(2, "clip"), einschub(0)),
     szene(einschub(2, motiv="a" * MOTIV_MIN)), szene(einschub(2, motiv="a" * MOTIV_MAX)),
     szene(einschub(0), einschub(2, "clip", bewegung="a" * BEWEGUNG_MIN), saetze=(15, 15, 9, 9)),     # Clip mit 18
@@ -122,14 +122,14 @@ def test_gueltige_szene(gut: dict[str, Any]) -> None:
     (szene(einschub(0), einschub(3, "clip", bewegung="zu kurz")), "bewegung"),
     (szene(einschub(0), einschub(3, "clip", bewegung="a" * (BEWEGUNG_MAX + 1))), "bewegung"),
     (szene(einschub(2, bewegung="the hand moves slowly")), "bewegung"),         # nur beim Clip
-    (szene(einschub(2, "figur", motiv="two people talking at a table")), "motiv"),
+    (szene(einschub(0), einschub(3, "figur", motiv="two people talking at a table")), "motiv"),
     (szene(einschub(2, schlagwort="")), "schlagwort"), (szene(einschub(2, schlagwort="a" * 29)), "schlagwort"),
-    (szene(ohne(einschub(2, "figur"), "schlagwort")), "schlagwort"),
+    (szene(einschub(0), ohne(einschub(3, "figur"), "schlagwort")), "schlagwort"),
     (szene(einschub(2, schlagwort="Nur 3 Punkte")), "Ziffer"), (szene(einschub(2, unterzeile="seit 2020")), "Ziffer"),
     (szene(einschub(2, unterzeile="b" * 61)), "unterzeile"),
     (szene(einschub(2, schlagwort="Ru\u202ehe")), "schlagwort"),
     (szene(einschub(2, datei="x.jpg")), "Unbekannte Angabe: datei"),
-    (szene(einschub(0, "figur"), einschub(2, "figur")), "eine Figur"),
+    (szene(einschub(0, "figur"), einschub(3, "figur")), "eine Figur"),
     (szene(einschub(0, "clip"), einschub(3, "clip")), "ein Clip"),
     (szene(einschub(0), einschub(2, motiv=einschub(0)["motiv"].upper())), "dasselbe Motiv"),
     (szene(einschub(2), nr=1), "Szene 1"), (szene(einschub(0, "figur"), einschub(2), nr=1), "Szene 1"),
@@ -137,6 +137,7 @@ def test_gueltige_szene(gut: dict[str, Any]) -> None:
     (szene(einschub(0), einschub(1)), "Folie"),
     (szene(einschub(2), einschub(3), saetze=(10, 10, 20, 4)), "mindestens 5"),
     (szene(einschub(2, "clip")), "höchstens 18"),
+    (szene(einschub(0), einschub(2, "figur")), "Die Figur ab Satz 2 trägt 30 Wörter, erlaubt sind höchstens 18"),
 ])
 def test_je_regel_ein_satz(schlecht: dict[str, Any], wort: str) -> None:
     (satz,) = fehler(schlecht)
@@ -144,7 +145,7 @@ def test_je_regel_ein_satz(schlecht: dict[str, Any], wort: str) -> None:
 
 
 def test_figur_und_clip_nur_wo_es_sie_gibt() -> None:
-    (satz,) = fehler(szene(einschub(2, "figur")), mit_figur=False)
+    (satz,) = fehler(szene(einschub(0), einschub(3, "figur")), mit_figur=False)
     assert "keine Figur" in satz
     (satz,) = fehler(szene(einschub(3, "clip"), einschub(2)), clip_erlaubt=False)
     assert "Clip" in satz
@@ -197,6 +198,19 @@ def test_leere_unterzeile_kommt_nicht_aufs_bild() -> None:
     assert schritt["schlagwort"] == "In Ruhe" and "unterzeile" not in schritt
 
 
+@pytest.mark.parametrize(("saetze", "stellen"), [
+    ((10, 10, 10, 10), (0, 3)), ((12, 7, 9, 12), (0, 3)), ((8, 6, 7, 5, 7, 7), (0, 3, 5)),
+    ((15, 15, 15, 15), (0, 3)), ((18, 12, 16, 14), (0, 3)), ((10, 12, 9, 11, 8, 10), (0, 3, 5)),
+    ((15, 15, 15, 15, 15, 15), (0, 3, 5)), ((22, 18, 17, 16, 17), (0, 2, 4)),
+    ((13, 12, 14, 13, 12, 13, 13), (0, 3, 6))])
+def test_regeln_bleiben_bei_ueblichen_laengen_erfuellbar(saetze: tuple[int, ...], stellen: tuple[int, ...]) -> None:
+    """40, 60 und 90 Woerter je Szene mit Folien ab Satz 0 und 1, die Figur am letzten Satz."""
+    assert sum(saetze) in (40, 60, 90)
+    *vorn, letzte = stellen
+    mit = [*(einschub(ab, motiv=f"a quiet harbour, view {ab}") for ab in vorn), einschub(letzte, "figur")]
+    assert fehler(szene(*mit, nr=1, saetze=saetze)) == []
+
+
 # --- video_fehler ------------------------------------------------------------------------------
 
 
@@ -234,6 +248,7 @@ def test_regel_nennt_nur_was_es_gibt() -> None:
     voll = regel(True, None)
     for wort in ("mischung", "55 %", "höchstens 18", "Figur", "höchstens 2 Clips", "Szene 1", "Logos"):
         assert wort in voll, wort
+    assert voll.count("höchstens 18 Wörter") == 2 and "letzten Satz" in voll       # Clip und Figur
     assert "keine Figur" in regel(False, None) and "nur in diesen Szenen: 1, 4" in regel(True, [1, 4])
     assert "keine Clips" in regel(True, [])
 

@@ -35,6 +35,8 @@ Eine Szene trägt neben `bild` das Feld `mischung`, eine Liste mit 1 bis 3 Einsc
 - Szene 1 beginnt mit einem Bild oder Clip: Der Einstieg entscheidet.
 - Folien tragen je Szene höchstens 55 % der Wörter; mindestens eine Folie bleibt sichtbar.
 - Jeder Schritt der gemischten Szene trägt mindestens 5 Wörter, ein Clip höchstens 18 (rund 7 Sekunden).
+- Die Figur trägt ebenfalls höchstens 18 Wörter: Sie steht still, und länger wäre sie nur die Folie unter anderem Namen.
+  Sie sitzt auf dem letzten Satz, oder gleich nach ihr beginnt ein Bild oder eine Folie.
 - Kein Motiv kommt im Video zweimal vor.
 - Die gemischte Szene besteht dieselbe Prüfung wie jede andere (`video_slides.bild_pruefen`), auch ohne Einschübe.
 

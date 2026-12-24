@@ -234,9 +234,10 @@ def test_trocken_mit_mischung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
     for _ in range(2):                                          # erst das Konzept, dann alle Szenen
         assert trocken.sitzung(lauf, "regie", 40).abbruch is None
     assert lauf.schritt() == "bauen"
-    arten = [e["art"] for szene in lauf.stand()["szenen"] for e in szene["text"]["mischung"]]
-    assert ("figur" in arten) is mit_figur and "bild" in arten and arten.count("clip") <= 2
-    assert "clip" in arten or (skill is None and minuten == 5)  # dort sind die Saetze fuer einen Clip zu lang
+    szenen = lauf.stand()["szenen"]
+    arten = [e["art"] for szene in szenen for e in szene["text"]["mischung"]]
+    assert "bild" in arten and 1 <= arten.count("clip") <= 2
+    assert 0.3 * len(szenen) <= arten.count("figur") <= 0.5 * len(szenen) if mit_figur else "figur" not in arten
 
 
 # --- Mischung --------------------------------------------------------------------------------------------------------
@@ -284,7 +285,7 @@ def test_ohne_bilderzeugung_wird_der_lauf_trotzdem_fertig(tmp_path: Path, monkey
     monkeypatch.setenv("WERKBANK_FIGUR", "tux")
     teile.quellen.lokal_an = False
     lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True)
-    figur = [einschub(0, motiv="a quiet hall with tall windows"), einschub(2, "figur")]
+    figur = [einschub(0, motiv="a quiet hall with tall windows"), einschub(3, "figur")]
     assert los(lauf, teile, Rollen(einschuebe={4: figur}), mit_kosten=False) == FERTIG
     text, daten = bericht(lauf)
     mischung = daten["mischung"]

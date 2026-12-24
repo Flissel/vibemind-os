@@ -11,7 +11,9 @@ Gesprochen wird dabei nie: Ein Lauf mit Stimme ist ein ``LaufFehler``.
 from __future__ import annotations
 
 import copy
+import itertools
 import json
+import math
 import os
 import subprocess
 import sys
@@ -168,7 +170,8 @@ def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten
     if platz is not None:
         ziel = (platz["woerter"]["min"] + platz["woerter"]["max"]) // 2
     ordner = erlaubte_ordner(daten["bild_ordner"]), erlaubte_ordner(daten["code_ordner"])
-    return {"nr": nr, "sprechtext": _sprechtext(ziel, max(4, len(folien))), "bildart": bildart,
+    saetze = max(4, len(folien), math.ceil(ziel / mischung.CLIP_WOERTER_MAX))       # jeder kurz genug fuer einen Clip
+    return {"nr": nr, "sprechtext": _sprechtext(ziel, saetze), "bildart": bildart,
             "bild": {"schritte": [{"vorlage": folie, "ab_satz": i} | _felder(folie, *ordner)
                                   for i, folie in enumerate(folien)]},
             "uebergang": "schnitt" if platz is None else platz["uebergang"], "belege": [], "ohne_sachaussage": True,
@@ -176,19 +179,28 @@ def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten
 
 
 def _einschuebe(szene: dict[str, Any], *, mit_figur: bool, clip: bool) -> list[dict[str, Any]]:
-    """Musterbilder auf jedem zweiten Satz, sodass Folien dazwischen stehen bleiben: zuerst ein Clip, wenn er darf und
-    der Satz kurz genug ist, danach die Figur, wenn es sie gibt."""
-    saetze = video_texte.saetze(szene["sprechtext"])
+    """Das erste Muster, das die Regeln erlauben: ab Satz 0 ein Clip, wenn er darf, sonst ein Bild, danach ein bis zwei
+    weitere Einschuebe mit Folien dazwischen. In jeder zweiten Szene ist einer davon die Figur, gern der letzte."""
+    anzahl = len(video_texte.saetze(szene["sprechtext"]))
+    stellen = [wo for zahl in (2, 3) for wo in itertools.combinations(range(anzahl), zahl)
+               if wo[0] == 0 and all(b - a > 1 for a, b in itertools.pairwise(wo))]
+    figuren = [True, False] if mit_figur and szene["nr"] % 2 == 0 else [False]
     einschuebe: list[dict[str, Any]] = []
-    for ab in range(0, len(saetze), 2):
-        einschub = {"ab_satz": ab, "art": "bild", "schlagwort": "Muster eines Bildes",
-                    "motiv": f"an empty workshop table in soft daylight, sample {szene['nr']}-{ab}"}
-        if ab == 0 and clip and len(saetze[0].split()) <= mischung.CLIP_WOERTER_MAX:
-            einschub |= {"art": "clip", "bewegung": "the light moves slowly"}
-        elif ab == 2 and mit_figur:
-            einschub = {"ab_satz": ab, "art": "figur", "schlagwort": "Muster der Figur"}
-        einschuebe.append(einschub)
+    for als_clip, mit, wo in itertools.product([True, False] if clip else [False], figuren, stellen):
+        for figur in reversed(wo[1:]) if mit else (None,):
+            einschuebe = [_einschub(szene["nr"], ab, "figur" if ab == figur else
+                                    "clip" if als_clip and ab == 0 else "bild") for ab in wo]
+            if not mischung.pruefen(szene | {"mischung": einschuebe}, mit_figur=mit_figur, clip_erlaubt=clip):
+                return einschuebe
     return einschuebe
+
+
+def _einschub(nr: int, ab: int, art: str) -> dict[str, Any]:
+    if art == "figur":
+        return {"ab_satz": ab, "art": art, "schlagwort": "Muster der Figur"}
+    bewegung = {"bewegung": "the light moves slowly"} if art == "clip" else {}
+    return {"ab_satz": ab, "art": art, "schlagwort": "Muster eines Bildes",
+            "motiv": f"an empty workshop table in soft daylight, sample {nr}-{ab}"} | bewegung
 
 
 def _aufbau(bauplan: dict[str, Any] | None, **felder: Any) -> dict[str, Any]:

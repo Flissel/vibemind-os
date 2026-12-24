@@ -782,7 +782,7 @@ def test_mischung_ohne_sichere_zuordnung_gilt_nicht(tmp_path: Path, monkeypatch:
 
 def test_figur_nur_wenn_die_marke_eine_hat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
-    szene = mit_mischung(szene_text(2), einschub(2, "figur"))
+    szene = mit_mischung(szene_text(2), einschub(0), einschub(3, "figur"))
     for figur in (None, "gibt_es_nicht"):
         lauf.schreiben_json("vorgaben.json", vorgaben(lauf) | {"figur": figur})
         assert "keine Figur" in auftrag_lesen(lauf)["regeln"]["mischung"]

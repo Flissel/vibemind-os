@@ -45,7 +45,7 @@ from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
 from spaces.video.regie.skills.skill import Skill, SkillFehler
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ZUSAMMENFUEGEN, Lauf, LaufFehler, arbeit_wurzel, sperre
-from spaces.video.regie.werkzeuge.medien import beschaffen, fertige
+from spaces.video.regie.werkzeuge.medien import beschaffen, fertige, startbild
 from spaces.video.regie.werkzeuge.mischung import mischen
 from spaces.video.regie.werkzeuge.vorgaben import aussehen_des_laufs, erlaubte_ordner, vorgaben
 
@@ -64,6 +64,7 @@ VOR_ENDE_S = 0.25           # so weit vor dem Ende eines Bildschritts: alles ste
 
 # An jeder Grenze eines Schritts, der das ganze Bild fuellt: wie die Blende am Rand einer Szene, nur auf und wieder zu.
 # Folie auf Folie wechselt ohne, dort bewegt sich der Inhalt herein
+BLENDE_EIN = '<div class="blende ein"></div>'            # so setzt sie auch video_slides an den Rand einer Szene
 WECHSEL_CSS = "@keyframes blende-wechsel { 0% { opacity: 0; } 50% { opacity: 1; } 100% { opacity: 0; } }\n"
 
 SATZ_WERKBANK = "Die Werkbank arbeitet noch. Der Lauf wartet und lässt sich später fortsetzen."
@@ -297,15 +298,22 @@ def _medium_ablegen(schritt: video_slides.Schritt, i: int, quelle: Path, ordner:
     schritt.felder = {**schritt.felder, feld: name}
 
 
-def _wechsel_blenden(html: str, plan: list[video_slides.Schritt]) -> str:
-    """Setzt die Blenden an die Grenzen der Vollbild-Schritte; ohne solche Schritte bleibt die Seite, wie sie ist."""
-    grenzen = [nach.start_s for vor, nach in itertools.pairwise(plan)
-               if {vor.vorlage, nach.vorlage} & set(video_slides.VOLLBILD_VORLAGEN)]
-    if not grenzen:
+def _wechsel_blenden(html: str, plan: list[video_slides.Schritt], szene: dict, dauer_s: float) -> str:
+    """Setzt die Blenden an die Grenzen der Vollbild-Schritte und dorthin, wo einer die Szene beginnt oder beendet;
+    ohne solche Schritte bleibt die Seite, wie sie ist."""
+    voll = [schritt.vorlage in video_slides.VOLLBILD_VORLAGEN for schritt in plan]
+    if not any(voll):
         return html
     halb = video_slides.BLENDE_S
-    blenden = "".join(f'<div class="blende" style="animation:blende-wechsel {2 * halb:.3f}s linear {start - halb:.3f}s '
-                      'both"></div>\n' for start in grenzen)
+    blenden = "".join(f'<div class="blende" style="animation:blende-wechsel {2 * halb:.3f}s linear '
+                      f'{nach.start_s - halb:.3f}s both"></div>\n'
+                      for i, nach in enumerate(plan[1:], 1) if voll[i - 1] or voll[i])
+    if szene["nr"] == 1 and voll[0]:                    # das erste Bild des Videos steht sofort
+        html = html.replace(BLENDE_EIN, "")
+    if szene.get("uebergang") != "blende":              # sonst hat die Seite beide Blenden schon
+        blenden += f"{BLENDE_EIN}\n" if voll[0] and szene["nr"] != 1 else ""
+        blenden += (f'<div class="blende aus" style="animation-delay:{max(0.0, dauer_s - halb):.3f}s"></div>\n'
+                    if voll[-1] else "")
     for marke, davor in (("</style>", WECHSEL_CSS), ('<audio id="ton"', blenden)):
         if html.count(marke) != 1:
             raise RenderFehler("Die Seite der Szene hat nicht den erwarteten Aufbau.")
@@ -361,7 +369,8 @@ def _clip(szene: dict, gesprochen: Gesprochen, marke: dict, ordner: Path, ziel: 
             schritt.felder = {**schritt.felder, "bild_name": name}
     if plan[0].vorlage in video_slides.VOLLBILD_VORLAGEN:       # bei der Bildart clip wuerde daraus ein Titel
         szene = szene | {"bildart": "slide"}
-    html = _wechsel_blenden(_html(szene, plan, marke, gesprochen.dauer_s, aussehen, erklaer, mund_css), plan)
+    html = _html(szene, plan, marke, gesprochen.dauer_s, aussehen, erklaer, mund_css)
+    html = _wechsel_blenden(html, plan, szene, gesprochen.dauer_s)
     (ordner / "index.html").write_text(html, encoding="utf-8")
 
     # HyperFrames nimmt nur Seiten im Projektordner der Werkbank an, der Lauf liegt immer anderswo
@@ -457,14 +466,26 @@ def _bauen(lauf: Lauf, stand: dict, zeile: dict, t: Bauteile) -> dict:
                             bild_ordner=erlaubte_ordner(daten["bild_ordner"]),
                             medien={datei: lauf.pfad(datei) for _, datei in medien.values()})
             break
-        except _MediumFehlt as fehlt:           # ohne dieses Medium noch einmal: Dort laeuft die Folie weiter
-            medien = {motiv: medium for motiv, medium in medien.items() if medium[1] != fehlt.datei}
+        except _MediumFehlt as fehlt:           # noch einmal mit dem Startbild statt des Clips, sonst mit der Folie
+            medien = _ohne(lauf, medien, fehlt.datei)
             lauf.protokoll("medium_fehlt", nr=zeile["nr"], datei=fehlt.datei, ausnahme=fehlt.typ)
     shutil.rmtree(bau, ignore_errors=True)
     clip = {"datei": f"{ordner}/clip.mp4", "dauer_s": dauer_s, "engine": gesprochen.engine, "stimme": daten["stimme"]}
     if lauf.daten.mischung:
         clip["bild"] = mischen(zeile["text"]["bild"], einschuebe, medien)       # ohne die Zeilen der Code-Folien
     return clip
+
+
+def _ohne(lauf: Lauf, medien: dict[str, tuple[str, str]], datei: str) -> dict[str, tuple[str, str]]:
+    """``medien`` ohne diese Datei; an die Stelle eines Clips tritt sein Startbild, wenn es noch da ist."""
+    neu = {}
+    for motiv, (vorlage, wo) in medien.items():
+        ersatz = startbild(lauf, motiv) if wo == datei and vorlage == "clipszene" else None
+        if wo != datei:
+            neu[motiv] = (vorlage, wo)
+        elif ersatz is not None:
+            neu[motiv] = ("bildszene", ersatz)
+    return neu
 
 
 def _bausatz(lauf: Lauf, nr: int, fehler: Exception) -> str:

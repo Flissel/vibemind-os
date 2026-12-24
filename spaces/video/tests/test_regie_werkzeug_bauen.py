@@ -405,6 +405,35 @@ def test_weiche_blende_an_jeder_grenze_eines_vollbilds(gemischt: Lauf, teile: Ba
     assert re.findall(r"animation:blende-wechsel 0.400s linear ([\d.]+)s both", text) == ["5.950", "12.100", "18.250"]
 
 
+def raender(teile: BauteileAttrappe) -> list[str]:
+    """Die Blenden am Rand der Szene: ``ein`` ohne, ``aus`` mit dem Beginn."""
+    return re.findall(r'<div class="blende ((?:ein|aus)"(?: style="animation-delay:[\d.]+s)?)', html(teile))
+
+
+AUS = 'aus" style="animation-delay:24.250s'                     # 0,2 Sekunden vor dem Ende des Tons
+
+
+@pytest.mark.parametrize("uebergang", ["schnitt", "blende"])
+def test_vollbild_am_rand_blendet_auf_und_ab(gemischt: Lauf, teile: BauteileAttrappe, uebergang: str) -> None:
+    """Sonst springt das letzte Vollbild einer Szene in das erste der naechsten; doppelt blendet nichts."""
+    for nr, erwartet in ((1, [AUS]), (2, ['ein"', AUS])):       # Bild 1 des Videos steht sofort da
+        text = szene_text(nr, uebergang=uebergang) | {"mischung": [einschub(0), FIGUR]}
+        szene_setzen(gemischt, nr, text=text)
+        beschafft(gemischt, teile)
+        szene_bauen(gemischt, nr, teile.bauteile())
+        assert raender(teile) == erwartet
+        assert zeile(gemischt, nr)["text"]["uebergang"] == uebergang
+
+
+def test_folie_am_rand_bleibt_ohne_blende(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    for nr, mischung_, erwartet in ((2, [einschub(1)], [AUS]), (3, [einschub(0)], ['ein"'])):
+        text = szene_text(nr, ["titel", "stichpunkte", "zitat"] if nr == 3 else None) | {"mischung": mischung_}
+        szene_setzen(gemischt, nr, text=text)
+        beschafft(gemischt, teile)
+        szene_bauen(gemischt, nr, teile.bauteile())
+        assert raender(teile) == erwartet
+
+
 def test_zwischen_zwei_folien_keine_blende(gemischt: Lauf, teile: BauteileAttrappe) -> None:
     text = szene_text(1, ["titel", "stichpunkte", "zitat"]) | {"mischung": [FIGUR]}
     szene_setzen(gemischt, 1, text=text)
@@ -460,8 +489,19 @@ def test_zuschnitt_scheitert(gemischt: Lauf, teile: BauteileAttrappe) -> None:
     teile.zuschnitt_fehler = RenderFehler("C:/geheim")
     szene_bauen(gemischt, 1, teile.bauteile())
     schritte = zeile(gemischt, 1)["clip"]["bild"]["schritte"]
-    assert [s["vorlage"] for s in schritte] == ["titel", "bildszene", "zitat", "avatar"]
+    assert [s["vorlage"] for s in schritte] == ["bildszene", "bildszene", "zitat", "avatar"]
+    assert schritte[0]["datei"] == medien.startbild(gemischt, mischung.motiv_schluessel(CLIP))
+    assert schritte[0]["schlagwort"] == CLIP["schlagwort"] and "bild1.jpg" in teile.seiten[-1]
     assert gemischt.stand()["halt"] is None and "geheim" not in json.dumps(protokoll(gemischt, "medium_fehlt"))
+
+
+def test_clip_und_startbild_fehlen(gemischt: Lauf, teile: BauteileAttrappe) -> None:
+    beschafft(gemischt, teile)
+    teile.zuschnitt_fehler = RenderFehler("kaputt")
+    (gemischt.ordner / medien.startbild(gemischt, mischung.motiv_schluessel(CLIP))).unlink()
+    szene_bauen(gemischt, 1, teile.bauteile())
+    schritte = zeile(gemischt, 1)["clip"]["bild"]["schritte"]
+    assert [s["vorlage"] for s in schritte] == ["titel", "bildszene", "zitat", "avatar"]
 
 
 def test_folien_bilder_kommen_weiter_aus_den_ordnern(tmp_path: Path, gemischt: Lauf, teile: BauteileAttrappe,
