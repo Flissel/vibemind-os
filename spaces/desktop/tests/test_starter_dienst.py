@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import partial
 
 import pytest
 
@@ -587,6 +588,19 @@ def test_lauf_stand_und_stopp_am_echten_starter(bauen, eingerichtet):
     assert (stand["zustand"], stand["ergebnis"]["grund"]) == ("beendet", "gestoppt")
 
 
+def test_viele_anfragen_zugleich_werden_nicht_abgewiesen():
+    """Eine Abweisung heißt für das Gehirn: Der Starter ist weg und mit ihm sein Programm."""
+    server = server_bauen(angaben(), Lauf())               # nimmt noch niemanden an: So sieht ein Stau aus
+    leitungen = []
+    try:
+        for _ in range(60):
+            leitungen.append(socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=GEDULD_S))
+    finally:
+        for eine in leitungen:
+            eine.close()
+        server.server_close()
+
+
 # --- main -----------------------------------------------------------------------------------
 
 
@@ -653,15 +667,20 @@ def betreiben(umgebung):
     return los
 
 
-def test_strg_c_schliesst_erst_http_und_haelt_dann_den_lauf_an(umgebung, betreiben, eingerichtet, capsys):
+def test_strg_c_haelt_erst_den_lauf_an_und_schliesst_dann_http(umgebung, betreiben, eingerichtet, capsys):
+    """Weist der Port schon ab, solange das Programm noch klickt, hält das Gehirn den Platz für frei."""
     e = angaben(**eingerichtet)
     starter, server, reihenfolge = echter_starter(e), [], []
     schliessen = starter.schliessen
 
     def mitschreiben():
-        reihenfolge.append((server[0].socket.fileno(), starter._lauf.zustand))
+        frage = partial(ruf, server[0].server_address[1], time.time())
+        assert frage("GET", "/stand")[1]["lauf"]["zustand"] == "laeuft"
         schliessen()
         reihenfolge.append(starter._lauf.zustand)
+        status, stand = frage("GET", "/stand")             # bis zuletzt antwortet er, und zwar ehrlich
+        reihenfolge.append((status, stand["grund"], stand["lauf"]["zustand"]))
+        reihenfolge.append(frage("POST", "/lauf", LAUF | {"id": B}))
 
     def bedienen(rufe):
         assert rufe("POST", "/lauf", LAUF) == (200, {"ok": True})
@@ -670,7 +689,7 @@ def test_strg_c_schliesst_erst_http_und_haelt_dann_den_lauf_an(umgebung, betreib
     umgebung.setattr(starter, "schliessen", mitschreiben)
     umgebung.setattr(dienst, "Starter", lambda _: starter)
     betreiben(e, bedienen, server)
-    assert reihenfolge == [(-1, "laeuft"), "beendet"]
+    assert reihenfolge == ["beendet", (200, "zweiter_nicht_erreichbar", "beendet"), nein(409, "gestoppt")]
     assert starter._lauf.ergebnis.grund == "gestoppt"
     gesagt = capsys.readouterr().err
     assert "Strg+C" in gesagt and "wird beendet" in gesagt and "VIBEMIND_" not in gesagt

@@ -99,6 +99,8 @@ class Starter:
         """``None``, wenn ein Lauf beginnen könnte, sonst das erste Hindernis. Fragt bis zu 2 s lang das Abo."""
         if self._beschaeftigt():
             return "zweiter_beschaeftigt"
+        if self._geschlossen:                    # Der Dienst antwortet noch, nimmt aber nichts mehr an.
+            return "zweiter_nicht_erreichbar"
         if grund := installation(self._e.exe):
             return grund
         if not self._e.abo_url:

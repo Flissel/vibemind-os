@@ -81,6 +81,8 @@ class _Verbraucht:
 
 
 class _Server(sprachdienst._Server):
+    # Bei vollem Stau weist Windows ab, und das heißt für das Gehirn: Der Starter ist weg und mit ihm sein Programm.
+    request_queue_size = 128
     starter: Starter
     schluessel: str
     uhr: Callable[[], float]
@@ -272,9 +274,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             time.sleep(_WARTETAKT_S)
     finally:
         sage("Starter wird beendet. Ein laufender Auftrag wird angehalten, das dauert einige Sekunden.")
-        # Zuerst HTTP: Danach kommt kein Auftrag mehr herein, und niemand bekommt noch etwas zugesagt.
+        # Zuerst der Lauf; ab da nimmt der Starter auch keinen neuen an. Wiese der Port ab, solange das Programm noch
+        # klickt, hielte das Gehirn den Starter für weg und gäbe die Maus frei.
+        starter.schliessen()
         server.shutdown()
         server.server_close()
-        starter.schliessen()
         signal.signal(signal.SIGINT, vorher)
     return 0

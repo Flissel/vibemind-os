@@ -599,6 +599,28 @@ def test_schliessen_haelt_an_und_laesst_nichts_mehr_beginnen(buehne):
     buehne.starter.schliessen()
 
 
+def test_waehrend_des_schliessens_sind_die_antworten_ehrlich(buehne):
+    """Das Programm hält noch an: Der Starter ist nicht frei, und kein Stopp ist bestätigt."""
+    buehne.rest = True
+    buehne.laufen()
+    faden = threading.Thread(target=buehne.starter.schliessen, daemon=True)
+    faden.start()
+    _bis(lambda: buehne.zustand() == "haelt_an", "hält an")
+    stand = buehne.starter.stand()
+    assert (stand["grund"], stand["lauf"]["ergebnis"]) == ("zweiter_beschaeftigt", None)
+    assert buehne.starter.stoppen(A, frist_s=0.05) is False and buehne.beginnen(B) == "gestoppt"
+    buehne.rest = False
+    faden.join(GEDULD_S)
+    stand = buehne.starter.stand()
+    assert (stand["grund"], stand["lauf"]["zustand"]) == ("zweiter_nicht_erreichbar", "beendet")
+    assert buehne.starter.stoppen(A) is True and len(buehne.programme) == 1
+
+
+def test_ein_geschlossener_starter_ist_nie_bereit(buehne):
+    buehne.starter.schliessen()
+    assert buehne.starter.stand() == {"grund": "zweiter_nicht_erreichbar", "lauf": None}
+
+
 # --- Wächter --------------------------------------------------------------------------------------------------------
 
 
