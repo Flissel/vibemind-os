@@ -240,10 +240,51 @@ def test_skill_docs_dashboard_telegram():
 def test_description_triggerwoerter():
     beschreibung = _frontmatter()["description"]
     for wort in ("GitHub", "Repos", "Issues", "PRs", "Commits", "Docs", "Doku", "Dashboard",
-                 "auf meinem PC suchen"):
+                 "auf meinem PC suchen", "im Chrome am PC", "Browser am PC", "in meinem Konto"):
         assert wort in beschreibung, wort
 
 
 def test_bauen_kopiert_skill():
     skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
     assert "skills/zentrale-werkzeuge" in skript
+
+
+# --- „im Chrome am PC“ führt zur Brücke ---------------------------------------------------------------------------
+# Erster echter Versuch: Der Agent holte die Seite mit ``fetch-url``, weil sie keine Anmeldung braucht, lud diesen
+# Skill gar nicht, wollte per Shell einen Browser an der Zentrale starten und rief die Sprachausgabe auf.
+
+def test_skill_chrome_am_pc_fuehrt_zur_bruecke_auch_ohne_anmeldung():
+    a = _ohne_umbruch(_abschnitt_pc_browser())
+    assert "immer, wenn der Betreiber ausdrücklich den Chrome oder den Browser am PC nennt" in a
+    assert "auch wenn die Seite keine Anmeldung braucht" in a
+    assert "Nur für Aufgaben, die eine Anmeldung brauchen" not in a          # die alte Regel schloss das aus
+    assert "In allen anderen Fällen `fetch-url` oder die Netzsuche" in a      # ohne Nennung bleibt es beim Holen
+
+
+def test_skill_kein_ersatz_wenn_der_chrome_am_pc_genannt_ist():
+    a = _ohne_umbruch(_abschnitt_pc_browser())
+    assert "gibt es keinen Ersatz" in a
+    assert "nicht vorab oder stattdessen mit `fetch-url`" in a
+    assert "die `meldung` wörtlich weitergeben und erst danach anbieten" in a
+
+
+def test_skill_startet_nie_selbst_einen_browser():
+    a = _ohne_umbruch(_abschnitt_pc_browser())
+    assert "Nie selbst einen Browser starten" in a
+    for wort in ("`executeCommand`", "`google-chrome`", "`chromium`", "`xdg-open`"):
+        assert wort in a, wort
+    assert "anderen Rechner als der PC" in a and "Den Chrome am PC erreicht nur `pc_browser`" in a
+
+
+def test_skill_vorlesen_heisst_bei_der_bruecke_text():
+    a = _ohne_umbruch(_abschnitt_pc_browser())
+    assert "„Lies mir vor“ heißt hier: als Text antworten" in a
+    assert "`text-to-speech`" in a and "außer der Betreiber verlangt ausdrücklich Ton" in a
+
+
+def test_skill_tabelle_nennt_den_chrome_am_pc():
+    zeilen = [z for z in _text().splitlines() if z.startswith("|") and "Chrome oder Browser am PC" in z]
+    assert len(zeilen) == 1
+    assert "`pc_browser`" in zeilen[0] and "auch ohne Anmeldung" in zeilen[0]
+    # Der Skill selbst bekommt das Shell-Werkzeug weiterhin nicht.
+    assert "executeCommand" not in _frontmatter()["tools"]

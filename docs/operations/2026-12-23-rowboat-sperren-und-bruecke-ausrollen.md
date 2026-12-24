@@ -649,7 +649,7 @@ Was der Schritt anfasst:
 | PC | zwei neue Angaben in der Einstellungsdatei der Brücke, neun Dateien im Betriebs-Checkout (vier geändert, fünf neu), die Aufgabe einmal neu angelegt und neu gestartet |
 | PC, beim ersten bestätigten Aufruf | das Browser-Programm startet und mit ihm ein eigener Hintergrundprozess, der nur auf dem PC selbst lauscht |
 | Chrome | die Erweiterung, die der Betreiber selbst hinzufügt und freigibt |
-| Zentrale | wahlweise eine Skill-Datei (neue Meldungen erklärt), sonst nichts |
+| Zentrale | eine Skill-Datei (führt „im Chrome am PC“ zur Brücke, erklärt die neuen Meldungen), sonst nichts |
 
 `<Werkzeug-Ordner>` steht unten für den Ordner am PC, in dem das Programm seit dem 23.12. liegt, `<node>` für den
 vollen Pfad von `node.exe`.
@@ -731,10 +731,40 @@ erste Aufruf braucht, ob ein zweiter Aufruf ohne `goto` im selben Tab liest, und
 `pc_browser_aufgabe.ps1 -Stop` kein Prozess des Programms übrig bleibt
 (`Get-CimInstance Win32_Process -Filter "Name='node.exe'"`).
 
-#### 7.7 Skill an die Zentrale (wahlweise, eine Datei)
+#### 7.7 Skill an die Zentrale (eine Datei)
 
-Wie 6.6. Die neue Fassung erklärt dem Agenten die neuen Meldungen (anderer Rechner, Tab gewechselt, Freigabe,
-Pause). Ohne sie gibt er die Meldungen trotzdem wörtlich weiter; sie sind für sich verständlich.
+Ohne diesen Schritt nimmt der Agent die Brücke nur, wenn der Betreiber das Werkzeug `pc_browser` beim Namen nennt.
+So lief der erste echte Versuch am 24.12.: Auf „Öffne … im Chrome am PC und lies mir die Überschrift vor“ lud der
+Agent den Skill nicht, holte die Seite mit `fetch-url`, wollte per Shell einen Browser an der Zentrale starten und
+rief die Sprachausgabe auf. Die neue Fassung ändert vier Dinge und erklärt außerdem die neuen Meldungen:
+
+- Die Beschreibung des Skills nennt „im Chrome am PC“, „in meinem Browser am PC“ und „schau in meinem Konto nach“.
+- Nennt der Betreiber den Chrome oder Browser am PC, nimmt der Agent `pc_browser` auch ohne Anmeldung und holt die
+  Seite nicht ersatzweise auf anderem Weg.
+- Der Agent startet nie selbst einen Browser per Shell.
+- „Lies mir vor“ heißt bei der Brücke: als Text antworten, ohne Sprachausgabe.
+
+Erst sichern, dann übertragen (die Datei wird überschrieben):
+
+```powershell
+ssh <Zentrale> 'cp -p ~/rowboat-data/skills/zentrale-werkzeuge/SKILL.md ~/rowboat-data/skills/zentrale-werkzeuge.SKILL.md.vor-chrome-am-pc'
+scp -q spaces/rowboat/deploy/headless/skills/zentrale-werkzeuge/SKILL.md <Zentrale>:~/rowboat-data/skills/zentrale-werkzeuge/
+```
+
+Die Sicherung liegt mit Absicht neben dem Skill-Ordner und nicht darin. Kein Neustart: Rowboat beobachtet die
+Skill-Ordner und liest geänderte Dateien neu (`runtime/assembly/skills/watcher.ts`). Ob das im Server an der Zentrale
+so greift, ist nicht gemessen; die Probe deshalb in einem **neuen** Chat machen.
+
+Probe, vom Betreiber in einem eigenen Chat: „Öffne https://example.org im Chrome am PC und sag mir die
+Überschrift.“ Erwartet: das Fenster der Brücke am PC, danach die Antwort „Example Domain“ als Text, im Log der
+Brücke eine neue Zeile mit Ziel `example.org`. Holt der Agent die Seite wieder mit `fetch-url`, hat er die neue
+Fassung nicht geladen.
+
+Grenze: Der Text wirkt nur, wenn der Agent diesen Skill lädt. Die Sprachausgabe hat einen eigenen Skill mit eigener
+Beschreibung, der außerhalb dieser Datei liegt; „lies mir vor“ kann ihn weiterhin auslösen, bevor dieser Skill
+geladen ist.
+
+Zurück: `ssh <Zentrale> 'cp -p ~/rowboat-data/skills/zentrale-werkzeuge.SKILL.md.vor-chrome-am-pc ~/rowboat-data/skills/zentrale-werkzeuge/SKILL.md'`.
 
 #### 7.8 Rückweg
 
