@@ -15,7 +15,7 @@ SCHLUESSEL = "k" * 31 + "Z"          # 32 Zeichen, gerade lang genug
 def test_vorgaben_ohne_jede_angabe():
     assert laden({}) == Einstellungen(
         port=8182, brain_url="http://127.0.0.1:5000", modell="small", mikrofon=False,
-        taste="f9", taste_code=0x78, bedenkzeit_s=1.5, schluessel="", sprache="de", protokoll=None)
+        taste="f9", taste_code=0x78, bedenkzeit_s=1.5, schluessel="", sprache="de", protokoll=None, schnell="aus")
 
 
 def test_ohne_umgebung_gilt_die_des_prozesses(monkeypatch):
@@ -26,7 +26,7 @@ def test_ohne_umgebung_gilt_die_des_prozesses(monkeypatch):
 
 def test_leere_angaben_sind_keine_angaben():
     namen = ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE", "SPRACHE",
-             "PROTOKOLL")
+             "PROTOKOLL", "SCHNELL")
     assert laden({f"VIBEMIND_SPRACHE_{n}": " " for n in namen}) == laden({})
 
 
@@ -138,6 +138,18 @@ def test_protokoll_schlecht_und_die_meldung_nennt_den_wert_nicht(wert):
     with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_PROTOKOLL") as fehler:
         laden({"VIBEMIND_SPRACHE_PROTOKOLL": wert})
     assert "geheim" not in str(fehler.value)
+
+
+@pytest.mark.parametrize("wert, schnell", [("aus", "aus"), ("trocken", "trocken"), (" an ", "an")])
+def test_schnelle_spur(wert, schnell):
+    assert laden({"VIBEMIND_SPRACHE_SCHNELL": wert}).schnell == schnell
+
+
+@pytest.mark.parametrize("wert", ["1", "AN", "ja", "true", "geheim"])
+def test_schnelle_spur_schlecht_und_die_meldung_nennt_den_wert_nicht(wert):
+    with pytest.raises(EinstellungsFehler) as fehler:
+        laden({"VIBEMIND_SPRACHE_SCHNELL": wert})
+    assert str(fehler.value) == "VIBEMIND_SPRACHE_SCHNELL: erlaubt sind aus, trocken, an."
 
 
 def test_schluessel_aus_der_umgebung():

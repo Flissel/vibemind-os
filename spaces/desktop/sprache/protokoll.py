@@ -32,10 +32,10 @@ FELDER = ("zeit", "ton_s", "erkennung_s", "durchgaenge", "geraten", "anteil", "s
 SPUREN = ("schnell", "gehirn", "keine")
 AUSGAENGE = (
     "stopp", "bericht", "nichts_verstanden", "kein_ton", "unsicher", "floskel", "zu_lang", "abgebrochen", "uebergeben",
-    "abgelehnt", "gehirn_weg", "ungewiss", "fehler",
+    "abgelehnt", "gehirn_weg", "ungewiss", "fehler", "not_aus",
     # nur die schnelle Spur
-    "not_aus", "unbekanntes_programm", "geoeffnet", "vorgeholt", "gestartet_ohne_fenster", "trocken", "belegt",
-    "abgeloest", "gescheitert",
+    "unbekanntes_programm", "geoeffnet", "vorgeholt", "gestartet_ohne_fenster", "trocken", "belegt", "abgeloest",
+    "gescheitert",
 )
 
 

@@ -15,12 +15,16 @@ import time
 import weakref
 from dataclasses import replace
 
+import numpy as np
 import pytest
 
+from spaces.desktop import aufgaben
 from spaces.desktop.sprache import dienst
 from spaces.desktop.sprache.anzeige import FensterAnzeige, Meldung, StilleAnzeige
 from spaces.desktop.sprache.aufnahme import KeinMikrofon, SounddeviceMikrofon
 from spaces.desktop.sprache.einstellungen import laden
+from spaces.desktop.sprache.erkenner import Erkannt
+from spaces.desktop.sprache.schnell import SchnelleSpur
 
 SATZ = "Öffne den Editor"
 SCHLUESSEL = "erfundener-schluessel-der-sprache-0123456789"
@@ -73,6 +77,14 @@ def angaben(**mehr):
     return replace(laden({"VIBEMIND_SPRACHE_SCHLUESSEL": SCHLUESSEL}), port=0, **mehr)
 
 
+@pytest.fixture(autouse=True)
+def buch(monkeypatch, tmp_path):
+    """Ein eigenes Aufgabenbuch: Kein Test liest oder schreibt das echte."""
+    ordner = tmp_path / "buch"
+    monkeypatch.setenv("VIBEMIND_DESKTOP_AUFGABEN_DIR", str(ordner))
+    return ordner
+
+
 @pytest.fixture
 def ablauf():
     return Ablauf()
@@ -118,8 +130,9 @@ def ruf(port, methode, weg, koepfe=None, host="127.0.0.1", koerper=None):
 
 def test_healthz(starten):
     status, text, _ = ruf(starten(), "GET", "/healthz")
-    assert (status, json.loads(text)) == (200, {"ok": True, "dienst": "desktop-sprache", "mikrofon": False,
-                                                "erkenner": "nicht geladen", "schluessel": True})
+    assert (status, json.loads(text)) == (200, {
+        "ok": True, "dienst": "desktop-sprache", "mikrofon": False, "erkenner": "nicht geladen", "schluessel": True,
+        "schnell": "aus", "not_aus": False})
     assert SCHLUESSEL not in text
 
 
@@ -132,6 +145,31 @@ def test_healthz_sagt_mikrofon_aus_sobald_die_anzeige_fehlt(starten, ablauf):
     port = starten(mikrofon=True)
     ablauf.blind = True
     assert json.loads(ruf(port, "GET", "/healthz")[1])["mikrofon"] is False
+
+
+@pytest.mark.parametrize("schnell", ["aus", "trocken", "an"])
+def test_healthz_nennt_die_schnelle_spur_und_den_not_aus(starten, buch, schnell):
+    port = starten(schnell=schnell)
+    assert json.loads(ruf(port, "GET", "/healthz")[1])["schnell"] == schnell
+    buch.mkdir()
+    (buch / "STOP").touch()         # auch das Gehirn oder der Betreiber kann ihn setzen, während der Dienst läuft
+    status, text, _ = ruf(port, "GET", "/healthz")
+    assert (status, json.loads(text)["not_aus"]) == (200, True) and "buch" not in text
+
+
+@pytest.mark.parametrize("ursache", ["kein Ordner eingestellt", "nicht lesbar"])
+def test_ist_der_not_aus_nicht_lesbar_sagt_healthz_null(starten, monkeypatch, caplog, ursache):
+    if ursache == "nicht lesbar":
+        def not_aus():
+            raise PermissionError(13, "geheim", "C:/geheim/STOP")
+
+        monkeypatch.setattr(aufgaben, "not_aus", not_aus)
+    else:
+        monkeypatch.delenv("VIBEMIND_DESKTOP_AUFGABEN_DIR")
+        monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    status, text, _ = ruf(starten(), "GET", "/healthz")
+    assert (status, json.loads(text)["not_aus"]) == (200, None)
+    assert "geheim" not in text + caplog.text
 
 
 def test_stand_nennt_art_und_offen_aber_nie_den_text(starten, ablauf):
@@ -298,6 +336,83 @@ def test_ohne_angabe_schreibt_der_ablauf_kein_protokoll():
         teile.ablauf.schliessen()
 
 
+# --- Schnelle Spur --------------------------------------------------------------------------
+
+NAMEN = "Editor, Chrome, Explorer, Word, Excel, PowerPoint"
+
+
+class KeinGehirn:
+    def __init__(self, *_) -> None:
+        self.gefragt = 0
+
+    def erreichbar(self) -> bool:
+        self.gefragt += 1
+        return False
+
+
+@pytest.fixture
+def zusammenbau(monkeypatch):
+    """``_bauen`` ohne Gehirn und ohne Windows. ``gestartet``: was an ``app_start.ausfuehren`` ginge."""
+    gestartet, teile = [], []
+
+    def starten(programm, modus, *, darf):
+        gestartet.append((programm, modus))
+        return {"getan": "gestartet", "fenster_da": True, "vorn": True, "verdeckt_von": None,
+                "gesperrt_uebersprungen": 0}
+
+    monkeypatch.setattr(dienst, "SchnelleSpur", lambda *, trocken: SchnelleSpur(trocken=trocken, starten=starten))
+    monkeypatch.setattr(dienst, "Klient", KeinGehirn)
+
+    def sprich(schnell, satz="Öffne Word") -> tuple[str, str]:
+        """Baut den Dienst, gibt ihm einen erkannten Satz und wartet auf das Ende. Gibt die letzte Meldung."""
+        eins = dienst._bauen(angaben(schnell=schnell))
+        teile.append(eins)
+        monkeypatch.setattr(eins.erkenner, "erkenne", lambda ton: Erkannt(satz, "de", -0.2, 0.0))
+        eins.ablauf.verarbeite(np.zeros(1600, dtype="float32"))
+        bis(lambda: not eins.ablauf.offen(), "Ende des Satzes")
+        return eins.ablauf.letzte.art, eins.ablauf.letzte.text
+
+    yield sprich, gestartet, teile
+    for eins in teile:
+        eins.ablauf.schliessen()
+
+
+@pytest.mark.parametrize("schnell, meldung, starts, zustaende", [
+    ("aus", ("fehler", "Das Gehirn ist nicht erreichbar. Nichts gestartet."), [], []),
+    ("trocken", ("hinweis", "Trockenlauf: Word öffnen. Nichts ausgeführt."), [], [("fertig", True)]),
+    ("an", ("hinweis", "Word ist offen."), [("word", "oeffnen")], [("fertig", False)])])
+def test_der_schalter_entscheidet_wer_einen_befehl_ausfuehrt(zusammenbau, buch, schnell, meldung, starts, zustaende):
+    sprich, gestartet, teile = zusammenbau
+    assert sprich(schnell) == meldung and gestartet == starts
+    eintraege = [json.loads(datei.read_text(encoding="utf-8")) for datei in buch.glob("dt-*.json")]
+    assert [(e["zustand"], e["trocken"]) for e in eintraege] == zustaende
+    assert teile[0].ablauf._klient.gefragt == (schnell == "aus")
+
+
+@pytest.mark.parametrize("schnell", ["aus", "trocken", "an"])
+def test_liegt_der_not_aus_startet_unabhaengig_vom_schalter_nichts(zusammenbau, buch, schnell):
+    sprich, gestartet, teile = zusammenbau
+    buch.mkdir()
+    (buch / "STOP").touch()
+    art, text = sprich(schnell)
+    assert art == "fehler" and text.startswith("Der Not-Aus ist gesetzt.")
+    assert gestartet == [] and teile[0].ablauf._klient.gefragt == 0
+
+
+@pytest.mark.parametrize("schnell, hinweis", [("aus", None), ("trocken", NAMEN), ("an", NAMEN)])
+def test_ohne_schnelle_spur_kein_hinweis(monkeypatch, zusammenbau, schnell, hinweis):
+    angegeben, (_, _, teile) = [], zusammenbau
+
+    class Merker(dienst.WhisperErkenner):
+        def __init__(self, modell, **mehr) -> None:
+            angegeben.append(mehr.get("hinweis"))
+            super().__init__(modell, **mehr)
+
+    monkeypatch.setattr(dienst, "WhisperErkenner", Merker)
+    teile.append(dienst._bauen(angaben(schnell=schnell)))
+    assert angegeben == [hinweis]
+
+
 # --- Fenster und Tasten ---------------------------------------------------------------------
 
 TASTE, ESC = 0xA3, 0x1B
@@ -389,7 +504,8 @@ def test_vom_fenster_bleibt_nichts_was_ein_anderer_faden_wegraeumen_koennte(abla
 
 @pytest.fixture
 def umgebung(monkeypatch, tmp_path):
-    for name in ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE"):
+    for name in ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE",
+                 "SCHNELL"):
         monkeypatch.delenv(f"VIBEMIND_SPRACHE_{name}", raising=False)
     monkeypatch.setenv("VIBEMIND_DESKTOP_AUFGABEN_DIR", str(tmp_path))
     monkeypatch.setenv("VIBEMIND_SPRACHE_PROTOKOLL", str(tmp_path / "protokoll.jsonl"))
@@ -399,7 +515,8 @@ def umgebung(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("name, wert", [("PORT", "80"), ("BRAIN_URL", "http://nutzer:geheim@127.0.0.1:5000"),
-                                        ("MODELL", "geheim"), ("TASTE", "geheim"), ("BEDENKZEIT", "geheim")])
+                                        ("MODELL", "geheim"), ("TASTE", "geheim"), ("BEDENKZEIT", "geheim"),
+                                        ("SCHNELL", "geheim")])
 def test_eine_falsche_einstellung_ist_ein_satz_und_rueckgabe_2(umgebung, capsys, name, wert):
     umgebung.setenv(f"VIBEMIND_SPRACHE_{name}", wert)
     umgebung.setenv("VIBEMIND_SPRACHE_SCHLUESSEL", SCHLUESSEL)
@@ -445,7 +562,7 @@ def test_ohne_mikrofon_laeuft_er_und_endet_sauber_bei_strg_c(umgebung, capsys):
     assert dienst.main([]) == 0
     helfer.join(5)
     assert gesehen == [{"ok": True, "dienst": "desktop-sprache", "mikrofon": False, "erkenner": "nicht geladen",
-                        "schluessel": True}, {"art": "bereit", "offen": False}]
+                        "schluessel": True, "schnell": "aus", "not_aus": False}, {"art": "bereit", "offen": False}]
     assert signal.getsignal(signal.SIGINT) is handler
     assert server[0].socket.fileno() == -1
     gesagt = capsys.readouterr().err

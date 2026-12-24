@@ -21,6 +21,7 @@ MODELLE = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo")
 SPRACHEN = ("de", "en", "fr", "es", "it", "pt", "nl", "pl", "tr", "ru", "uk", "ar")
 RATEN = "raten"
 AUS = "aus"
+SCHNELL = (AUS, "trocken", "an")
 TASTEN = {"strg_rechts": 0xA3, "pause": 0x13, "f8": 0x77, "f9": 0x78}    # virtuelle Tastencodes von Windows
 FREMDE_PORTS = (8765, 8766)              # dort laufen andere Dienste
 SCHLUESSEL_MINDESTLAENGE = 32            # wie im Brain: Ein kürzerer gilt dort nicht
@@ -44,6 +45,7 @@ class Einstellungen:
     schluessel: str = field(repr=False)
     sprache: str | None         # bevorzugt, wenn die gesprochene nicht klar ist; None: immer raten
     protokoll: Path | None      # Zeiten und Ausgang je Satz; None: aus
+    schnell: str                # einer aus SCHNELL: ob der Dienst klare Befehle selbst ausführt
 
 
 def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
@@ -66,6 +68,7 @@ def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
         schluessel=schluessel_lesen(wert("SCHLUESSEL"), wert("SCHLUESSEL_FILE")),
         sprache=_sprache(wert("SPRACHE", "de")),
         protokoll=_protokoll(wert("PROTOKOLL"), (u.get("LOCALAPPDATA") or "").strip()),
+        schnell=_schnell(wert("SCHNELL", AUS)),
     )
 
 
@@ -119,6 +122,12 @@ def _protokoll(text: str, daten: str) -> Path | None:
     if not Path(text).is_absolute():
         raise EinstellungsFehler(f"VIBEMIND_SPRACHE_PROTOKOLL: erlaubt ist {AUS} oder ein voller Pfad zu einer Datei.")
     return Path(text)
+
+
+def _schnell(text: str) -> str:
+    if text not in SCHNELL:
+        raise EinstellungsFehler(f"VIBEMIND_SPRACHE_SCHNELL: erlaubt sind {', '.join(SCHNELL)}.")
+    return text
 
 
 def schluessel_lesen(schluessel: str, datei: str) -> str:

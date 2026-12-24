@@ -96,6 +96,13 @@ def test_klar_erkannte_und_die_bevorzugte_sprache_bleiben(sprache, anteil):
     assert (erkannt.text, erkannt.sprache, len(modell.gerufen)) == ("Open Word.", sprache, 1)
 
 
+@pytest.mark.parametrize("anteil, durchgaenge", [(0.99, 1), (0.4, 2)], ids=["klar", "unklar"])
+def test_der_hinweis_geht_an_beide_durchgaenge(anteil, durchgaenge):
+    modell = Modell(abschnitt(" Open Word."), sprache="en", anteil=anteil, erzwungen=(abschnitt(" Öffne Word."),))
+    WhisperErkenner("small", sprache="de", hinweis="Word, Excel", fabrik=modell.fabrik).erkenne(TON)
+    assert [angaben["hotwords"] for _, angaben in modell.gerufen] == ["Word, Excel"] * durchgaenge
+
+
 def test_leer_bleibt_leer_auch_mit_bevorzugter_sprache():
     erkannt = WhisperErkenner("small", sprache="de", fabrik=Modell(sprache="en", anteil=0.3).fabrik).erkenne(TON)
     assert (erkannt.text, erkannt.kein_ton, unsinn(erkannt)) == ("", 1.0, "nichts_verstanden")

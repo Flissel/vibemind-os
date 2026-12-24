@@ -2,7 +2,8 @@
 
 Wege, nur an diesem Rechner und nie aus einer Webseite:
 
-* ``GET  /healthz``  läuft er, nimmt er auf, steht das Modell, gibt es einen Schlüssel
+* ``GET  /healthz``  läuft er, nimmt er auf, steht das Modell, gibt es einen Schlüssel, wie steht die schnelle Spur
+                     (``aus``, ``trocken``, ``an``), liegt der Not-Aus (``null``: nicht lesbar)
 * ``GET  /stand``    die Art der letzten Meldung und ob noch etwas offen ist, nie ihr Text
 * ``POST /stopp``    anhalten, wie per Zuruf
 
@@ -12,6 +13,9 @@ Aus einer Anfrage steht nie etwas im Log.
 Fäden: Der Hauptfaden zeigt das Fenster, denn tkinter verlangt ihn, und wartet auf Strg+C. HTTP und Tasten laufen
 nebenher. Die Tasten erst, wenn das Fenster steht: Sein Entstehen kann einmal den Fokus kosten, und das soll nicht
 in eine Aufnahme fallen.
+
+Ob der Dienst klare Befehle selbst ausführt, sagt ``VIBEMIND_SPRACHE_SCHNELL``; ohne Angabe nicht. Der Not-Aus gilt
+immer.
 
 Fällt die Anzeige aus, sagt der Dienst es, und nichts Gesprochenes startet mehr (``Ablauf.anzeige_ausgefallen``).
 Zweimal Esc wirkt weiter, denn ein übergebener Auftrag kann noch laufen.
@@ -35,18 +39,23 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Sequence
 
+from spaces.desktop import aufgaben
+from spaces.desktop.app_start import PROGRAMME
+
 from .ablauf import Ablauf
 from .anzeige import AnzeigeFehler, FensterAnzeige, StilleAnzeige
 from .aufnahme import KeinMikrofon, SounddeviceMikrofon
-from .einstellungen import Einstellungen, EinstellungsFehler, laden
+from .einstellungen import AUS, Einstellungen, EinstellungsFehler, laden
 from .erkenner import Erkenner, WhisperErkenner
 from .protokoll import Protokoll
+from .schnell import SchnelleSpur
 from .taste import TAKT_S, TastenWaechter, windows_tasten
 from .uebergabe import Klient, not_aus_setzen
 
 LOG = logging.getLogger("desktop.sprache.dienst")
 
 ADRESSE = "127.0.0.1"
+HINWEIS = ", ".join(eintrag["name"] for eintrag in PROGRAMME.values())     # für den Erkenner
 _WARTETAKT_S = 0.2      # so oft sieht der Hauptfaden nach, ob Strg+C kam
 
 
@@ -117,6 +126,14 @@ class _Anfrage(BaseHTTPRequestHandler):
             self.wfile.write(roh)
 
 
+def _not_aus_liegt() -> bool | None:
+    """``None``: Der Aufgaben-Ordner ist nicht eingestellt oder nicht lesbar."""
+    try:
+        return aufgaben.not_aus()
+    except Exception:       # der Text kann einen Pfad enthalten
+        return None
+
+
 def server_bauen(einstellungen: Einstellungen, ablauf: Ablauf, anzeige: StilleAnzeige | FensterAnzeige,
                  erkenner: Erkenner) -> ThreadingHTTPServer:
     """Bindet den Port, bedient aber noch nicht. ``OSError``, wenn er belegt ist.
@@ -125,7 +142,8 @@ def server_bauen(einstellungen: Einstellungen, ablauf: Ablauf, anzeige: StilleAn
     """
     def healthz() -> dict[str, Any]:
         return {"ok": True, "dienst": "desktop-sprache", "mikrofon": einstellungen.mikrofon and not ablauf.blind,
-                "erkenner": erkenner.stand(), "schluessel": bool(einstellungen.schluessel)}
+                "erkenner": erkenner.stand(), "schluessel": bool(einstellungen.schluessel),
+                "schnell": einstellungen.schnell, "not_aus": _not_aus_liegt()}
 
     def stand() -> dict[str, Any]:
         # Ohne Text: Diesen Weg kann jedes Programm am Rechner rufen, und in der Meldung steht der gesprochene Satz.
@@ -203,13 +221,16 @@ class _Teile:
 def _bauen(einstellungen: Einstellungen) -> _Teile:
     """Alle Teile, ohne etwas zu öffnen: kein Mikrofon, kein Fenster, kein Modell, keine Taste."""
     an = einstellungen.mikrofon
-    erkenner = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache)
+    mit_spur = einstellungen.schnell != AUS
+    erkenner = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache,
+                               hinweis=HINWEIS if mit_spur else None)
     anzeige = FensterAnzeige() if an else StilleAnzeige()
     protokoll = Protokoll(einstellungen.protokoll) if einstellungen.protokoll is not None else None
     ablauf = Ablauf(erkenner=erkenner, mikrofon=SounddeviceMikrofon() if an else KeinMikrofon(),
                     klient=Klient(einstellungen.brain_url, einstellungen.schluessel), zeige=anzeige.zeige,
                     bedenkzeit_s=einstellungen.bedenkzeit_s, not_aus=not_aus_setzen,
-                    protokoll=protokoll)
+                    protokoll=protokoll, not_aus_liegt=aufgaben.not_aus,
+                    schnell=SchnelleSpur(trocken=einstellungen.schnell != "an") if mit_spur else None)
     return _Teile(erkenner, anzeige, ablauf, _Tasten(ablauf, einstellungen.taste_code) if an else None)
 
 

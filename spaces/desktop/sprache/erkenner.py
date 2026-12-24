@@ -76,11 +76,16 @@ def _whisper_modell(modell: str, **angaben: Any) -> Any:
 class WhisperErkenner:
     """Lädt das Modell beim ersten Gebrauch. Nach einem Fehlschlag versucht es der nächste Gebrauch neu."""
 
-    def __init__(self, modell: str, *, sprache: str | None = None, fabrik: Callable[..., Any] | None = None,
-                 uhr: Callable[[], float] = time.monotonic) -> None:
-        """``sprache`` gilt, wenn das Modell die gesprochene nicht klar erkennt; ``None``: seine Vermutung gilt immer."""
+    def __init__(self, modell: str, *, sprache: str | None = None, hinweis: str | None = None,
+                 fabrik: Callable[..., Any] | None = None, uhr: Callable[[], float] = time.monotonic) -> None:
+        """``sprache`` gilt, wenn das Modell die gesprochene nicht klar erkennt; ``None``: seine Vermutung gilt immer.
+
+        ``hinweis``: Wörter, die wahrscheinlich vorkommen. Das Modell versteht sie dann eher, hört sie aber vielleicht
+        auch, wo niemand sie gesagt hat.
+        """
         self._name = modell
         self._sprache = sprache
+        self._angaben = {} if hinweis is None else {"hotwords": hinweis}
         self._fabrik = fabrik or _whisper_modell
         self._uhr = uhr
         self._sperre = threading.Lock()
@@ -106,9 +111,9 @@ class WhisperErkenner:
                  geraten, anteil, erkannt.sprache, erkannt.sicherheit, erkannt.kein_ton)
         return erkannt
 
-    @staticmethod
-    def _verstehe(modell: Any, ton: numpy.ndarray, sprache: str | None) -> Any:
-        return modell.transcribe(ton, language=sprache, vad_filter=True, condition_on_previous_text=False)
+    def _verstehe(self, modell: Any, ton: numpy.ndarray, sprache: str | None) -> Any:
+        return modell.transcribe(ton, language=sprache, vad_filter=True, condition_on_previous_text=False,
+                                 **self._angaben)
 
     @staticmethod
     def _zusammen(abschnitte: list[Any], sprache: str) -> Erkannt:
