@@ -863,6 +863,15 @@ def test_abgelehnte_fassung_einer_offenen_szene_zaehlt_mit(tmp_path: Path, monke
     assert "4, 7" in szenen_abgeben(lauf, [mit_clip(2)])["abgelehnt"]["2"][0]
 
 
+def test_aeltere_fassung_sperrt_nichts_mehr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Szene 7 kam vom Pruefer zurueck, war neu angenommen und ist nach der Schlusspruefung wieder offen: Es zaehlt die
+    neue Fassung ohne Clip, nicht die alte mit."""
+    lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
+    zurueck_vom_pruefer(lauf, [mit_clip(4), mit_clip(7)], 2, 7)
+    lauf.aendern(lambda stand: stand["szenen"][6].update(bisher=mit_clip(7, "bild")))
+    assert szenen_abgeben(lauf, [mit_clip(2)])["angenommen"] == [2]
+
+
 def test_eigene_fruehere_fassung_zaehlt_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lauf = bis_szenen(misch_lauf(tmp_path, monkeypatch))
     alle = zurueck_vom_pruefer(lauf, [mit_clip(4), mit_clip(7)], 7)
