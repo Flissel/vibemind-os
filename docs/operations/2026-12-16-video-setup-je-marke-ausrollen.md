@@ -818,7 +818,8 @@ Fehlers, nie der Schlüssel.
 ### 5. Prüfen nach dem Neustart
 
 Die Markenseite einer Marke zeigt im Abschnitt „Video“ bei „Stimme“ die Stimmen des Kontos in der Auswahlliste (liest
-nur). Ein Video einer Marke mit einer Stimme des Kontos spricht mit dieser Stimme.
+nur). In der Liste erscheinen nur die fertigen Stimmen (Punkt 8). Ein Video einer Marke mit einer Stimme des Kontos
+spricht mit dieser Stimme.
 
 ### 6. Rückweg
 
@@ -834,9 +835,21 @@ Nichts davon ist am echten Rechner gelaufen: weder das Lesen der Liste beim Stim
 echten Liste noch eine echt gesprochene Szene. Ein Probelauf mit eingespritztem Sprecher hat keine Quelle für die
 Liste; eine Marke mit einer Stimme des Kontos wartet dort darum.
 
-### 8. Offene Entscheidung für den Betreiber
+### 8. Entschieden am 24.12.2026: nur fertige Stimmen
 
-Die gemeldete Liste ist für alle Marken dieselbe. Eine geklonte Stimme einer echten Person wäre darum für jede Marke
-wählbar und hörbar. Der Entwurf vom 16.12. führt eine Zuteilung je Marke als Nicht-Ziel.
+Die gemeldete Liste ist für alle Marken dieselbe. Damit eine geklonte Stimme einer echten Person nicht für jede Marke
+wählbar und hörbar ist, lässt der Arbeiter als Vorgabe nur die fertigen Stimmen des Stimm-Anbieters durch (Art
+`premade`). Nur sie stehen in der Liste der Markenseiten, und nur sie spricht der Arbeiter.
 
-Nur mit eigenem Ja des Betreibers.
+Andere Arten schaltet die Variable `WERKBANK_KONTO_STIMMEN_ARTEN` in der Startumgebung des Arbeiters ein: die Arten
+durch Komma getrennt, `*` für alle. Das ist ein Schritt mit eigenem Ja des Betreibers, und die Prüfung der Namen aus
+Schritt 0 gilt für jede Art, die eingeschaltet wird.
+
+Hat eine Marke schon eine Stimme einer anderen Art gespeichert, warten ihre Videos mit dem Hinweis, dass die Stimme
+nicht gemeldet ist. Sie sprechen nie mit einer anderen Stimme.
+
+Nicht am echten Rechner geprüft: ob die Antwort des Stimm-Anbieters für jede Stimme die Art mitliefert. Liefert sie
+sie nicht, erscheint nach dem Neustart keine Stimme des Kontos auf den Markenseiten; das ist das Zeichen, hier
+nachzusehen.
+
+Eine Zuteilung von Stimmen an einzelne Marken bleibt ein Nicht-Ziel des Entwurfs vom 16.12.

@@ -73,6 +73,9 @@ STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
 KONTO_ABSTAND_S = 3600           # die Stimmenliste des Kontos hoechstens einmal je Stunde lesen
 KONTO_FEHLER_ABSTAND_S = 600     # nach einem Fehler beim Lesen der naechste Versuch
 KONTO_MELDEN_MAX = 500           # so viele Stimmen des Kontos werden gemeldet (wie konto_stimmen.HOECHSTENS)
+# welche Arten von Stimmen des Kontos der Arbeiter durchlaesst: die Art, wie die Liste sie im Feld `art` liefert
+KONTO_ARTEN_ENV = "WERKBANK_KONTO_STIMMEN_ARTEN"
+KONTO_ARTEN_VORGABE = ("premade",)
 NUR_LOKAL_ENV = "WERKBANK_STIMME_NUR_LOKAL"
 SATZ_NUR_LOKAL = ("Die Werkbank soll nur lokal sprechen, aber der Sprech-Dienst liegt nicht auf diesem Rechner oder "
                   "die bezahlte Stimme ist direkt eingestellt. Gesprochen wird nichts.")
@@ -343,14 +346,14 @@ def _gedaechtnis(api) -> dict:
     """Merkzettel je Api-Objekt: geparkte Aufgaben (bis neuer Wunsch), noch nicht gemeldete Aufgaben und Videos
     (meldungen_offen, N1), Szenenfehler zum Nachmelden, die Budget-Pause und der Stand der Stimmenliste des Kontos
     (konto_*: Kennungen, None = nie gelesen; naechster Zeitpunkt zum Lesen; die gelesene, noch nicht gemeldete Liste
-    und der naechste Zeitpunkt zum Melden; letzte Fehler fuers Log)."""
+    und der naechste Zeitpunkt zum Melden; letzte Fehler und die letzten Zahlen des Filters nach Art fuers Log)."""
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
              "meldungen_offen": {}, "konzept_verworfen": set(), "konzept_gemeldet": set(), "deckel_gemeldet": set(),
              "tag_gemeldet": set(), "tag_dienst": None, "zaehler_kaputt": False, "stimmen_fehler": None,
              "konto_kennungen": None, "konto_naechst": None, "konto_fehler": None, "konto_melden_fehler": None,
-             "konto_offen": None, "konto_melden_naechst": None,
+             "konto_offen": None, "konto_melden_naechst": None, "konto_arten_zahlen": None,
              "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
              "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set()}
         try:
@@ -1279,6 +1282,16 @@ def nur_lokal() -> bool:
     return os.environ.get(NUR_LOKAL_ENV, "").strip() == "1"
 
 
+def konto_arten() -> frozenset[str] | None:
+    """Schalter WERKBANK_KONTO_STIMMEN_ARTEN: die Arten von Stimmen des Kontos, die gemeldet und nutzbar sind, durch
+    Komma getrennt, gross/klein egal; "*" heisst jede Art, auch eine Stimme ohne Art (None). Leer oder nicht gesetzt:
+    KONTO_ARTEN_VORGABE (die gemeldete Liste gilt fuer alle Marken). Bei jedem Aufruf gelesen."""
+    arten = {a.strip().lower() for a in os.environ.get(KONTO_ARTEN_ENV, "").split(",")} - {""}
+    if "*" in arten:
+        return None
+    return frozenset(arten or KONTO_ARTEN_VORGABE)
+
+
 def _nur_lokal_gesperrt() -> bool:
     """Schalter an, aber die bezahlte Stimme ist direkt eingestellt oder der Sprech-Dienst liegt nicht auf diesem
     Rechner: dann wird gar nicht gesprochen."""
@@ -1443,11 +1456,12 @@ def _konto_feststellen(c: _Lauf) -> None:
     """Je Durchlauf: c.konto = die Kennungen der Stimmen des Kontos (konto:<kennung>). Ohne Quelle, nicht auf dem
     direkten Weg oder mit dem Schalter nur lokal bleibt es leer und nichts wird gelesen. Sonst gilt der Stand im
     Gedaechtnis: gelesen wird beim ersten Mal und dann, wenn c.jetzt() den vermerkten Zeitpunkt erreicht hat. Erfolg:
-    Kennungen merken, hoechstens KONTO_MELDEN_MAX Stimmen melden, wieder lesen nach KONTO_ABSTAND_S; scheitert die
-    Meldung, wird bis dahin nur die gemerkte Liste alle KONTO_FEHLER_ABSTAND_S erneut gemeldet. Fehler oder eine
-    leere Liste: die alten Kennungen bleiben (nie gelesen: None = nicht feststellbar), nichts gemeldet, neuer Versuch
-    nach KONTO_FEHLER_ABSTAND_S. Logzeilen nur mit dem Namen der Ausnahmeklasse (ihr Text koennte den Schluessel
-    tragen), eine je Wechsel. Wirft nie."""
+    nur die Stimmen der Arten aus konto_arten() zaehlen (Vorgabe: fertige), ihre Kennungen merken, hoechstens
+    KONTO_MELDEN_MAX davon melden, wieder lesen nach KONTO_ABSTAND_S; laesst der Filter keine durch, gilt das als
+    gelesen (keine Kennung, leere Meldung). Scheitert die Meldung, wird bis dahin nur die gemerkte Liste alle
+    KONTO_FEHLER_ABSTAND_S erneut gemeldet. Fehler oder eine leere Liste: die alten Kennungen bleiben (nie gelesen:
+    None = nicht feststellbar), nichts gemeldet, neuer Versuch nach KONTO_FEHLER_ABSTAND_S. Logzeilen nur mit dem
+    Namen der Ausnahmeklasse (ihr Text koennte den Schluessel tragen) oder mit Zahlen, eine je Wechsel. Wirft nie."""
     if c.konto_quelle is None or not direkt_elevenlabs() or nur_lokal():
         c.konto = frozenset()
         return
@@ -1465,8 +1479,11 @@ def _konto_feststellen(c: _Lauf) -> None:
 
 def _konto_lesen(c: _Lauf, jetzt: float) -> None:
     """Liest die Liste. Eine Liste ohne brauchbare Kennung gilt wie ein Fehler als nicht lesbar ("leer"): sonst
-    loeschte sie die Liste der Markenseiten und machte jede Stimme des Kontos unbekannt. Erfolg: die Liste wird zur
-    offenen Meldung (ersetzt eine aeltere) und sofort gemeldet."""
+    loeschte sie die Liste der Markenseiten und machte jede Stimme des Kontos unbekannt. Erfolg: nur Stimmen, deren
+    `art` in konto_arten() steht, bleiben (ohne Art oder mit einer, die kein Text ist, nur bei "*"): die gemeldete
+    Liste gilt fuer alle Marken, eine nachgebildete Stimme waere sonst bei jeder waehlbar. Der Rest wird zur offenen
+    Meldung (ersetzt eine aeltere, auch leer) und sofort gemeldet. Eine Logzeile je Wechsel der Zahlen (gemeldet,
+    wegen der Art nicht), nie Namen, Kennungen oder Arten."""
     g = c.gedaechtnis
     try:
         stimmen = c.konto_quelle()
@@ -1482,8 +1499,17 @@ def _konto_lesen(c: _Lauf, jetzt: float) -> None:
             g["konto_fehler"] = fehler
             LOG.warning("Stimmenliste des Kontos nicht lesbar: %s", fehler)
         return
+    arten, gelesen = konto_arten(), len(stimmen)
+    if arten is not None:
+        stimmen = [s for s in stimmen if isinstance(s, dict) and isinstance(s.get("art"), str)
+                   and s["art"].strip().lower() in arten]
+        kennungen = konto_liste.kennungen(stimmen)
     g["konto_kennungen"], g["konto_naechst"], g["konto_fehler"] = kennungen, jetzt + KONTO_ABSTAND_S, None
     g["konto_offen"] = stimmen[:KONTO_MELDEN_MAX]
+    zahlen = (len(g["konto_offen"]), gelesen - len(stimmen))
+    if zahlen != g["konto_arten_zahlen"]:
+        g["konto_arten_zahlen"] = zahlen
+        LOG.info("Stimmen des Kontos: %d gemeldet, %d wegen ihrer Art nicht", *zahlen)
     _konto_melden(c, jetzt)
 
 

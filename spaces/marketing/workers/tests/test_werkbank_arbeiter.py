@@ -2209,6 +2209,7 @@ def _voll(z, n=40, weg="direkt"):
 def direkt(monkeypatch):
     monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
     monkeypatch.delenv("WERKBANK_ELEVENLABS_TAG", raising=False)
+    monkeypatch.delenv("WERKBANK_KONTO_STIMMEN_ARTEN", raising=False)     # Vorgabe: nur fertige Stimmen des Kontos
 
 
 def _szene_werk():
@@ -2689,7 +2690,7 @@ SATZ_KONTO_STIMME = ("Die für die Marke gewählte Stimme kennt der Sprech-Rechn
 SATZ_SETUP_NICHT_LESBAR = "Die Video-Einstellungen der Marke lassen sich gerade nicht lesen. Das Video wartet."
 KONTO_WAHL = "konto:AbCdEfGh12"
 KONTO_STIMMEN = [{"kennung": "AbCdEfGh12", "name": "Eins", "art": "premade", "sprache": "de", "probe": ""},
-                 {"kennung": "ZyXwVuTs98", "name": "Zwei", "art": "cloned", "sprache": "en", "probe": ""}]
+                 {"kennung": "ZyXwVuTs98", "name": "Zwei", "art": "premade", "sprache": "en", "probe": ""}]
 
 
 class KontoApi(StimmenApi):
@@ -2973,6 +2974,87 @@ def test_konto_log_ohne_schluessel(F, direkt, caplog, klasse):
         assert _konto_lauf(KontoApi([]), Quelle(fehler), Uhr(), F).konto is None
     assert caplog.records and falsch not in caplog.text and "abgelehnt" not in caplog.text
     assert [r.getMessage() for r in caplog.records] == [f"Stimmenliste des Kontos nicht lesbar: {klasse}"]
+
+
+# --- Nur fertige Stimmen des Kontos (Stimme je Marke, Aufgabe 6) ----------------------------------------------------
+# Die gemeldete Liste gilt fuer alle Marken: der Arbeiter laesst als Vorgabe nur die Art premade durch, andere Arten
+# per WERKBANK_KONTO_STIMMEN_ARTEN (durch Komma getrennt, * fuer alle).
+
+KONTO_GEKLONT = {"kennung": "KlOnStImMe7", "name": "Drei", "art": "cloned", "sprache": "de", "probe": ""}
+KONTO_OHNE_ART = {"kennung": "OhNeArT0001", "name": "Vier", "sprache": "de", "probe": ""}
+KONTO_ART_NONE = {"kennung": "ArTnOnE0002", "name": "Fuenf", "art": None, "sprache": "de", "probe": ""}
+KONTO_VIER = [KONTO_STIMMEN[0], KONTO_GEKLONT, KONTO_OHNE_ART, KONTO_ART_NONE]
+
+
+def test_konto_arten_vorgabe_nur_fertige(monkeypatch):
+    monkeypatch.delenv("WERKBANK_KONTO_STIMMEN_ARTEN", raising=False)
+    assert wa.konto_arten() == frozenset({"premade"})
+    monkeypatch.setenv("WERKBANK_KONTO_STIMMEN_ARTEN", " , ")
+    assert wa.konto_arten() == frozenset({"premade"})
+    monkeypatch.setenv("WERKBANK_KONTO_STIMMEN_ARTEN", "Premade, Cloned ,")
+    assert wa.konto_arten() == frozenset({"premade", "cloned"})
+    monkeypatch.setenv("WERKBANK_KONTO_STIMMEN_ARTEN", "premade,*")
+    assert wa.konto_arten() is None
+
+
+def test_konto_meldet_nur_fertige_stimmen(F, direkt):
+    api, quelle = KontoApi([]), Quelle(KONTO_VIER)
+    assert _konto_lauf(api, quelle, Uhr(), F).konto == frozenset({"AbCdEfGh12"})
+    assert api.rufe("konto_stimmen") == [{"stimmen": [KONTO_STIMMEN[0]]}]
+
+
+@pytest.mark.parametrize("arten, durch", [("premade,cloned", KONTO_VIER[:2]), ("*", KONTO_VIER)])
+def test_konto_andere_arten_per_schalter(F, direkt, monkeypatch, arten, durch):
+    monkeypatch.setenv("WERKBANK_KONTO_STIMMEN_ARTEN", arten)
+    api = KontoApi([])
+    assert _konto_lauf(api, Quelle(KONTO_VIER), Uhr(), F).konto == frozenset(s["kennung"] for s in durch)
+    assert api.rufe("konto_stimmen") == [{"stimmen": durch}]
+
+
+def test_konto_alle_ausgefiltert_ist_kein_fehler(F, direkt, caplog):
+    """Keine Stimme passt durch: gilt als gelesen (kein "leer"), die leere Liste wird gemeldet, die Markenseiten
+    bieten keine Stimme des Kontos an; neu gelesen erst nach KONTO_ABSTAND_S."""
+    api, uhr, quelle = KontoApi([]), Uhr(), Quelle([KONTO_GEKLONT])
+    with caplog.at_level("WARNING", logger="werkbank_arbeiter"):
+        assert _konto_lauf(api, quelle, uhr, F).konto == frozenset()
+        assert api.rufe("konto_stimmen") == [{"stimmen": []}] and quelle.rufe == 1
+        uhr.t += 600
+        assert _konto_lauf(api, quelle, uhr, F).konto == frozenset()
+        assert quelle.rufe == 1 and len(api.rufe("konto_stimmen")) == 1
+        uhr.t += 3000                                                            # 3600 s nach dem Lesen
+        _konto_lauf(api, quelle, uhr, F)
+        assert quelle.rufe == 2
+    assert not caplog.records
+
+
+def test_konto_ausgefilterte_stimme_laesst_das_video_warten(F, tmp_path, direkt):
+    """Eine Marke mit einer Stimme anderer Art (konto:<kennung>): die Stimme ist nicht bekannt, das Video wartet mit
+    dem Hinweis und spricht nie mit einer anderen Stimme."""
+    from datetime import date
+    _, api = _setup_api({"stimme": "konto:" + KONTO_GEKLONT["kennung"]}, api_klasse=KontoApi)
+    zaehler = _zaehler(tmp_path / "el")
+    assert ein_durchlauf(api, fragen=Fragen(), tageszaehler=zaehler, stimmen=_st("anna", "standard"),
+                         konto_stimmen=Quelle(KONTO_VIER), **F) == "stimme_fehlt"
+    assert not sprechen_fake.gerufen and not api.rufe("szene_nehmen") and not api.rufe("szene_clip")
+    assert zaehler.stand()[0] == 0 and not (tmp_path / "el").exists()
+    assert api.rufe("konto_stimmen") == [{"stimmen": [KONTO_STIMMEN[0]]}]
+    h = api.rufe("hinweis")
+    assert len(h) == 1 and h[0]["aid"] == AID_A and h[0]["satz"] == SATZ_KONTO_STIMME
+    assert h[0]["key"] == f"stimme_konto_{date.today():%Y_%m_%d}_klonstimme7"
+
+
+def test_konto_log_nennt_nur_zahlen(F, direkt, caplog):
+    api, uhr, quelle = KontoApi([]), Uhr(), Quelle(KONTO_VIER)
+    with caplog.at_level("DEBUG", logger="werkbank_arbeiter"):
+        _konto_lauf(api, quelle, uhr, F)
+        uhr.t += 3600
+        _konto_lauf(api, quelle, uhr, F)                                         # dieselben Zahlen: keine neue Zeile
+    assert quelle.rufe == 2
+    assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
+        ("INFO", "Stimmen des Kontos: 1 gemeldet, 3 wegen ihrer Art nicht")]
+    for s in KONTO_VIER:
+        for wert in (s["kennung"], s["name"], s.get("art")):
+            assert not wert or wert not in caplog.text
 
 
 def test_ohne_eingespritzte_quelle_und_eingespritztem_sprechen_kein_abruf(F, direkt):
