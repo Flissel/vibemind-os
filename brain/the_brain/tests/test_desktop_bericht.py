@@ -229,7 +229,8 @@ def test_unbekannter_grund_nennt_den_code():
 
 
 @pytest.mark.parametrize(("code", "satz"), [
-    ("keine_ziel_app", "Der Auftrag nennt keine App, die der zweite Ausführer bedienen darf."),
+    ("keine_ziel_app", "Der Auftrag nennt nicht klar genau eine App als Ziel. "
+                       "Am besten so: „Schreibe im Editor …“ oder „Öffne Word und …“."),
     ("braucht_bestaetigung", "Ein Schritt hätte eine Bestätigung gebraucht und wurde deshalb nicht ausgeführt."),
     ("ziel_app_startet_nicht", "Die gemeinte App ließ sich nicht öffnen."),
     ("ziel_app_nicht_offen", "Die gemeinte App ist nicht offen; im Trockenlauf wird sie nicht gestartet."),
