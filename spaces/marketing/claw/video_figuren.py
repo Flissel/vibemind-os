@@ -71,6 +71,10 @@ REST_MUSTER = re.compile(r"\..+\.teil")              # temporaere Ordner und Dat
 PERSON_REST_PRAEFIX = ".person-"                     # temporaerer Ordner von person_dateien; Bildfiguren haben keinen
 PERSON_REST_MUSTER = re.compile(r"\.person-.+\.teil")
 VORBEREITUNG_SEKUNDEN_MAX = 960                      # laenger laeuft keine Vorbereitung; aelterer Rest blieb liegen
+# temporaerer Ordner eines Lippen-Laufs (workers/lippen._TEMP_PRAEFIX; lippen importiert dieses Modul, nicht
+# umgekehrt): ein Lauf haelt ihn bis lippen.WARTEN_MAX_S + lippen.ZEIT_S (1920 + 900 s); ein Test vergleicht
+LIPPEN_REST_PRAEFIX = ".lippen-"
+LIPPEN_REST_SEKUNDEN_MAX = 3600
 _LESE_BLOCK = 1024 * 1024
 _AUSSCHNITT_BYTES_MAX = 64
 
@@ -516,8 +520,9 @@ def _figur_aufraeumen(kennung: str, figur: Path, gueltig: frozenset, jetzt: floa
         else:
             bleibt += 1
     for rest in reste:
-        if noch_gueltig and jetzt - os.lstat(rest).st_mtime <= VORBEREITUNG_SEKUNDEN_MAX:
-            continue                                  # eine Vorbereitung kann noch laufen
+        frist = LIPPEN_REST_SEKUNDEN_MAX if rest.name.startswith(LIPPEN_REST_PRAEFIX) else VORBEREITUNG_SEKUNDEN_MAX
+        if noch_gueltig and jetzt - os.lstat(rest).st_mtime <= frist:
+            continue                                  # eine Vorbereitung oder ein Lippen-Lauf kann noch laufen
         if not _rest_entfernen(rest, figur):
             bleibt += 1
     if not list(os.scandir(figur)):
@@ -532,7 +537,8 @@ def personen_aufraeumen(gueltig: frozenset[tuple[str, str]], wurzel: Path | None
     """Entfernt jeden Fassungs-Ordner einer Person (mit clip.mp4 als echter Datei), dessen (kennung, fassung) nicht in
     `gueltig` steht, samt lippen/, und versucht jeden halb geloeschten .weg-Ordner erneut. Unter dem Ordner einer
     Person gehen auch liegen gebliebene temporaere Ordner und Dateien: steht die Kennung nicht mehr in `gueltig`,
-    alle, sonst nur die aelter als VORBEREITUNG_SEKUNDEN_MAX. Ein danach leerer Ordner der Kennung geht mit. Ordner
+    alle, sonst nur die aelter als VORBEREITUNG_SEKUNDEN_MAX (die eines Lippen-Laufs, LIPPEN_REST_PRAEFIX, erst
+    aelter als LIPPEN_REST_SEKUNDEN_MAX). Ein danach leerer Ordner der Kennung geht mit. Ordner
     von Bildfiguren und Verknuepfungen bleiben unberuehrt. Ist `gueltig` keine Menge aus Paaren von Texten, wird
     nichts entfernt. Gibt die Zahl der entfernten Fassungs-Ordner zurueck; bleibt etwas stehen, das weg sollte, sagt
     das eine Logzeile (nur mit Zahl). Wirft nie."""

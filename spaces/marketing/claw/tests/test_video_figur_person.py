@@ -311,6 +311,40 @@ def test_kein_kennzeichen_ohne_gueltigen_wert(szene, plan, marke, wert):
     assert "kennzeichen" not in html
 
 
+@pytest.mark.parametrize("format_", ["quer", "hoch"])
+@pytest.mark.parametrize("wert", ["fehlt", "", "   ", "x" * 41, 7, None])
+def test_person_traegt_das_kennzeichen_immer(szene, plan, marke, format_, wert):
+    """Schluss-Fix F11: eine Figur der Art person traegt das Kennzeichen auch ohne gueltigen Wert des Aufrufers (der
+    feste Text KENNZEICHEN); die Regeln der Person kommen mit. Wirft nie (der Ton ist schon bezahlt)."""
+    erklaer = {**ERKLAER, "figur_art": "person"}
+    if wert != "fehlt":
+        erklaer["kennzeichen"] = wert
+    html = video_slides.komposition({**szene, "format": format_}, plan, marke, "ton.wav", 8.0, erklaer=erklaer)
+    assert html.count(f'<div class="kennzeichen">{video_slides.KENNZEICHEN}</div>') == 1
+    assert video_slides.KENNZEICHEN == "KI-generiert"
+    assert (video_slides._ORDNER / "erklaer.css").read_text(encoding="utf-8") in html
+
+
+def test_person_mit_eigenem_kennzeichen_bleibt_dabei(szene, plan, marke):
+    html = video_slides.komposition(szene, plan, marke, "ton.wav", 8.0,
+                                    erklaer={**ERKLAER, "figur_art": "person", "kennzeichen": "KI"})
+    assert html.count('<div class="kennzeichen">KI</div>') == 1
+
+
+@pytest.mark.parametrize("art", ["mundbilder", "", None, 7, ["person"]])
+def test_andere_figur_ohne_kennzeichen(szene, plan, marke, art):
+    ohne = video_slides.komposition(szene, plan, marke, "ton.wav", 8.0, erklaer=dict(ERKLAER))
+    html = video_slides.komposition(szene, plan, marke, "ton.wav", 8.0, erklaer={**ERKLAER, "figur_art": art})
+    assert html == ohne and "kennzeichen" not in html
+
+
+def test_doku_nennt_die_lage_des_kennzeichens():
+    """Schluss-Fix F14: quer unten rechts, hochkant oben rechts in der sicheren Zone."""
+    doku = " ".join(video_slides.komposition.__doc__.split())
+    assert "quer unten rechts" in doku and "hochkant oben rechts" in doku
+    assert "unten rechts, in beiden Formaten" not in doku
+
+
 def test_kein_clip_im_rahmen_ohne_grosse_figur(szene, plan, marke):
     # ohne grosse Figur gibt es kein Fenster fuer den Rahmen, also auch keinen Clip darin
     html = video_slides.komposition(szene, plan, marke, "ton.wav", 8.0,

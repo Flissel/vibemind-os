@@ -2,6 +2,7 @@
 Ohne Netz: die Bilder kommen aus einem nachgebauten `holen`."""
 import hashlib
 import os
+import shutil
 import time
 
 import pytest
@@ -772,6 +773,41 @@ def test_aufraeumen_rest_unter_gueltiger_person(ablage, alt):
     assert video_figuren.personen_aufraeumen(frozenset({("sprecherin", FASSUNG)}), ablage) == 0
     assert (ordner / "clip.mp4").is_file()
     assert rest.exists() == (not alt) and datei.exists() == (not alt)    # frisch: eine Vorbereitung kann laufen
+
+
+def _lippen_rest(figur, alter_s: float):
+    """Temporaerer Ordner eines Lippen-Laufs (Praefix LIPPEN_REST_PRAEFIX) mit Tonstueck, `alter_s` alt."""
+    rest = figur / f"{video_figuren.LIPPEN_REST_PRAEFIX}abc123.teil"
+    rest.mkdir(parents=True)
+    (rest / "ton.wav").write_bytes(b"RIFF")
+    zeit = time.time() - alter_s
+    for p in (rest / "ton.wav", rest):
+        os.utime(p, (zeit, zeit))
+    return rest
+
+
+def test_aufraeumen_lippen_rest_eigene_frist(ablage):
+    """Schluss-Fix F7: ein Lippen-Lauf haelt seinen Ordner laenger als eine Vorbereitung (Warten auf die Sperre und
+    der Lauf selbst); bei einer gueltigen Person bleibt er bis LIPPEN_REST_SEKUNDEN_MAX, eine andere Art Rest nicht."""
+    assert video_figuren.LIPPEN_REST_SEKUNDEN_MAX > video_figuren.VORBEREITUNG_SEKUNDEN_MAX
+    person_ordner(ablage, "sprecherin", FASSUNG)
+    gueltig = frozenset({("sprecherin", FASSUNG)})
+    laeuft = _lippen_rest(ablage / "sprecherin", video_figuren.VORBEREITUNG_SEKUNDEN_MAX + 60)
+    rest, datei = rest_ordner(ablage / "sprecherin", alt=True)
+    assert video_figuren.personen_aufraeumen(gueltig, ablage) == 0
+    assert laeuft.is_dir() and (laeuft / "ton.wav").is_file()
+    assert not rest.exists() and not datei.exists()                       # Vorbereitungen: wie bisher
+    shutil.rmtree(laeuft)
+    alt = _lippen_rest(ablage / "sprecherin", video_figuren.LIPPEN_REST_SEKUNDEN_MAX + 60)
+    assert video_figuren.personen_aufraeumen(gueltig, ablage) == 0
+    assert not alt.exists() and (ablage / "sprecherin" / FASSUNG / "clip.mp4").is_file()
+
+
+def test_aufraeumen_lippen_rest_widerrufene_person_sofort(ablage):
+    person_ordner(ablage, "redner", FASSUNG_NEU)
+    _lippen_rest(ablage / "redner", 60)
+    assert video_figuren.personen_aufraeumen(frozenset(), ablage) == 1
+    assert not (ablage / "redner").exists()
 
 
 def test_aufraeumen_rest_unter_bildfigur_unberuehrt(ablage):

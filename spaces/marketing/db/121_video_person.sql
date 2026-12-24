@@ -67,7 +67,7 @@ ALTER TABLE marketing.video_figuren DROP CONSTRAINT IF EXISTS video_figuren_auss
 ALTER TABLE marketing.video_figuren ADD CONSTRAINT video_figuren_ausschnitt_chk
   CHECK (ausschnitt IN ('anfang', 'mitte', 'ende'));
 
--- 3) Setup einer Marke lesen (117), die Figur mit art und ausschnitt. Ohne Zeile lauter Leerwerte; nur lesen, keine
+-- 3a) Setup einer Marke lesen (117), die Figur mit art und ausschnitt. Ohne Zeile lauter Leerwerte; nur lesen, keine
 -- Sperre. Was die Marke nicht (mehr) nutzen darf, fehlt in der Rueckgabe und steht als Hinweis da (ohne Namen); die
 -- gespeicherte Wahl bleibt.
 CREATE OR REPLACE FUNCTION marketing.video_setup_lesen(p_mandant text) RETURNS jsonb
@@ -128,7 +128,7 @@ BEGIN
                               'hinweise', v_hinweise, 'figuren_gesperrt', v_gesperrt);
 END $$;
 
--- 3) Figuren einer Marke (117), je Figur mit art, eigene Personen dazu mit person, einwilligung_art und
+-- 3b) Figuren einer Marke (117), je Figur mit art, eigene Personen dazu mit person, einwilligung_art und
 --    einwilligung_am. Eigene (mit gewaehlt_von = Zahl anderer Marken, die sie gewaehlt haben), waehlbare fremde und
 --    offene Vorschlaege. Je Figur eigen (true nur bei den eigenen); wem eine fremde gehoert, steht nie darin.
 --    Nur lesen.
@@ -162,7 +162,7 @@ LANGUAGE sql STABLE AS $$
                                   WHERE v.mandant = p_mandant AND v.stand = 'offen'), '[]'::jsonb));
 $$;
 
--- 3) Freigabe fuer andere Marken setzen oder zuruecknehmen (117, nur der Besitzer); eine Person nie. Rueckgabe: Zahl
+-- 3c) Freigabe fuer andere Marken setzen oder zuruecknehmen (117, nur der Besitzer); eine Person nie. Rueckgabe: Zahl
 -- der anderen Marken, die die Figur gerade gewaehlt haben.
 CREATE OR REPLACE FUNCTION marketing.video_figur_freigabe_setzen(p_kennung text, p_besitzer text, p_freigegeben boolean,
     p_von text) RETURNS integer

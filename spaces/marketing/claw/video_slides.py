@@ -142,11 +142,13 @@ _CLIP_NAME = re.compile(r"[A-Za-z0-9_-]{1,40}\.mp4")                   # Clip de
 # die Figur des Rahmens, Schritt.felder["figur_clip"] fuer einen Schritt der Vorlage avatar. Er laeuft stumm ueber den
 # Mundbildern, im Rahmen auf Spur FIGUR_CLIP_SPUR; im avatar-Schritt auf FIGUR_CLIP_SPUR + 1 + Schritt.spur, denn er
 # liegt zeitlich im Clip des Rahmens (und im Takt neben dem Schritt davor), und ueberlappende Clips teilen nie eine
-# Spur. Jede Szene mit einer Person zeigt erklaer["kennzeichen"] (1 bis KENNZEICHEN_MAX Zeichen) unten rechts. Die
+# Spur. Jede Szene mit einer Person zeigt erklaer["kennzeichen"] (1 bis KENNZEICHEN_MAX Zeichen), quer unten rechts,
+# hochkant oben rechts in der sicheren Zone; eine Figur der Art person ohne gueltigen Wert zeigt KENNZEICHEN. Die
 # Regeln dafuer stehen am Ende von erklaer.css und hoch.css ab _PERSON_MARKE und kommen nur mit einer Person dazu.
 LIPPEN_NAME = re.compile(r"lippen-\d{1,2}\.mp4")
 FIGUR_CLIP_SPUR = 6
 KENNZEICHEN_MAX = 40
+KENNZEICHEN = "KI-generiert"          # wie workers/lippen.KENNZEICHEN (ein Test haelt beide gleich)
 _PERSON_MARKE = "/* @person:"
 # Bilder, die aufploppen (15.12.2026): freiwilliges Feld `bilder` eines Schritts (nicht in FELDER, wie `mehr`), eine
 # Liste von 1 bis BILDER_MAX schlichten Dateinamen (_BILD_NAME), die neben der HTML-Datei liegen. Nur auf den
@@ -1058,10 +1060,18 @@ def _lippen_clip(name: object, start_s: float, dauer_s: float) -> tuple[str, flo
 
 
 def _kennzeichen(erklaer: dict) -> str:
-    """Sichtbares Kennzeichen einer Person (erklaer["kennzeichen"]): nicht leer, hoechstens KENNZEICHEN_MAX Zeichen;
-    sonst ""."""
-    wert = erklaer.get("kennzeichen")
-    return wert if isinstance(wert, str) and wert.strip() and len(wert) <= KENNZEICHEN_MAX else ""
+    """Sichtbares Kennzeichen einer Person (erklaer["kennzeichen"]): nicht leer, hoechstens KENNZEICHEN_MAX Zeichen.
+    Ohne gueltigen Wert traegt eine Figur der Art person (erklaer["figur_art"] == "person") den festen Text
+    KENNZEICHEN, jede andere Szene keines (""). Wirft nie: der Ton der Szene ist hier schon bezahlt."""
+    person = False
+    try:
+        person = erklaer.get("figur_art") == "person"
+        wert = erklaer.get("kennzeichen")
+        if isinstance(wert, str) and wert.strip() and len(wert) <= KENNZEICHEN_MAX:
+            return wert
+    except Exception:  # noqa: BLE001
+        pass
+    return KENNZEICHEN if person is True else ""
 
 
 def _inhalt(p: Schritt, variante: int = 0, modus: str = "ohne", figur: bool = False, takt: bool = False) -> str:
@@ -1408,7 +1418,8 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     Ohne Takt ist das HTML byte-gleich zu dem ohne `saetze`.
 
     Die Mundbilder kommen aus figur_von(erklaer) (mit figur_ablage und figur_fassung aus dem Zwischenspeicher). Eine
-    Figur einer Person bringt `kennzeichen` (steht sichtbar unten rechts, in beiden Formaten, auch ohne Clip) und
+    Figur einer Person bringt `kennzeichen` (steht sichtbar quer unten rechts, hochkant oben rechts in der sicheren
+    Zone, auch ohne Clip; mit figur_art "person" ohne gueltigen Wert der feste Text KENNZEICHEN) und
     Lippen-Clips mit (LIPPEN_NAME, neben der HTML-Datei): erklaer["figur_clip"] laeuft ueber die ganze Szene in der
     grossen Figur des Rahmens, Schritt.felder["figur_clip"] mit den Zeiten des Schritts in der Figur eines
     avatar-Schritts; figur_fenster nennt genau diese Strecken. Ohne beide Felder ist das HTML byte-gleich zu vorher."""
