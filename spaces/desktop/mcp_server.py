@@ -776,6 +776,12 @@ def _stop_vor_dem_handeln() -> Optional[str]:
         return BUCH_UNLESBAR
 
 
+def _buch_belegt(exc: Exception) -> bool:
+    """Jemand haelt die Datei; Windows laesst dann keinen Tausch zu. Beim Lesen macht das Buch daraus einen eigenen Fehler."""
+    return isinstance(exc, OSError) or (
+        isinstance(exc, aufgaben.AufgabenFehler) and str(exc).startswith("aufgabenbuch_unlesbar"))
+
+
 def _eintragen(eintrag: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Ein Eintrag ins Buch mit mehreren Versuchen, solange die Datei nicht lesbar oder nicht schreibbar ist.
 
@@ -785,21 +791,55 @@ def _eintragen(eintrag: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         try:
             return eintrag()
         except (aufgaben.AufgabenFehler, OSError) as exc:
-            # Jemand haelt die Datei; Windows laesst dann keinen Tausch zu. Beim Lesen macht das Buch daraus
-            # einen eigenen Fehler.
-            belegt = isinstance(exc, OSError) or str(exc).startswith("aufgabenbuch_unlesbar")
-            if versuch == 4 or not belegt:
+            if versuch == 4 or not _buch_belegt(exc):
                 raise
             time.sleep(0.2)
     raise AssertionError("unerreichbar: der letzte Versuch kehrt zurueck oder wirft")
 
 
 def _beenden(kennung: Any, *, zustand: Any, ergebnis: str) -> dict[str, Any]:
-    return _eintragen(lambda: aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis))
+    def eintrag() -> dict[str, Any]:
+        _nachtragen()
+        return aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis)
+
+    return _eintragen(eintrag)
 
 
 def _schritt_abschliessen(kennung: str, nr: int, **ausgang: Any) -> dict[str, Any]:
     return _eintragen(lambda: aufgaben.schritt_abschliessen(kennung, nr, **ausgang))
+
+
+# Getane Schritte, deren Ausgang nicht ins Buch kam: (Aufgabe, Nummer) -> Schritt. Im Buch stehen sie als "läuft" mit
+# ok = None; der Denker saehe darin einen Klick ohne Ausgang und machte ihn vielleicht noch einmal. Gemerkt wird nur
+# fuer eine Aufgabe (es laeuft nie mehr als eine), also hoechstens MAX_SCHRITTE Eintraege.
+_NACHZUTRAGEN: dict[tuple[str, int], dict[str, Any]] = {}
+
+
+def _merken(kennung: str, schritt: dict[str, Any]) -> None:
+    for alt in [k for k in _NACHZUTRAGEN if k[0] != kennung]:
+        del _NACHZUTRAGEN[alt]
+    _NACHZUTRAGEN[(kennung, schritt["nr"])] = schritt
+
+
+def _nachtragen() -> None:
+    """Ein Versuch je gemerktem Schritt, ohne Warten; wirft nie. Nur eine belegte Datei laesst ihn gemerkt."""
+    for (kennung, nr), schritt in list(_NACHZUTRAGEN.items()):
+        try:
+            aufgaben.schritt_abschliessen(
+                kennung, nr, **{feld: schritt[feld] for feld in ("ok", "echt", "meldung", "dauer_ms")})
+        except Exception as exc:  # noqa: BLE001 - das Nachtragen haelt weder den Stand noch einen Schritt auf
+            if _buch_belegt(exc):
+                continue
+        del _NACHZUTRAGEN[(kennung, nr)]
+
+
+def _mit_gemerkten(aufgabe: dict[str, Any]) -> dict[str, Any]:
+    """Der Stand aus dem Buch, ergaenzt um die Ausgaenge, die noch nicht hineinkamen."""
+    for (kennung, nr), gemerkt in _NACHZUTRAGEN.items():
+        for schritt in aufgabe["schritte"] if aufgabe.get("id") == kennung else ():
+            if isinstance(schritt, dict) and schritt.get("nr") == nr:
+                schritt.update(gemerkt)
+    return aufgabe
 
 
 def _eigene_aufgabe_beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
@@ -1286,6 +1326,7 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     warum = arguments.get("why")
     if isinstance(warum, str) and warum.strip():
         ins_buch = {**ins_buch, "warum": warum.strip()[:120]}
+    _nachtragen()
     # Not-Aus, Laufzeit und Obergrenze werden hier vor jedem einzelnen Schritt geprüft.
     aufgabe, begonnen = aufgaben.schritt_beginnen(kennung, art=art, angaben=ins_buch, braucht_blick=art not in OHNE_BLICK)
 
@@ -1375,6 +1416,7 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
         # stuende (Meldung ebenso gekuerzt), mit dem Merkmal, dass er dort fehlt.
         schritt = {**begonnen, "ok": bool(ok), "echt": True, "meldung": meldung[:200], "dauer_ms": dauer_ms,
                    "nicht_im_buch": True}
+        _merken(kennung, schritt)
     return {"task_id": kennung, "schritt": schritt}
 
 
@@ -1421,11 +1463,13 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
             )
         if name == "desktop_task_status":
             _nur(arguments, {"task_id"})
+            _nachtragen()
             if arguments.get("task_id"):
                 # not_aus steht dabei, damit die Schleife den Not-Aus VOR einem Modellaufruf sieht
                 # (Lauf 51: nach STOP lief noch eine Runde an). Nur gemeldet, nicht ins Buch geschrieben.
-                return {**aufgaben.lesen(arguments["task_id"]), "not_aus": aufgaben.not_aus()}
-            return aufgaben.letzte() or {"aufgabe": None}
+                return {**_mit_gemerkten(aufgaben.lesen(arguments["task_id"])), "not_aus": aufgaben.not_aus()}
+            letzte = aufgaben.letzte()
+            return _mit_gemerkten(letzte) if letzte else {"aufgabe": None}
     except aufgaben.AufgabenFehler as exc:
         raise ToolError(str(exc)) from None
     except OSError:

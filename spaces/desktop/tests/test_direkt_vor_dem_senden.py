@@ -767,6 +767,113 @@ class NachtragenTests(Aufbau):
                 self.assertEqual((schritt["ok"], schritt["echt"]), (True, True))
                 self.assertNotIn("nicht_im_buch", json.dumps([stand, buch]))
 
+    def nicht_gebucht(self) -> str:
+        """Eine Aufgabe, deren Klick hinausging und nicht ins Buch kam; die Datei ist noch gesperrt."""
+        self.noch = 0
+        kennung = self.aufgabe()
+        self.stoerung = self.halten(10**6)
+        self.assertIs(self.schritt(kennung, MAUS[0])["nicht_im_buch"], True)
+        self.assertIsNone(self.buch(kennung)["schritte"][0]["ok"])
+        self.stoerung = lambda: None
+        return kennung
+
+    def test_der_stand_traegt_den_schritt_nach_sobald_die_datei_frei_ist(self) -> None:
+        for angaben in ("mit Kennung", "ohne"):
+            with self.subTest(angaben):
+                kennung = self.nicht_gebucht()
+                self.noch = 0
+                stand = self.server.call_tool("desktop_task_status", {"task_id": kennung} if angaben != "ohne" else {})
+                [schritt] = stand["schritte"]
+                self.assertEqual((schritt["ok"], schritt["echt"], schritt["meldung"]), (True, True, "ausgeführt"))
+                self.assertEqual(set(schritt), self.FORM)
+                self.assertEqual((self.buch(kennung)["schritte"], stand["zustand"]), ([schritt], "laeuft"))
+                self.assertEqual(self.server._NACHZUTRAGEN, {})
+
+    def test_solange_die_datei_gesperrt_ist_nennt_der_stand_den_wahren_ausgang(self) -> None:
+        for angaben in ("mit Kennung", "ohne"):
+            with self.subTest(angaben):
+                kennung = self.nicht_gebucht()
+                self.schlaf.reset_mock()
+                frage = {"task_id": kennung} if angaben != "ohne" else {}
+                for _ in range(2):      # der Merker bleibt, bis das Nachtragen gelingt
+                    stand = self.server.call_tool("desktop_task_status", frage)
+                    [schritt] = stand["schritte"]
+                    self.assertEqual((schritt["ok"], schritt["echt"], schritt["meldung"], schritt["nicht_im_buch"]),
+                                     (True, True, "ausgeführt", True))
+                    self.assertEqual(stand["zustand"], "laeuft")
+                self.assertIsNone(self.buch(kennung)["schritte"][0]["ok"])
+                self.schlaf.assert_not_called()     # der Stand wartet nicht auf die Datei
+                self.noch = 0
+                self.server.call_tool("desktop_task_status", frage)
+                self.assertIs(self.buch(kennung)["schritte"][0]["ok"], True)
+
+    def test_vor_dem_naechsten_schritt_wird_nachgetragen(self) -> None:
+        kennung = self.nicht_gebucht()
+        self.noch = 0
+        self.server.aufgaben.hingesehen()
+        beim_buchen: list = []
+        beginnen = self.server.aufgaben.schritt_beginnen
+
+        def buchen(*a, **k):
+            beim_buchen.append(self.buch(kennung)["schritte"][0]["ok"])
+            return beginnen(*a, **k)
+
+        with mock.patch.object(self.server.aufgaben, "schritt_beginnen", buchen):
+            self.schritt(kennung, TASTATUR[1])
+        self.assertEqual(beim_buchen, [True])
+        self.assertEqual([(s["nr"], s["art"], s["ok"], s["echt"]) for s in self.buch(kennung)["schritte"]],
+                         [(1, "click", True, True), (2, "key", True, True)])
+
+    def test_vor_dem_beenden_wird_nachgetragen(self) -> None:
+        for noch in (0, 5):     # auch wenn die Datei erst während der Versuche frei wird (je Versuch zwei Schreibzugriffe)
+            with self.subTest(noch=noch):
+                kennung = self.nicht_gebucht()
+                self.noch = noch
+                self.server.call_tool("desktop_task_finish", {"task_id": kennung, **BuchUnlesbarTests.ENDE})
+                buch = self.buch(kennung)
+                self.server.call_tool("desktop_task_status", {"task_id": kennung})
+                self.assertEqual((buch["zustand"], buch["ergebnis"]), ("fertig", "Erledigt."))
+                self.assertIs(self.buch(kennung)["schritte"][0]["ok"], True)
+                if noch == 0:
+                    self.assertIs(buch["schritte"][0]["ok"], True)
+
+    def test_das_nachtragen_aendert_ein_fremdes_ende_nicht(self) -> None:
+        kennung = self.nicht_gebucht()
+        self.noch = 0
+        with mock.patch.object(self.server.aufgaben, "schritt_abschliessen", side_effect=PermissionError("belegt")):
+            self.server.aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis="Stopp")
+            stand = self.server.call_tool("desktop_task_status", {"task_id": kennung})
+        self.assertEqual((stand["zustand"], stand["schritte"][0]["ok"]), ("abgebrochen", True))
+        stand = self.server.call_tool("desktop_task_status", {"task_id": kennung})
+        self.assertEqual((stand["zustand"], stand["ergebnis"], stand["schritte"][0]["ok"]), ("abgebrochen", "Stopp", True))
+
+    def test_wird_das_nachtragen_endgueltig_abgelehnt_ist_es_vergessen_und_der_stand_kommt_trotzdem(self) -> None:
+        kennung = self.nicht_gebucht()
+        self.noch = 0
+        with mock.patch.object(self.server.aufgaben, "schritt_abschliessen", side_effect=RuntimeError("Attrappe")):
+            stand = self.server.call_tool("desktop_task_status", {"task_id": kennung})
+        self.assertEqual((stand["zustand"], self.server._NACHZUTRAGEN), ("laeuft", {}))
+        kennung = self.nicht_gebucht()
+        (self.ordner / f"{kennung}.json").unlink()
+        with self.assertRaisesRegex(self.server.ToolError, "^aufgabe_unbekannt"):
+            self.server.call_tool("desktop_task_status", {"task_id": kennung})
+        self.assertEqual(self.server._NACHZUTRAGEN, {})
+
+    def test_ein_veraendertes_buch_verhindert_den_stand_nicht(self) -> None:
+        for schritte in ([], ["x"], [None], [{"nr": [1]}]):
+            with self.subTest(schritte):
+                kennung = self.nicht_gebucht()
+                (self.ordner / f"{kennung}.json").write_text(
+                    json.dumps({**self.buch(kennung), "schritte": schritte}), encoding="utf-8")
+                with mock.patch.object(self.server.aufgaben, "schritt_abschliessen", side_effect=PermissionError("belegt")):
+                    stand = self.server.call_tool("desktop_task_status", {"task_id": kennung})
+                self.assertEqual(stand["schritte"], schritte)
+
+    def test_gemerkt_wird_nur_die_letzte_aufgabe(self) -> None:
+        for _ in range(3):
+            kennung = self.nicht_gebucht()
+            self.assertEqual([k for k, _ in self.server._NACHZUTRAGEN], [kennung])
+
     def test_bleibt_das_buch_gesperrt_geht_der_naechste_schritt_nicht_hinaus(self) -> None:
         kennung = self.aufgabe()
         self.stoerung = self.halten(10**6)

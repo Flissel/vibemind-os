@@ -1738,8 +1738,45 @@ def test_ein_schritt_der_nicht_ins_buch_kam_beendet_die_aufgabe_nicht_als_abgele
     assert echt.dienst_aufrufe == EIN_KLICK
     buch = echt.buch(kennung)
     assert (buch["zustand"], buch["ergebnis"]) == ("fertig", "Der Editor ist offen.")
-    assert [(s["ok"], s["meldung"]) for s in buch["schritte"]] == [(None, "läuft")]    # nachgetragen wurde er nicht
+    assert [(s["ok"], s["echt"], s["meldung"]) for s in buch["schritte"]] == [(True, True, "ausgeführt")]
     assert echt.start()
+
+
+@pytest.mark.parametrize("frei_nach", ["desktop_task_step", "desktop_task_status"])
+def test_die_naechste_frage_nennt_den_wahren_ausgang_auch_wenn_der_schritt_nicht_ins_buch_kam(echt, buchsperre, frei_nach):
+    """Sonst saehe der Denker ``"ok": null`` und klickte dasselbe noch einmal.
+
+    ``desktop_task_step``: Die Datei ist zu Beginn der Runde 2 wieder frei. ``desktop_task_status``: Dann laesst sie sich
+    lesen, aber noch nicht schreiben, und wird erst danach frei.
+    """
+    kennung, gesendet, staende = echt.start(), [], []
+
+    def werkzeug(name, argumente):
+        antwort = echt.werkzeug(name, argumente)
+        if name == "desktop_task_step":
+            gesendet.append(antwort["schritt"])
+            buchsperre["beim_senden"] = False
+        if gesendet and name == frei_nach:
+            buchsperre["zu"] = False
+        if gesendet and name == "desktop_task_status":
+            staende.append(antwort["schritte"][0].get("nicht_im_buch"))
+        return antwort
+
+    def agent(nachricht):
+        echt.fragen.append(nachricht)
+        [zeile] = [z for z in nachricht.splitlines() if z.startswith("BISHERIGE SCHRITTE: ")]
+        schritte = json.loads(zeile.split(": ", 1)[1])
+        if any(s["ok"] is True for s in schritte):
+            return j(aktion="fertig", ergebnis="Der Editor ist offen.")
+        return KLICK_AUF_EDITOR
+
+    ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=werkzeug, agent=agent, uhr=lambda: 0.0, budget_rest=lambda: 30)
+    assert gesendet[0]["nicht_im_buch"] is True
+    assert '"nr": 1, "art": "click", "ok": true' in echt.fragen[1]
+    assert (ergebnis["zustand"], ergebnis["agentenlaeufe"], echt.dienst_aufrufe) == ("fertig", 2, EIN_KLICK)
+    assert staende == [True if frei_nach == "desktop_task_status" else None, None]
+    [schritt] = echt.buch(kennung)["schritte"]
+    assert (schritt["ok"], schritt["echt"], schritt["meldung"]) == (True, True, "ausgeführt")
 
 
 def test_ein_ungewisser_schritt_ohne_buch_heisst_ungewiss_und_nicht_abgelehnt(echt, buchsperre):
