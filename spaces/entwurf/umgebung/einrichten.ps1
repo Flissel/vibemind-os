@@ -39,8 +39,8 @@ if (-not $vorhanden) {
     if ($LASTEXITCODE -ne 0) { throw 'wsl --import fehlgeschlagen' }
 }
 
-foreach ($name in 'fassung.env', 'netz.nft', 'app-config.json') { Einspielen $name }
-foreach ($name in 'grundlage.sh', 'cli.sh', 'bauen.sh', 'einspielen.sh', 'abteil.sh', 'probe.sh', 'verkehr.sh') { Einspielen $name '755' }
+foreach ($name in 'fassung.env', 'netz.nft', 'app-config.json', 'vermittler.py', 'attrappe.py') { Einspielen $name }
+foreach ($name in 'grundlage.sh', 'cli.sh', 'bauen.sh', 'einspielen.sh', 'abteil.sh', 'probe.sh', 'verkehr.sh', 'anmelden.sh') { Einspielen $name '755' }
 
 Speicher-Pruefen 'Pakete'
 Schritt 'grundlage.sh'

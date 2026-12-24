@@ -1,13 +1,14 @@
-# Ausgehend nur Namensaufloesung und HTTPS ins Internet. Kein PC, kein Heimnetz, kein Tailnet, keine anderen Distros.
+# Ins Internet darf nur der Vermittler (61236), nur Namensaufloesung und HTTPS. Der Agent und Open Design erreichen
+# allein das Abteil selbst. Kein PC, kein Heimnetz, kein Tailnet, keine anderen Distros.
 table inet abteil {
   chain ausgehend {
     type filter hook output priority 0; policy drop;
     oifname "lo" accept
     ct state established,related accept
-    ip daddr 10.0.2.3 udp dport 53 counter accept
-    ip daddr 10.0.2.3 tcp dport 53 counter accept
+    meta skuid 61236 ip daddr 10.0.2.3 udp dport 53 counter accept
+    meta skuid 61236 ip daddr 10.0.2.3 tcp dport 53 counter accept
     ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } counter reject
-    meta nfproto ipv4 tcp dport 443 counter accept
+    meta skuid 61236 meta nfproto ipv4 tcp dport 443 counter accept
     # Der Kernel sucht von sich aus IPv6-Nachbarn. Getrennt gezaehlt, damit verkehr.sh das nicht Open Design anlastet.
     meta l4proto ipv6-icmp counter drop
     counter reject

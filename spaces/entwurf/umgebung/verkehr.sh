@@ -24,7 +24,7 @@ stand() {
 sleep "$1"
 stand "Open Design in $1 Sekunden:"
 for ziel in https://example.com/ http://example.com/ http://192.168.1.1/; do
-  nsenter -t "$dienst" -n -m timeout 5 wget -q -O /dev/null "$ziel" 2>/dev/null || true
+  nsenter -t "$dienst" -n -m -S 61236 -G 61236 timeout 5 wget -q -O /dev/null "$ziel" 2>/dev/null || true
 done
 sleep 1
 stand "nach der Gegenprobe (example.com verschluesselt, unverschluesselt, eine Adresse im Heimnetz):"
