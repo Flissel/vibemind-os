@@ -1,0 +1,562 @@
+"""Lippen-Baustein der Video-Werkbank (Plan 2026-12-24, Aufgabe 6): bewegte Lippen fuer die grosse Figur einer Person.
+
+Eine Person (Figur der Art person) liegt als Clip in der Figuren-Ablage (claw/video_figuren). `vorbereiten` macht
+daraus einmal ein quadratisches Stueck (480 x 480, 25 Bilder je Sekunde, 3 bis 10 Sekunden, ohne Ton und Metadaten)
+und drei gleiche Standbilder (640 x 640), mit denen alle vorhandenen Figur-Stellen unveraendert arbeiten.
+`Lippen.clip` schneidet das Tonstueck eines Fensters aus der gesprochenen WAV, schickt es mit dem vorbereiteten Stueck
+an die Lippen-Laufzeit auf diesem Rechner und legt ein angenommenes Ergebnis in den Speicher
+<ablage>/<kennung>/<fassung>/lippen/<sha256 des Tonstuecks>.mp4. Derselbe Ton wird nie zweimal geschickt.
+`figur_felder` liefert dem Arbeiter und jedem anderen Aufrufer die Felder der Figur einer Marke, oder einen Grund,
+warum die Figur noch nicht bereit ist.
+
+Grenzen, die hier gelten:
+
+- Die Laufzeit wird nur unter ``http://127.0.0.1:<port>`` angesprochen (WERKBANK_LIPPEN_URL). Jede andere Adresse
+  (``localhost``, https, ohne Port, Nutzerteil, Pfad, Abfrage, Anker) gilt als nicht gesetzt, bevor eine Anfrage
+  entsteht. Der Netzgriff `senden_urllib` prueft die Adresse noch einmal, folgt keiner Weiterleitung und nutzt keinen
+  Proxy aus der Umgebung.
+- Die Antwort der Laufzeit ist fremde Eingabe: hoechstens ANTWORT_MAX Bytes, angenommen nur als Video mit Bildspur,
+  dessen Dauer hoechstens DAUER_TOLERANZ_S vom Tonstueck abweicht; sonst bleibt nichts liegen.
+- Ein Lauf dauert hoechstens ZEIT_S. Zwei Prozesse laufen nie zugleich: die Sperrdatei video_figuren.SPERRE in der
+  Ablage wird exklusiv angelegt und auf jedem Weg wieder entfernt; eine Sperrdatei aelter als SPERRE_S gilt als
+  liegen geblieben und wird uebernommen.
+- Keine oeffentliche Funktion wirft, ausser dem rohen Netzgriff `senden_urllib` (den faengt `bewegen`). Ein Fehler
+  ist False, None oder ein Grund.
+- Logzeilen nennen nur feste Woerter, Fehlerklasse, Status und Sekunden; nie Kennung, Namen, Pfad, Adresse oder
+  Schluessel."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import logging
+import math
+import os
+import shutil
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import wave
+from collections.abc import Mapping
+from pathlib import Path
+
+from spaces.marketing.claw import video_figuren, video_setup
+from spaces.marketing.claw.video_setup import Werte
+from spaces.marketing.workers import video_rendern
+
+log = logging.getLogger("lippen")
+
+URL_ENV = "WERKBANK_LIPPEN_URL"
+MAX_S_ENV = "WERKBANK_LIPPEN_MAX_S"
+MAX_S_VORGABE = 40.0                     # Sekunden Lippen-Lauf je Szene
+MAX_S_DECKEL = 600.0                     # mehr nimmt die Umgebung nicht an
+ZEIT_S = 900                             # Zeitlimit eines Lippen-Laufs
+SPERRE_S = 960                           # aelter: liegen gebliebene Sperrdatei
+SPERRE_SCHRITT_S = 2.0                   # Warteschritt an einer fremden Sperrdatei
+BEREIT_KANTE = 480
+BEREIT_FPS = 25
+BEREIT_MAX_S = 10.0
+BEREIT_MIN_S = 3.0
+STANDBILD_KANTE = 640
+ANTWORT_MAX = 200 * 1024 * 1024
+DAUER_TOLERANZ_S = 0.5
+KENNZEICHEN = "KI-generiert"
+FENSTER_MIN_S = 0.5
+VORBEREITEN_ZEIT_S = 120                 # je ffmpeg-Aufruf; weit unter video_figuren.VORBEREITUNG_SEKUNDEN_MAX
+PRUEF_ZEIT_S = 5                         # /healthz
+PERSON_NICHT_BEREIT = "person_nicht_bereit"
+FIGUR_NICHT_BEREIT = "figur_nicht_bereit"
+
+_HOST = "127.0.0.1"
+_PFADE = ("/healthz", "/lipsync")
+_AUSSCHNITT_FAKTOR = {"anfang": "0", "mitte": "0.5", "ende": "1"}
+_TEMP_PRAEFIX = ".lippen-"               # passt auf video_figuren.REST_MUSTER: Reste raeumt personen_aufraeumen
+_TEMP_ENDUNG = ".teil"
+_SPERRE_VERSUCHE_MAX = 10                # Zugriff verweigert beim Anlegen (Windows: Datei wird eben geloescht)
+
+
+def _zahl(wert) -> bool:
+    return isinstance(wert, (int, float)) and not isinstance(wert, bool) and math.isfinite(wert)
+
+
+# --- Adresse und Obergrenze ---------------------------------------------------------------------------------------
+
+def _basis(url) -> str | None:
+    """``http://127.0.0.1:<port>`` ohne Schraegstrich, wenn `url` genau das ist (ein Schraegstrich am Ende darf
+    stehen); sonst None."""
+    if not isinstance(url, str):
+        return None
+    url = url.strip()
+    if (not url or not url.isascii() or any(z in url for z in "\\#?@")
+            or any(z.isspace() or not z.isprintable() for z in url)):
+        return None
+    try:
+        teile = urllib.parse.urlsplit(url)
+        port = teile.port
+    except ValueError:
+        return None
+    if teile.scheme != "http" or teile.hostname != _HOST or port is None or not 0 < port < 65536:
+        return None
+    if teile.netloc != f"{_HOST}:{port}" or teile.path not in ("", "/") or teile.query or teile.fragment:
+        return None
+    return f"http://{_HOST}:{port}"
+
+
+def adresse(umgebung: Mapping[str, str] | None = None) -> str | None:
+    """Adresse der Lippen-Laufzeit aus WERKBANK_LIPPEN_URL (umgebung None = os.environ), ohne Schraegstrich am Ende.
+    None heisst: keine Lippen, die Szene bekommt das Standbild. Der Aufrufer kann sich darauf verlassen, dass eine
+    gelieferte Adresse immer ``http://127.0.0.1:<port>`` ist."""
+    env = os.environ if umgebung is None else umgebung
+    basis = _basis(env.get(URL_ENV, ""))
+    if basis is None and str(env.get(URL_ENV, "") or "").strip():
+        log.warning("Lippen: Adresse der Laufzeit nicht erlaubt, keine Lippen")
+    return basis
+
+
+def max_s(umgebung: Mapping[str, str] | None = None) -> float:
+    """Obergrenze der Lippen-Sekunden je Szene aus WERKBANK_LIPPEN_MAX_S: eine endliche Zahl ueber 0, hoechstens
+    MAX_S_DECKEL; jeder andere Wert gibt MAX_S_VORGABE. Gibt immer eine Zahl ueber 0."""
+    env = os.environ if umgebung is None else umgebung
+    try:
+        wert = float(str(env.get(MAX_S_ENV, "") or "").strip())
+    except ValueError:
+        return MAX_S_VORGABE
+    if not math.isfinite(wert) or wert <= 0:
+        return MAX_S_VORGABE
+    return min(wert, MAX_S_DECKEL)
+
+
+# --- Netzgriff ----------------------------------------------------------------------------------------------------
+
+class _KeineWeiterleitung(urllib.request.HTTPRedirectHandler):
+    """Folgt keiner Weiterleitung: eine 3xx-Antwort wird zum HTTPError und damit zu einem abgelehnten Lauf."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D102
+        return None
+
+
+def _oeffner() -> urllib.request.OpenerDirector:
+    """Ohne Proxy aus der Umgebung (leerer ProxyHandler) und ohne Weiterleitung."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _KeineWeiterleitung())
+
+
+def _oeffnen(anfrage: urllib.request.Request, timeout: float):
+    return _oeffner().open(anfrage, timeout=timeout)
+
+
+def _ziel_ok(url) -> bool:
+    if not isinstance(url, str):
+        return False
+    try:
+        teile = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    basis = _basis(f"{teile.scheme}://{teile.netloc}")
+    return basis is not None and teile.path in _PFADE and url == basis + teile.path
+
+
+def senden_urllib(methode: str, url: str, daten: bytes | None, kopf: dict[str, str],
+                  zeitlimit_s: float) -> tuple[int, bytes]:
+    """Die echte Anfrage an die Laufzeit: (Status, Rumpf), der Rumpf hoechstens ANTWORT_MAX + 1 Bytes. HTTP-Fehler
+    und 3xx kommen als (Status, b""). Wirft ValueError bei einer nicht erlaubten Adresse und bei Netzfehlern und
+    Zeitlimit die Ausnahme von urllib; `bewegen` faengt beides."""
+    if not _ziel_ok(url) or methode not in ("GET", "POST"):
+        raise ValueError("Adresse oder Methode nicht erlaubt")
+    anfrage = urllib.request.Request(url, data=daten, headers=dict(kopf), method=methode)
+    try:
+        with _oeffner().open(anfrage, timeout=zeitlimit_s) as antwort:
+            return int(antwort.status), antwort.read(ANTWORT_MAX + 1)
+    except urllib.error.HTTPError as fehler:
+        with contextlib.suppress(Exception):
+            fehler.close()
+        return int(fehler.code), b""
+
+
+def erreichbar(url: str, oeffnen=None) -> bool:
+    """Antwortet die Laufzeit unter <url>/healthz mit Status 200 (Zeitlimit PRUEF_ZEIT_S)? False bei jeder anderen
+    Antwort, Netzfehler, Zeitlimit und nicht erlaubter Adresse (dann ohne Anfrage). oeffnen(anfrage, timeout) ist
+    austauschbar. Wirft nie; True sagt nur, dass die Laufzeit jetzt antwortet, nicht, dass ein Lauf gelingt."""
+    basis = _basis(url)
+    if basis is None:
+        log.warning("Lippen: Adresse der Laufzeit nicht erlaubt")
+        return False
+    try:
+        anfrage = urllib.request.Request(basis + "/healthz", method="GET")
+        with (oeffnen or _oeffnen)(anfrage, timeout=PRUEF_ZEIT_S) as antwort:
+            status = getattr(antwort, "status", None)
+    except urllib.error.HTTPError as fehler:
+        with contextlib.suppress(Exception):
+            fehler.close()
+        log.info("Lippen: Laufzeit nicht bereit (Status %s)", fehler.code if isinstance(fehler.code, int) else "?")
+        return False
+    except Exception as e:  # noqa: BLE001 - nicht erreichbar ist kein Fehler des Aufrufers
+        log.info("Lippen: Laufzeit nicht erreichbar (%s)", type(e).__name__)
+        return False
+    if status != 200:
+        log.info("Lippen: Laufzeit nicht bereit (Status %s)", status if isinstance(status, int) else "?")
+    return status == 200
+
+
+# --- Vorbereiten --------------------------------------------------------------------------------------------------
+
+def vorbereiten_argumente(quelle: Path, ziel: Path, ausschnitt: str) -> list[str]:
+    """ffmpeg: die ersten BEREIT_MAX_S Sekunden des Clips, quadratisch zugeschnitten (anfang: links bzw. oben, mitte,
+    ende: rechts bzw. unten; ein anderer Wert gilt als mitte), BEREIT_KANTE x BEREIT_KANTE, BEREIT_FPS Bilder je
+    Sekunde, nur die erste Bildspur, ohne Ton, Untertitel, Daten, Metadaten und Kapitel."""
+    f = _AUSSCHNITT_FAKTOR.get(ausschnitt, _AUSSCHNITT_FAKTOR["mitte"])
+    vf = (f"crop='min(iw,ih)':'min(iw,ih)':'(iw-min(iw,ih))*{f}':'(ih-min(iw,ih))*{f}',"
+          f"scale={BEREIT_KANTE}:{BEREIT_KANTE},fps={BEREIT_FPS}")
+    return ["ffmpeg", "-y", "-loglevel", "error", "-t", f"{BEREIT_MAX_S:g}", "-i", str(quelle),
+            "-map", "0:v:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+            "-vf", vf, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-movflags", "+faststart", str(ziel)]
+
+
+def standbild_argumente(bereit: Path, ziel: Path) -> list[str]:
+    """ffmpeg: das erste Bild des vorbereiteten Stuecks als PNG, STANDBILD_KANTE x STANDBILD_KANTE."""
+    return ["ffmpeg", "-y", "-loglevel", "error", "-i", str(bereit), "-frames:v", "1",
+            "-vf", f"scale={STANDBILD_KANTE}:{STANDBILD_KANTE}", str(ziel)]
+
+
+def _bereit_passt(info) -> bool:
+    if not isinstance(info, dict):
+        return False
+    dauer = info.get("dauer_s")
+    return (info.get("breite") == BEREIT_KANTE and info.get("hoehe") == BEREIT_KANTE and _zahl(dauer)
+            and BEREIT_MIN_S <= dauer <= BEREIT_MAX_S + DAUER_TOLERANZ_S)
+
+
+def _png_da(pfad: Path) -> bool:
+    try:
+        with open(pfad, "rb") as f:
+            return f.read(len(video_figuren.PNG)) == video_figuren.PNG
+    except OSError:
+        return False
+
+
+def vorbereiten(quelle: Path, ordner: Path, ausschnitt: str, lauf=None, pruefen=None) -> bool:
+    """Vorbereiter fuer video_figuren.person_dateien: legt bereit.mp4 (geprueft: BEREIT_KANTE im Quadrat, BEREIT_MIN_S
+    bis BEREIT_MAX_S Sekunden) und zu.png, halb.png, offen.png (dasselbe Standbild, PNG) in `ordner`. Jeder
+    ffmpeg-Aufruf hat VORBEREITEN_ZEIT_S; lauf(args, zeitlimit_s, cwd, env) -> Exit-Code wie video_rendern._lauf,
+    pruefen(pfad) -> dict wie video_rendern.pruefen. Gibt genau True, wenn alle vier Dateien liegen; sonst False, und
+    keine der vier bleibt liegen. Wirft nie."""
+    ordner = Path(ordner)
+    bereit = ordner / video_figuren.BEREIT
+    standbilder = [ordner / f"{teil}.png" for teil in video_figuren.BILDER]
+    lauf = lauf or video_rendern._lauf
+    pruefen = pruefen or video_rendern.pruefen
+    env = dict(os.environ)
+    ok = False
+    try:
+        if (lauf(vorbereiten_argumente(Path(quelle), bereit, ausschnitt), VORBEREITEN_ZEIT_S, None, env) != 0
+                or not bereit.is_file() or bereit.stat().st_size == 0):
+            log.warning("Lippen: Clip liess sich nicht vorbereiten")
+        elif not _bereit_passt(pruefen(bereit)):
+            log.warning("Lippen: vorbereiteter Clip hat falsche Masse oder Dauer")
+        elif (lauf(standbild_argumente(bereit, standbilder[0]), VORBEREITEN_ZEIT_S, None, env) != 0
+              or not _png_da(standbilder[0])):
+            log.warning("Lippen: Standbild liess sich nicht ziehen")
+        else:
+            roh = standbilder[0].read_bytes()
+            for pfad in standbilder[1:]:
+                pfad.write_bytes(roh)
+            ok = True
+    except Exception as e:  # noqa: BLE001 - Zeitlimit, fehlendes Programm, kaputte Pruefung: nicht vorbereitet
+        log.warning("Lippen: Vorbereiten gescheitert (%s)", type(e).__name__)
+        ok = False
+    if not ok:
+        for pfad in (bereit, *standbilder):
+            try:
+                os.remove(pfad)
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log.warning("Lippen: Rest der Vorbereitung nicht entfernt (%s)", type(e).__name__)
+    return ok
+
+
+# --- Tonstueck ----------------------------------------------------------------------------------------------------
+
+def ton_stueck(wav: Path, ab_s: float, dauer_s: float, ziel: Path) -> bool:
+    """Schneidet `dauer_s` Sekunden ab `ab_s` aus der WAV nach `ziel`: ganze Abtastwerte, gleiche Rate, Kanaele und
+    Breite, ohne Neukodierung, am Ende der Datei gekappt. False (und kein `ziel` von hier) bei fehlender oder
+    kaputter Datei, Fenster hinter dem Ende, Dauer 0 oder ungueltigen Zahlen. Wirft nie."""
+    ziel = Path(ziel)
+    if not _zahl(ab_s) or not _zahl(dauer_s) or ab_s < 0 or dauer_s <= 0:
+        return False
+    begonnen = False
+    try:
+        with wave.open(str(wav), "rb") as quelle:
+            kanaele, breite, rate = quelle.getnchannels(), quelle.getsampwidth(), quelle.getframerate()
+            gesamt = quelle.getnframes()
+            start = round(ab_s * rate)
+            anzahl = min(round(dauer_s * rate), gesamt - start)
+            if rate <= 0 or start >= gesamt or anzahl <= 0:
+                return False
+            quelle.setpos(start)
+            daten = quelle.readframes(anzahl)
+        begonnen = True
+        with wave.open(str(ziel), "wb") as aus:
+            aus.setnchannels(kanaele)
+            aus.setsampwidth(breite)
+            aus.setframerate(rate)
+            aus.writeframes(daten)
+        return True
+    except Exception as e:  # noqa: BLE001 - fehlende oder kaputte WAV: kein Tonstueck
+        log.warning("Lippen: Tonstueck nicht geschnitten (%s)", type(e).__name__)
+        if begonnen:
+            with contextlib.suppress(OSError):
+                os.remove(ziel)
+        return False
+
+
+def _wav_dauer(wav: Path) -> float:
+    with wave.open(str(wav), "rb") as w:
+        rate, anzahl = w.getframerate(), w.getnframes()
+    if rate <= 0 or anzahl <= 0:
+        raise ValueError("leere WAV")
+    return anzahl / rate
+
+
+# --- Lauf ---------------------------------------------------------------------------------------------------------
+
+def _mehrteilig(teile: list[tuple[str, str | None, str | None, bytes]]) -> tuple[bytes, str]:
+    """multipart/form-data aus (Feld, Dateiname oder None, Inhaltsart oder None, Inhalt): (Rumpf, Content-Type)."""
+    grenze = "lippen" + uuid.uuid4().hex
+    stuecke = []
+    for feld, datei, art, inhalt in teile:
+        zeilen = [f"--{grenze}", f'Content-Disposition: form-data; name="{feld}"'
+                  + (f'; filename="{datei}"' if datei else "")]
+        if art:
+            zeilen.append(f"Content-Type: {art}")
+        stuecke.append(("\r\n".join(zeilen) + "\r\n\r\n").encode("ascii") + inhalt + b"\r\n")
+    return b"".join(stuecke) + f"--{grenze}--\r\n".encode("ascii"), f"multipart/form-data; boundary={grenze}"
+
+
+def _ergebnis_passt(info, ton_s: float) -> bool:
+    """Video mit Bildspur (Breite und Hoehe ueber 0) und einer Dauer hoechstens DAUER_TOLERANZ_S neben dem Ton."""
+    if not isinstance(info, dict):
+        return False
+    breite, hoehe, dauer = info.get("breite"), info.get("hoehe", 1), info.get("dauer_s")
+    return (_zahl(breite) and breite > 0 and _zahl(hoehe) and hoehe > 0 and _zahl(dauer)
+            and abs(dauer - ton_s) <= DAUER_TOLERANZ_S)
+
+
+def bewegen(url: str, bereit: Path, ton: Path, ziel: Path, senden=None, pruefen=None) -> bool:
+    """Ein Lippen-Lauf: POST <url>/lipsync mehrteilig (video = bereit.mp4, audio = ton.wav, fps_num BEREIT_FPS,
+    fps_den 1), Zeitlimit ZEIT_S. senden(methode, url, daten, kopf, zeitlimit_s) -> (Status, Rumpf) wie
+    `senden_urllib`, pruefen(pfad) -> dict wie video_rendern.pruefen. Gibt True nur, wenn die Antwort Status 200
+    hat, 1 bis ANTWORT_MAX Bytes lang ist und `pruefen` sie als Video mit Bildspur meldet, dessen Dauer hoechstens
+    DAUER_TOLERANZ_S von der Dauer von `ton` abweicht; dann liegt sie (atomar ersetzt) an `ziel`. Sonst False, und
+    an `ziel` liegt nichts von hier, auch keine temporaere Datei. Wirft nie, auch nicht bei Zeitlimit."""
+    basis = _basis(url)
+    if basis is None:
+        log.warning("Lippen: Adresse der Laufzeit nicht erlaubt, kein Lauf")
+        return False
+    ziel = Path(ziel)
+    zwischen: Path | None = None
+    try:
+        ton_s = _wav_dauer(Path(ton))
+        rumpf, art = _mehrteilig([("video", "bereit.mp4", "video/mp4", Path(bereit).read_bytes()),
+                                  ("audio", "ton.wav", "audio/wav", Path(ton).read_bytes()),
+                                  ("fps_num", None, None, str(BEREIT_FPS).encode("ascii")),
+                                  ("fps_den", None, None, b"1")])
+        status, roh = (senden or senden_urllib)("POST", basis + "/lipsync", rumpf, {"Content-Type": art}, ZEIT_S)
+        del rumpf
+        if status != 200:
+            log.warning("Lippen: Lauf abgelehnt (Status %s)", status if isinstance(status, int) else "?")
+            return False
+        if not isinstance(roh, (bytes, bytearray)) or not roh or len(roh) > ANTWORT_MAX:
+            log.warning("Lippen: Antwort leer, zu gross oder keine Bytes")
+            return False
+        fd, name = tempfile.mkstemp(dir=ziel.parent, prefix=_TEMP_PRAEFIX, suffix=_TEMP_ENDUNG)
+        zwischen = Path(name)
+        with os.fdopen(fd, "wb") as f:
+            f.write(roh)
+        del roh
+        if not _ergebnis_passt((pruefen or video_rendern.pruefen)(zwischen), ton_s):
+            log.warning("Lippen: Antwort ist kein passendes Video")
+            return False
+        os.replace(zwischen, ziel)
+        zwischen = None
+        return True
+    except Exception as e:  # noqa: BLE001 - Netz, Zeitlimit, kein Video, fremdes senden: kein Ergebnis
+        log.warning("Lippen: Lauf gescheitert (%s)", type(e).__name__)
+        return False
+    finally:
+        if zwischen is not None:
+            with contextlib.suppress(OSError):
+                os.remove(zwischen)
+
+
+class Lippen:
+    """Lippen-Laeufe einer Person fuer eine Szene. Zaehler: `ausfaelle` (Laeufe oder Vorarbeiten, die scheiterten),
+    `gekappt` (Fenster ueber dem Rest von max_s), `verbraucht_s` (Sekunden Ton, die an die Laufzeit gingen, auch bei
+    einem gescheiterten Lauf; Treffer im Speicher kosten nichts). bewegen, warte und jetzt sind austauschbar."""
+
+    def __init__(self, url: str, kennung: str, fassung: str, bereit: Path, max_s: float, wurzel: Path | None = None,
+                 bewegen=bewegen, warte=time.sleep, jetzt=time.time):
+        self.url, self.kennung, self.fassung, self.bereit = url, kennung, fassung, Path(bereit)
+        self.max_s = float(max_s) if _zahl(max_s) and max_s > 0 else 0.0
+        self.wurzel = Path(wurzel) if wurzel is not None else None
+        self._bewegen, self._warte, self._jetzt = bewegen, warte, jetzt
+        self.ausfaelle = 0
+        self.gekappt = 0
+        self.verbraucht_s = 0.0
+
+    def clip(self, wav: Path, ab_s: float, dauer_s: float) -> Path | None:
+        """Pfad eines Videos mit bewegten Lippen fuer `dauer_s` Sekunden der WAV ab `ab_s`, oder None: dann bekommt
+        das Fenster das Standbild. Ein gelieferter Pfad ist ein geprueftes Ergebnis im Speicher. None ohne Zaehler bei
+        einem Fenster unter FENSTER_MIN_S oder ungueltigen Zahlen; None mit `gekappt` ueber dem Rest von max_s; None
+        mit `ausfaelle` bei jedem gescheiterten oder abgelaufenen Lauf. Wirft nie; die Sperrdatei ist danach frei."""
+        if not _zahl(ab_s) or not _zahl(dauer_s) or ab_s < 0 or dauer_s < FENSTER_MIN_S:
+            return None
+        if dauer_s > self.max_s - self.verbraucht_s:
+            self.gekappt += 1
+            log.info("Lippen: Fenster ueber der Obergrenze der Szene (%.1f s), Standbild", dauer_s)
+            return None
+        try:
+            pfad = self._clip(Path(wav), float(ab_s), float(dauer_s))
+        except Exception as e:  # noqa: BLE001 - kein Lauf wirft hinaus
+            log.warning("Lippen: Lippen-Clip gescheitert (%s)", type(e).__name__)
+            pfad = None
+        if pfad is None:
+            self.ausfaelle += 1
+        return pfad
+
+    def _clip(self, wav: Path, ab_s: float, dauer_s: float) -> Path | None:
+        if not (isinstance(self.kennung, str) and video_figuren.KENNUNG_MUSTER.fullmatch(self.kennung)
+                and isinstance(self.fassung, str) and video_figuren.FASSUNG_MUSTER.fullmatch(self.fassung)):
+            log.warning("Lippen: ungueltige Kennung oder Fassung, kein Lauf")
+            return None
+        wurzel = self.wurzel if self.wurzel is not None else video_figuren.ablage()
+        figur = wurzel / self.kennung
+        if not figur.is_dir() or video_figuren.verknuepfung(figur):
+            log.warning("Lippen: Ordner der Person fehlt, kein Lauf")
+            return None
+        zwischen = Path(tempfile.mkdtemp(dir=figur, prefix=_TEMP_PRAEFIX, suffix=_TEMP_ENDUNG))
+        try:
+            stueck = zwischen / "ton.wav"
+            if not ton_stueck(wav, ab_s, dauer_s, stueck):
+                return None
+            schluessel = hashlib.sha256(stueck.read_bytes()).hexdigest()
+            ziel = video_figuren.lippen_pfad(self.kennung, self.fassung, schluessel, wurzel)
+            if ziel is None:
+                log.warning("Lippen: Speicher der Lippen-Clips nicht nutzbar, kein Lauf")
+                return None
+            if self._im_speicher(ziel):
+                return ziel
+            with self._sperre(wurzel):
+                if self._im_speicher(ziel):
+                    return ziel                 # ein anderer Prozess hat denselben Ton eben gebaut
+                self.verbraucht_s += _wav_dauer(stueck)
+                ergebnis = zwischen / "lippen.mp4"
+                try:
+                    ok = self._bewegen(self.url, self.bereit, stueck, ergebnis) is True
+                except Exception as e:  # noqa: BLE001 - ein fremdes bewegen darf nicht hinaus werfen
+                    log.warning("Lippen: Lauf gescheitert (%s)", type(e).__name__)
+                    ok = False
+                if not ok or not ergebnis.is_file():
+                    return None
+                os.replace(ergebnis, ziel)
+            video_figuren.lippen_begrenzen(self.kennung, self.fassung, wurzel)
+            return ziel
+        finally:
+            shutil.rmtree(zwischen, ignore_errors=True)
+
+    @staticmethod
+    def _im_speicher(ziel: Path) -> bool:
+        if not ziel.is_file() or video_figuren.verknuepfung(ziel) or ziel.stat().st_size == 0:
+            return False
+        with contextlib.suppress(OSError):
+            os.utime(ziel)                      # zuletzt genutzt: lippen_begrenzen behaelt ihn
+        return True
+
+    def _alter(self, sperre: Path) -> float | None:
+        try:
+            return self._jetzt() - os.stat(sperre).st_mtime
+        except FileNotFoundError:
+            return None
+
+    @contextlib.contextmanager
+    def _sperre(self, wurzel: Path):
+        """Sperrdatei <wurzel>/lippen.sperre exklusiv anlegen; eine frische fremde abwarten (SPERRE_SCHRITT_S), eine
+        liegen gebliebene (aelter als SPERRE_S) uebernehmen. Freigegeben wird auf jedem Weg, nur die eigene."""
+        pfad = wurzel / video_figuren.SPERRE
+        marke = uuid.uuid4().hex
+        verweigert = 0
+        while True:
+            try:
+                fd = os.open(pfad, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                break
+            except FileExistsError:
+                alter = self._alter(pfad)
+                if alter is None:
+                    continue                    # eben freigegeben
+                if alter > SPERRE_S or alter < -SPERRE_S:
+                    log.warning("Lippen: liegen gebliebene Sperre uebernommen (%.0f s alt)", alter)
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(pfad)
+                    continue
+                self._warte(SPERRE_SCHRITT_S)
+            except PermissionError:
+                verweigert += 1
+                if verweigert > _SPERRE_VERSUCHE_MAX:
+                    raise
+                self._warte(SPERRE_SCHRITT_S)
+        try:
+            try:
+                os.write(fd, marke.encode("ascii"))
+            finally:
+                os.close(fd)
+            yield
+        finally:
+            self._freigeben(pfad, marke)
+
+    @staticmethod
+    def _freigeben(pfad: Path, marke: str) -> None:
+        try:
+            if pfad.read_text(encoding="ascii", errors="replace") == marke:
+                os.remove(pfad)
+            else:
+                log.warning("Lippen: Sperre gehoert inzwischen einem anderen Lauf, bleibt")
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log.warning("Lippen: Sperre nicht freigegeben (%s)", type(e).__name__)
+
+
+# --- Felder der Figur ---------------------------------------------------------------------------------------------
+
+def figur_felder(w: Werte, holen_bild, holen_clip, vorbereiten=vorbereiten) -> dict:
+    """Felder der Figur einer Marke fuer die Szenen. {} = ohne Figur. Ein Feld "grund" (FIGUR_NICHT_BEREIT oder
+    PERSON_NICHT_BEREIT) heisst: die Figur ist noch nicht bereit, der Aufrufer wartet und baut die Szene nicht;
+    dann gibt es kein Feld "figur". Sonst figur, figur_name, schild, figur_art ("mundbilder" oder "person"); eine
+    Figur der Ablage dazu figur_ablage und figur_fassung, eine Person dazu figur_bereit (Pfad von bereit.mp4) und
+    kennzeichen KENNZEICHEN. holen_bild(kennung, bild) -> bytes, holen_clip(kennung) -> bytes,
+    vorbereiten(quelle, ordner, ausschnitt) -> True wie `vorbereiten`. Wirft nie."""
+    person = getattr(w, "figur_art", "") == "person"
+    try:
+        if w.figur is None:
+            return {}
+        felder = {"figur": w.figur, "figur_name": w.figur_name, "schild": w.schild, "figur_art": "mundbilder"}
+        if person:
+            satz = video_figuren.person_dateien(w.figur, w.figur_fassung, w.figur_ausschnitt, holen_clip,
+                                                vorbereiten)
+            if set(satz) != {"bereit", *video_figuren.BILDER}:
+                log.warning("Lippen: Person nicht bereit, das Werk wartet")
+                return {"grund": PERSON_NICHT_BEREIT}
+            bereit = satz["bereit"]
+            return {**felder, "figur_art": "person", "figur_ablage": str(bereit.parent.parent.parent),
+                    "figur_fassung": w.figur_fassung, "figur_bereit": str(bereit), "kennzeichen": KENNZEICHEN}
+        if w.figur_quelle == "ablage":
+            gefunden = video_setup.figur_ablage(w, holen_bild)
+            if gefunden is None:
+                log.warning("Lippen: Figur der Ablage nicht bereit, das Werk wartet")
+                return {"grund": FIGUR_NICHT_BEREIT}
+            return {**felder, "figur_ablage": str(gefunden[0]), "figur_fassung": gefunden[1]}
+        return felder
+    except Exception as e:  # noqa: BLE001 - eine kaputte Eingabe heisst nicht bereit
+        log.warning("Lippen: Felder der Figur nicht bestimmt (%s)", type(e).__name__)
+        return {"grund": PERSON_NICHT_BEREIT if person else FIGUR_NICHT_BEREIT}
