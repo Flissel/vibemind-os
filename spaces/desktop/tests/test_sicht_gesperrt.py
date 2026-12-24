@@ -23,6 +23,7 @@ BANK = {"hwnd": 2, "titel": "Beispielbank - Banking", "programm": "browser"}
 OHNE_PROGRAMM = {"hwnd": 3, "titel": "Rechner", "programm": ""}
 UNLESBAR = {"hwnd": 4, "titel": "", "programm": "", "unlesbar": True}
 ELEMENTE = "/api/mcp/elements"
+FUND = {"success": True, "source": "geometry_ocr", "element_location": {"x": 5, "y": 6}, "matched_text": "Speichern"}
 
 
 def load_server():
@@ -45,7 +46,7 @@ class Aufbau(unittest.TestCase):
         self.vorn: object = dict(EDITOR)
         self.sichtbar: object = [EDITOR]
         self.elemente: list = []
-        self.fund: object = {"success": True, "matched_text": "Speichern"}
+        self.fund: object = dict(FUND)
         self.gefragt: list = []
 
         def dienst(method, pfad, body=None, *, timeout):
@@ -136,6 +137,22 @@ class FensterlisteTests(Aufbau):
             self.assertTrue(self.schritt_geht())
             self.assertEqual(self.ruf("desktop_screenshot")["bytes"], 4)
 
+    def test_kommt_waehrend_der_elementpruefung_ein_gesperrtes_fenster_dazu_bleibt_alles_zu(self) -> None:
+        for lage in ([EDITOR, BANK], None, [EDITOR, UNLESBAR]):
+            def pruefen(lage=lage):
+                self.sichtbar = lage
+                return {"hwnd": 1}, None
+
+            with self.subTest(lage=lage), mock.patch.object(self.server, "_fenster_pruefen", pruefen):
+                self.sichtbar = [EDITOR]
+                self.assertIs(self.ruf("desktop_screen_read")["gesperrt"], True)
+                self.sichtbar = [EDITOR]
+                self.assertEqual(self.ruf("desktop_find", text="x"), {"success": False, "gesperrt": True})
+                self.sichtbar = [EDITOR]
+                with self.assertRaisesRegex(self.server.ToolError, "^gesperrt: "):
+                    self.ruf("desktop_screenshot")
+                self.assertEqual(self.gefragt, [])
+
     def test_app_start_uebergeht_unlesbare_fenster(self) -> None:
         self.sichtbar = [UNLESBAR, OHNE_PROGRAMM, {"hwnd": 9, "titel": "Notizen", "programm": "notepad"}]
         self.assertEqual(self.server.app_start.fenster_von("editor"), (9, 0))
@@ -176,16 +193,28 @@ class FindTests(Aufbau):
         self.assertFalse(self.schritt_geht())
 
     def test_ein_fund_zaehlt_als_hinsehen(self) -> None:
-        self.assertEqual(self.suche(), {"success": True, "matched_text": "Speichern"})
+        self.assertEqual(self.suche(), FUND)
         self.assertEqual(self.gefragt, [ELEMENTE, "/api/mcp/find-element"])
         self.assertTrue(self.schritt_geht())
 
     def test_kein_fund_zaehlt_nicht_als_hinsehen(self) -> None:
-        for fund in ({"success": False, "error": "nicht gefunden"}, {}, {"success": "true"}, {"success": 1}):
+        # success sagt beim Desktop-Dienst nur, wie sicher er ist: Ohne Fundort hat er nichts gefunden.
+        ort = {"element_location": {"x": 5, "y": 6}}
+        for fund in ({"success": False, "error": "nicht gefunden"}, {}, {"success": "true", **ort}, {"success": 1, **ort},
+                     {"success": False, **ort}, {"success": True, "source": "validation_team", "element_location": None},
+                     {"success": True}, {"success": True, "element_location": {"x": None, "y": 6}},
+                     {"success": True, "element_location": {"x": 5}}, {"success": True, "element_location": "5,6"}):
             with self.subTest(fund=fund):
                 self.fund = fund
                 self.assertEqual(self.suche(), fund)
                 self.assertFalse(self.schritt_geht())
+
+    def test_ein_fund_aus_dem_zwischenspeicher_zaehlt_nicht_als_hinsehen(self) -> None:
+        # Er stammt aus einer frueheren Suche; auf den Bildschirm hat dabei niemand gesehen.
+        for quelle in ("pattern_store", "pattern_store_v2"):
+            self.fund = {**FUND, "source": quelle}
+            self.assertEqual(self.suche(), self.fund)
+            self.assertFalse(self.schritt_geht())
 
     def test_ein_kein_fund_nimmt_ein_frueheres_hinsehen_nicht_zurueck(self) -> None:
         self.ruf("desktop_elements")
@@ -200,9 +229,11 @@ class FindTests(Aufbau):
             self.assertEqual(self.gefragt, [])
 
     def test_die_beschreibung_nennt_sperre_und_hinsehen(self) -> None:
-        text = next(t for t in self.server.TOOLS if t["name"] == "desktop_find")["description"]
-        self.assertIn("gesperrt", text)
-        self.assertIn("counts as a look", text)
+        texte = {t["name"]: t["description"] for t in self.server.TOOLS}
+        self.assertIn("gesperrt", texte["desktop_find"])
+        self.assertIn("counts as a look", texte["desktop_find"])
+        self.assertIn("gesperrt=true", texte["desktop_screen_read"])
+        self.assertIn("desktop_find with a find", texte["desktop_task_step"])
 
 
 @unittest.skipUnless(sys.platform == "win32", "nur Windows")
@@ -232,7 +263,8 @@ class NachgebautesWindowsTests(unittest.TestCase):
         def titel(hwnd, puffer, _laenge):
             if von(hwnd).get("fehler") == "GetWindowTextW":
                 raise OSError("nachgebaut")
-            puffer.value = von(hwnd).get("titel", "Titel")
+            puffer.value = von(hwnd).get("gelesen", von(hwnd).get("titel", "Titel"))
+            return len(puffer.value)
 
         def pid(hwnd, ziel):
             ziel._obj.value = von(hwnd).get("pid", 70)
@@ -278,6 +310,11 @@ class NachgebautesWindowsTests(unittest.TestCase):
                 self.assertEqual(self.blick.sichtbare_fenster(), [
                     {"hwnd": 1, "titel": "Notizen", "programm": "prog10"},
                     {"hwnd": 2, "titel": "", "programm": "", "unlesbar": True}])
+
+    def test_ein_titel_der_sich_nicht_lesen_laesst_macht_das_fenster_unlesbar(self) -> None:
+        # Windows nennt eine Laenge, liefert dann aber nichts: Der Titel koennte etwas Gesperrtes nennen.
+        self.fenster = {1: {"titel": "Geheim", "gelesen": ""}, 2: {"titel": "   "}}
+        self.assertEqual(self.blick.sichtbare_fenster(), [{"hwnd": 1, "titel": "", "programm": "", "unlesbar": True}])
 
     def test_eine_kennung_ueber_32_bit_macht_ein_fenster_nicht_unlesbar(self) -> None:
         # Sonst blieben Text und Foto zu und Tippen gesperrt, solange ein solches Fenster offen ist.

@@ -199,6 +199,7 @@ def _hauptfenster(user32: Any, dwmapi: Any, hwnd: Any) -> Optional[dict[str, Any
 
     if not hwnd:
         return None
+    unlesbar = {"hwnd": int(hwnd), "titel": "", "programm": "", "unlesbar": True}
     try:
         griff = wintypes.HWND(hwnd)  # als Zahl lehnte ctypes eine Kennung ueber 32 Bit ab
         if not user32.IsWindowVisible(griff) or user32.GetWindow(griff, 4):  # GW_OWNER
@@ -213,14 +214,15 @@ def _hauptfenster(user32: Any, dwmapi: Any, hwnd: Any) -> Optional[dict[str, Any
         if laenge <= 0:
             return None
         puffer = ctypes.create_unicode_buffer(laenge + 1)
-        user32.GetWindowTextW(griff, puffer, laenge + 1)
+        if not user32.GetWindowTextW(griff, puffer, laenge + 1):
+            return unlesbar  # es hat einen Titel, aber er kam nicht an
         if not puffer.value.strip():
             return None
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(griff, ctypes.byref(pid))
         return {"hwnd": int(hwnd), "titel": puffer.value, "programm": programm_aus_pid(int(pid.value))}
     except Exception:  # noqa: BLE001 - die Liste bleibt, das Fenster steht als unlesbar darin
-        return {"hwnd": int(hwnd), "titel": "", "programm": "", "unlesbar": True}
+        return unlesbar
 
 
 def sichtbare_fenster() -> Optional[list[dict[str, Any]]]:

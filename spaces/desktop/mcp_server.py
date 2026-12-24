@@ -141,7 +141,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "desktop_screen_read",
-        "description": "Read-only: text currently visible on the screen (OCR) and the monitor layout.",
+        "description": (
+            "Read-only: text currently visible on the screen (OCR) and the monitor layout. Returns only gesperrt=true "
+            "while a window on the block list is visible or active (password managers, banking, private browser "
+            "windows, login or payment fields) or a window cannot be read."
+        ),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -156,7 +160,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "desktop_find",
         "description": (
             "Read-only: find a visible element by its text; returns click coordinates when found. Returns only "
-            "gesperrt=true under the same conditions as desktop_screen_read; only a find counts as a look."
+            "gesperrt=true under the same conditions as desktop_screen_read; only a find on the "
+            "screen counts as a look, not one from the cache (source pattern_store)."
         ),
         "inputSchema": {
             "type": "object",
@@ -192,8 +197,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "desktop_task_step",
         "description": (
             "Execute ONE step of a running task on the real screen and record it. "
-            "Refused with nicht_hingesehen unless desktop_elements, desktop_screen_read or desktop_find "
-            "was called since the previous step. "
+            "Refused with nicht_hingesehen unless desktop_elements, desktop_screen_read or desktop_find with a find "
+            "on the screen succeeded since the previous step. "
             "action: click (x, y), type (text), key (key), hotkey (keys), scroll (direction, amount), wait (seconds), "
             "note (text: a line for the journal, nothing is done on the screen)."
         ),
@@ -415,6 +420,9 @@ def _bildschirm_gesperrt() -> bool:
     - das aktive Fenster ein Kennwort- oder Zahlungsfeld zeigt (Element-Pruefung wie bei
       ``desktop_elements``), auch wenn Programm und Titel unverfaenglich sind.
 
+    Die Element-Pruefung kann bis zu 45 s dauern. Danach wird die Fensterliste noch einmal gelesen: Was in
+    dieser Zeit dazukam, staende sonst mit im Bild.
+
     Lassen sich die Elemente des aktiven Fensters nicht pruefen, ist das ein Fehler (ToolError):
     ebenfalls nichts, und der Blick zaehlt nicht als Hinsehen.
 
@@ -422,7 +430,7 @@ def _bildschirm_gesperrt() -> bool:
     Programm und Titel.
     """
     _, eines_gesperrt = _sichtbare_fenster()
-    return eines_gesperrt or _aktives_fenster() is None
+    return eines_gesperrt or _aktives_fenster() is None or _sichtbare_fenster()[1]
 
 
 def _screen_read() -> dict[str, Any]:
@@ -702,6 +710,17 @@ def beleg_pruefen(werkzeug: str, argumente: Mapping[str, Any], zeichen: Any, env
     return _beleg_einmal(zeichen, env, jetzt)
 
 
+def _stop_vor_dem_handeln() -> Optional[str]:
+    """STOP noch einmal, direkt vor Start oder Klick: Zwischen der ersten Pruefung und hier liegen Buchungen.
+
+    None: weiter. Sonst die Meldung; ist die Datei nicht pruefbar, gilt das wie ein Halt.
+    """
+    try:
+        return aufgaben.NOT_AUS if aufgaben.not_aus() else None
+    except OSError:
+        return BUCH_UNLESBAR
+
+
 def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Programm starten oder vorholen, gebucht als eigene kurze Aufgabe im Aufgabenbuch.
 
@@ -722,13 +741,15 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     aufgabe = aufgaben.beginnen(text, trocken=trocken)
     kennung = aufgabe["id"]
     start = time.monotonic()
-    ok, echt, ergebnis = False, False, {"getan": "trocken", "fenster_da": None, "vorn": None, "gesperrt_uebersprungen": 0}
+    ok, echt = False, False
+    ergebnis = {"getan": "trocken" if trocken else "nichts", "fenster_da": None, "vorn": None, "gesperrt_uebersprungen": 0}
     try:
         _, schritt = aufgaben.schritt_beginnen(
             kennung, art="app", angaben={"programm": schluessel, "modus": modus}, braucht_blick=False)
         try:
-            if aufgaben.not_aus():  # noch einmal: Zwischen der ersten Prüfung und hier liegen Buchungen
-                meldung = aufgaben.NOT_AUS
+            halt = _stop_vor_dem_handeln()
+            if halt:
+                meldung = halt
             elif trocken:
                 ok, meldung = True, "trocken: gebucht, nicht ausgeführt"
             else:
@@ -761,7 +782,8 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
     Abgelehnt wird mit einem Grund-Code, nie mit einem Fenstertitel:
     ``not_aus`` (STOP), ``aufgabe_laeuft`` (Agent arbeitet), ``gesperrt`` (Fenster unter dem
-    Punkt steht auf der Sperrliste), ``fenster_unlesbar`` (im Zweifel nicht klicken).
+    Punkt steht auf der Sperrliste), ``fenster_unlesbar`` (im Zweifel nicht klicken),
+    ``aufgabenbuch_unlesbar`` (STOP nicht pruefbar).
     Not-Aus und laufende Aufgabe lassen sich nicht buchen (das Buch lehnt dann selbst ab);
     sie kommen nur in der Antwort zurueck. Gesperrte Fenster werden mit Punkt gebucht.
     """
@@ -790,8 +812,8 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
             grund, meldung = "fenster_unlesbar", "fenster_unlesbar: das Fenster unter dem Punkt ist nicht lesbar"
         elif blick.gesperrt(unter.get("programm"), unter.get("titel")):
             grund, meldung = "gesperrt", "gesperrt: das Fenster unter dem Punkt steht auf der Sperrliste"
-        elif aufgaben.not_aus():  # noch einmal: Zwischen der ersten Prüfung und hier liegen Buchungen
-            grund, meldung = "not_aus", aufgaben.NOT_AUS
+        elif halt := _stop_vor_dem_handeln():
+            grund, meldung = halt.split(":", 1)[0], halt
         elif trocken:
             ok, meldung = True, "trocken: gebucht, nicht ausgeführt"
         else:
@@ -810,6 +832,18 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     aufgaben.beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen",
                      ergebnis="Hand: Klick " + ("durchgereicht" if ok and echt else ("gebucht" if ok else f"abgelehnt ({grund})")))
     return {**antwort, "ok": ok, "echt": echt, "task_id": kennung, "grund": grund}
+
+
+def _fund_auf_dem_bildschirm(ergebnis: Mapping[str, Any]) -> bool:
+    """Hat die Suche jetzt etwas auf dem Bildschirm gefunden?
+
+    ``success`` allein genuegt nicht: Der Desktop-Dienst kann es auch ohne Fundort melden, und ein Treffer aus
+    seinem Zwischenspeicher (``source`` "pattern_store") stammt aus einer frueheren Suche.
+    """
+    ort = ergebnis.get("element_location")
+    return (ergebnis.get("success") is True
+            and not str(ergebnis.get("source") or "").startswith("pattern_store")
+            and isinstance(ort, Mapping) and ort.get("x") is not None and ort.get("y") is not None)
 
 
 def _find(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -959,7 +993,10 @@ PUNKT_UNPRUEFBAR = "punkt_nicht_pruefbar: das Fenster unter dem Punkt ist nicht 
 
 
 def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, Any]) -> Optional[str]:
-    """None, wenn der Klick (oder das Scrollen) das gepruefte aktive Fenster trifft; sonst die Meldung."""
+    """None, wenn der Klick (oder das Scrollen) das gepruefte aktive Fenster trifft; sonst die Meldung.
+
+    Steht in genau diesem Fenster inzwischen etwas Gesperrtes (Reiterwechsel), ist es ``FENSTER_GESPERRT``.
+    """
     if art == "click":
         punkt: Any = (an_dienst.get("x"), an_dienst.get("y"))
     elif art == "scroll":
@@ -972,7 +1009,9 @@ def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, A
     unter = blick.fenster_unter_punkt(punkt[0], punkt[1])
     if not isinstance(unter, Mapping) or not isinstance(unter.get("hwnd"), int):
         return PUNKT_UNPRUEFBAR
-    return None if unter["hwnd"] == hwnd else punkt_verdeckt_meldung(unter.get("programm"))
+    if unter["hwnd"] != hwnd:
+        return punkt_verdeckt_meldung(unter.get("programm"))
+    return FENSTER_GESPERRT if blick.gesperrt(unter.get("programm"), unter.get("titel")) else None
 
 
 # Tasten gehen an das Fenster, das im Moment des Sendens vorn liegt. Geprueft wurde das, was zu Beginn der
@@ -1205,14 +1244,14 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         if name in BLICK_WERKZEUGE:
             if name == "desktop_find":
                 ergebnis = _find(arguments)
-                gesehen = ergebnis.get("success") is True
+                gesehen = _fund_auf_dem_bildschirm(ergebnis)
             else:
                 _nur(arguments, set())
                 ergebnis = _screen_read() if name == "desktop_screen_read" else _elements()
                 gesehen = ergebnis.get("gesperrt") is not True
             # Nur ein gelungener Blick zählt. Ein gesperrtes Lesen hat nichts gesehen: Danach darf
             # kein Schritt folgen, als wäre der Bildschirm geprüft worden. Eine Suche hat nur etwas
-            # gesehen, wenn sie etwas gefunden hat.
+            # gesehen, wenn sie auf dem Bildschirm etwas gefunden hat.
             if gesehen:
                 aufgaben.hingesehen()
             return ergebnis

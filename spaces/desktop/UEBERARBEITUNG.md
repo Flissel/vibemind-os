@@ -59,8 +59,9 @@ Im Space (`vibemind-os`, Zweig `cc/space-desktop`):
   - Not-Aus, Laufzeit und Obergrenze werden vor jedem einzelnen Schritt geprüft.
   - Kein Schritt ohne Blick: Klicken, Tippen, Tasten und Scrollen lehnt das Werkzeug mit
     `nicht_hingesehen` ab, wenn der Agent seit dem letzten Schritt nicht `desktop_elements`,
-    `desktop_screen_read` oder `desktop_find` aufgerufen hat. Ein fehlgeschlagener Blick,
-    ein gespeichertes Bild und Warten zählen nicht.
+    `desktop_screen_read` oder `desktop_find` aufgerufen hat. Bei `desktop_find` zählt nur ein
+    Fund auf dem Bildschirm, keiner aus dem Zwischenspeicher des Desktop-Dienstes. Ein
+    fehlgeschlagener oder gesperrter Blick, ein gespeichertes Bild und Warten zählen nicht.
   - Jeder Schritt steht vor der Ausführung im Aufgabenbuch (Art, Ort, Zeit); `echt` sagt,
     ob er wirklich an Maus oder Tastatur ging.
   - Nicht im Code absicherbar: dass eine Aufgabe von Felix getippt wurde. Der Werkzeug-Dienst

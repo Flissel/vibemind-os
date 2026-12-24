@@ -264,6 +264,38 @@ class NotAusTests(Aufbau):
         self.nichts_gesendet(stand["task_id"], "not_aus: ")
         self.assertEqual(self.buch(stand["task_id"])["zustand"], "fehlgeschlagen")
 
+    def test_app_mit_not_aus_heisst_nur_im_trockenlauf_trocken(self) -> None:
+        # Das Gehirn versteht trocken, vorgeholt und gestartet; bei ok=False nimmt es den Grund aus der Meldung.
+        self.waehrend = self.stop
+        for schalter, getan in (("1", "nichts"), ("", "trocken")):
+            self.stop_weg()
+            for alt in self.ordner.glob("dt-*.json"):  # Kennungen sind sekundengenau
+                alt.unlink()
+            with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUSFUEHREN": schalter}), \
+                    self.nach(self.server.aufgaben, "schritt_beginnen"):
+                stand = self.server.call_tool("desktop_app", {"programm": "editor", "modus": "oeffnen"})
+            self.assertEqual((stand["ok"], stand["getan"]), (False, getan))
+            self.assertEqual(self.gestartet, [])
+
+    def stop_unlesbar(self) -> None:
+        self.ersetzen(self.server.aufgaben, "not_aus", mock.Mock(side_effect=PermissionError("belegt")))
+
+    def test_ist_stop_beim_zweiten_lesen_nicht_lesbar_wird_nicht_geklickt_und_nichts_bleibt_offen(self) -> None:
+        self.waehrend = self.stop_unlesbar
+        with self.nach(self.server.blick, "fenster_unter_punkt"):
+            stand = self.server.call_tool("desktop_hand_klick", {"x": 1, "y": 2})
+        self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, "aufgabenbuch_unlesbar"))
+        self.nichts_gesendet(stand["task_id"], "aufgabenbuch_unlesbar: ")
+        self.assertEqual(self.buch(stand["task_id"])["zustand"], "fehlgeschlagen")
+
+    def test_ist_stop_beim_zweiten_lesen_nicht_lesbar_startet_keine_app_und_die_meldung_stimmt(self) -> None:
+        self.waehrend = self.stop_unlesbar
+        with self.nach(self.server.aufgaben, "schritt_beginnen"):
+            stand = self.server.call_tool("desktop_app", {"programm": "editor", "modus": "oeffnen"})
+        self.assertEqual((stand["ok"], stand["echt"], stand["meldung"]), (False, False, self.server.BUCH_UNLESBAR))
+        self.nichts_gesendet(stand["task_id"], "aufgabenbuch_unlesbar: ")
+        self.assertEqual(self.buch(stand["task_id"])["zustand"], "fehlgeschlagen")
+
 
 class VordergrundTests(Aufbau):
     """Punkt 2: Tippen, Taste und Tastenkürzel gehen nur in das geprüfte Fenster."""
@@ -355,6 +387,27 @@ class VordergrundTests(Aufbau):
             self.vorn_wird(self.fenster(ANDERES))
             s = self.schritt(self.aufgabe(), angaben)
             self.assertEqual((s["ok"], len(self.posts)), (True, 1), s["meldung"])
+
+    def test_steht_unter_dem_punkt_im_selben_fenster_jetzt_etwas_gesperrtes_bricht_die_aufgabe_ab(self) -> None:
+        for angaben in MAUS:
+            with self.subTest(angaben["action"]):
+                self.unter = self.fenster()
+                self.waehrend = lambda: setattr(self, "unter", self.fenster(titel="Beispielbank - Banking"))
+                kennung = self.aufgabe()
+                with self.assertRaises(self.server.ToolError) as fehler:
+                    self.schritt(kennung, angaben)
+                self.assertEqual(str(fehler.exception), f"gesperrt: {self.server.SCHRITT_GESPERRT} [grund=fenster]")
+                self.nichts_gesendet(kennung, "gesperrt: ")
+                self.assertEqual(self.buch(kennung)["zustand"], "abgebrochen")
+                self.assertNotIn("Beispielbank", json.dumps(self.buch(kennung)))
+
+    def test_ein_anderes_gesperrtes_fenster_unter_dem_punkt_bleibt_punkt_verdeckt(self) -> None:
+        for angaben in MAUS:
+            self.unter = self.fenster(ANDERES, "Beispielbank - Banking")
+            kennung = self.aufgabe()
+            self.assertTrue(self.schritt(kennung, angaben)["meldung"].startswith("punkt_verdeckt: "))
+            self.nichts_gesendet(kennung, "punkt_verdeckt: ")
+            self.assertEqual(self.buch(kennung)["zustand"], "laeuft")
 
     def test_zuletzt_das_fenster_erst_danach_wird_gesendet(self) -> None:
         folge: list = []

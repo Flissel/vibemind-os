@@ -287,6 +287,7 @@ class Aufbau:
         monkeypatch.setattr(self.server.app_start, "nach_vorn", nie)
         monkeypatch.setattr(self.server, "_punkt_pruefen", lambda aktiv, art, an_dienst: self.punkt)
         # Vorn liegt noch das gepruefte Fenster (die Pruefung selbst: test_direkt_vor_dem_senden.py, dort daneben).
+        self.vordergrund_pruefen = self.server._vordergrund_pruefen
         monkeypatch.setattr(self.server, "_vordergrund_pruefen", lambda aktiv, art: None)
 
     def werkzeug(self, name, argumente):
@@ -2272,6 +2273,61 @@ def test_ein_alter_werkzeug_dienst_ohne_not_aus_im_stand_laeuft_wie_bisher(echt)
     ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=werkzeug, agent=agent, uhr=lambda: 0.0, budget_rest=lambda: 30)
     assert (ergebnis["zustand"], ergebnis["grund"]) == ("abgebrochen", "not_aus")
     assert echt.dienst_aufrufe == []
+
+
+# ── Was sich waehrend der Fensterpruefung eines Schritts aendert, haelt ihn auf (24.12.2026) ─────
+
+
+@pytest.mark.parametrize("lage, zustand, grund, abschluesse", [
+    # abschluesse: wie oft die Schleife selbst schliesst; am gesperrten Fenster tut es der Werkzeug-Dienst.
+    ("fensterwechsel", "fehlgeschlagen", "schritt_fehlgeschlagen", 1),
+    ("gesperrter_titel", "abgebrochen", "fenster_gesperrt", 0),
+    ("stop", "abgebrochen", "not_aus", 1),
+])
+def test_eine_aenderung_waehrend_der_fensterpruefung_haelt_das_tippen_auf(
+        echt, monkeypatch, lage, zustand, grund, abschluesse):
+    aufgaben = echt.server.aufgaben
+    monkeypatch.setattr(echt.server, "_vordergrund_pruefen", echt.vordergrund_pruefen)   # hier die echte Pruefung
+    echt.vorn = {"hwnd": 7, "titel": "Start", "programm": "notepad"}
+    danach = {"fensterwechsel": {"hwnd": 8, "titel": "Geheimer Titel", "programm": "notepad"},
+              "gesperrter_titel": {"hwnd": 7, "titel": "Beispielbank - Banking", "programm": "notepad"}}
+    im_schritt, beendet = [], []
+    pruefen, beginnen, beenden = echt.server._fenster_pruefen, aufgaben.schritt_beginnen, aufgaben.beenden
+
+    def mit_aenderung():
+        ergebnis = pruefen()
+        if im_schritt:
+            if lage == "stop":
+                (echt.ordner / "STOP").write_text("", encoding="utf-8")
+            else:
+                echt.vorn = danach[lage]
+        return ergebnis
+
+    def merken(*a, **k):
+        gebucht = beginnen(*a, **k)
+        if k["art"] == "type":
+            im_schritt.append(1)
+        return gebucht
+
+    def zaehlen(*a, **k):
+        ergebnis = beenden(*a, **k)
+        beendet.append(k["zustand"])
+        return ergebnis
+
+    monkeypatch.setattr(echt.server, "_fenster_pruefen", mit_aenderung)
+    monkeypatch.setattr(aufgaben, "schritt_beginnen", merken)
+    monkeypatch.setattr(aufgaben, "beenden", zaehlen)
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="type", text="Hallo Welt", warum="Text schreiben")))
+
+    assert len(im_schritt) == 1 and echt.dienst_aufrufe == []
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == (zustand, grund, 1)
+    assert beendet == [zustand] and echt.aufrufe.count("desktop_task_finish") == abschluesse
+    buch = echt.buch(kennung)
+    assert buch["zustand"] == zustand
+    assert [(s["ok"], s["echt"]) for s in buch["schritte"] if s["art"] == "type"] == [(False, False)]
+    gesagt = json.dumps([buch, ergebnis], ensure_ascii=False)
+    assert "Geheimer Titel" not in gesagt and "Beispielbank" not in gesagt
 
 
 # ── Wirkung eines Tipp-Schritts (Lauf 51, 01.12.2026) ────────────────────────────────────────────
