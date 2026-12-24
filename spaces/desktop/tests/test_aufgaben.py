@@ -147,6 +147,44 @@ def test_von_zwei_prozessen_beginnt_nur_einer(env, kind):
     assert buch(env) == begonnen
 
 
+def test_von_zwei_faeden_eines_prozesses_beginnt_nur_einer(env, monkeypatch):
+    """Der erste schreibt erst, wenn der zweite an der Sperre steht. Ohne Sperre stünde auch der schon beim Schreiben:
+    Es wären zwei."""
+    schreiben, sperren, antworten = aufgaben._schreiben, aufgaben._sperren, []
+    zusammen, beide_da, schreibende = threading.Barrier(2), threading.Event(), []
+
+    def schreibe(pfad, aufgabe):
+        schreibende.append(pfad)
+        if len(schreibende) == 2:
+            beide_da.set()
+        assert beide_da.wait(5)
+        schreiben(pfad, aufgabe)
+
+    def sperre(fd):
+        try:
+            sperren(fd)
+        except OSError:
+            beide_da.set()
+            raise
+
+    def beginne():
+        zusammen.wait(5)
+        try:
+            antworten.append(aufgaben.beginnen("Probe", trocken=True, env=env)["id"])
+        except aufgaben.AufgabenFehler as exc:
+            antworten.append(str(exc))
+
+    monkeypatch.setattr(aufgaben, "_schreiben", schreibe)
+    monkeypatch.setattr(aufgaben, "_sperren", sperre)
+    faeden = [threading.Thread(target=beginne) for _ in range(2)]
+    for faden in faeden:
+        faden.start()
+    for faden in faeden:
+        faden.join(10)
+    (kennung,) = buch(env)
+    assert sorted(antworten) == [f"aufgabe_laeuft: {kennung} ist noch nicht abgeschlossen", kennung]
+
+
 def test_eine_gehaltene_sperre_meldet_aufgabe_laeuft(env, kind, uhr):
     kind(FLACH + HALTER, "haelt")
     with pytest.raises(aufgaben.AufgabenFehler) as fehler:
