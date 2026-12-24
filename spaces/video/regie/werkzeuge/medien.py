@@ -10,7 +10,7 @@ nicht gibt, den Lauf nie an; ob ueberhaupt eines zu haben ist, prueft vorher ``a
   Programm danach, wird nur noch nach ihm gesucht und nie noch einmal bestellt. Kommt die Datei unlesbar an, bleibt er
   so und wird neu geladen; ``ladeversuche`` zaehlt die Durchgaenge, in denen das geschah, nach ``LADEVERSUCHE_MAX``
   gilt er als ``durchgefallen``.
-- ``bestanden``, ``durchgefallen``: geprueft. ``gescheitert``: Higgsfield konnte ihn nicht erfuellen.
+- ``bestanden``, ``durchgefallen``: geprueft. ``gescheitert``: Der Bilddienst konnte ihn nicht erfuellen.
 - ``nicht_bestellt``: ging sicher nicht ab. Nur dieser zaehlt weder als Versuch noch als ausgegeben.
 
 Bestandenes traegt die ``pruefsumme`` seiner Datei: Fehlt sie oder ist sie beschaedigt, wird sie neu geladen oder neu
@@ -80,7 +80,7 @@ BYTES_MAX = {"bild": 40 * 1024 ** 2, "clip": 200 * 1024 ** 2}
 TAKT_S = 15
 CLIP_WARTEN_S = 25 * 60             # ab der Bestellung
 SUCHEN_S = 120                      # so lange wird auf ein Bild oder nach einer verlorenen Auftragsnummer gesehen
-UHR_SPIEL = timedelta(seconds=60)   # so weit darf die Uhr dieses Rechners der von Higgsfield vorgehen
+UHR_SPIEL = timedelta(seconds=60)   # so weit darf die Uhr dieses Rechners der des Bilddienstes vorgehen
 LADEN_ZEITLIMIT_S = 60              # je Lesevorgang
 LADEN_FRIST_S = 300                 # fuer die ganze Datei
 LADEN_STUECK = 64 * 1024
@@ -91,7 +91,7 @@ BILD_STIL = ("Candid documentary photograph, natural daylight, true-to-life neut
              "of field, calm uncluttered composition with quiet space in the lower third. No text, no letters, no "
              "numbers, no logos, no watermark.")
 CLIP_STIL = "Natural calm movement, realistic, steady camera, no text appears."
-# Higgsfields Auftragsliste laesst sich nur nach dem Text durchsuchen: Jeder Auftrag im Buch braucht einen eigenen
+# Beim Bilddienst laesst sich ein Auftrag nur nach dem Text suchen: Jeder Auftrag im Buch braucht einen eigenen
 ZUSATZ = " Slightly different framing."
 
 SATZ_PC_AUS = "Die Bilderzeugung am PC läuft nicht."
@@ -112,10 +112,10 @@ SATZ_UNKLAR = ("Ob der Lauf {kennung} zu diesem Film gehört, ist nicht zu erken
                "anderen Ort, sonst stell sein Bestellbuch wieder her; dann starte noch einmal.")
 SATZ_ORDNER = ("Die Ordner der anderen Läufe sind nicht lesbar, darum wird nichts bezahlt. Sorg für Leserechte im "
                "Ordner mit allen Läufen, dann starte noch einmal.")
-SATZ_PREIS = "Higgsfield nannte keinen brauchbaren Preis."
-SATZ_NICHT_BESTELLT = "Higgsfield nahm die Bestellung nicht an."
-SATZ_OFFEN = "Bei Higgsfield ist noch eine Bestellung offen."
-SATZ_GESCHEITERT = "Higgsfield konnte den Auftrag nicht erfüllen."
+SATZ_PREIS = "Der Bilddienst nannte keinen brauchbaren Preis."
+SATZ_NICHT_BESTELLT = "Der Bilddienst nahm die Bestellung nicht an."
+SATZ_OFFEN = "Beim Bilddienst ist noch eine Bestellung offen."
+SATZ_GESCHEITERT = "Der Bilddienst konnte den Auftrag nicht erfüllen."
 SATZ_WEG = "Die Datei ist nicht mehr da."
 SATZ_NOCH_NICHT = "Dafür wurde noch nichts beschafft."
 SATZ_NUR_BEZAHLT = "Clips gibt es nur bezahlt."
@@ -185,7 +185,7 @@ def _bild_bestellen(prompt: str) -> tuple[str | None, str | None]:
         daten = daten[0]
     url = daten.get("result_url") if isinstance(daten, dict) else None
     if nummer is None and not url:
-        raise hf.HfUnklar("Higgsfield gab nach dem Bestellen keine Auftragsnummer zurück.")
+        raise hf.HfUnklar("Der Bilddienst gab nach dem Bestellen keine Auftragsnummer zurück.")
     return nummer, url if isinstance(url, str) and url else None
 
 
@@ -245,7 +245,7 @@ def _muster_clip(ziel: Path) -> None:
 
 
 def _preis_gilt(preis: object, weg: str) -> bool:
-    """Umsonst gibt es bei Higgsfield nichts: Ein bezahlter Preis ist groesser als 0."""
+    """Umsonst gibt es beim Bilddienst nichts: Ein bezahlter Preis ist groesser als 0."""
     if not isinstance(preis, (int, float)) or isinstance(preis, bool):
         return False
     try:

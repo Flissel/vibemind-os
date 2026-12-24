@@ -1,6 +1,6 @@
 """Vertonen: Aus einem fertigen stummen Lauf entsteht ein eigener Lauf mit denselben Texten und einer Stimme.
 
-Kein Modell, kein Ton, kein HyperFrames: Gebaut wird mit ``BauteileAttrappe``, die Texte des ersten Laufs schreibt der
+Kein Modell, kein Ton, kein Renderer: Gebaut wird mit ``BauteileAttrappe``, die Texte des ersten Laufs schreibt der
 Trockenlauf-Ersatz aus ``Rollen``.
 """
 from __future__ import annotations

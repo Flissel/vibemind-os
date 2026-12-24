@@ -287,7 +287,7 @@ def _vertonen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | N
     for alt, neu in namen.items():
         melden(f"Schild geändert: „{alt}“ heißt jetzt „{neu}“")
     texte = [szene["text"]["sprechtext"] for szene in lauf.stand()["szenen"]]
-    melden(f"Zu sprechen: {len(texte)} Szenen, {sum(map(len, texte))} Zeichen. Über ElevenLabs kostet das.")
+    melden(f"Zu sprechen: {len(texte)} Szenen, {sum(map(len, texte))} Zeichen. Mit der bezahlten Stimme kostet das.")
     melden(f"Es läuft noch nichts. Weiter mit: starten {lauf.kennung} --nur-bauen --mit-kosten")
     return 0
 

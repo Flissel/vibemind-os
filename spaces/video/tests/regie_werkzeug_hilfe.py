@@ -198,7 +198,7 @@ def ton_dauer(pfad: Path) -> float:
 
 @dataclasses.dataclass
 class QuellenAttrappe:
-    """Higgsfield und die Bilderzeugung am PC, bei denen alles gelingt und jedes Medium die Pruefung besteht;
+    """Der Bilddienst und die Bilderzeugung am PC, bei denen alles gelingt und jedes Medium die Pruefung besteht;
     ``aufrufe`` nennt der Reihe nach, was gefragt wurde. Fuer Stoerungen gibt es ``Welt`` in den Tests zu ``medien``."""
 
     lokal_an: bool = True

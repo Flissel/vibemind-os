@@ -96,7 +96,7 @@ Jede Szene trägt neben ihren Folien 1 bis 3 Einschübe: ein Bild, einen kurzen 
 füllt die Fläche ab seinem Satz bis zum nächsten Schritt, Schlagwort und Unterzeile stehen darüber. Die Figur steht
 still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `neu` lässt alle Einschübe weg.
 
-- **Woher:** erst bezahlt über Higgsfield, soweit die Obergrenze reicht, sonst über die Bilderzeugung am PC, wenn sie
+- **Woher:** bezahlt über den Bilddienst, soweit die Obergrenze reicht, sonst über die Bilderzeugung am PC, wenn sie
   läuft (das Programm startet sie nicht), sonst Folie. Clips gibt es nur bezahlt, höchstens 2 je Video. Kommt ein Clip
   nicht oder lässt er sich nicht einbauen, steht dort sein Startbild. Ein Bild hat 2 Versuche.
 - **Halt beim Start:** Läuft die Bilderzeugung am PC nicht und kann nichts bezahlt werden, oder fehlt der Bildprüfung
@@ -115,7 +115,7 @@ still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `n
   Startbild, dann je Szene der erste Einschub, dann die übrigen: Mit 40 fehlen am Ende rund fünf zweite Bilder, aber
   keine Szene bleibt ohne. Was fehlt, kommt vom PC oder bleibt Folie.
 - **Bestellbuch:** `<kennung>/medien/bestellbuch.json` hält jede Bestellung fest, bevor sie abgeht. Bricht der Lauf
-  danach ab, sucht `fortsetzen` den Auftrag bei Higgsfield und bestellt ihn nicht noch einmal; als ausgegeben zählt er
+  danach ab, sucht `fortsetzen` den Auftrag beim Bilddienst und bestellt ihn nicht noch einmal; als ausgegeben zählt er
   auch, wenn er sich nicht findet. Die Datei nicht ändern und keinen Ordner einer Fassung löschen: Was sie ausgab, zählt
   sonst nicht mehr. Ist sie nicht lesbar, auch die einer anderen Fassung, oder ist bei einem kaputten Lauf nicht zu
   erkennen, ob er zum Film gehört, wird nichts bezahlt: Mit `--mit-kosten` hält schon der Start, solange noch etwas

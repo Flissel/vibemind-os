@@ -17,7 +17,7 @@ ffmpeg, pytest.
 
 - Geändert werden nur `spaces/video/regie/**`, `spaces/video/tests/**` und diese beiden Dokumente. `spaces/marketing/**`,
   `skills/grenzen.py`, `skills/bauplan.py`, `skills/bildpruefung.py`, `skills/muster/**` bleiben unverändert (nur lesen).
-- Kein Test und kein Handgriff bestellt, ruft ein Modell, Netz, Port 8188 oder Higgsfield. Alles davon ist in Tests
+- Kein Test und kein Handgriff bestellt, ruft ein Modell, Netz, Port 8188 oder den Bilddienst. Alles davon ist in Tests
   eine Attrappe. Port 8188 wird nie gestartet und nie gestoppt.
 - Öffentliches Repo: keine Namen von Personen, Marken, Kunden, keine Schlüssel, keine Pfade dieses Rechners in Code,
   Tests, Doku, Commits; „Betreiber“ statt Name.
@@ -177,10 +177,10 @@ def zusammenfassung(lauf: Lauf) -> dict                    # bilder/clips je Weg
 - [ ] **Step 4: Umsetzen.** Prompt = `motiv` + fester Stil: `Candid documentary photograph, natural daylight,
   true-to-life neutral colours, 35mm lens, shallow depth of field, calm uncluttered composition with quiet space in the
   lower third. No text, no letters, no numbers, no logos, no watermark.` Clip-Prompt = `bewegung` + `Natural calm
-  movement, realistic, steady camera, no text appears.` (zusammen höchstens 1000 Zeichen). Bildmodell bezahlt
-  `nano_banana_2`, 16:9 (`generate create … --wait --json`; Preis über `generate cost … --json`), Clip 5 s über
-  `higgsfield_cli`. Lokal 1536 × 864. Auf Clips wartet das Programm höchstens 25 Minuten, danach bleibt der Eintrag
-  offen, das Startbild gilt, und ein späterer Start sieht wieder nach. Heruntergeladen wird nur über `https`, höchstens
+  movement, realistic, steady camera, no text appears.` (zusammen höchstens 1000 Zeichen). Bezahlt mit dem
+  Bildmodell des Bilddienstes, 16:9 (`generate create … --wait --json`; Preis über `generate cost … --json`), Clip
+  5 s über dasselbe Modul. Lokal 1536 × 864. Auf Clips wartet das Programm höchstens 25 Minuten, danach bleibt der
+  Eintrag offen, das Startbild gilt, und ein späterer Start sieht wieder nach. Heruntergeladen wird nur über `https`, höchstens
   40 MB (Bild) und 200 MB (Clip), erst in eine Teildatei.
 - [ ] **Step 5: Grün, Commits** `feat(video-regie): Bilder und Clips automatisch pruefen` und
   `feat(video-regie): Bilder und Clips mit Bestellbuch und Obergrenze beschaffen`

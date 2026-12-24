@@ -1,6 +1,6 @@
 """Bilder und Clips beschaffen: Obergrenze, Bestellbuch, Reihenfolge, zweiter Versuch und was der Bericht erfaehrt.
 
-Kein Higgsfield, kein Netz, kein Modell, keine Bilderzeugung: ``Welt`` spielt alles, was nach aussen wirkt, und zaehlt
+Kein Bilddienst, kein Netz, kein Modell, keine Bilderzeugung: ``Welt`` spielt alles, was nach aussen wirkt, und zaehlt
 mit. Sie prueft bei jeder Bestellung, dass sie schon mit Preis im Bestellbuch steht. ``Stoerer`` stoert sie zufaellig.
 """
 from __future__ import annotations
@@ -71,7 +71,7 @@ class Welt:
         self.aufrufe: list[str] = []
         self.clip_zustand = "fertig"
         self.liste_sichtbar = True
-        self.vorlauf = timedelta()                      # so weit geht unsere Uhr der von Higgsfield vor
+        self.vorlauf = timedelta()                      # so weit geht unsere Uhr der des Bilddienstes vor
         self.kuerzen: list[int | None] = []             # so viele Bytes der naechsten Dateien kommen an; None: alle
         self.lokal_an = True
         self.lokal_fehler: list[BaseException] = []
@@ -754,7 +754,7 @@ def test_geloeschtes_bezahltes_medium_kommt_ohne_bestellung_wieder(neu: Any) -> 
 
 @pytest.mark.parametrize("lokal_an", [True, False])
 def test_verlorenes_bezahltes_bild_wird_nie_nachgekauft(neu: Any, lokal_an: bool) -> None:
-    """Die Datei ist weg, und Higgsfield kennt den alten Auftrag nur noch als abgelaufen."""
+    """Die Datei ist weg, und der Bilddienst kennt den alten Auftrag nur noch als abgelaufen."""
     lauf, welt = neu(40, [bild("a")])
     beschaffen(lauf, welt.quellen(), mit_kosten=True)
     next(lauf.ordner.glob("medien/*.jpg")).unlink()
@@ -974,7 +974,7 @@ def test_bezahltes_bild_kommt_auch_nach_einem_lokalen(neu: Any) -> None:
 
 
 def test_abholen_haelt_den_lauf_nicht_auf(neu: Any) -> None:
-    """Haengt Higgsfield, ist nach kurzer Zeit Schluss; faellt die Pruefung aus, bleibt alles offen."""
+    """Haengt der Bilddienst, ist nach kurzer Zeit Schluss; faellt die Pruefung aus, bleibt alles offen."""
     lauf, welt = neu(100, [bild("a")], [bild("b")], [bild("c")])
     welt.lokal_an = welt.liste_sichtbar = False
     welt.antworten = [(hf.HfUnklar("x"), True)] * 3
@@ -1665,7 +1665,7 @@ def test_zufallsprobe_ueber_drei_fassungen(neu: Any, monkeypatch: pytest.MonkeyP
 
 
 def test_zufallsprobe_nie_doppelt_nie_ueber_der_grenze(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Abstuerze, auch beim Schreiben des Buchs, Neustarts, gekuerzte Downloads, beschaedigte Dateien: Bei Higgsfield
+    """Abstuerze, auch beim Schreiben des Buchs, Neustarts, gekuerzte Downloads, beschaedigte Dateien: Beim Bilddienst
     kommt je Motiv ein Bild an (zwei, wenn das erste nichts taugte) und ein Clip, alles unter der Grenze und im Buch."""
     for name, wert in (("BREITE_MIN", 160), ("BILD_BREITE", 160), ("BILD_HOEHE", 90)):
         monkeypatch.setattr(sichtpruefung, name, wert)
