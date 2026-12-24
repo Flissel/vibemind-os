@@ -7,6 +7,7 @@ Pipe (ein Kindprozess, der die Pipe erbt, haengt sonst den Aufrufer). Fehlertext
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -215,8 +216,41 @@ def ablauf(gesprochen, plan: list, bloecke: list, einblendungen: list) -> dict:
     }
 
 
+def _lippen_einsetzen(lippen, szene: dict, plan: list, erklaer: dict | None, gesprochen, ordner: Path) -> dict | None:
+    """Fuellt die Fenster der grossen Figur (video_slides.figur_fenster, mit der Szene) mit Lippen-Clips: je Fenster
+    ein Aufruf lippen(wav, start_s, dauer_s); ein gelieferter Pfad liegt danach als lippen-<i>.mp4 im `ordner` (i =
+    Index des Schritts, 0 fuer den Rahmen) und steht als `figur_clip` im Rahmen bzw. in den Feldern des Schritts.
+    None, eine Ausnahme oder eine Datei, die sich nicht kopieren laesst, lassen das Fenster beim Standbild: der Ton der
+    Szene ist schon bezahlt, ein gescheiterter Lippen-Lauf bricht sie nie ab. Gibt den (kopierten) Rahmen zurueck."""
+    for i, start_s, dauer_s in video_slides.figur_fenster(plan, gesprochen.dauer_s, erklaer, szene):
+        name = f"lippen-{0 if i is None else i}.mp4"
+        ziel = ordner / name
+        with contextlib.suppress(OSError):               # kein alter Clip zaehlt als neuer (gesetzt wird er nur unten)
+            ziel.unlink(missing_ok=True)
+        try:
+            quelle = lippen(gesprochen.wav, start_s, dauer_s)
+        except Exception as e:  # noqa: BLE001 - ein Lippen-Lauf bricht die Szene nie ab
+            LOG.warning("Lippen-Clip gescheitert (%s), Standbild", type(e).__name__)
+            quelle = None
+        if quelle is None:
+            continue
+        try:
+            shutil.copyfile(quelle, ziel)
+        except (OSError, TypeError) as e:
+            with contextlib.suppress(OSError):
+                ziel.unlink(missing_ok=True)
+            LOG.warning("Lippen-Clip liess sich nicht uebernehmen (%s), Standbild", type(e).__name__)
+            continue
+        if i is None:
+            erklaer = {**erklaer, "figur_clip": name}
+        else:
+            schritt = plan[i - 1]
+            schritt.felder = {**schritt.felder, "figur_clip": name}
+    return erklaer
+
+
 def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path,
-                  auftrag_ordner: Path | None = None) -> float:
+                  auftrag_ordner: Path | None = None, lippen=None) -> float:
     """Eine gesprochene Szene -> ein Clip im Einheitsformat von `normal_argumente` (H.264 yuv420p, 30 fps,
     1920x1080 oder bei szene["format"] == "hoch" 1080x1920, AAC 48 kHz Stereo, faststart), damit sich Clips spaeter
     ohne Neukodierung verbinden lassen. Das Format liest `video_slides.format_von`; hochkant gibt es nur die
@@ -236,6 +270,14 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
 
     Ordner des Auftrags (23.12.2026): `auftrag_ordner` geht an `video_bild.finden`; nur damit gibt es Bilder
     "auftrag/<rel>" (Bilder aus Motiven dieses einen Auftrags). Ohne ihn bleibt jeder Aufruf wie zuvor.
+
+    Figur einer Person (24.12.2026): die Mundbilder kommen aus video_slides.figur_von (mit figur_ablage und
+    figur_fassung aus dem Zwischenspeicher). `lippen(wav, ab_s, dauer_s) -> Path | None` (etwa lippen.Lippen(...).clip)
+    wird nach dem Zeitplan, nach allen Bildern und Clips und vor dem Schreiben der Komposition je Fenster aus
+    video_slides.figur_fenster einmal gerufen (_lippen_einsetzen); None oder ein Fehler laesst das Fenster beim
+    Standbild, die Szene entsteht trotzdem. Ein `figur_clip` aus der Szene (im Rahmen oder in einem Schritt) zaehlt nie:
+    er wird immer zuerst entfernt, die Szene selbst bleibt unveraendert. Ohne `lippen` und ohne einen solchen Wert ist
+    die Seite wie zuvor.
     """
     ordner, ziel = Path(ordner), Path(ziel)
     (ordner / "ablauf.json").unlink(missing_ok=True)       # kein alter Ablauf zaehlt als neuer, auch nach Fehlern
@@ -262,6 +304,9 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
             raise RenderFehler("Die Szene ist zu kurz fuer die Zahl ihrer Schritte im Takt.") from None
     else:
         plan = video_slides.zeitplan(bild, gesprochen.saetze, gesprochen.dauer_s)
+    for p in plan:                                       # ein figur_clip aus der Szene zaehlt nie (wie clip_name)
+        if "figur_clip" in p.felder:
+            p.felder = {k: v for k, v in p.felder.items() if k != "figur_clip"}
     shutil.copyfile(gesprochen.wav, ordner / "ton.wav")
     (ordner / "schriften").mkdir(exist_ok=True)
     for name in video_slides.schrift_dateien(marke):
@@ -270,10 +315,13 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
     if logo:
         shutil.copyfile(marke["logo"], ordner / logo)
     # Erklaervideo (szene["erklaer"], vom Arbeiter gesetzt): Rahmen und Figur; der Mund folgt der Tonspur der Szene
+    # Kopie des Rahmens ohne `figur_clip`: den setzt allein _lippen_einsetzen, ein Wert aus der Szene zaehlt nie
     erklaer = szene.get("erklaer") if isinstance(szene.get("erklaer"), dict) else None
+    if erklaer is not None:
+        erklaer = {k: v for k, v in erklaer.items() if k != "figur_clip"}
     mund_css = ""
     if erklaer is not None:
-        bilder = video_slides.figur_dateien(erklaer.get("figur"))
+        bilder = video_slides.figur_von(erklaer)
         for name, quelle in bilder.items():
             shutil.copyfile(quelle, ordner / name)
         if bilder:
@@ -309,6 +357,10 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
                 or not (ordner / name).exists():
             raise RenderFehler(f"Der Clip liess sich nicht vorbereiten (Schritt {i}).")
         p.felder = {**p.felder, "clip_name": name}
+    # Lippen-Clips der grossen Figur: erst jetzt, da kein Bild und kein Clip der Szene mehr scheitern kann (ein Lauf
+    # kostet Minuten); ohne `lippen` bleibt die Seite wie zuvor
+    if lippen is not None:
+        erklaer = _lippen_einsetzen(lippen, szene, plan, erklaer, gesprochen, ordner)
     komposition, roh = ordner / "index.html", ordner / "roh.mp4"
     if takt:
         komposition.write_text(video_slides.komposition(szene, plan, marke, "ton.wav", gesprochen.dauer_s,
@@ -317,7 +369,7 @@ def szene_rendern(szene: dict, gesprochen, marke: dict, ordner: Path, ziel: Path
         # vor dem Rendern geschrieben: auch ein gescheiterter Render laesst den Ablauf fuer P3 und die Fehlersuche da
         # dieselbe Anzeigeschrift und dieselbe Figur wie die Komposition: Groesse und Zeilen der Bloecke stimmen mit
         # der Seite ueberein
-        mit_figur = erklaer is not None and bool(video_slides.figur_dateien(erklaer.get("figur")))
+        mit_figur = erklaer is not None and bool(video_slides.figur_von(erklaer))
         a = ablauf(gesprochen, plan,
                    video_untertitel.bloecke(gesprochen.saetze, plan, video_untertitel.familie_der_marke(marke),
                                             mit_figur),

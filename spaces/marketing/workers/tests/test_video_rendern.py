@@ -422,3 +422,196 @@ def test_clip_im_ersten_schritt_heisst_clip_1(monkeypatch, tmp_path):
     assert clip[-1] == str(tmp_path / "o" / "clip-1.mp4")
     assert clip[clip.index("-t") + 1] == f"{dauer:.3f}" and clip[clip.index("-ss") + 1] == "0.000"
     assert 'src="clip-1.mp4" data-start="0.000"' in (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+
+
+# --- Lippen-Clips der grossen Figur (24.12.2026) ----------------------------------------------------------------------
+
+ERKLAER = {"firma": "Acme", "titel": "Thema", "stufe": "", "stufe_nr": None, "stufen": 0,
+           "figur": "tux", "figur_name": "Tux", "figur_gross": True}
+FIGUR_BILDER = ("figur_zu.png", "figur_halb.png", "figur_offen.png")
+
+
+def _renderer_ersetzt(monkeypatch, dauer_s):
+    """Renderer, ffmpeg und ffprobe ersetzt; ffprobe meldet die Dauer der Sprache, die Szene wird also fertig."""
+    monkeypatch.setattr(video_rendern, "rendern", lambda k, z, ton=None, zeitlimit_s=900: Path(z).write_bytes(b"x"))
+    monkeypatch.setattr(video_rendern, "_lauf", lambda args, *a, **k: (Path(args[-1]).write_bytes(b"x"), 0)[1])
+    monkeypatch.setattr(video_rendern, "pruefen", lambda p: {"dauer_s": dauer_s})
+
+
+class _Lippen:
+    """Ersetzt lippen.Lippen(...).clip: merkt sich jeden Aufruf und liefert `ergebnis` (Pfad, None oder Ausnahme)."""
+
+    def __init__(self, ergebnis):
+        self.ergebnis, self.aufrufe = ergebnis, []
+
+    def __call__(self, wav, ab_s, dauer_s):
+        self.aufrufe.append((wav, ab_s, dauer_s))
+        if isinstance(self.ergebnis, BaseException):
+            raise self.ergebnis
+        return self.ergebnis
+
+
+def _lippen_datei(tmp_path, inhalt=b"lippen-video"):
+    pfad = tmp_path / "speicher" / "ergebnis.mp4"
+    pfad.parent.mkdir(parents=True, exist_ok=True)
+    pfad.write_bytes(inhalt)
+    return pfad
+
+
+def _erklaer_szene(**erklaer):
+    return {"bild": _bild("titel", "zahl"), "erklaer": {**ERKLAER, **erklaer}}
+
+
+def test_ohne_lippen_wie_bisher(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "alt", tmp_path / "alt.mp4")
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "neu", tmp_path / "neu.mp4", lippen=None)
+    alt = (tmp_path / "alt" / "index.html").read_bytes()
+    assert alt == (tmp_path / "neu" / "index.html").read_bytes()
+    assert b"figurclip" not in alt and b"kennzeichen" not in alt
+    assert b'<div class="figur gross">' in alt                     # die grosse Figur ist da, nur ohne Clip
+
+
+def test_lippen_fuer_grosse_figur(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    lippen = _Lippen(_lippen_datei(tmp_path))
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4", lippen=lippen)
+    assert lippen.aufrufe == [(sprache.wav, 0.0, sprache.dauer_s)]
+    assert (tmp_path / "o" / "lippen-0.mp4").read_bytes() == b"lippen-video"
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert '<video class="figurclip" muted playsinline src="lippen-0.mp4"' in html
+    assert str(tmp_path) not in html
+
+
+def test_keine_grosse_figur_kein_lauf(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    lippen = _Lippen(_lippen_datei(tmp_path))
+    video_rendern.szene_rendern(_erklaer_szene(figur_gross=False), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                lippen=lippen)
+    assert lippen.aufrufe == []
+    assert not list((tmp_path / "o").glob("lippen-*.mp4"))
+    assert "figurclip" not in (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+
+
+def test_lippen_none_baut_mit_bildern(monkeypatch, tmp_path):
+    """Kein Clip: das Fenster zeigt das Standbild, die Szene wird trotzdem fertig."""
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    lippen = _Lippen(None)
+    dauer = video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                        lippen=lippen)
+    assert len(lippen.aufrufe) == 1
+    assert dauer == sprache.dauer_s and (tmp_path / "z.mp4").is_file()
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert "figurclip" not in html and '<div class="figur gross">' in html
+    for name in FIGUR_BILDER:
+        assert (tmp_path / "o" / name).is_file() and f'src="{name}"' in html
+    assert not list((tmp_path / "o").glob("lippen-*.mp4"))
+
+
+def test_lippen_wirft_nicht_durch(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    lippen = _Lippen(RuntimeError("Lauf gescheitert"))
+    ohne = video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "ohne", tmp_path / "ohne.mp4",
+                                       lippen=_Lippen(None))
+    dauer = video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                        lippen=lippen)                 # kein RenderFehler, keine Ausnahme
+    assert len(lippen.aufrufe) == 1 and dauer == ohne and (tmp_path / "z.mp4").is_file()
+    assert (tmp_path / "o" / "index.html").read_bytes() == (tmp_path / "ohne" / "index.html").read_bytes()
+
+
+def test_wert_aus_der_szene_zaehlt_nie(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    szene = _erklaer_szene(figur_clip="lippen-9.mp4")
+    szene["bild"]["schritte"][1]["figur_clip"] = "lippen-8.mp4"
+    (tmp_path / "o").mkdir()
+    (tmp_path / "o" / "lippen-9.mp4").write_bytes(b"alt")
+    video_rendern.szene_rendern(szene, sprache, {}, tmp_path / "o", tmp_path / "z.mp4")
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert "figurclip" not in html and "lippen-9" not in html and "lippen-8" not in html
+    assert szene["erklaer"]["figur_clip"] == "lippen-9.mp4"            # die Szene selbst bleibt unberuehrt
+    assert szene["bild"]["schritte"][1]["figur_clip"] == "lippen-8.mp4"
+
+
+def test_alter_lippen_clip_im_ordner_wird_ersetzt(monkeypatch, tmp_path):
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    (tmp_path / "o").mkdir()
+    (tmp_path / "o" / "lippen-0.mp4").write_bytes(b"alt")
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                lippen=_Lippen(None))
+    assert not (tmp_path / "o" / "lippen-0.mp4").exists()            # kein alter Clip zaehlt als neuer
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                lippen=_Lippen(_lippen_datei(tmp_path, b"neu")))
+    assert (tmp_path / "o" / "lippen-0.mp4").read_bytes() == b"neu"
+
+
+def test_lippen_clip_der_sich_nicht_kopieren_laesst(monkeypatch, tmp_path):
+    """Der gelieferte Pfad ist inzwischen weg: das Fenster zeigt das Standbild, die Szene wird fertig."""
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "o", tmp_path / "z.mp4",
+                                lippen=_Lippen(tmp_path / "gibt_es_nicht.mp4"))
+    assert "figurclip" not in (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert not (tmp_path / "o" / "lippen-0.mp4").exists() and (tmp_path / "z.mp4").is_file()
+
+
+def test_figur_der_ablage_wird_kopiert(monkeypatch, tmp_path):
+    fassung = "a" * 64
+    ablage = tmp_path / "ablage"
+    (ablage / "eule" / fassung).mkdir(parents=True)
+    for name in ("zu", "halb", "offen"):
+        (ablage / "eule" / fassung / f"{name}.png").write_bytes(b"\x89PNG\r\n\x1a\n" + name.encode())
+    sprache = _sprache(tmp_path, (2.0, 2.0))
+    _renderer_ersetzt(monkeypatch, sprache.dauer_s)
+    szene = _erklaer_szene(figur="eule", figur_ablage=str(ablage), figur_fassung=fassung)
+    video_rendern.szene_rendern(szene, sprache, {}, tmp_path / "o", tmp_path / "z.mp4")
+    for name in ("zu", "halb", "offen"):
+        assert (tmp_path / "o" / f"figur_{name}.png").read_bytes() == b"\x89PNG\r\n\x1a\n" + name.encode()
+    html = (tmp_path / "o" / "index.html").read_text(encoding="utf-8")
+    assert '<div class="figur gross">' in html and str(ablage) not in html
+
+
+def _ffmpeg(*args):
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True, stdin=subprocess.DEVNULL, timeout=120)
+
+
+def _ausschnitt(video, zeit_s, crop):
+    """Rohe RGB-Bytes eines Ausschnitts (`crop` = w:h:x:y) aus dem Bild bei `zeit_s`."""
+    r = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", f"{zeit_s:.2f}", "-i", str(video), "-frames:v", "1",
+                        "-vf", f"crop={crop}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                       capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=120)
+    return r.stdout
+
+
+def _abweichung(a: bytes, b: bytes) -> float:
+    assert a and len(a) == len(b)
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+# Innerer Bereich der grossen Figur quer (erklaer.css: 380 x 380, rechts 120, unten 170 -> x 1420-1800, y 530-910);
+# 200 x 200 um die Mitte, weg vom Rand und von der Rundung
+FIGUR_INNEN = "200:200:1510:620"
+
+
+@pytest.mark.skipif(not video_rendern.eingerichtet(), reason="HyperFrames nicht installiert")
+def test_echter_render_zeigt_clip(tmp_path):
+    """Der Renderer zeichnet den Lippen-Clip wirklich in die Figur: ein Testbild, das nach einer Sekunde die Farben
+    umkehrt, macht den Bereich der Figur bei 0,5 s und 1,5 s deutlich verschieden."""
+    clip = tmp_path / "speicher" / "testclip.mp4"
+    clip.parent.mkdir()
+    _ffmpeg("-f", "lavfi", "-i", "testsrc=duration=2:size=480x480:rate=25", "-vf", "negate=enable='gte(t,1)'",
+            "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(clip))
+    sprache = _sprache(tmp_path, (1.0, 1.0))                  # 2,15 s
+    lippen = _Lippen(clip)
+    ziel = tmp_path / "clip.mp4"
+    video_rendern.szene_rendern(_erklaer_szene(), sprache, {}, tmp_path / "szene", ziel, lippen=lippen)
+    assert lippen.aufrufe == [(sprache.wav, 0.0, sprache.dauer_s)]
+    assert 'class="figurclip"' in (tmp_path / "szene" / "index.html").read_text(encoding="utf-8")
+    abweichung = _abweichung(_ausschnitt(ziel, 0.5, FIGUR_INNEN), _ausschnitt(ziel, 1.5, FIGUR_INNEN))
+    assert abweichung > 10, f"Bereich der Figur fast gleich (mittlere Abweichung {abweichung:.1f})"
