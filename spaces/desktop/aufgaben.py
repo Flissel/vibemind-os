@@ -24,6 +24,7 @@ MAX_ERGEBNIS_ZEICHEN = 500
 ID_MUSTER = re.compile(r"dt-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")  # immer mit fullmatch prüfen
 OFFEN = "laeuft"
 ENDZUSTAENDE = ("fertig", "fehlgeschlagen", "abgebrochen", "abgelaufen")
+NOT_AUS = "not_aus: die Datei STOP liegt im Aufgaben-Ordner"
 
 
 class AufgabenFehler(Exception):
@@ -104,7 +105,7 @@ def beginnen(text: str, *, trocken: bool, env: Mapping[str, str] | None = None) 
     if not isinstance(text, str) or not text.strip():
         raise AufgabenFehler("eingabe_ungueltig: task darf nicht leer sein")
     if not_aus(env):
-        raise AufgabenFehler("not_aus: die Datei STOP liegt im Aufgaben-Ordner")
+        raise AufgabenFehler(NOT_AUS)
     offene = letzte(env)
     if offene and offene["zustand"] == OFFEN:
         raise AufgabenFehler(f"aufgabe_laeuft: {offene['id']} ist noch nicht abgeschlossen")
@@ -141,6 +142,23 @@ def _offene(aufgabe_id: str, env: Mapping[str, str] | None) -> dict[str, Any]:
     return aufgabe
 
 
+def _erlaubte(aufgabe_id: str, env: Mapping[str, str] | None) -> dict[str, Any]:
+    """Die Aufgabe, solange sie einen Schritt ausführen darf: offen, nicht abgelaufen, kein Not-Aus."""
+    aufgabe = _offene(aufgabe_id, env)  # schließt eine abgelaufene Aufgabe und lehnt dann ab
+    if not_aus(env):
+        raise AufgabenFehler(NOT_AUS)
+    return aufgabe
+
+
+def noch_erlaubt(aufgabe_id: str, env: Mapping[str, str] | None = None) -> None:
+    """Für den Moment unmittelbar vor dem Senden: dieselbe Prüfung wie in ``schritt_beginnen``.
+
+    Zwischen Buchen und Senden liegt die Fensterprüfung (bis zu 45 s). Not-Aus, Ende und Ablauf in dieser
+    Zeit müssen den Schritt noch aufhalten.
+    """
+    _erlaubte(aufgabe_id, env)
+
+
 def schritt_beginnen(
     aufgabe_id: str,
     *,
@@ -154,9 +172,7 @@ def schritt_beginnen(
     Gebucht wird vor der Ausführung: Was am Bildschirm geschieht, steht schon im Buch,
     auch wenn danach etwas abbricht. `ok` ist bis zum Abschluss None.
     """
-    aufgabe = _offene(aufgabe_id, env)  # schließt eine abgelaufene Aufgabe und lehnt dann ab
-    if not_aus(env):
-        raise AufgabenFehler("not_aus: die Datei STOP liegt im Aufgaben-Ordner")
+    aufgabe = _erlaubte(aufgabe_id, env)
     if braucht_blick and not aufgabe.get("blick"):
         # Wird vom Werkzeug durchgesetzt, nicht nur von der Anweisung verlangt: Wer
         # klickt oder tippt, muss den Bildschirm seit dem letzten Schritt gelesen haben.

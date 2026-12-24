@@ -719,7 +719,9 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
         _, schritt = aufgaben.schritt_beginnen(
             kennung, art="app", angaben={"programm": schluessel, "modus": modus}, braucht_blick=False)
         try:
-            if trocken:
+            if aufgaben.not_aus():  # noch einmal: Zwischen der ersten Prüfung und hier liegen Buchungen
+                meldung = aufgaben.NOT_AUS
+            elif trocken:
                 ok, meldung = True, "trocken: gebucht, nicht ausgeführt"
             else:
                 echt = True  # ab hier kann Windows gehandelt haben
@@ -780,6 +782,8 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
             grund, meldung = "fenster_unlesbar", "fenster_unlesbar: das Fenster unter dem Punkt ist nicht lesbar"
         elif blick.gesperrt(unter.get("programm"), unter.get("titel")):
             grund, meldung = "gesperrt", "gesperrt: das Fenster unter dem Punkt steht auf der Sperrliste"
+        elif aufgaben.not_aus():  # noch einmal: Zwischen der ersten Prüfung und hier liegen Buchungen
+            grund, meldung = "not_aus", aufgaben.NOT_AUS
         elif trocken:
             ok, meldung = True, "trocken: gebucht, nicht ausgeführt"
         else:
@@ -925,6 +929,7 @@ def _tipp_ausgang(antwort: Mapping[str, Any], ok: bool, meldung: str) -> tuple[b
     return echt, TIPP_NICHT_LESBAR
 
 
+BUCH_UNLESBAR = "aufgabenbuch_unlesbar: der Aufgaben-Ordner ist nicht les- oder schreibbar"
 SCHRITT_GESPERRT = ("Das aktive Fenster steht auf der Sperrliste (Kennwort, Bank, Anmeldung, privat oder eine "
                     "Datei mit Zugangsdaten); dort wird nichts geklickt und nichts getippt. Klick ein anderes Fenster an "
                     "und gib den Auftrag noch einmal.")
@@ -1010,6 +1015,29 @@ def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
     return aufgabe
 
 
+def _schritt_ablehnen(kennung: str, nr: int, start: float, meldung: str) -> dict[str, Any]:
+    """Schließt einen gebuchten Schritt, bei dem nichts gesendet wurde. Die Aufgabe selbst bleibt, wie sie ist."""
+    schritt = aufgaben.schritt_abschliessen(
+        kennung, nr, ok=False, echt=False, meldung=meldung, dauer_ms=int((time.monotonic() - start) * 1000))
+    return {"task_id": kennung, "schritt": schritt}
+
+
+def _noch_erlaubt(kennung: str, nr: int, start: float) -> None:
+    """Not-Aus, Zustand und Laufzeit unmittelbar vor dem Handeln. Wirft ToolError, der Schritt ist dann geschlossen."""
+    try:
+        aufgaben.noch_erlaubt(kennung)
+        return
+    except aufgaben.AufgabenFehler as exc:
+        meldung = str(exc)
+    except OSError:
+        meldung = BUCH_UNLESBAR
+    try:
+        _schritt_ablehnen(kennung, nr, start, meldung)
+    except (aufgaben.AufgabenFehler, OSError):
+        pass  # der Grund der Ablehnung geht vor
+    raise ToolError(meldung)
+
+
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     empfangen = _uhr()
     # Zuerst der Beleg (nur mit Schalter): ohne ihn wird nichts geprueft, gebucht oder ausgefuehrt.
@@ -1039,13 +1067,12 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             frei, pruef_fehler = False, str(exc)
         if not frei:
             gesperrt = not pruef_fehler
-            schritt = aufgaben.schritt_abschliessen(
-                kennung, begonnen["nr"], ok=False, echt=False,
-                meldung="gesperrt: aktives Fenster auf der Sperrliste" if gesperrt else pruef_fehler,
-                dauer_ms=int((time.monotonic() - start) * 1000))
+            abgelehnt = _schritt_ablehnen(
+                kennung, begonnen["nr"], start,
+                "gesperrt: aktives Fenster auf der Sperrliste" if gesperrt else pruef_fehler)
             if not gesperrt:
                 # Elemente nicht pruefbar: kein Schritt, die Aufgabe laeuft weiter (wie ein Dienstfehler).
-                return {"task_id": kennung, "schritt": schritt}
+                return abgelehnt
             try:
                 aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
             except aufgaben.AufgabenFehler:
@@ -1053,21 +1080,26 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             # In Klammern der Grund fuer die Meldung des Gehirns, feste Form (siehe _fenster_pruefen).
             zusatz = " ".join(f"{k}={v}" for k, v in (sperre or {}).items())
             raise ToolError(f"gesperrt: {SCHRITT_GESPERRT} [{zusatz}]")
+
+    if art not in OHNE_HANDLUNG:
+        # Die Fensterpruefung dauert bis zu 45 s. Not-Aus und Zustand gelten im Moment des Sendens, nicht des
+        # Buchens. Reihenfolge: erst das Buch (Lesen kann bei ueberlasteter Platte dauern), dann die Frist,
+        # zuletzt das Fenster; danach wird gesendet.
+        _noch_erlaubt(kennung, begonnen["nr"], start)
+        if _zu_spaet(eingang):
+            return _schritt_ablehnen(kennung, begonnen["nr"], start,
+                                     "schritt_zu_spaet: der Rechner war zu langsam; nichts ausgeführt")
+    if art not in OHNE_BLICK:
         # Trifft der Klick ueberhaupt das gepruefte Fenster? Sonst kein Schritt; die Aufgabe laeuft
         # weiter, der Aufrufer entscheidet (die Schleife beendet sie mit Grund).
-        verdeckt = _punkt_pruefen(aktiv, art, an_dienst)
-        if verdeckt:
-            schritt = aufgaben.schritt_abschliessen(
-                kennung, begonnen["nr"], ok=False, echt=False, meldung=verdeckt,
-                dauer_ms=int((time.monotonic() - start) * 1000))
-            return {"task_id": kennung, "schritt": schritt}
+        abweichung = _punkt_pruefen(aktiv, art, an_dienst)
+        if abweichung:
+            return _schritt_ablehnen(kennung, begonnen["nr"], start, abweichung)
 
     ok, echt, meldung = True, False, "ausgeführt"
     if art in OHNE_BLICK:
         aktiv = None
     try:
-        if art not in ("wait", "note") and _zu_spaet(eingang):
-            raise ToolError("schritt_zu_spaet: der Rechner war zu langsam; nichts ausgeführt")
         if art in APP_SCHRITTE:
             # Ein Schritt der laufenden Aufgabe (das Werkzeug desktop_app braeuchte eine eigene Aufgabe,
             # und es laeuft nur eine). Gestartet wird nur mit "oeffnen".
@@ -1160,7 +1192,7 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
     except aufgaben.AufgabenFehler as exc:
         raise ToolError(str(exc)) from None
     except OSError:
-        raise ToolError("aufgabenbuch_unlesbar: der Aufgaben-Ordner ist nicht les- oder schreibbar") from None
+        raise ToolError(BUCH_UNLESBAR) from None
     raise ToolError(f"werkzeug_unbekannt: {name}")
 
 
