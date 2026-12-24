@@ -117,6 +117,16 @@ class _Griff(Anfrage):
         except KeyError:
             raise _NichtGefunden from None
 
+    def _abfrage_innen(self) -> str:
+        """Die Abfrage fuer den Rahmen: Die Seite liest sie dort, etwa `beet.html?nr=3`.
+
+        "innen" liest niemand. Ohne den Zusatz haette der Rahmen dieselbe Adresse wie die Seite darum
+        herum, und das lehnen Browser ab.
+        """
+        roh = self.path.partition("?")[2].encode("latin-1")  # so hat http.server die Zeile gelesen
+        # "%" bleibt, sonst waere schon Kodiertes doppelt kodiert.
+        return "?" + "&".join(filter(None, (quote(roh, safe="%&=+?/:;,@!$()*"), "innen")))
+
     def _umleiten(self, ziel: str) -> None:
         # `ziel` ist aus geprueften Teilen neu gebaut und beginnt mit "/<Kennung>/", bleibt also auf diesem Host.
         self.antworten(302, b"", "text/plain; charset=utf-8", {"Location": ziel})
@@ -149,15 +159,13 @@ class _Griff(Anfrage):
         endung = pfade.endung(datei.parts)
         if endung in _MIT_RAHMEN and self.kopf("Sec-Fetch-Dest") not in _DIREKT:
             self.koepfe = {**self.koepfe, "Content-Security-Policy": RICHTLINIE_RAHMEN}
-            self.antworten(200, _rahmenseite(auftrag, weg), pfade.INHALTSTYPEN[".html"])
+            self.antworten(200, _rahmenseite(auftrag, weg + self._abfrage_innen()), pfade.INHALTSTYPEN[".html"])
             return
         self.antworten(200, inhalt, pfade.INHALTSTYPEN[endung],
                        {"Access-Control-Allow-Origin": "null"} if endung in _MIT_CORS else None)
 
 
-def _rahmenseite(auftrag: Auftrag, weg: str) -> bytes:
-    # "?innen" liest niemand. Ohne den Zusatz haette der Rahmen dieselbe Adresse wie die Seite, und das
-    # lehnen Browser ab.
+def _rahmenseite(auftrag: Auftrag, adresse: str) -> bytes:
     return f"""<!doctype html>
 <html lang="de">
 <head>
@@ -169,7 +177,7 @@ html, body, iframe {{ display: block; width: 100%; height: 100%; margin: 0; bord
 </style>
 </head>
 <body>
-<iframe title="Prototyp" sandbox="allow-scripts allow-forms allow-modals" src="{html.escape(weg)}?innen"></iframe>
+<iframe title="Prototyp" sandbox="allow-scripts allow-forms allow-modals" src="{html.escape(adresse)}"></iframe>
 </body>
 </html>
 """.encode()

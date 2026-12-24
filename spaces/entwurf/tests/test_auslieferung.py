@@ -357,7 +357,7 @@ def test_html_nur_im_rahmen(hole, ablage, fuer):
         text = antwort.inhalt.decode()
         assert (antwort.status, antwort.koepfe["Content-Type"]) == (200, "text/html; charset=utf-8")
         assert antwort.koepfe.get_all("Content-Security-Policy") == [auslieferung.RICHTLINIE_RAHMEN]
-        assert rahmen_src(antwort) == weg + "?innen"
+        assert rahmen_src(antwort) == weg + "?x=%3Cb%3E&innen"
         assert 'sandbox="allow-scripts allow-forms allow-modals"' in text and 'title="' in text
         assert "<title>&lt;script&gt;x&lt;/script&gt;&quot;&#x27;&amp;</title>" in text
         assert "<script" not in text and "<b>" not in text and "Losbude" not in text
@@ -380,6 +380,31 @@ def test_adresse_im_rahmen(hole, ablage, name, roh, src):
         antwort = hole(vorn + roh, fuer=("document",))
         assert f'src="{vorn}{src}?innen"' in antwort.inhalt.decode()
         assert hole(rahmen_src(antwort)).inhalt == b"innen"
+
+
+@pytest.mark.parametrize(("roh", "src"), [
+    (b"nr=3", "nr=3&innen"),
+    (b"nr=3&w=2", "nr=3&w=2&innen"),
+    (b"q=Kohl%20%26%20R%C3%BCben+rot", "q=Kohl%20%26%20R%C3%BCben+rot&innen"),
+    (b"weg=/a/../b?c=d", "weg=/a/../b?c=d&innen"),
+    (b"innen", "innen&innen"),  # auch dann eine andere Adresse als die Seite
+    (b"", "innen"),
+    (b'x="onload=alert(1)', "x=%22onload=alert(1)&innen"),
+    (b"x='><script>y</script>", "x=%27%3E%3Cscript%3Ey%3C/script%3E&innen"),
+    (b"x=&quot;&#34;", "x=&quot;&%2334;&innen"),
+    (b"x=%22%3E", "x=%22%3E&innen"),
+    ("x=ü".encode(), "x=%C3%BC&innen"),
+    (b"x=\xff\x00\x7f", "x=%FF%00%7F&innen"),
+], ids=str)
+def test_abfrage_im_rahmen(hole, ablage, roh, src):
+    # beet.html?nr=3 direkt geoeffnet zeigte sonst das erste Beet: Die Seite liest ihre Abfrage im Rahmen.
+    kennung = fertig(ablage)
+    for weg in (f"/{kennung}/", f"/{kennung}/index.html", f"/{kennung}/fassung/1/index.html"):
+        antwort = hole(weg.encode() + b"?" + roh, fuer=("document",))
+        assert antwort.status == 200
+        assert rahmen_src(antwort) == f"{weg}?{src}"
+        assert antwort.inhalt.count(b"<iframe") == 1 and b"<script" not in antwort.inhalt
+        assert hole(rahmen_src(antwort)).inhalt == START + b"1"
 
 
 @pytest.mark.parametrize("fuer", NICHT_DIREKT, ids=str)
