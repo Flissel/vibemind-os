@@ -93,8 +93,8 @@ das Abo auf. Er bindet nur Loopback, ist also weder im LAN noch im Tailnet errei
   Anhang - vor dem Budget, also ungebucht. Die geteilte Shim-Datei bleibt dabei unveraendert.
 - Probe ohne Abo-Aufruf, ob die CLI-Fassung im Container ein Bild annimmt (lokaler Platzhalter statt des
   Modells, die echte Anmeldung wird dem Kind entzogen):
-  `docker cp shim/bildprobe.py rowboat-headless-rowboat-shim-1:/tmp/ && docker exec rowboat-headless-rowboat-shim-1 python3 /tmp/bildprobe.py`
-  (Containername mit `docker compose ps` pruefen). Erwartet: `BILD KOMMT AN (CLI <Fassung>)`. Kommt
+  `docker compose cp shim/bildprobe.py rowboat-shim:/tmp/ && docker compose exec rowboat-shim python3 /tmp/bildprobe.py`
+  (in `~/rowboat-headless`). Erwartet: `BILD KOMMT AN (CLI <Fassung>)`. Kommt
   `BILD KOMMT NICHT AN`, die Huelle nicht ausrollen und die CLI-Fassung im `shim/Dockerfile` anheben.
 - Grenzen: Ein Bild in einem Werkzeugergebnis ueber etwa 15 kB wird vom Shim gekuerzt und endet als Fehler
   (nichts geht still verloren). Bilder in System-Nachrichten werden abgelehnt.
