@@ -25,9 +25,12 @@ NAMEN = {
     "excel": ("excel", "microsoft excel", "ms excel"),
     "powerpoint": ("powerpoint", "power point", "microsoft powerpoint", "ms powerpoint"),
 }
+# Der Erkenner lässt den Bindestrich oft weg. Das Gehirn kennt diese Namen nicht.
+_OHNE_STRICH = {"windows explorer": "explorer", "datei explorer": "explorer", "windows editor": "editor",
+                "text editor": "editor"}
 # So kommt „Word“ auch an. „Wörter“ klingt nach der Kölner Phonetik nicht mehr gleich.
 _VERHOERT = {"wort": "word", "wörter": "word", "woerter": "word"}
-_GENAU = _VERHOERT | {name: programm for programm, namen in NAMEN.items() for name in namen}
+_GENAU = _OHNE_STRICH | {name: programm for programm, namen in NAMEN.items() for name in namen}
 
 
 @dataclass(frozen=True)
@@ -49,16 +52,29 @@ _RAND = _SATZENDE + ",„“”‚‘’\"'»«"
 
 # Ein Auftrag vor dem letzten Satz. Mehr Verben als nötig schaden nicht: Der Text geht dann ans Gehirn.
 _AUFTRAGSVERB = re.compile(
-    r"(?:ab|an|auf|aus|be|durch|ein|fest|her|herunter|hin|hoch|los|nach|raus|rein|runter|um|unter|ver|vor|weg|weiter"
-    r"|zu|zurück|zusammen)?(?:ge|zu)?"
-    r"(?:(?:öffn|oeffn|start|hol|schreib|schrieb|tipp|such|klick|geh|gang|erstell|speicher|lösch|loesch|schliess"
-    r"|schloss|send|sand|mach|leg|füg|fueg|trag|kopier|gib|geb|drück|drueck|druck|wähl|waehl|nimm|nehm|zeig|stell"
-    r"|setz|ruf|schick|bring|wechsel|wechsl|beend|lad|lies|les|spiel|änder|sag|merk|notier|stopp|brech|brich|halt"
-    r"|wart|vergiss)(?:e|st|est|t|et|en|n|te|ten|end)?"
-    r"|(?:open|launch|get|fetch|writ|typ|enter|press|search|click|go|creat|mak|add|copy|sav|delet|remov|clos|switch"
-    r"|stop|cancel)(?:e|s|es|d|ed|ing|ting|ping)?)")
-# Der Erkenner setzt einen Punkt, wo jemand nur Luft holt: „Bitte nicht. Word öffnen.“
+    r"(?:ab|an|auf|aus|be|durch|ein|fest|her|herunter|hin|hoch|los|nach|raus|rein|runter|über|um|unter|ver|vor|weg"
+    r"|weiter|zu|zurück|zusammen)?(?:ge|zu)?"
+    r"(?:öffn|oeffn|start|hol|schreib|schrieb|tipp|such|klick|geh|ging|gang|erstell|speicher|speichr|lösch|loesch"
+    r"|schliess|schloss|send|sand|mach|leg|füg|fueg|trag|kopier|gib|geb|drück|drueck|druck|wähl|waehl|nimm|nehm|zeig"
+    r"|stell|setz|ruf|schick|bring|wechsel|wechsl|beend|lad|lies|les|spiel|änder|sag|merk|notier|stopp|brech|brich"
+    r"|halt|wart|vergiss|verfass|find|formulier|schalt|fahr|entfern|antwort|lass|hör"
+    r"|open|launch|get|got|fetch|writ|wrot|typ|enter|press|search|click|go|went|creat|mak|add|copy|sav|delet|remov"
+    r"|clos|switch|stop|cancel|sent|read|call|play|translat)"
+    r"(?:e|st|est|t|et|en|n|te|test|ten|ete|eten|end|s|es|d|ed|ing|ting|ping)?")
 _VERNEINUNG = re.compile(r"nein|nee|no|nope|nichts?|nie|niemals|kein\w*|not|never|dont|\w+n['’]t")
+# Damit ist auch ein Satz, der wie eine Aussage beginnt, ein Wunsch, eine Bedingung oder eine Verbesserung.
+_VORBEHALT = frozenset((
+    "bitte möchte moechte möchten will wollen muss müssen soll sollst sollen brauche brauchen kannst könntest wenn "
+    "falls sobald bevor erst später falsch please want need must should would if when until unless before later "
+    "wrong").split())
+_GRUSS = re.compile(r"(?:(?:ok|okay|ja|hallo|hey|hi|moin|servus|also|so|gut|super|prima|guten (?:morgen|tag|abend)"
+                    r"|hello|yes|yeah|well|good (?:morning|evening)) )*")
+_AUSSAGE_KURZ = frozenset("es ich wir it i we".split())     # „Es regnet“ ist schon ganz, „Die Rechnung“ nicht
+_AUSSAGE = _AUSSAGE_KURZ | frozenset((
+    "das der die er sie man dies diese dieser dieses mein meine unser unsere hier heute gestern "
+    "the this that these he she they my our there today yesterday").split())
+# So endet, was abbricht („Das Bild und“) oder doch ein Auftrag ist („Das hier kürzen“, „Die Tür zu“).
+_ENDET_OFFEN = re.compile(r"und|oder|aber|dass|and|or|but|that|zu|auf|aus|an|ab|ein|weg|\w+(?:en|eln|ern)")
 
 
 def _saetze(text: str) -> Iterator[str]:
@@ -77,38 +93,69 @@ def _saetze(text: str) -> Iterator[str]:
 
 
 def _floskel(satz: str) -> bool:
-    return " ".join(re.findall(r"\w+", satz.casefold())) in FLOSKELN
+    return " ".join(re.findall(r"\w+", satz.casefold())) in (*FLOSKELN, "bitte", "please")
 
 
 def _macht_unklar(satz: str) -> bool:
-    return any(_AUFTRAGSVERB.fullmatch(wort) or _VERNEINUNG.fullmatch(wort)
-               for wort in re.findall(r"[\w'’]+", satz.casefold()))
+    """Ob ein Satz vor dem Befehl selbst etwas wollen kann. Stehen bleiben nur Gruß und Aussage, denn alle Wörter für
+    einen Auftrag kennt keine Liste. Der Erkenner setzt Punkte, wo jemand nur Luft holt („Bitte nicht. Word öffnen.“).
+    """
+    worte = re.findall(r"[\w'’]+", satz.casefold())
+    if any(_AUFTRAGSVERB.fullmatch(wort) or _VERNEINUNG.fullmatch(wort) or wort in _VORBEHALT for wort in worte):
+        return True
+    text = " ".join(worte) + " "
+    rest = text[_GRUSS.match(text).end():].split()
+    if not rest:
+        return False
+    beginn = re.split("['’]", rest[0])[0]       # „it's“
+    return (beginn not in _AUSSAGE or (len(rest) < 3 and beginn not in _AUSSAGE_KURZ)
+            or _ENDET_OFFEN.fullmatch(rest[-1]) is not None)
 
 
 # ─── Satzmuster ──────────────────────────────────────────────────────────────
 
 # Zwischen zwei Wörtern steht genau ein Leerzeichen. Zwei Wiederholungen stehen nie direkt nebeneinander: So bleibt das
 # Zurückverfolgen auch bei langen Eingaben klein.
-_HOEFLICH = r"(?:(?:bitte|für mich|mal|einmal|doch|kurz|schnell|mir|jetzt|okay|ok|hey|also|ja|please|now) )*"
-_DANACH = r"(?: (?:bitte|für mich|mal|schnell|jetzt|danke|please|for me|now|thanks))*"
+_HOEFLICH = (r"(?:(?:bitte|für mich|mal|einmal|eben|doch|kurz|schnell|mir|jetzt|sofort|okay|ok|hey|hallo|also|ja"
+             r"|please|now) )*")
+_DANACH = r"(?: (?:bitte|für mich|mal|schnell|jetzt|sofort|danke|please|for me|now|thanks))*"
 _FRAGE = (r"(?:(?:kannst|könntest|koenntest|würdest|wuerdest) du|(?:können|könnten|koennen|koennten) sie"
           r"|(?:can|could|would) you|ich (?:möchte|moechte|will)) " + _HOEFLICH)
-_ZIEL = (r"(?:(?:den|das|die|dem|the|my|meinen?) )?(?:(?:programm|app) )?(?P<programm>"
-         + "|".join(re.escape(name) for name in sorted(_GENAU, key=len, reverse=True)) + r"|\w+(?:-\w+)*)")
+_ZIEL = (r"(?:(?P<artikel>den|das|die|dem|the|my|meinen?) )?(?P<sorte>(?:programm|app) )?(?P<programm>"
+         + "|".join(re.escape(name) for name in sorted(_GENAU | _VERHOERT, key=len, reverse=True))
+         + r"|\w+(?:-\w+)*)")
+_FENSTER = _ZIEL + r"(?:-?fenster)?"
 _ORT = r"(?P<ort> (?:auf|am) (?:dem |meinem )?desktop)?"
 _HINTEN = rf"{_ZIEL} {_HOEFLICH}(?:öffnen|oeffnen|starten|aufmachen){_ORT}{_DANACH}"
+_NACH_VORN = rf"{_FENSTER}{_ORT} {_HOEFLICH}(?:nach vorne?|in den vordergrund)"
 
-# (Muster, Modus, ob ein fremdes Wort darin ein unbekanntes Programm ist)
-_MUSTER = tuple((re.compile(_HOEFLICH + muster, re.IGNORECASE), modus, klar) for muster, modus, klar in (
-    (rf"(?:{_FRAGE})?(?:öffne|oeffne|starte|start|open(?: up)?|launch) {_HOEFLICH}{_ZIEL}{_ORT}{_DANACH}",
-     "oeffnen", True),
-    (rf"mache? {_HOEFLICH}{_ZIEL} {_HOEFLICH}auf{_ORT}{_DANACH}", "oeffnen", True),
-    (_FRAGE + _HINTEN, "oeffnen", True),
-    (_HINTEN, "oeffnen", False),        # „Wir öffnen“, „Neu starten“
-    (rf"(?:hole?|bringe?) {_HOEFLICH}{_ZIEL}(?:-?fenster)?{_ORT} (?:nach vorne?|in den vordergrund){_DANACH}",
-     "vorholen", False),
-    (rf"(?:wechs(?:le|el)|gehe?) {_HOEFLICH}(?:zu|zum|in den|ins) {_ZIEL}(?:-?fenster)?{_DANACH}", "vorholen", False),
-))
+
+@dataclass(frozen=True)
+class _Muster:
+    form: re.Pattern[str]
+    modus: str
+    klang: bool = True          # ob gleicher Klang genügt
+    unbekannt: bool = False     # ob ein fremder Name darin ein unbekanntes Programm ist
+
+
+def _muster(form: str, modus: str, **angaben: bool) -> _Muster:
+    return _Muster(re.compile(_HOEFLICH + form, re.IGNORECASE), modus, **angaben)
+
+
+_MUSTER = (
+    _muster(rf"(?:{_FRAGE})?(?:öffne|oeffne|starte|start|(?:öffnen|oeffnen|starten) sie|open(?: up)?|launch) "
+            rf"{_HOEFLICH}{_ZIEL}{_ORT}{_DANACH}", "oeffnen", unbekannt=True),
+    _muster(rf"(?:mache?|machen sie) {_HOEFLICH}{_ZIEL} {_HOEFLICH}auf{_ORT}{_DANACH}", "oeffnen", unbekannt=True),
+    _muster(_FRAGE + _HINTEN, "oeffnen", unbekannt=True),
+    _muster(_HINTEN, "oeffnen"),        # ohne unbekannt: „Wir öffnen“, „Neu starten“
+    _muster(rf"(?:hole?|bringe?) {_HOEFLICH}{_NACH_VORN}{_DANACH}", "vorholen"),
+    _muster(rf"(?:{_FRAGE})?{_NACH_VORN} (?:holen|bringen){_DANACH}", "vorholen"),
+    _muster(rf"wechs(?:le|el) {_HOEFLICH}(?:zu|zum|in den|ins) {_FENSTER}{_DANACH}", "vorholen"),
+    _muster(rf"(?:{_FRAGE})?(?:zu|zum) {_FENSTER} {_HOEFLICH}wechseln{_DANACH}", "vorholen"),
+    _muster(rf"(?:{_FRAGE})?switch {_HOEFLICH}to {_FENSTER}{_DANACH}", "vorholen"),
+    # „Geh zur Fahrt“, „Geh in den Kern“: oft kein Fenster
+    _muster(rf"gehe? {_HOEFLICH}(?:zu|zum|in den|ins) {_FENSTER}{_DANACH}", "vorholen", klang=False),
+)
 
 # Steht so ein Wort an der Stelle des Programms, ist kein Programm gemeint oder nur das Gehirn weiß, welches.
 _KEIN_PROGRAMM = frozenset((
@@ -123,6 +170,9 @@ _KEIN_PROGRAMM = frozenset((
     "können will "
     # Anfänge mehrteiliger Namen: Da fehlt eher ein Stück, als dass das Programm unbekannt wäre.
     "google microsoft windows power "
+    "montag dienstag mittwoch donnerstag freitag samstag sonnabend sonntag januar februar märz april mai juni juli "
+    "august september oktober november dezember monday tuesday wednesday thursday friday saturday sunday january "
+    "february march may june july october december "
     "programm programme app apps anwendung anwendungen software browser internet netz desktop startmenü menü "
     "papierkorb einstellungen einstellung downloads computer rechner pc musik video film bild bilder foto fotos "
     "lied aufnahme mail mails email emails post brief text link tab reiter tür licht "
@@ -139,24 +189,34 @@ def verstehe(text: str) -> Befehl | Unbekannt | None:
     saetze = [satz for satz in _saetze(text) if not _floskel(satz)]
     if not saetze or len(saetze[-1]) > HOECHSTENS_ZEICHEN or any(map(_macht_unklar, saetze[:-1])):
         return None
-    for muster, modus, klar in _MUSTER:
-        treffer = muster.fullmatch(saetze[-1])
+    for muster in _MUSTER:
+        treffer = muster.form.fullmatch(saetze[-1])
         if treffer:
-            wort = treffer["programm"]
-            # Auf dem Desktop liegen auch Dateien: Dort zählt nur ein genauer Name.
-            nur_genau = treffer.groupdict().get("ort") is not None
-            programm = _GENAU.get(wort.lower())
-            if programm is None and not nur_genau and _kann_programm_sein(wort):
-                programm = _nach_klang(wort)
-                if programm is None and klar and wort.isalpha():
-                    return Unbekannt(wort)
-            return None if programm is None else Befehl(programm, modus)
+            return _was(treffer, muster)
     return None
 
 
+def _was(treffer: re.Match[str], muster: _Muster) -> Befehl | Unbekannt | None:
+    wort, angaben = treffer["programm"], treffer.groupdict()
+    klein = wort.lower()
+    programm = _GENAU.get(klein)
+    if programm is None and muster.modus == "oeffnen":
+        programm = _VERHOERT.get(klein)
+    # Auf dem Desktop liegen auch Dateien: Dort zählt nur ein genauer Name.
+    if programm is None and angaben.get("ort") is None:
+        artikel = "" if treffer["sorte"] else (treffer["artikel"] or "").lower()    # „die App Krom“ nennt einen Namen
+        # „Die Fahrt“, „die Werte“: Kein Programm heißt „die“, da ist das Wort selbst gemeint.
+        if muster.klang and artikel != "die":
+            programm = _VERHOERT.get(klein) or (_nach_klang(wort) if _kann_programm_sein(wort) else None)
+        if programm is None and muster.unbekannt and not artikel and wort.isalpha() and _kann_programm_sein(wort):
+            return Unbekannt(wort)
+    return None if programm is None else Befehl(programm, muster.modus)
+
+
 def _kann_programm_sein(wort: str) -> bool:
+    """Ein Name ist groß geschrieben; „Öffne langsam“ nennt keinen."""
     klein = wort.casefold()
-    return (len(wort) > 2 and wort.replace("-", "").isalpha() and klein not in _KEIN_PROGRAMM
+    return (len(wort) > 2 and wort[0].isupper() and wort.replace("-", "").isalpha() and klein not in _KEIN_PROGRAMM
             and not klein.endswith(_KEIN_PROGRAMM_ENDE) and not _AUFTRAGSVERB.fullmatch(klein))
 
 

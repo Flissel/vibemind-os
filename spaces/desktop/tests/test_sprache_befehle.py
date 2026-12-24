@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 import types
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -39,6 +41,9 @@ def vorholen(programm: str) -> Befehl:
     ("Öffne das Programm Excel für mich.", "excel"), ("Kannst du Excel aufmachen?", "excel"),
     ("Could you please open up Chrome for me?", "chrome"), ("Launch the editor", "editor"),
     ("Excel starten", "excel"),
+    ("Öffnen Sie Word.", "word"), ("Bitte starten Sie Excel.", "excel"), ("Machen Sie bitte den Editor auf.", "editor"),
+    ("Kannst du mal eben Word öffnen?", "word"), ("Öffne Word sofort.", "word"), ("Öffne sofort Word.", "word"),
+    ("Hallo, öffne Word.", "word"), ("Öffne Word. Bitte.", "word"), ("Bitte. Öffne Word.", "word"),
 ])
 def test_klares_oeffnen(satz, programm):
     assert verstehe(satz) == oeffnen(programm)
@@ -49,6 +54,10 @@ def test_klares_oeffnen(satz, programm):
     "editor"),
     ("Bring das Chrome-Fenster in den Vordergrund", "chrome"), ("Geh zum Explorer", "explorer"),
     ("Das Wetter ist schön. Wechsle zu Word. Danke.", "word"),
+    ("Kannst du Word nach vorne holen?", "word"), ("Bitte Excel in den Vordergrund bringen.", "excel"),
+    ("Kannst du zu Word wechseln?", "word"), ("Ich möchte zum Editor wechseln", "editor"),
+    ("Hol Word bitte nach vorne.", "word"), ("Switch to Chrome.", "chrome"),
+    ("Could you please switch to the editor?", "editor"),
 ])
 def test_klares_vorholen(satz, programm):
     assert verstehe(satz) == vorholen(programm)
@@ -58,6 +67,8 @@ def test_klares_vorholen(satz, programm):
     ("Öffne Power Point", "powerpoint"), ("Starte Google Chrome", "chrome"), ("Öffne bitte Microsoft Word", "word"),
     ("Öffne ms excel", "excel"), ("Open the file explorer", "explorer"), ("Öffne den Datei-Explorer", "explorer"),
     ("Öffne Notepad", "editor"), ("Kannst du Microsoft PowerPoint starten?", "powerpoint"),
+    ("Öffne den Windows Explorer.", "explorer"), ("Öffne den Windows Editor.", "editor"),
+    ("Öffne den Text Editor.", "editor"), ("Öffne den Datei Explorer.", "explorer"),
 ])
 def test_mehrteilige_und_andere_namen(satz, programm):
     assert verstehe(satz) == oeffnen(programm)
@@ -75,6 +86,8 @@ def test_was_das_gehirn_nicht_als_namen_kennt_ist_auch_hier_keiner(satz):
 
 @pytest.mark.parametrize("text", [
     "Das Wetter ist schön. Kannst du mir Word öffnen?", "Öffne Word. Danke.", "Öffne Word. Vielen Dank! Tschüss.",
+    "Hallo. Öffne Word.", "Guten Morgen! Öffne Word.", "Okay, das ist gut. Öffne Word.", "Ja. Öffne Word.",
+    "Ich bin wieder da. Öffne Word.", "It is raining. Open Word.", "The weather is nice. Open Word.",
     "Vielen Dank. Öffne Word.", "Es regnet heute… Öffne Word", "Öffne Word ! ", "Öffne Word . . .",
 ])
 def test_es_zaehlt_der_letzte_satz_ohne_floskeln(text):
@@ -106,6 +119,31 @@ def test_eine_verneinung_davor_macht_es_unklar(text):
     assert verstehe(text) is None
 
 
+@pytest.mark.parametrize("davor", [
+    "Speichre das.", "Verfasse einen Brief.", "Finde die Rechnung.", "Übersetz das.", "Formuliere eine Mail.",
+    "Schalt den Ton aus.", "Fahr den Rechner herunter.", "Entferne die Zeile.", "Antworte ihm.",
+    "Read this.", "Find the invoice.", "Call him.", "Play music.", "Translate this.",
+    "Lass das.", "Hör auf.", "Abbruch.", "Falsch.", "Moment.", "Wait.", "Nö.",
+    "Wenn es regnet.", "Morgen früh.", "Erst in fünf Minuten.", "Excel und.", "Eine neue Tabelle bitte.",
+    # hinter einem Gruß oder in der Form einer Aussage
+    "Okay, verfasse einen Brief.", "Ja, wenn es regnet.", "Hallo, morgen früh.", "So, lass das.", "Das ist falsch.",
+    "Die Rechnung finden.", "Das Licht bitte aus.", "Die Rechnung, bitte.", "Das hier übersetzen.",
+    "Ich möchte einen Brief verfassen.", "Ich brauche eine neue Tabelle.", "Der Ton muss leiser werden.",
+    "I want a new table.", "I need the invoice.", "The invoice, please.", "Das erst in fünf Minuten.", "Das Bild und.",
+    "Du verfasst einen Brief.", "Das hier kürzen.", "Das alles zusammenfassen.", "Die Tür zu.", "Die Rechnung.",
+    "Heute Abend.",
+])
+def test_davor_darf_nur_ein_gruss_oder_eine_aussage_stehen(davor):
+    assert verstehe(f"{davor} Öffne Word.") is None
+
+
+@pytest.mark.parametrize("form", (
+    "öffnete ging sendete sent sending wrote written started starting went got opened saved closing speicherte "
+    "schrieb").split())
+def test_auch_gebeugte_formen_sind_ein_auftragsverb(form):
+    assert verstehe(f"Ich {form} es. Öffne Word.") is None
+
+
 # ─── Kein klarer Befehl ──────────────────────────────────────────────────────
 
 
@@ -119,7 +157,12 @@ def test_eine_verneinung_davor_macht_es_unklar(text):
     "Hol Chrome nicht nach vorn",
     "Don't open Word", "Don’t open Word.", "Do not open Word", "Please don't open Word", "Never open Word",
     "Open Word not", "Could you not open Word?", "Open Word. No, don't.", "Open Word, never mind",
+    "Öffnen Sie Word nicht", "Öffnen Sie nicht Word", "Öffne Word. Bitte nicht.", "Öffne Word. Bitte. Nicht.",
+    "Öffne Word sofort nicht", "Hallo, öffne Word nicht", "Kannst du Word nicht nach vorne holen?",
+    "Kannst du nicht zu Word wechseln?", "Hol Word bitte nicht nach vorne", "Do not switch to Chrome",
+    "Switch to Chrome, no",
     # zweiter Auftrag, Zusatz oder Bedingung
+    "Öffnen Sie Word und schreiben Sie", "Kannst du zu Word wechseln und schreiben?", "Switch to Chrome and search",
     "Öffne Word und Excel", "Öffne Word, Excel", "Öffne Word mit dem Brief", "Öffne Word, dann schreib Hallo",
     "Öffne Word später", "Öffne Word, aber erst morgen", "Öffne Word oder Excel", "Wenn ich fertig bin, öffne Word",
     "Open Word and type hello", "Hol Chrome nach vorn und such Schuhe", "Wechsle zu Excel und speichere",
@@ -157,7 +200,8 @@ def test_klang_nach_der_koelner_phonetik(wort, ziffern):
     ("Kannst du Krom öffnen?", oeffnen("chrome")), ("Mach Exzel auf", oeffnen("excel")),
     ("Öffne Power-Pointt", oeffnen("powerpoint")),
     ("Exzel öffnen", oeffnen("excel")), ("Hol Krom nach vorn", vorholen("chrome")),
-    ("Wechsle zum Wort", vorholen("word")),
+    ("Wechsle zum Wort", vorholen("word")), ("Öffne die App Krom", oeffnen("chrome")),
+    ("Kannst du Krom nach vorn holen?", vorholen("chrome")),
 ])
 def test_gleicher_klang_nach_einem_klaren_verb(satz, erwartet):
     assert verstehe(satz) == erwartet
@@ -166,6 +210,11 @@ def test_gleicher_klang_nach_einem_klaren_verb(satz, erwartet):
 @pytest.mark.parametrize("satz", [
     "Das Wort", "Krom", "Sag das Wort", "Öffne das Wort Haus", "Öffne Krom Krom", "Öffne Krom und Exzel",
     "Öffne Krom nicht", "Öffne den Kram auf dem Desktop",
+    # nach „die“ ist fast immer das Wort selbst gemeint
+    "Öffne die Autotür", "Öffne die Fahrt", "Öffne die Krone", "Öffne die Werte", "Mach die Krone auf",
+    # „geh“ ist oft kein Fenster
+    "Geh zu Krom", "Geh zum Wort", "Geh in den Kern", "Geh ins Wort",
+    "Ich möchte gern starten",      # klingt wie Chrome
 ])
 def test_klang_allein_genuegt_nicht(satz):
     assert verstehe(satz) is None
@@ -185,7 +234,8 @@ def test_klang_zaehlt_nur_bei_genau_einem_programm_und_drei_ziffern(monkeypatch)
     ("Öffne Xylofon.", "Xylofon"), ("Kannst du mir bitte Xylofon öffnen?", "Xylofon"),
     ("Open Xylofon, please.", "Xylofon"),
     ("Mach mal Xylofon auf", "Xylofon"), ("Starte das Programm Xylofon", "Xylofon"),
-    ("Es regnet. Öffne Xylofon.", "Xylofon"),
+    ("Es regnet. Öffne Xylofon.", "Xylofon"), ("Öffne die App Xylofon.", "Xylofon"),
+    ("Öffnen Sie Xylofon.", "Xylofon"), ("Öffne Rechnungen.", "Rechnungen"),
 ])
 def test_unbekanntes_programm(satz, wort):
     assert verstehe(satz) == Unbekannt(wort)
@@ -204,6 +254,14 @@ def test_fuerwoerter_und_allerweltswoerter_sind_kein_programm(wort):
     "Öffne die Xylofon Noten", "Öffne Xylofon und spiel", "Öffne Xylofon nicht", "Öffne Xylofon-Noten",
     "Öffne Xylofon auf dem Desktop",        # was auf dem Desktop liegt, ist eher eine Datei
     "Xylofon öffnen", "Wir öffnen",         # ohne „kannst du“ oft nur ein Satzstück
+    "Switch to Xylofon", "Kannst du zu Xylofon wechseln?", "Kannst du Xylofon nach vorn holen?",
+    # kleingeschrieben: kein Name
+    "Ich will endlich starten.", "Öffne langsam", "Öffne trotzdem", "Öffne vorsichtig", "Öffne zwei", "Öffne welche",
+    "Start recording", "Start listening", "Start over", "Open carefully", "Öffne xylofon",
+    # mit Artikel oder Possessivwort: eine Sache, kein Name
+    "Mach die Augen auf", "Öffne die Rechnung", "Öffne den Kalender", "Öffne die Haustür", "Öffne das Xylofon",
+    "Öffne meinen Kalender", "Open the Calendar", "Open my Calendar",
+    "Ich möchte Montag starten", "Ich will Januar starten", "Can you start Monday",
     "Wechsle zu Xylofon", "Hol Xylofon nach vorn", "Geh in den Garten",
 ])
 def test_unbekannt_nur_bei_einem_klaren_oeffnen_mit_einem_wort(satz):
@@ -234,6 +292,9 @@ BOESE = {
     "Striche": "öffne " + "-" * 2000, "ein Wort": "öffne " + "a" * 2000,
     "Verbvorsilben": "aufzu" * 400 + ". Öffne", "Verneinung": "n't" * 700 + ". Öffne",
     "Leerraum": "öffne" + " " * 2000 + "x",
+    "Wechsel": "bitte switch to " * 125, "nach vorn": "hol word " + "bitte " * 330 + "nach",
+    "nach vorn holen": "kannst du " + "mal " * 250 + "word " + "bitte " * 170 + "nach vorn",
+    "Grüße": "hallo " * 330 + ". Öffne", "Grüße mit x": "guten morgen " * 150 + "x. Öffne",
     "Sätze": "Es regnet. " * 180 + "x", "Fragen": "bitte kannst du " * 125 + "word",
 }
 
@@ -257,10 +318,9 @@ def test_nach_langem_gerede_zaehlt_noch_der_letzte_satz_aber_kein_endloser():
 # ─── Gleichlauf mit dem Gehirn ───────────────────────────────────────────────
 
 
-@pytest.fixture(scope="module")
-def gehirn():
+@contextmanager
+def lade_gehirn(name: str) -> Iterator[types.ModuleType]:
     """``core.desktop_app`` unter eigenem Paketnamen: ``core/__init__.py`` lüde sonst das halbe Gehirn mit."""
-    name = "gehirn_core_im_vergleich"
     paket = types.ModuleType(name)
     paket.__path__ = [str(WURZEL / "brain" / "the_brain" / "core")]
     sys.modules[name] = paket
@@ -269,6 +329,12 @@ def gehirn():
     finally:
         for eintrag in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
             del sys.modules[eintrag]
+
+
+@pytest.fixture(scope="module")
+def gehirn():
+    with lade_gehirn("gehirn_core_im_vergleich") as geladen:
+        yield geladen
 
 
 def sagt_das_gehirn(gehirn, satz: str) -> Befehl | None:
@@ -326,8 +392,14 @@ def test_namen_und_schluessel_sind_ueberall_dieselben(gehirn):
         assert befehl.programm in PROGRAMME and befehl.modus in MODI
 
 
-def test_der_vergleich_laesst_nichts_zurueck():
-    """In einem eigenen Prozess: Der Sprachdienst selbst lädt nichts aus dem Gehirn."""
+def test_der_vergleich_raeumt_hinter_sich_auf():
+    pfade = list(sys.path)
+    with lade_gehirn("gehirn_core_nur_kurz"):
+        assert "gehirn_core_nur_kurz.desktop_app" in sys.modules
+    assert not [m for m in sys.modules if m.startswith("gehirn_core_nur_kurz")] and sys.path == pfade
+
+
+def test_der_sprachdienst_versteht_befehle_ohne_das_gehirn():
     lauf = subprocess.run(
         [sys.executable, "-c", "import sys; from spaces.desktop.sprache import befehle; befehle.verstehe('Öffne Word');"
          " print([m for m in sys.modules if m == 'core' or 'desktop_app' in m or m == 'faster_whisper'])"],
