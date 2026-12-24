@@ -616,6 +616,167 @@ class BuchUnlesbarTests(Aufbau):
         self.assertEqual((self.posts, self.gestartet), ([], []))
 
 
+class NachtragenTests(Aufbau):
+    """Ist gehandelt, steht der Ausgang fest: Ein Buch, das sich danach nicht schreiben lässt, macht daraus keine Ablehnung."""
+
+    FORM = {"nr", "zeit", "art", "angaben", "ok", "echt", "meldung", "dauer_ms"}
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.schlaf = mock.Mock()
+        self.ersetzen(self.server.time, "sleep", self.schlaf)
+        self.noch = 0                  # so viele Schreibversuche scheitern noch
+        self.stoerung = lambda: None   # geschieht, sobald der Schritt beim Desktop-Dienst (oder Programm) ist
+        self.antwort: object = {"success": True}
+        ersetzen, dienst, ausfuehren = os.replace, self.server._http, self.server.app_start.ausfuehren
+
+        def tauschen(*a, **k):
+            if self.noch > 0:
+                self.noch -= 1
+                raise PermissionError("C:/geheim")
+            return ersetzen(*a, **k)
+
+        def senden(method, pfad, body=None, *, timeout):
+            ergebnis = dienst(method, pfad, body, timeout=timeout)
+            if method != "POST":
+                return ergebnis
+            self.stoerung()
+            if isinstance(self.antwort, Exception):
+                raise self.antwort
+            return self.antwort
+
+        def starten(*a, **k):
+            ergebnis = ausfuehren(*a, **k)
+            self.stoerung()
+            return ergebnis
+
+        self.ersetzen(self.server.aufgaben.os, "replace", tauschen)
+        self.ersetzen(self.server, "_http", senden)
+        self.ersetzen(self.server.app_start, "ausfuehren", starten)
+
+    def halten(self, mal: int):
+        def stoerung() -> None:
+            self.noch = mal
+        return stoerung
+
+    def test_haelt_nur_kurz_jemand_die_datei_steht_der_schritt_im_buch(self) -> None:
+        self.stoerung = self.halten(4)
+        for angaben in TASTATUR + MAUS + APPS:
+            with self.subTest(angaben["action"]):
+                kennung = self.aufgabe()
+                self.schlaf.reset_mock()
+                schritt = self.schritt(kennung, angaben)
+                self.assertEqual(self.buch(kennung)["schritte"], [schritt])
+                self.assertEqual((schritt["ok"], schritt["echt"], set(schritt)), (True, True, self.FORM))
+                self.assertEqual(self.schlaf.call_args_list, [mock.call(0.2)] * 4)
+
+    def test_bleibt_die_datei_gesperrt_kommt_der_feststehende_ausgang_trotzdem_an(self) -> None:
+        for angaben in TASTATUR + MAUS + APPS:
+            with self.subTest(angaben["action"]):
+                kennung = self.aufgabe()
+                self.stoerung = self.halten(9)
+                antwort = self.server.call_tool("desktop_task_step", {"task_id": kennung, "why": "Grund", **angaben})
+                self.assertEqual(self.noch, 4)      # fünf Versuche
+                self.noch = 0
+                schritt, [im_buch] = antwort["schritt"], self.buch(kennung)["schritte"]
+                self.assertEqual((set(antwort), antwort["task_id"]), ({"task_id", "schritt"}, kennung))
+                self.assertEqual(set(schritt), self.FORM | {"nicht_im_buch"})
+                self.assertEqual((schritt["ok"], schritt["echt"], schritt["nicht_im_buch"]), (True, True, True))
+                self.assertIsInstance(schritt["dauer_ms"], int)
+                self.assertEqual((im_buch["ok"], im_buch["meldung"]), (None, "läuft"))
+                for feld in ("nr", "zeit", "art", "angaben"):
+                    self.assertEqual(schritt[feld], im_buch[feld])
+                self.assertEqual(len(self.posts) + len(self.gestartet), 1)
+                self.assertNotIn("geheim", json.dumps(antwort))
+
+    def test_auch_ohne_datei_oder_mit_kaputtem_buch_bleibt_der_ausgang(self) -> None:
+        def weg() -> None:
+            next(self.ordner.glob("dt-*.json")).unlink()
+
+        def inhalt(text: str):
+            return lambda: next(self.ordner.glob("dt-*.json")).write_text(text, encoding="utf-8")
+
+        faelle = {"weg": (weg, 0), "kaputt": (inhalt("{kaputt"), 4),
+                  "ohne Schritte": (inhalt('{"zustand": "laeuft", "schritte": []}'), 0)}
+        for fall, (stoerung, pausen) in faelle.items():
+            with self.subTest(fall):
+                kennung = self.aufgabe()
+                self.stoerung = stoerung
+                self.schlaf.reset_mock()
+                schritt = self.schritt(kennung, MAUS[0])
+                self.assertEqual((schritt["ok"], schritt["echt"], schritt["meldung"], schritt["nicht_im_buch"]),
+                                 (True, True, "ausgeführt", True))
+                self.assertEqual((len(self.posts), self.schlaf.call_count), (1, pausen))
+
+    def test_die_meldung_ist_dieselbe_wie_mit_buch(self) -> None:
+        ungewiss = self.server.AusgangUngewiss("dienst_nicht_erreichbar: der Desktop-Dienst antwortet nicht")
+        faelle = ((MAUS[0], ungewiss, None), (MAUS[0], {"success": False}, None),
+                  (MAUS[0], self.server.ToolError("dienst_fehler: " + "x" * 300), None),
+                  (TASTATUR[0], {"success": False, "error": "nicht_angekommen"}, None),
+                  (TASTATUR[1], {"success": True}, "anderes"))
+        for angaben, self.antwort, darueber in faelle:
+            with self.subTest(self.antwort), \
+                    mock.patch.object(self.server.blick, "verdeckt_von", lambda hwnd, darueber=darueber: darueber):
+                self.stoerung = lambda: None
+                mit_buch = self.schritt(self.aufgabe(), angaben)
+                kennung = self.aufgabe()
+                self.stoerung = self.halten(9)
+                ohne_buch = self.schritt(kennung, angaben)
+                self.noch = 0
+                for feld in ("ok", "echt", "meldung"):
+                    self.assertEqual(ohne_buch[feld], mit_buch[feld])
+                self.assertIs(ohne_buch["nicht_im_buch"], True)
+                self.assertLessEqual(len(ohne_buch["meldung"]), 200)
+                if darueber:
+                    self.assertTrue(ohne_buch["meldung"].endswith(self.server.VERDECKT_HINWEIS + darueber))
+
+    def test_wurde_nichts_gesendet_bleibt_es_beim_fehler(self) -> None:
+        with self.subTest("der Dienst hat ausdrücklich nichts gesendet"):
+            kennung = self.aufgabe()
+            self.antwort = {"success": False, "sent": False, "error": "kein_textziel"}
+            self.stoerung = self.halten(9)
+            with self.assertRaises(self.server.ToolError) as fehler:
+                self.schritt(kennung, TASTATUR[0])
+            self.assertEqual((str(fehler.exception), self.noch), (self.server.BUCH_UNLESBAR, 4))
+        with self.subTest("trocken"), mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUSFUEHREN": ""}):
+            self.noch = 0
+            kennung = self.aufgabe()
+            self.waehrend = self.halten(10)     # erst nach dem Buchen, bei der Fensterprüfung
+            with self.assertRaises(self.server.ToolError) as fehler:
+                self.schritt(kennung, MAUS[0])
+            self.assertEqual((str(fehler.exception), self.noch, self.posts), (self.server.BUCH_UNLESBAR, 5, []))
+
+    def test_auch_eine_ablehnung_wird_eher_noch_nachgetragen(self) -> None:
+        self.unter = self.fenster(ANDERES, programm="anderes")
+        self.waehrend = self.halten(4)
+        kennung = self.aufgabe()
+        schritt = self.schritt(kennung, MAUS[0])
+        self.assertTrue(schritt["meldung"].startswith("punkt_verdeckt: "))
+        self.assertEqual((self.buch(kennung)["schritte"], self.noch, self.posts), ([schritt], 0, []))
+
+    def test_hand_klick_und_app_tragen_den_schritt_eher_noch_nach(self) -> None:
+        self.stoerung = self.halten(4)
+        for werkzeug, angaben in BuchUnlesbarTests.AUFRUFE:
+            with self.subTest(werkzeug):
+                for alt in self.ordner.glob("dt-*.json"):
+                    alt.unlink()
+                stand = self.server.call_tool(werkzeug, angaben)
+                buch = self.buch(stand["task_id"])
+                [schritt] = buch["schritte"]
+                self.assertEqual((stand["ok"], stand["echt"], buch["zustand"]), (True, True, "fertig"))
+                self.assertEqual((schritt["ok"], schritt["echt"]), (True, True))
+                self.assertNotIn("nicht_im_buch", json.dumps([stand, buch]))
+
+    def test_bleibt_das_buch_gesperrt_geht_der_naechste_schritt_nicht_hinaus(self) -> None:
+        kennung = self.aufgabe()
+        self.stoerung = self.halten(10**6)
+        self.assertIs(self.schritt(kennung, MAUS[0])["echt"], True)
+        for angaben in TASTATUR + MAUS + APPS:
+            with self.subTest(angaben["action"]), self.assertRaises(self.server.ToolError):
+                self.schritt(kennung, angaben)
+        self.assertEqual((len(self.posts), self.gestartet), (1, []))
+
+
 class VordergrundTests(Aufbau):
     """Punkt 2: Tippen, Taste und Tastenkürzel gehen nur in das geprüfte Fenster."""
 

@@ -24,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping, NoReturn, Optional
+from typing import Any, Callable, Mapping, NoReturn, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aufgaben  # noqa: E402  (Geschwisterdatei; der Dienst wird als Skript gestartet)
@@ -773,14 +773,14 @@ def _stop_vor_dem_handeln() -> Optional[str]:
         return BUCH_UNLESBAR
 
 
-def _beenden(kennung: Any, *, zustand: Any, ergebnis: str) -> dict[str, Any]:
-    """``aufgaben.beenden`` mit mehreren Versuchen, solange die Datei nicht lesbar oder nicht schreibbar ist.
+def _eintragen(eintrag: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Ein Eintrag ins Buch mit mehreren Versuchen, solange die Datei nicht lesbar oder nicht schreibbar ist.
 
     Nach dem letzten Versuch kommt der Fehler durch. Jede andere Ablehnung (schon beendet, unbekannt) sofort.
     """
     for versuch in range(5):
         try:
-            return aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis)
+            return eintrag()
         except (aufgaben.AufgabenFehler, OSError) as exc:
             # Jemand haelt die Datei; Windows laesst dann keinen Tausch zu. Beim Lesen macht das Buch daraus
             # einen eigenen Fehler.
@@ -789,6 +789,14 @@ def _beenden(kennung: Any, *, zustand: Any, ergebnis: str) -> dict[str, Any]:
                 raise
             time.sleep(0.2)
     raise AssertionError("unerreichbar: der letzte Versuch kehrt zurueck oder wirft")
+
+
+def _beenden(kennung: Any, *, zustand: Any, ergebnis: str) -> dict[str, Any]:
+    return _eintragen(lambda: aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis))
+
+
+def _schritt_abschliessen(kennung: str, nr: int, **ausgang: Any) -> dict[str, Any]:
+    return _eintragen(lambda: aufgaben.schritt_abschliessen(kennung, nr, **ausgang))
 
 
 def _eigene_aufgabe_beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
@@ -848,8 +856,8 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
             meldung = str(exc)
         except OSError:
             meldung = "start_fehlgeschlagen: Windows hat das Programm nicht gestartet"
-        aufgaben.schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
-                                      dauer_ms=int((time.monotonic() - start) * 1000))
+        _schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
+                              dauer_ms=int((time.monotonic() - start) * 1000))
     except (aufgaben.AufgabenFehler, OSError) as exc:
         if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
             meldung = BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)
@@ -938,8 +946,8 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 meldung = f"klick_ungewiss: der Klick kann angekommen sein ({exc})"
             except ToolError as exc:
                 meldung, grund = str(exc), str(exc).split(":", 1)[0]
-        aufgaben.schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
-                                      dauer_ms=int((time.monotonic() - start) * 1000))
+        _schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
+                              dauer_ms=int((time.monotonic() - start) * 1000))
     except (aufgaben.AufgabenFehler, OSError) as exc:
         if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
             grund = (BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)).split(":", 1)[0]
@@ -1225,7 +1233,7 @@ def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 def _schritt_ablehnen(kennung: str, nr: int, start: float, meldung: str) -> dict[str, Any]:
     """Schließt einen gebuchten Schritt, bei dem nichts gesendet wurde. Die Aufgabe selbst bleibt, wie sie ist."""
-    schritt = aufgaben.schritt_abschliessen(
+    schritt = _schritt_abschliessen(
         kennung, nr, ok=False, echt=False, meldung=meldung, dauer_ms=int((time.monotonic() - start) * 1000))
     return {"task_id": kennung, "schritt": schritt}
 
@@ -1351,9 +1359,16 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
         if art not in APP_SCHRITTE:
             raise
         ok, meldung = False, "start_fehlgeschlagen: Windows hat das Programm nicht gestartet"
-    schritt = aufgaben.schritt_abschliessen(
-        kennung, begonnen["nr"], ok=ok, echt=echt, meldung=meldung, dauer_ms=int((time.monotonic() - start) * 1000)
-    )
+    dauer_ms = int((time.monotonic() - start) * 1000)
+    try:
+        schritt = _schritt_abschliessen(kennung, begonnen["nr"], ok=ok, echt=echt, meldung=meldung, dauer_ms=dauer_ms)
+    except Exception:  # noqa: BLE001 - gleich warum: Nach dem Handeln darf nur das Nachtragen scheitern
+        if not echt:
+            raise
+        # Ein Fehler hiesse beim Gehirn "abgelehnt", obwohl gehandelt wurde. Darum derselbe Schritt, wie er im Buch
+        # stuende (Meldung ebenso gekuerzt), mit dem Merkmal, dass er dort fehlt.
+        schritt = {**begonnen, "ok": bool(ok), "echt": True, "meldung": meldung[:200], "dauer_ms": dauer_ms,
+                   "nicht_im_buch": True}
     return {"task_id": kennung, "schritt": schritt}
 
 
