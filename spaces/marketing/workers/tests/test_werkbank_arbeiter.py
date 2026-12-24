@@ -3051,7 +3051,7 @@ def test_konto_log_nennt_nur_zahlen(F, direkt, caplog):
         _konto_lauf(api, quelle, uhr, F)                                         # dieselben Zahlen: keine neue Zeile
     assert quelle.rufe == 2
     assert [(r.levelname, r.getMessage()) for r in caplog.records] == [
-        ("INFO", "Stimmen des Kontos: 1 gemeldet, 3 wegen ihrer Art nicht")]
+        ("INFO", "Stimmen des Kontos: 1 durchgelassen, 3 wegen ihrer Art nicht")]
     for s in KONTO_VIER:
         for wert in (s["kennung"], s["name"], s.get("art")):
             assert not wert or wert not in caplog.text

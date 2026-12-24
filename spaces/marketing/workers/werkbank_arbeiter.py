@@ -1509,7 +1509,7 @@ def _konto_lesen(c: _Lauf, jetzt: float) -> None:
     zahlen = (len(g["konto_offen"]), gelesen - len(stimmen))
     if zahlen != g["konto_arten_zahlen"]:
         g["konto_arten_zahlen"] = zahlen
-        LOG.info("Stimmen des Kontos: %d gemeldet, %d wegen ihrer Art nicht", *zahlen)
+        LOG.info("Stimmen des Kontos: %d durchgelassen, %d wegen ihrer Art nicht", *zahlen)
     _konto_melden(c, jetzt)
 
 
