@@ -89,6 +89,15 @@ Was die Meldungen bedeuten (bei `ok: false` die `meldung` **wörtlich** weiterge
 - „Diese Adresse ist über die Brücke nicht erlaubt.“: die Adresse liegt im eigenen Netz oder ist ungültig; die
   anderen Werkzeuge nehmen.
 - „Der Browser ist beschäftigt …“: ein anderer Aufruf läuft gerade; kurz warten.
+- „Der Arbeits-Tab steht jetzt auf einem anderen Rechner: …“: die Seite hat weitergeleitet (oft auf eine
+  Anmeldeseite oder von `example.org` auf `www.example.org`). Was dort steht, kam nicht zurück. Zum Lesen einen
+  neuen Aufruf **ohne** `goto` senden, zum Beispiel nur `snapshot`; der Betreiber sieht dann den neuen Rechner und
+  bestätigt ihn. Nicht dasselbe `goto` noch einmal senden, das leitet wieder weiter.
+- „Der Arbeits-Tab ist … nicht mehr der aktuelle Tab“ oder „… geschlossen worden“: den Aufruf mit `goto` neu
+  senden; die Brücke öffnet dafür einen neuen eigenen Tab.
+- „Die Erweiterung im Chrome am PC wartet auf die Freigabe …“, „Browser MCP ist am PC pausiert …“ oder „Chrome am
+  PC ist nicht verbunden …“: das kann nur der Betreiber am PC beheben. Wörtlich weitergeben und nicht wiederholen,
+  bis er sagt, dass es erledigt ist.
 - Stehen bei `ok: false` trotzdem `ergebnisse` dabei, sind das die Befehle, die vor dem Fehler noch liefen.
   `abgeschnitten: true` heißt: das Ergebnis ist gekürzt.
 

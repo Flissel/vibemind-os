@@ -54,9 +54,11 @@ if ($Remove) {
     $action = New-ScheduledTaskAction -Execute $pyw -Argument $argument -WorkingDirectory $root
     $logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
     # Dauerdienst: kein Zeitlimit, nie zwei Instanzen, bei Absturz jede Minute neu (bis 999 Mal).
+    # Priorität 4 = normal. Die Vorgabe der Aufgabenplanung (7) ist niedrig und vererbt sich an den Dienst und an
+    # das Browser-Programm, das er startet; unter Last reichen dann die Fristen eines Aufrufs nicht.
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Hidden `
         -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 0) `
-        -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+        -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -Priority 4
     Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $logon -Settings $settings -Force | Out-Null
     Write-Output ("Aufgabe angelegt: $taskName -> $pyw $argument (in $root); " +
         'Start mit Start-ScheduledTask oder bei Anmeldung')

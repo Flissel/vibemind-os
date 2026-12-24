@@ -1,0 +1,137 @@
+"""Browser-Brücke am PC: alles, was vom echten Browser-Programm abhängt (nur Standardbibliothek).
+
+Die Angaben hier sind am Programm selbst abgelesen (Paket ``PAKET`` in der Version ``VERSION``, Quelltext gelesen),
+nicht aus dessen Doku. Eine andere Version ist eine neue Änderung im Repo: ``kind_befehl`` startet nur genau diese.
+
+- Ein Werkzeug ``browser`` mit dem Argument ``commands``: Befehlszeilen, eine je Zeile. Die Brücke sendet je Aufruf
+  genau einen Befehl des Agenten (Zeilenumbrüche lässt ``pcb_befehle`` nicht durch).
+- ``tab new`` öffnet einen eigenen Hintergrund-Tab und antwortet ``✓ tab new — tab <nummer>``.
+- ``ABFRAGE`` (``tab list`` und ``get url`` in einem Aufruf) sagt, welcher Tab der aktuelle ist (``*`` am
+  Zeilenanfang) und auf welcher Adresse er steht (letzte Zeile). Hat sich die Seite während der Abfrage geändert,
+  hängt das Programm eine Schlusszeile ``Page: <adresse> — "<titel>"`` an; dann gilt deren Adresse. Titel schreibt
+  das Programm überall in Anführungszeichen ohne Zeilenumbruch; Fehlermeldungen der Seite können dagegen Zeilen
+  einschleusen, aber nur VOR der Ausgabe eines Schritts. ``stand`` verlangt deshalb genau eine Zeile mit ``*`` und
+  nimmt die Adresse nur vom Ende der Antwort.
+- Fehlt der Browser, wartet die Erweiterung auf die Freigabe oder ist sie pausiert, antwortet das Programm mit
+  einem festen Satz als ganzer Antwort. ``fehler_art`` erkennt nur diese ganzen Antworten, nie Text mitten in
+  einem Ergebnis.
+- Das Programm startet beim ersten Werkzeugaufruf einen eigenen Hintergrundprozess (einer je Benutzer), der die
+  Verbindung zur Erweiterung hält und nur auf dem PC selbst lauscht. Er endet mit dem Kindprozess der Brücke, wenn
+  dieser ihn gestartet hat, sonst von selbst nach zehn Minuten ohne verbundenes Programm.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+PAKET = "@browsermcp/mcp"
+VERSION = "2.5.0"
+WERKZEUG = "browser"
+ARGUMENT = "commands"
+TAB_NEU = "tab new"
+ABFRAGE = "tab list\nget url"
+
+# Alle Befehle, die das Programm in dieser Version kennt. Was davon nicht in ``pcb_befehle.KLASSEN`` steht, lehnt
+# die Brücke als unbekannt ab.
+PROGRAMM_BEFEHLE = ("goto", "back", "forward", "reload", "click", "hover", "drag", "scroll", "fill", "type", "press",
+                    "select", "check", "uncheck", "upload", "wait", "dialog", "tab", "browser", "snapshot", "find",
+                    "get", "screenshot", "pdf", "download", "eval", "console", "requests", "request", "cdp", "help")
+
+_HAKEN, _KREUZ, _STRICH = "\u2713", "\u2717", "\u2014"
+_TAB_NEU_ANTWORT = re.compile(rf"{_HAKEN} tab new {_STRICH} tab ([0-9]{{1,15}})(?:(?: in |; ).*)?")
+_SCHLUSSZEILE = re.compile(rf'Page: (\S+) {_STRICH} ".*"')
+_EIGENER_TAB = re.compile(r"\* ([0-9]{1,15}) ")
+_KOPPLUNG = re.compile(r"(?:[^\n]{1,80}: )?Click Allow in the Browser MCP extension's popup"
+                       r"(?:\. The code is ([0-9]{3} [0-9]{3}))?")
+_KEIN_BROWSER = "No browser is connected. "
+_PAUSIERT = "The user paused Browser MCP. "
+_VERSIONEN = ("The Browser MCP extension is outdated. ", "The Browser MCP extension is newer than this server. ")
+_KEIN_TAB = "There's no tab yet"
+
+
+def tab_nummer(antwort: str) -> int | None:
+    """Nummer des neuen Tabs aus der Antwort auf ``tab new``; ``None``, wenn die erste Zeile anders aussieht."""
+    treffer = _TAB_NEU_ANTWORT.fullmatch(antwort.split("\n", 1)[0]) if isinstance(antwort, str) else None
+    return int(treffer.group(1)) if treffer else None
+
+
+def stand(antwort: str) -> tuple[int, str] | None:
+    """Liest aus der Antwort auf ``ABFRAGE`` (Nummer des aktuellen Tabs, seine Adresse); ``None``, wenn unklar."""
+    if not isinstance(antwort, str):
+        return None
+    zeilen = antwort.split("\n")
+    neuer = None
+    if zeilen[-1].startswith("Page: "):
+        schluss = _SCHLUSSZEILE.fullmatch(zeilen.pop())
+        if schluss is None:
+            return None
+        neuer = schluss.group(1)
+    if len(zeilen) < 4 or not zeilen[0].startswith(f"{_HAKEN} tab list"):
+        return None
+    adresse = zeilen[-1]
+    if not zeilen[-2].startswith(f"{_HAKEN} get url") or not adresse or adresse.startswith(("Page: ", _HAKEN, _KREUZ)):
+        return None
+    adresse = neuer or adresse
+    sterne = [zeile for zeile in zeilen if zeile.startswith("* ")]
+    if len(sterne) != 1:
+        return None
+    treffer = _EIGENER_TAB.match(sterne[0])
+    if treffer is None:
+        return None
+    return int(treffer.group(1)), adresse
+
+
+def fehler_art(text: str | None) -> tuple[str, str | None]:
+    """Ordnet eine Fehlerantwort des Programms ein: (``art``, Code der Kopplung oder ``None``).
+
+    ``kein_browser``, ``kopplung``, ``pausiert`` und ``version`` nur, wenn die ganze Antwort der feste Satz des
+    Programms ist; ``kein_tab``, wenn eine gescheiterte Zeile den fehlenden Tab nennt; sonst ``sonst``.
+    """
+    if not isinstance(text, str) or not text:
+        return "sonst", None
+    zeilen = text.strip("\n").split("\n")
+    if all(_KOPPLUNG.fullmatch(zeile) for zeile in zeilen):
+        codes = [t.group(1) for t in map(_KOPPLUNG.fullmatch, zeilen) if t is not None and t.group(1)]
+        return "kopplung", (codes[0] if codes else None)
+    if len(zeilen) == 1:
+        if text.startswith(_KEIN_BROWSER):
+            return "kein_browser", None
+        if text.startswith(_PAUSIERT):
+            return "pausiert", None
+        if text.startswith(_VERSIONEN):
+            return "version", None
+    if any(zeile.startswith(f"{_KREUZ} step ") and _KEIN_TAB in zeile for zeile in zeilen):
+        return "kein_tab", None
+    return "sonst", None
+
+
+def kind_befehl(einstellung: Path) -> tuple[list[str] | None, str]:
+    """Befehl für den Kindprozess aus der Einstellung am PC; (``None``, Grund), wenn er nicht starten darf.
+
+    Die Einstellung nennt ``node`` (voller Pfad der Datei) und ``werkzeug_ordner`` (Ordner mit dem eingerichteten
+    Programm). Gestartet wird nur, wenn dort genau ``VERSION`` liegt. Der Grund nennt nie einen Pfad.
+    """
+    try:
+        daten = json.loads(einstellung.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None, "keine Angaben"
+    if not isinstance(daten, dict) or "node" not in daten or "werkzeug_ordner" not in daten:
+        return None, "keine Angaben"
+    node, ordner = daten["node"], daten["werkzeug_ordner"]
+    if not isinstance(node, str) or not os.path.isabs(node) or not os.path.isfile(node):
+        return None, "node fehlt"
+    if not isinstance(ordner, str) or not os.path.isabs(ordner):
+        return None, "Programm fehlt"
+    paket = Path(ordner, "node_modules", *PAKET.split("/"))
+    einstieg = paket / "dist" / "index.js"
+    if not einstieg.is_file():
+        return None, "Programm fehlt"
+    try:
+        angaben = json.loads((paket / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None, "andere Version"
+    if not isinstance(angaben, dict) or angaben.get("version") != VERSION:
+        return None, "andere Version"
+    return [node, str(einstieg)], "ok"

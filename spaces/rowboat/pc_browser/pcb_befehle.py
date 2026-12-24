@@ -187,6 +187,20 @@ def _goto_pruefen(text: str) -> tuple[str, str]:
     return ziel, f"goto {neu}"
 
 
+def ort_aus_adresse(adresse: object) -> str | None:
+    """Rechner einer Adresse, auf der der Arbeits-Tab steht; ``None``, wenn ``goto`` dorthin nicht erlaubt wäre.
+
+    Dieselben Regeln wie für ``goto``: nur http oder https, nur öffentliche Rechner. Leere Tabs (``about:blank``),
+    Seiten des Browsers selbst und Adressen im eigenen Netz ergeben ``None``.
+    """
+    if not isinstance(adresse, str) or not adresse or len(adresse) > MAX_ROH_ZEICHEN:
+        return None
+    try:
+        return _goto_pruefen(f"goto {adresse}")[0]
+    except Abgelehnt:
+        return None
+
+
 # Wörter, die in einem Lese-Befehl nach dem ersten Wort nie stehen dürfen: alles, was klickt, tippt oder gesperrt ist.
 _NICHT_IM_LESEN = frozenset(w for w, k in KLASSEN.items() if k in ("handeln", "gesperrt"))
 _MAX_SCHALTER_ZEICHEN = 20

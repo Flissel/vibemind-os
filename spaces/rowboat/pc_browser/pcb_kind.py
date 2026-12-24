@@ -6,9 +6,12 @@ Zeile, UTF-8. Zeilen ohne passende ``id`` (Meldungen des Programms) werden über
 erfolgreichen Starts; mit ``rufen(..., neu_starten=False)`` startet ``Kind`` nie einen Prozess, damit ein Aufrufer
 Befehle an genau eine Instanz binden kann.
 
+Die Frist von ``rufen`` gilt für alles zusammen: muss der Prozess erst starten, geht der Start von ihr ab.
+
 Unter Windows startet das Kind ohne Fenster in eigener Prozessgruppe; Fehlerausgabe geht nach ``DEVNULL`` und
 ``close_fds=True`` verhindert, dass es fremde Handles erbt. Beendet wird über ``taskkill /T /F`` samt Enkeln.
-Fehler sind ``KindFehler`` mit einer ``art``; die Nachricht nennt nur die Art, nie Inhalte.
+Fehler sind ``KindFehler`` mit einer ``art``; die Nachricht nennt nur die Art, nie Inhalte. Meldet das Programm
+selbst einen Fehler (``werkzeug``), steht dessen Text in ``KindFehler.text``, damit der Aufrufer ihn einordnen kann.
 """
 from __future__ import annotations
 
@@ -31,9 +34,10 @@ _WINDOWS = sys.platform == "win32"
 class KindFehler(RuntimeError):
     """Fehler beim Kindprozess; ``art`` ist ``start``, ``zeit``, ``beendet``, ``antwort`` oder ``werkzeug``."""
 
-    def __init__(self, art: str) -> None:
+    def __init__(self, art: str, text: str | None = None) -> None:
         super().__init__(f"Kindprozess: {art}")
         self.art = art
+        self.text = text
 
 
 def _lesen(ausgabe: IO[bytes], ziel: queue.Queue[bytes | None]) -> None:
@@ -75,23 +79,28 @@ class Kind:
             return self._prozess is not None and self._prozess.poll() is None
 
     def rufen(self, werkzeug: str, argumente: dict, zeitlimit_s: float, *, neu_starten: bool = True) -> str:
-        """Ruft ein Werkzeug. Mit ``neu_starten=False`` startet es nie einen Prozess: läuft keiner, ``beendet``."""
+        """Ruft ein Werkzeug. Mit ``neu_starten=False`` startet es nie einen Prozess: läuft keiner, ``beendet``.
+
+        ``zeitlimit_s`` gilt für Start und Aufruf zusammen.
+        """
         with self._sperre:
+            frist = time.monotonic() + zeitlimit_s
             if neu_starten:
-                self._bereit()
+                self._bereit(frist)
             elif not self.laeuft():
                 self._scheitern("beendet")
-            antwort = self._anfrage("tools/call", {"name": werkzeug, "arguments": argumente}, zeitlimit_s)
+            antwort = self._anfrage("tools/call", {"name": werkzeug, "arguments": argumente},
+                                    frist - time.monotonic())
             if "error" in antwort:
                 raise KindFehler("werkzeug")
             ergebnis = antwort.get("result")
             if not isinstance(ergebnis, dict):
                 self._scheitern("antwort")
-            if ergebnis.get("isError") is True:
-                raise KindFehler("werkzeug")
             teile = ergebnis.get("content")
             texte = [t["text"] for t in teile if isinstance(t, dict) and t.get("type") == "text"
                      and isinstance(t.get("text"), str)] if isinstance(teile, list) else []
+            if ergebnis.get("isError") is True:
+                raise KindFehler("werkzeug", "\n".join(texte) or None)
             if not texte:
                 self._scheitern("antwort")
             return "\n".join(texte)
@@ -132,11 +141,19 @@ class Kind:
 
     # --- intern -------------------------------------------------------------------------------------------
 
-    def _bereit(self) -> None:
-        """Startet den Prozess samt Handschlag, falls er nicht läuft."""
+    def _bereit(self, frist: float | None = None) -> None:
+        """Startet den Prozess samt Handschlag, falls er nicht läuft; ``frist`` (Uhr ``monotonic``) kürzt den Start.
+
+        Reicht die Zeit des Aufrufers nicht für den Start, ist das ``zeit`` und kein ``start``: das Programm ist dann
+        nicht kaputt, der Aufruf war nur zu knapp.
+        """
         if self.laeuft():
             return
         self.stoppen()
+        zeitlimit_s = self._start_zeitlimit_s
+        knapp = False
+        if frist is not None and frist - time.monotonic() < zeitlimit_s:
+            zeitlimit_s, knapp = frist - time.monotonic(), True
         flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP) if _WINDOWS else 0
         try:
             prozess = subprocess.Popen(self._befehl, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -151,11 +168,11 @@ class Kind:
         self._leser.start()
         try:
             self._anfrage("initialize", {"protocolVersion": PROTOKOLL_VERSION, "capabilities": {},
-                                         "clientInfo": CLIENT_INFO}, self._start_zeitlimit_s)
+                                         "clientInfo": CLIENT_INFO}, zeitlimit_s)
             self._senden({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        except KindFehler:
+        except KindFehler as e:
             self.stoppen()
-            raise KindFehler("start") from None
+            raise KindFehler("zeit" if knapp and e.art == "zeit" else "start") from None
         self._starts += 1
 
     def _scheitern(self, art: str) -> NoReturn:

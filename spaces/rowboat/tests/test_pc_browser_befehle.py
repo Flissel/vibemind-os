@@ -10,7 +10,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pc_browser"))
 
-from pcb_befehle import MAX_ROH_ZEICHEN, Abgelehnt, ausblenden, einordnen, ip_ist_lokal, kuerzen  # noqa: E402
+from pcb_befehle import (  # noqa: E402
+    MAX_ROH_ZEICHEN,
+    Abgelehnt,
+    ausblenden,
+    einordnen,
+    ip_ist_lokal,
+    kuerzen,
+    ort_aus_adresse,
+)
 
 WERT = "A1b2C3d4E5f6G7h8I9j0K1l2M3"
 
@@ -289,3 +297,34 @@ def test_ausblenden_schnell_bei_feindlichem_text(art):
 
 def test_kuerzen():
     assert kuerzen("abc", 3) == ("abc", False) and kuerzen("abcd", 3) == ("abc", True)
+
+
+# --- Ort des Arbeits-Tabs aus seiner Adresse -------------------------------------------------------------------
+
+@pytest.mark.parametrize("adresse, rechner", [
+    ("https://example.org/a?b=1#c", "example.org"),
+    ("http://Example.ORG:8080/", "example.org"),
+    ("https://www.example.org", "www.example.org"),
+])
+def test_ort_aus_adresse_oeffentlich(adresse, rechner):
+    assert ort_aus_adresse(adresse) == rechner
+
+
+@pytest.mark.parametrize("adresse", [
+    "about:blank", "chrome://settings/", "chrome-extension://abc/popup.html", "file:///C:/geheim.txt",
+    "view-source:https://example.org/", "data:text/html,x", "javascript:alert(1)",
+    "http://localhost:8080/", "http://127.0.0.1/", "http://192.168.1.5/", "http://10.0.0.7:3000/x",
+    "http://[::1]/", "https://user:geheim@example.org/", "", None, 5,
+])
+def test_ort_aus_adresse_nie_fuer_browserseiten_dateien_und_das_eigene_netz(adresse):
+    assert ort_aus_adresse(adresse) is None
+
+
+def test_ort_aus_adresse_lange_adressen_sind_in_ordnung():
+    assert ort_aus_adresse("https://example.org/suche?q=" + "a" * 5000) == "example.org"
+    assert ort_aus_adresse("https://example.org/" + "a" * MAX_ROH_ZEICHEN) is None      # über der Grenze für Befehle
+
+
+def test_ort_aus_adresse_gleicht_dem_ziel_von_goto():
+    for adresse in ("https://example.org/pfad", "http://sub.example.com:81/"):
+        assert ort_aus_adresse(adresse) == einordnen([f"goto {adresse}"], "z")[0][0].ziel

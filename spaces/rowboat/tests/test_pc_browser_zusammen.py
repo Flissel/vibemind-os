@@ -69,7 +69,8 @@ def aufbau(tmp_path):
         _GESTARTET.append(d)
 
         def protokoll() -> list[str]:
-            return datei.read_text(encoding="utf-8").splitlines() if datei.exists() else []
+            zeilen = datei.read_text(encoding="utf-8").splitlines() if datei.exists() else []
+            return [z for z in zeilen if z != "[stand]"]     # ohne die Abfragen von Tab und Adresse
 
         return d, frager, uhr, protokoll
 
@@ -106,13 +107,26 @@ def test_goto_einmal_erlaubt_danach_fragt_snapshot_fuer_dieses_ziel(aufbau):
     assert (a.ziele, a.mit_dauer, a.tab_unbekannt) == ((HB,), True, False)
 
 
-def test_werkzeugfehler_danach_fragt_der_naechste_lese_aufruf(aufbau):
-    d, frager, _uhr, protokoll = aufbau("erlauben_15", "erlauben")
+def test_werkzeugfehler_danach_prueft_der_naechste_lese_aufruf_den_ort_selbst(aufbau):
+    d, frager, _uhr, protokoll = aufbau("erlauben_15")
     r = d.ausfuehren([GA, "get fehler"], "z")
     assert (r["ok"], r["art"]) == (False, "fehler")
+    # Der Dienst fragt das Programm, wo der Tab steht: noch auf der freigegebenen Seite, also keine neue Frage.
     assert d.ausfuehren(["snapshot"], "z")["ok"] is True
-    assert len(frager.anfragen) == 2 and frager.anfragen[1].tab_unbekannt is True
+    assert len(frager.anfragen) == 1
     assert protokoll() == ["tab new", GA, "get fehler", "snapshot"]        # das Kind lief weiter, kein neuer Tab
+
+
+def test_freigabe_gilt_nicht_fuer_den_rechner_auf_den_die_seite_gesprungen_ist(aufbau):
+    d, frager, _uhr, protokoll = aufbau("erlauben_15", "erlauben")
+    r = d.ausfuehren([GA, "get wechsel"], "z")
+    assert (r["ok"], r["art"]) == (False, "anderer_rechner")
+    assert [x["befehl"] for x in r["ergebnisse"]] == [GA]
+    # Der nächste Lese-Aufruf zeigt dem Betreiber den neuen Rechner; die Freigabe für den alten deckt ihn nicht.
+    assert d.ausfuehren(["snapshot"], "z")["ok"] is True
+    a = frager.anfragen[1]
+    assert (a.ziele, a.tab_unbekannt) == (("anders.example",), False)
+    assert protokoll() == ["tab new", GA, "get wechsel", "snapshot"]
 
 
 def test_freigabe_laeuft_nach_15_minuten_ab(aufbau):

@@ -46,9 +46,20 @@ from pcb_befehle import (  # noqa: E402
     einordnen,
     ip_ist_lokal,
     kuerzen,
+    ort_aus_adresse,
 )
 from pcb_erlaubnis import Erlaubnis, einstellung_handeln, fragen_im_prozess  # noqa: E402
 from pcb_kind import Kind, KindFehler  # noqa: E402
+from pcb_werkzeug import (  # noqa: E402
+    ABFRAGE,
+    ARGUMENT,
+    TAB_NEU,
+    WERKZEUG,
+    fehler_art,
+    kind_befehl,
+    stand,
+    tab_nummer,
+)
 
 PORT = 8159
 KOPFZEILE = "X-PC-Browser-Key"
@@ -59,14 +70,14 @@ TRESOR_NAME = "PC_BROWSER_KEY"
 AUFRUF_BUDGET_S = 50.0
 BEFEHL_ZEITLIMIT_S = 20.0
 AUFLOESEN_ZEITLIMIT_S = 5.0
+# Frist für die Abfrage des Orts VOR der Bestätigung: kurz, damit dem Fenster und den Befehlen die Zeit bleibt.
+VORAB_ZEITLIMIT_S = 5.0
 # 10 Befehle zu 2000 Zeichen und 200 Zeichen Zweck brauchen als JSON mit ``\uXXXX``-Schreibung rund 121 300 Bytes.
 MAX_KOERPER = 130_000
 HANDLER_TIMEOUT_S = 15     # Lese-Zeitlimit je Verbindung (langsame oder hängende Absender)
-# Werkzeugname, Argument und Befehl für den eigenen Tab: alle drei laut Doku von Browser MCP; in Schritt 2 am
-# Programm selbst zu prüfen.
-WERKZEUG = "browser"
-ARGUMENT = "command"
-TAB_NEU = "tab new"
+# Werkzeugname, Argument, der Befehl für den eigenen Tab und die Abfrage des Stands kommen aus ``pcb_werkzeug``:
+# dort steht alles, was am Programm selbst abgelesen ist.
+LEERER_TAB = "about:blank"
 
 # Ungelesene Körper werden bis zu dieser Größe verworfen, damit Windows die Verbindung nicht per RST abbricht.
 _VERWERFEN_HOECHSTENS = 4 * MAX_KOERPER
@@ -76,6 +87,10 @@ _NICHT_EINGERICHTET = "Browser MCP ist am PC nicht eingerichtet."
 _ADRESSE_NICHT_ERLAUBT = "Diese Adresse ist über die Brücke nicht erlaubt."
 _CHROME_NICHT_VERBUNDEN = "Chrome am PC ist nicht verbunden. Chrome öffnen und die Erweiterung verbinden."
 _ZEIT_UM = "Die Zeit für diesen Aufruf ist um. Weniger Befehle in einen Aufruf legen."
+_TAB_GEWECHSELT = "Der Arbeits-Tab der Brücke ist nicht mehr der aktuelle Tab. Den Aufruf mit goto neu senden."
+_TAB_GESCHLOSSEN = "Der Arbeits-Tab ist geschlossen worden. Den Aufruf mit goto neu senden."
+_PAUSIERT = "Browser MCP ist am PC pausiert. Der Betreiber muss in der Erweiterung auf „Resume“ klicken."
+_VERSION = "Erweiterung und Browser-Werkzeug am PC passen nicht zusammen. Das richtet der Betreiber am PC."
 _UNLESBAR = {"ok": False, "meldung": "Anfrage nicht lesbar"}
 
 log = logging.getLogger("pc_browser")
@@ -102,6 +117,17 @@ def adressen_von(rechner: str) -> list[str]:
 
 def _aus(art: str, meldung: str, **weiter: Any) -> dict:
     return {"ok": False, "art": art, "meldung": meldung, **weiter}
+
+
+def _anderer_rechner(rechner: str) -> str:
+    return (f"Der Arbeits-Tab steht jetzt auf einem anderen Rechner: {rechner}. Um dort zu lesen, einen neuen "
+            "Aufruf ohne goto senden (zum Beispiel snapshot); der Betreiber bestätigt ihn am PC.")
+
+
+def _kopplung(code: str | None) -> str:
+    mitte = f"; dort muss der Code {code} stehen" if code else ""
+    return ("Die Erweiterung im Chrome am PC wartet auf die Freigabe. Der Betreiber klickt in ihrem Fenster auf "
+            f"„Allow“{mitte}. Danach noch einmal aufrufen.")
 
 
 def _ist_ip(text: str) -> bool:
@@ -131,7 +157,19 @@ class _ZeitUm(Exception):
 
 
 class Dienst:
-    """Führt Aufrufe aus, immer nur einen zugleich; hält fest, ob der eigene Arbeits-Tab offen ist."""
+    """Führt Aufrufe aus, immer nur einen zugleich; hält fest, ob der eigene Arbeits-Tab offen ist.
+
+    Vor dem ersten Befehl eines Aufrufs und nach jedem Befehl fragt der Dienst das Programm, welcher Tab der
+    aktuelle ist und auf welcher Adresse er steht. Kein Befehl geht hinaus, wenn der aktuelle Tab nicht der ist,
+    den der Dienst selbst geöffnet hat (auch kein ``goto``: es würde einen Tab des Betreibers umlenken). Ein
+    Ergebnis geht nur zurück, wenn der Tab auf einem Rechner steht, den dieser Aufruf dem Betreiber gezeigt hat
+    (die ``goto``-Ziele und, wenn der Aufruf nicht mit ``goto`` beginnt, der zuletzt bekannte Ort). Ein leerer Tab
+    ist immer in Ordnung. Sonst endet der Aufruf dort; der neue Ort geht an die Erlaubnis-Stelle, damit der
+    nächste Aufruf ihn am PC zeigt.
+
+    Grenze: Zwischen zwei Abfragen kann der Betreiber dem Programm einen seiner Tabs übergeben; der nächste Befehl
+    dieses Aufrufs liefe dann dort, sein Ergebnis bliebe aber zurück (die Abfrage danach sieht den fremden Tab).
+    """
 
     def __init__(self, *, erlaubnis: Erlaubnis, kind: Kind | None, log: logging.Logger,
                  befehl_zeitlimit_s: float = BEFEHL_ZEITLIMIT_S,
@@ -148,6 +186,8 @@ class Dienst:
         self._sperre = threading.Lock()
         self._tab_offen = False
         self._tab_start = 0      # ``kind.starts`` der Instanz, in der der Arbeits-Tab offen ist
+        self._tab_nr: int | None = None   # Nummer des Arbeits-Tabs laut Antwort auf ``TAB_NEU``
+        self._ort: str | None = None      # Rechner, den die Erlaubnis-Stelle zuletzt als Ort des Tabs kennt
         self._seit_tab_neu = 0   # Befehle, die seit ``TAB_NEU`` an das Kind gingen
 
     @property
@@ -183,6 +223,8 @@ class Dienst:
         if self._kind is not None:
             self._kind.stoppen()
         self._tab_offen = False
+        self._tab_nr = None
+        self._ort = None
 
     # --- intern -------------------------------------------------------------------------------------------
 
@@ -222,13 +264,29 @@ class Dienst:
             self._tab_offen = False
             self._tab_unbekannt()
 
+        # Steht der Arbeits-Tab noch, fragt der Dienst VOR der Entscheidung, ob er noch der aktuelle Tab ist und,
+        # wenn der Aufruf nicht mit ``goto`` beginnt, wo er steht: der Betreiber soll den Rechner sehen, auf dem
+        # gelesen würde, und eine Freigabe gilt nur für den Ort, an dem der Tab wirklich ist. Das ist der einzige
+        # Ruf ans Kind vor der Bestätigung; er startet nie einen Prozess, und seine Antwort verlässt den Dienst
+        # nicht.
+        if self._tab_offen:
+            halt = self._ort_vorab(kind, ende, nur_tab=liste[0].klasse == "oeffnen")
+            if halt is not None:
+                return halt
+
         # Die Bestätigung wird nicht verkürzt (das Fenster hat seine eigene Frist); der Rest wird danach geprüft.
+        # Was dieser Aufruf dem Betreiber zeigt: seine ``goto``-Ziele und, ohne ``goto`` am Anfang, der bekannte Ort.
+        gezeigt = {b.ziel for b in liste if b.klasse == "oeffnen" and b.ziel}
+        if liste[0].klasse != "oeffnen" and self._tab_offen and self._ort:
+            gezeigt.add(self._ort)
         entscheid = self._erlaubnis.entscheiden(liste, zweck_text)
         if not entscheid.erlaubt:
             return _aus(entscheid.art, entscheid.meldung)
 
         wort_jetzt = TAB_NEU.split()[0]
         chrome_frage = True   # Zeitablauf bei ``TAB_NEU`` oder dem ersten Befehl danach heißt: Chrome fehlt.
+        # Wahr, wenn der Tab seit der letzten Abfrage oder seit ``TAB_NEU`` in diesem Aufruf nicht unbeobachtet war.
+        geprueft = False
         try:
             # Arbeits-Tab: gehört zu genau einer Instanz des Kindprozesses. Neu, wenn noch keiner offen ist oder der
             # Kindprozess seither beendet oder neu gestartet wurde. Nur dieser Ruf darf das Kind starten; danach
@@ -236,19 +294,36 @@ class Dienst:
             if not (self._tab_offen and kind.laeuft() and kind.starts == self._tab_start):
                 rest = self._rest(ende)
                 self._tab_offen = False
+                self._tab_nr = None
+                self._ort = None
                 self._erlaubnis.tab_unbekannt()
-                kind.rufen(WERKZEUG, {ARGUMENT: TAB_NEU}, min(self._befehl_zeitlimit_s, rest), neu_starten=True)
+                # Die Frist gilt für Start und Befehl zusammen (``Kind.rufen``): der Start steckt in der Frist des
+                # Aufrufs.
+                antwort = kind.rufen(WERKZEUG, {ARGUMENT: TAB_NEU}, min(self._befehl_zeitlimit_s, rest),
+                                     neu_starten=True)
+                nummer = tab_nummer(antwort)
+                if nummer is None:
+                    raise KindFehler("antwort")
                 self._tab_start = kind.starts
+                self._tab_nr = nummer
                 self._tab_offen = True
                 self._seit_tab_neu = 0
+                geprueft = True
             for befehl in liste:
                 wort_jetzt = befehl.wort
                 self._rest(ende)
-                if befehl.klasse == "oeffnen" and befehl.ziel and not _ist_ip(befehl.ziel):
+                oeffnen = befehl.klasse == "oeffnen" and bool(befehl.ziel)
+                if oeffnen and not _ist_ip(befehl.ziel):
                     # Zweite Prüfung direkt vor dem Senden: die Bestätigung kann bis zu 35 s gedauert haben.
                     if not self._rechner_oeffentlich(befehl.ziel, ende):
                         self._tab_unbekannt()
                         return _aus("nicht_erlaubt", _ADRESSE_NICHT_ERLAUBT, ergebnisse=_ergebnisse(gelesen))
+                if not geprueft:
+                    # Seit der Abfrage vor der Bestätigung können bis zu 35 s vergangen sein. Vor ``goto`` zählt
+                    # nur, ob der eigene Tab der aktuelle ist; der Ort ändert sich mit dem Befehl ohnehin.
+                    halt = self._ort_pruefen(kind, ende, gezeigt, nach_goto=False, nur_tab=oeffnen)
+                    if halt is not None:
+                        return {**halt, "ergebnisse": _ergebnisse(gelesen)}
                 rest = self._rest(ende)
                 # Kein Befehl an eine andere Instanz als die des Arbeits-Tabs, und nie ein stiller Neustart.
                 if kind.starts != self._tab_start:
@@ -257,24 +332,126 @@ class Dienst:
                 self._seit_tab_neu += 1
                 text = kind.rufen(WERKZEUG, {ARGUMENT: befehl.text}, min(self._befehl_zeitlimit_s, rest),
                                   neu_starten=False)
+                # Das Ergebnis geht nur zurück, wenn der Tab danach noch der eigene ist und auf einem gezeigten
+                # Rechner steht: eine Seite kann während des Lesens weiterspringen.
+                halt = self._ort_pruefen(kind, ende, gezeigt, nach_goto=oeffnen)
+                if halt is not None:
+                    return {**halt, "ergebnisse": _ergebnisse(gelesen)}
+                geprueft = True
                 gelesen.append((befehl, text))
-                if befehl.klasse == "oeffnen" and befehl.ziel:
-                    self._erlaubnis.tab_gesetzt(befehl.ziel)
-                elif befehl.klasse == "handeln":
-                    self._erlaubnis.tab_unbekannt()
         except KindFehler as e:
             self._tab_unbekannt()
-            if not kind.laeuft() or kind.starts != self._tab_start:
+            programm = fehler_art(e.text) if e.art == "werkzeug" else ("sonst", None)
+            if not kind.laeuft() or kind.starts != self._tab_start or programm[0] == "kein_tab":
                 self._tab_offen = False
-            return self._kindfehler(e.art, wort_jetzt, chrome_frage, _ergebnisse(gelesen))
+            return self._kindfehler(e.art, wort_jetzt, chrome_frage, _ergebnisse(gelesen), programm)
         ergebnisse = _ergebnisse(gelesen)
         return {"ok": True, "ergebnisse": ergebnisse, "abgeschnitten": any(x["abgeschnitten"] for x in ergebnisse)}
 
+    def _ort_vorab(self, kind: Kind, ende: float, *, nur_tab: bool) -> dict | None:
+        """Fragt vor der Entscheidung nach dem Arbeits-Tab; ``None``, wenn der Aufruf weitergehen darf.
+
+        Ist der eigene Tab nicht mehr der aktuelle oder der Stand unklar, öffnet der Aufruf nach der Bestätigung
+        einen neuen Tab. Ohne ``nur_tab`` kennt der Dienst danach auch den Ort (öffentlicher Rechner, mit
+        Namensauflösung geprüft) oder hat ihn als unbekannt gemeldet, und der Aufruf endet ohne Fenster, wenn der
+        Tab auf einer Adresse steht, die über die Brücke nie gelesen wird. Immer ohne Fenster endet er, wenn die
+        Erweiterung nicht bereit ist.
+        """
+        try:
+            gefunden = stand(kind.rufen(WERKZEUG, {ARGUMENT: ABFRAGE}, min(VORAB_ZEITLIMIT_S, self._rest(ende)),
+                                        neu_starten=False))
+        except KindFehler as e:
+            self._tab_unbekannt()
+            programm = fehler_art(e.text) if e.art == "werkzeug" else ("sonst", None)
+            if programm[0] in ("kein_browser", "kopplung", "pausiert", "version"):
+                return self._kindfehler(e.art, "", False, [], programm)
+            self._tab_offen = False
+            return None
+        if gefunden is None or gefunden[0] != self._tab_nr:
+            self._tab_offen = False
+            self._tab_unbekannt()
+            return None
+        if nur_tab:
+            return None
+        adresse = gefunden[1]
+        if adresse == LEERER_TAB:
+            self._ort_melden(None)
+            return None
+        ort = ort_aus_adresse(adresse)
+        if ort is None or not (_ist_ip(ort) or self._rechner_oeffentlich(ort, ende)):
+            self._ort_melden(None)
+            return _aus("nicht_erlaubt", _ADRESSE_NICHT_ERLAUBT)
+        self._ort_melden(ort)
+        return None
+
+    def _ort_pruefen(self, kind: Kind, ende: float, gezeigt: set[str], *, nach_goto: bool,
+                     nur_tab: bool = False) -> dict | None:
+        """Fragt Tab und Adresse ab; ``None``, wenn der Aufruf weiterlaufen darf, sonst das Ergebnis zum Abbruch.
+
+        Meldet der Erlaubnis-Stelle den Ort: nach einem ``goto`` immer, sonst nur, wenn er sich geändert hat. Mit
+        ``nur_tab`` zählt nur, ob der eigene Tab der aktuelle ist.
+        """
+        rest = self._rest(ende)
+        if kind.starts != self._tab_start:
+            raise KindFehler("beendet")
+        gefunden = stand(kind.rufen(WERKZEUG, {ARGUMENT: ABFRAGE}, min(self._befehl_zeitlimit_s, rest),
+                                    neu_starten=False))
+        if gefunden is None:
+            self._tab_offen = False            # unklarer Stand: der nächste Aufruf öffnet einen neuen Tab
+            raise KindFehler("antwort")
+        nummer, adresse = gefunden
+        if nummer != self._tab_nr:
+            self._tab_offen = False
+            self._tab_unbekannt()
+            return _aus("tab_gewechselt", _TAB_GEWECHSELT)
+        if nur_tab:
+            return None
+        if adresse == LEERER_TAB:
+            self._ort_melden(None)
+            return None
+        ort = ort_aus_adresse(adresse)
+        if ort is None:
+            self._ort_melden(None)
+            return _aus("nicht_erlaubt", _ADRESSE_NICHT_ERLAUBT)
+        if ort in gezeigt:
+            if nach_goto:
+                self._ort = ort
+                self._erlaubnis.tab_gesetzt(ort)
+            else:
+                self._ort_melden(ort)
+            return None
+        self._ort_melden(ort)
+        return _aus("anderer_rechner", _anderer_rechner(ort))
+
+    def _ort_melden(self, ort: str | None) -> None:
+        """Gibt den Ort an die Erlaubnis-Stelle weiter, wenn er sich geändert hat."""
+        if ort == self._ort:
+            return
+        self._ort = ort
+        if ort is None:
+            self._erlaubnis.tab_unbekannt()
+        else:
+            self._erlaubnis.tab_gesetzt(ort)
+
     @staticmethod
-    def _kindfehler(art: str, wort: str, chrome_frage: bool, ergebnisse: list[dict]) -> dict:
-        """``zeit`` bei ``TAB_NEU`` oder beim ersten Befehl danach: Chrome fehlt; später: die Seite war zu langsam."""
+    def _kindfehler(art: str, wort: str, chrome_frage: bool, ergebnisse: list[dict],
+                    programm: tuple[str, str | None] = ("sonst", None)) -> dict:
+        """``zeit`` bei ``TAB_NEU`` oder beim ersten Befehl danach: Chrome fehlt; später: die Seite war zu langsam.
+
+        ``programm`` ist die Einordnung einer Fehlerantwort des Programms selbst (``pcb_werkzeug.fehler_art``).
+        """
         if art == "start":
             return _aus("nicht_eingerichtet", _NICHT_EINGERICHTET, ergebnisse=ergebnisse)
+        if programm[0] == "kein_browser":
+            return _aus("chrome_nicht_verbunden", _CHROME_NICHT_VERBUNDEN, ergebnisse=ergebnisse)
+        if programm[0] == "kopplung":
+            return _aus("kopplung", _kopplung(programm[1]), ergebnisse=ergebnisse)
+        if programm[0] == "pausiert":
+            return _aus("pausiert", _PAUSIERT, ergebnisse=ergebnisse)
+        if programm[0] == "version":
+            return _aus("version", _VERSION, ergebnisse=ergebnisse)
+        if programm[0] == "kein_tab":
+            return _aus("tab_geschlossen", _TAB_GESCHLOSSEN, ergebnisse=ergebnisse)
         if art == "zeit" and chrome_frage:
             return _aus("chrome_nicht_verbunden", _CHROME_NICHT_VERBUNDEN, ergebnisse=ergebnisse)
         if art == "zeit":
@@ -316,6 +493,7 @@ class Dienst:
         return fund[0]
 
     def _tab_unbekannt(self) -> None:
+        self._ort = None
         try:
             self._erlaubnis.tab_unbekannt()
         except Exception as e:  # noqa: BLE001 - nur der Typ
@@ -439,7 +617,8 @@ def _log_einrichten(datei: str | None) -> None:
 
 
 def _einstellungsdatei() -> Path:
-    """Schalter für ``handeln`` im Benutzerordner des PCs, außerhalb von Repo und Suchwurzeln."""
+    """Einstellung im Benutzerordner des PCs, außerhalb von Repo und Suchwurzeln: der Schalter für ``handeln``
+    und der Ort des Browser-Programms (``node``, ``werkzeug_ordner``). Der Ort wird nur beim Start gelesen."""
     lokal = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(lokal) / "VibeMind" / "pc-browser" / "einstellungen.json"
 
@@ -471,8 +650,10 @@ def main(argv: list[str] | None = None, *, tresor: Callable[[str], str | None] |
     fenster = [sys.executable, str(_HIER / "pcb_fenster.py")]
     erlaubnis = Erlaubnis(functools.partial(fragen_im_prozess, befehl=fenster),
                           handeln_an=functools.partial(einstellung_handeln, einstellung))
-    # Schritt 1: Browser MCP ist noch nicht eingerichtet, also kein Kindprozess.
-    dienst = Dienst(erlaubnis=erlaubnis, kind=None, log=log)
+    # Das Browser-Programm startet erst beim ersten bestätigten Aufruf, und nur in der festgelegten Version aus dem
+    # Ordner, den die Einstellung am PC nennt. Fehlt etwas davon, meldet jeder Aufruf „nicht eingerichtet“.
+    befehl, grund = kind_befehl(einstellung)
+    dienst = Dienst(erlaubnis=erlaubnis, kind=Kind(befehl) if befehl else None, log=log)
     handler = handler_bauen(einst, schluessel, dienst)
     del schluessel
     # Tailscale kann bei der Anmeldung später kommen als dieser Dienst: Bindung bis zu 1 h wiederholen.
@@ -490,7 +671,7 @@ def main(argv: list[str] | None = None, *, tresor: Callable[[str], str | None] |
         log.error("Bindung an %s:%d gescheitert – beendet.", einst.host, einst.port)
         return 3
     log.info("PC-Browser gestartet auf %s:%d (nur von %s), Browser MCP eingerichtet: %s", einst.host, einst.port,
-             einst.vm_ip, "ja" if dienst.eingerichtet else "nein")
+             einst.vm_ip, "ja" if dienst.eingerichtet else f"nein ({grund})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
