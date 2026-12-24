@@ -162,10 +162,11 @@ Szene mit Person zeigt das Kennzeichen „KI-generiert“: quer unten rechts (`e
 sicheren Zone, in der Zeile des Schilds der Stufe (`hoch.css`, x bis 940, y 252-300).
 
 **Zwischenspeicher am Rechner des Arbeiters** (`claw/video_figuren.py`; Ordner `WERKBANK_FIGUREN_ABLAGE`, sonst
-`<MARKETING_STIL_ABLAGE>/_figuren`, sonst im Temp-Verzeichnis), je Person `<kennung>/<fassung>/`, die Fassung ist die
-SHA-256 des Clips:
+`<MARKETING_STIL_ABLAGE>/_figuren`, sonst `vibemind_werkbank_figuren` im Temp-Verzeichnis), je Person
+`<kennung>/<fassung>/`, die Fassung ist die SHA-256 des Clips:
 
-- `clip.mp4`: der geholte Clip, gegen die Fassung geprueft.
+- `clip.mp4`: der geholte Clip, gegen die Fassung geprueft, hoechstens 48 MiB (50 331 648 Bytes, wie
+  `api/video_setup.PERSON_BYTES_MAX` beim Hochladen).
 - `bereit.mp4`: die ersten 10 Sekunden, quadratisch aus der Mitte, dem Anfang oder dem Ende der laengeren Kante,
   480 x 480, 25 Bilder je Sekunde, ohne Ton und Metadaten (`lippen.vorbereiten`). Unter 3 Sekunden gilt der Clip als
   nicht vorbereitbar.
@@ -181,12 +182,13 @@ SHA-256 des Clips:
 
 - `WERKBANK_LIPPEN_URL`: Adresse der Lippen-Laufzeit, nur `http://127.0.0.1:<port>`. Fehlt sie oder ist sie anders,
   ist der Baustein aus (eine andere Adresse meldet das Log). Im Startskript steht die Zeile auskommentiert.
-- `WERKBANK_LIPPEN_MAX_S`: Sekunden Lippen-Bewegung je Szene, Vorgabe 40, hoechstens 600; jeder andere Wert gilt als
-  40. Ein Fenster, das nicht mehr in den Rest passt, bekommt ganz das Standbild. Treffer im Speicher zaehlen nicht mit.
+- `WERKBANK_LIPPEN_MAX_S`: Sekunden Lippen-Bewegung je Szene, Vorgabe 40 (`lippen.max_s`). Ein Wert ueber 600 gilt
+  als 600; keine Zahl, keine endliche Zahl, 0 oder weniger gibt 40. Ein Fenster, das nicht mehr in den Rest passt,
+  bekommt ganz das Standbild. Treffer im Speicher zaehlen nicht mit.
 
 **Ein Lauf** (`lippen.Lippen.clip`): „laeuft“ heisst, `GET /healthz` antwortet in 5 Sekunden mit 200. Das Tonstueck des
 Fensters (WAV, ohne Neukodierung geschnitten) geht mit `bereit.mp4` an `POST /lipsync`, mit einer Gesamtfrist von
-900 Sekunden (`lippen.ZEIT_S`). Angenommen wird die Antwort nur als Video mit Bildspur, hoechstens 200 MB, mit einer
+900 Sekunden (`lippen.ZEIT_S`). Angenommen wird die Antwort nur als Video mit Bildspur, hoechstens 200 MiB, mit einer
 Dauer, die hoechstens 0,5 Sekunden vom Tonstueck abweicht. Es laeuft immer nur ein Lauf zur Zeit, auch ueber Prozesse:
 Die Sperrdatei wird exklusiv angelegt und alle 60 Sekunden aufgefrischt. Liegen geblieben ist sie erst nach 960
 Sekunden ohne Auffrischen (`lippen.SPERRE_S`). Auf die Sperre wird insgesamt hoechstens 1920 Sekunden gewartet
@@ -212,7 +214,13 @@ Personen und entfernt jede, die nicht mehr darin steht, aus dem Zwischenspeicher
 nichts. Im Ordner einer Szene liegt waehrend des Baus die Marke `person.marke`, ebenso im Spiegel des Renderers
 (`renders/szene-*`, Marke zuerst angelegt, zuletzt entfernt). Nach dem Bau einer Szene mit Person bleibt dort nur der
 Ton; nach einem Absturz raeumt das stuendliche Aufraeumen markierte Ordner und Spiegel, die aelter als 3600 Sekunden
-sind. Fertige Videos bleiben. Zeiten und Rueckweg: `docs/operations/2026-12-24-avatar-lippen-ausrollen.md`.
+sind. Eine vierte Stelle deckt kein Aufraeumen ab: Beim Zusammenfuegen holt der Arbeiter jeden Szenen-Clip (er zeigt
+die Person) nach `%LOCALAPPDATA%\VibeMind\werkbank\<aid8>\video` (`video_zusammen.arbeitsordner`).
+`video_zusammen.fertigstellen` entfernt im `finally` die Dateien, die es dort angelegt hat. Nach einem Absturz mitten im
+Zusammenfuegen bleiben sie liegen, ohne Marke; weder das stuendliche noch das taegliche Aufraeumen
+(`werkbank_ablage.aufraeumen`, nur `ton` und `auftrag`) sieht diesen Ordner. Ein spaeterer Versuch, dasselbe Video
+zusammenzufuegen, entfernt nur Dateien mit denselben Namen; den Rest leert der Betreiber von Hand. Fertige Videos
+bleiben. Zeiten und Rueckweg: `docs/operations/2026-12-24-avatar-lippen-ausrollen.md`.
 
 ## Probe nachspielen
 

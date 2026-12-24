@@ -9,8 +9,8 @@ Der Bau (Plan `docs/superpowers/plans/2026-12-24-avatar-lippen.md`, Entwurf
 
 - Migration 121 (`spaces/marketing/db/121_video_person.sql`, Prüfung `verify_121.sql`): Figuren der Art `person` mit
   Einwilligung, Name der Person und Ausschnitt.
-- In der `marketing-api` (`api/video_setup.py`, `api/oberflaeche/marke_video.py`): Person anlegen auf der Markenseite,
-  der Clip und die Liste der Personen für den Arbeiter.
+- In beiden `marketing-api`, am PC und auf der VM (`api/video_setup.py`, `api/oberflaeche/marke_video.py`): Person
+  anlegen auf der Markenseite, der Clip und die Liste der Personen für den Arbeiter.
 - Am Rechner des Arbeiters: den Zwischenspeicher für Personen (`claw/video_figuren.py`), den Lippen-Baustein
   (`workers/lippen.py`), Figur mit Clip und Kennzeichen (`claw/video_slides.py`, `video_werkbank/vorlagen/`), den
   Renderer (`workers/video_rendern.py`) und den Arbeiter (`workers/werkbank_arbeiter.py`).
@@ -21,6 +21,8 @@ Das Repo ist öffentlich: Hier stehen keine echten Namen, Adressen, Kennungen od
 `docs/operations/2026-12-16-video-setup-je-marke-ausrollen.md`. Zusätzlich:
 
 - `<commit>`: der gemergte Stand von vibemind-os mit diesem Zweig auf master.
+- `<vm>`: wie in der Liste vom 16.12.2026 (dort aus Welle 1b): ssh-Ziel der VM, auf der die zweite `marketing-api`
+  läuft. Nicht die Docker-VM am PC, in der die Lippen-Laufzeit läuft.
 - `<port>`: der Port, unter dem die Lippen-Laufzeit am Rechner des Arbeiters antwortet.
 - `<lippen-container>`: der Container der Lippen-Laufzeit oder ein anderer Container derselben Docker-VM, der `free`
   kennt.
@@ -35,8 +37,8 @@ und im `WORKBOARD.md` setzen und sofort committen. Bei fremdem aktivem Claim nic
 **Hinweis zum Zusammenführen:** Ein anderer lokaler Zweig fügt direkt hinter der Zeile mit `WERKBANK_STIMME` im
 Startskript eine weitere Einstellung der Stimme ein; beide Einfügungen gehören an diese Stelle, nacheinander.
 
-**Reihenfolge in einem Satz:** erst lesen, was im Setup der Marken steht (Abschnitt 1), dann 121 mit Probe, dann die
-API, dann der Arbeiter ohne Schalter (Abschnitt 3), dann der Messlauf (Abschnitt 2), erst danach der Schalter
+**Reihenfolge in einem Satz:** erst lesen, was im Setup der Marken steht (Abschnitt 1), dann 121 mit Probe, dann beide
+APIs, dann der Arbeiter ohne Schalter (Abschnitt 3), dann der Messlauf (Abschnitt 2), erst danach der Schalter
 (Abschnitt 4) und die erste Person (Abschnitt 5).
 
 ## 1. Was sich ändert, sobald der Arbeiter neu startet
@@ -120,14 +122,15 @@ print('Ergebnis:', lippen.bewegen(url, mess / 'bereit.mp4', ton, mess / f'lippen
 print('Dauer:', round(time.monotonic() - start), 's')
 ```
 
-`Ergebnis: True` heißt: Die Antwort ist ein Video mit Bildspur, und ihre Dauer weicht höchstens 0,5 Sekunden vom Ton
-ab. `False` heißt abgelehnt oder kein passendes Video. `ZEITLIMIT` heißt: Nach 900 Sekunden kam keine vollständige
-Antwort. Bei 30 Sekunden Ton ist der vorbereitete Clip (10 Sekunden) kürzer als der Ton. `lippen-30.mp4` darum
-ansehen: Springt das Bild?
+`Ergebnis: True` heißt: Die Antwort ist ein Video mit Bildspur, höchstens 200 MiB groß, und ihre Dauer weicht
+höchstens 0,5 Sekunden vom Ton ab. `False` heißt abgelehnt oder kein passendes Video. `ZEITLIMIT` heißt: Nach 900
+Sekunden kam keine vollständige Antwort. Bei 30 Sekunden Ton ist der vorbereitete Clip (10 Sekunden) kürzer als der
+Ton. `lippen-30.mp4` darum ansehen: Springt das Bild?
 
-**Abbruch,** wenn frei unter 300 MB und Swap unter 1 GB fällt, oder nach 20 Minuten. Dann den Ausschnitt mit Strg+C
-beenden und die Laufzeit so anhalten, wie sie gestartet wurde (Betreiber oder Koordination). Das Ende des Ausschnitts
-allein beendet die Rechnung in der Laufzeit nicht.
+**Abbruch,** sobald eine dieser Bedingungen eintritt; eine genügt: frei fällt unter 300 MiB, Swap fällt unter
+1024 MiB (`free -m` zählt in MiB), oder 20 Minuten sind um. Dann den Ausschnitt mit Strg+C beenden und die Laufzeit
+so anhalten, wie sie gestartet wurde (Betreiber oder Koordination). Das Ende des Ausschnitts allein beendet die
+Rechnung in der Laufzeit nicht.
 
 **d) Eintragen:**
 
@@ -136,7 +139,7 @@ allein beendet die Rechnung in der Laufzeit nicht.
 | 1 | 8 s | | | | | |
 | 2 | 30 s | | | | | |
 
-Dazu: frei und Swap vor dem ersten Lauf, und welche Dienste in dieser Zeit auf der VM liefen.
+Dazu: frei und Swap vor dem ersten Lauf, und welche Dienste in dieser Zeit in der Docker-VM liefen.
 
 **e) Entscheidung danach** (Betreiber, mit der Koordination):
 
@@ -203,12 +206,19 @@ zeigt `ohne_121` `f`. Dazu, liest nur: `printf '%s\n' "SELECT marketing.video_fi
 
 121 hat keine eigene Rückweg-Datei. Es ist additiv und bleibt stehen (Abschnitt 6).
 
-### b) `marketing-api` am Rechner der Datenbank und am PC
+### b) `marketing-api` am PC und auf der VM
 
-Je Rechner mit eigenem Ja, auf `<commit>` und neu gestartet, wie in der Liste vom 16.12.2026, Schritt 3. Erst nach a):
-Ohne 121 antwortet die Liste der Personen mit 503.
+Beide `marketing-api` bekommen `<commit>` und werden neu gestartet, je Rechner mit eigenem Ja, genau wie in der Liste
+vom 16.12.2026, Schritt 3: **a) PC** im `<marketing-checkout-pc>`; **b) VM** (`<vm>`) erst, nachdem `<commit>` auf
+`origin` liegt (Push mit eigenem Ja). Beide Rechner, denn die App kann auf jede der beiden zeigen. Erst nach a).
 
-Erfolg: `/api/health` antwortet 200. Die Markenseite zeigt im Abschnitt „Video“ das Formular „Neue Person als Figur“.
+Laufen API oder Arbeiter mit dem neuen Stand, bevor 121 eingespielt ist: Die Liste der Personen antwortet mit 503;
+das Hochladen einer Person scheitert mit 503 und entfernt den Ordner, den es eben angelegt hat; der Arbeiter schreibt
+„Liste der Personen nicht lesbar“ ins Log, löscht nichts und versucht es nach 600 Sekunden
+(`PERSONEN_FEHLER_ABSTAND_S`) erneut.
+
+Erfolg (liest nur), auf beiden Rechnern: `/api/health` antwortet 200. Die Markenseite zeigt im Abschnitt „Video“ das
+Formular „Neue Person als Figur“.
 
 ### c) Werkbank-Arbeiter
 
@@ -232,8 +242,8 @@ Eigenes Ja. Im Startskript vor `WERKBANK_LIPPEN_URL` das `#` entfernen und den P
 ist nur `http://127.0.0.1:<port>`. Jede andere Adresse gilt als nicht gesetzt; im Log steht dann „Lippen: Adresse der
 Laufzeit nicht erlaubt“, und Videos mit Personen warten. Danach den Arbeiter neu starten.
 
-Wahlweise `WERKBANK_LIPPEN_MAX_S`: Sekunden Lippen-Bewegung je Szene, Vorgabe 40, höchstens 600. Jeder andere Wert
-gilt als 40.
+Wahlweise `WERKBANK_LIPPEN_MAX_S`: Sekunden Lippen-Bewegung je Szene, Vorgabe 40 (`lippen.max_s`). Ein Wert über 600
+gilt als 600. Keine Zahl, keine endliche Zahl, 0 oder weniger gibt 40.
 
 **Was das Werk zeigt.** Jeder Hinweis kommt einmal je Werk und Tag. Die Sätze stehen in
 `workers/werkbank_arbeiter.py`:
@@ -264,9 +274,9 @@ Figur zeigt bewegte Lippen (Abschnitt 5 c).
 
 - Die Einwilligung liegt vor. Ist die Person nicht der Betreiber, schriftlich. Das Schriftstück liegt in Stufe 1 nicht
   im Haus; die Markenseite hält nur fest, wer wann bestätigt hat.
-- Der Clip zeigt das Gesicht von vorn, ruhig, 10 bis 20 Sekunden, höchstens 48 MB, MP4 oder MOV. Genommen werden die
-  ersten 10 Sekunden, als Quadrat aus der Mitte, dem Anfang oder dem Ende der längeren Kante. Unter 3 Sekunden lässt
-  er sich nicht vorbereiten.
+- Der Clip zeigt das Gesicht von vorn, ruhig, 10 bis 20 Sekunden, höchstens 48 MiB (50 331 648 Bytes; die Meldung
+  der Seite sagt „48 MB“), MP4 oder MOV. Genommen werden die ersten 10 Sekunden, als Quadrat aus der Mitte, dem
+  Anfang oder dem Ende der längeren Kante. Unter 3 Sekunden lässt er sich nicht vorbereiten.
 - Hochgeladen wird nur über die `marketing-api`, von der der Arbeiter holt (Prüfung wie in der Liste vom 16.12.2026,
   Schritt 5 Punkt 2). Der Clip liegt nur in der Ablage dieser API.
 
@@ -289,9 +299,10 @@ hochgeladen wurde; nur dort liegt der Clip. Zeile und Clip an der API gehen sofo
 danach, denn das Setup nennt sie nicht mehr. Die Marke hat dann keine Figur gewählt; ihre Videos nehmen die Vorgabe
 des Rechners (heute `tux`), wenn sie für die Marke frei ist, sonst laufen sie ohne Figur.
 
-Am Rechner des Arbeiters liegen Kopien an drei Stellen:
+Am Rechner des Arbeiters liegen Kopien an vier Stellen:
 
-- **Zwischenspeicher** (`WERKBANK_FIGUREN_ABLAGE`, sonst `<MARKETING_STIL_ABLAGE>\_figuren`): Clip, vorbereiteter
+- **Zwischenspeicher** (`WERKBANK_FIGUREN_ABLAGE`, sonst `<MARKETING_STIL_ABLAGE>\_figuren`, sonst
+  `vibemind_werkbank_figuren` im Temp-Verzeichnis): Clip, vorbereiteter
   Clip, Standbilder, Lippen-Clips. Der Arbeiter liest beim Start und danach höchstens stündlich
   (`PERSONEN_ABSTAND_S`, 3600 s) die Liste der Personen und entfernt jede Person, die nicht mehr darin steht. Lässt
   sich die Liste nicht lesen, wird nichts gelöscht; der nächste Versuch kommt nach `PERSONEN_FEHLER_ABSTAND_S` (600 s).
@@ -304,15 +315,23 @@ Am Rechner des Arbeiters liegen Kopien an drei Stellen:
 - **Spiegel des Renderers** (`video_werkbank\renders\szene-<8 Zeichen>` im Checkout): Der Renderer legt die Marke
   zuerst an und entfernt sie zuletzt. Nach einem Absturz entfernt das stündliche Aufräumen markierte Spiegel, die
   älter als `LIPPEN_RESTE_S` sind.
+- **Ordner zum Zusammenfügen** (`%LOCALAPPDATA%\VibeMind\werkbank\<auftrag>\video`): Sind alle Szenen fertig, holt
+  der Arbeiter jeden Szenen-Clip hierher und fügt daraus das Video. Die Clips zeigen die Person. Im Normalfall
+  entfernt er danach jede Datei, die er dort angelegt hat, auch wenn das Zusammenfügen scheitert. Nach einem Absturz
+  mitten im Zusammenfügen bleiben sie liegen, ohne Marke. Kein Aufräumen deckt diesen Ordner ab, weder das stündliche
+  noch das tägliche. Ein späterer Versuch, dasselbe Video zusammenzufügen, entfernt nur Dateien mit denselben Namen.
+  Was dann noch liegt, bleibt, bis der Ordner von Hand geleert wird (eigenes Ja).
 
-**Schlimmster Fall,** solange die Liste lesbar ist und ein Arbeiter läuft. Aufgeräumt wird am Anfang eines
-Durchlaufs; zwischen zwei Durchläufen liegen 30 Sekunden (`TAKT_S`).
+**Schlimmster Fall** für die ersten drei Stellen, solange die Liste lesbar ist und ein Arbeiter läuft. Für den Ordner
+zum Zusammenfügen gibt es keine Frist (siehe oben). Aufgeräumt wird am Anfang eines Durchlaufs; zwischen zwei
+Durchläufen liegen 30 Sekunden (`TAKT_S`).
 
 - Zwischenspeicher: spätestens `PERSONEN_ABSTAND_S` (eine Stunde) plus die Dauer des gerade laufenden Durchlaufs plus
   30 Sekunden nach dem Widerruf.
 - Reste nach einem Absturz: spätestens `LIPPEN_RESTE_S` + `PERSONEN_ABSTAND_S` (zwei Stunden) plus die Dauer eines
   Durchlaufs plus 30 Sekunden nach der letzten Datei im Ordner.
-- Zusammen also rund zwei Stunden. Eine Szene, die beim Widerruf schon gebaut wird, baut mit der Person zu Ende.
+- Für diese drei Stellen zusammen also rund zwei Stunden. Eine Szene, die beim Widerruf schon gebaut wird, baut mit
+  der Person zu Ende.
 
 Es bleiben: fertige Szenen und Videos mit der Person an der API, mit ihrem Kennzeichen. Die Markenseite sagt das beim
 Widerrufen („Fertige Videos mit dieser Person bleiben bestehen.“).
@@ -327,7 +346,8 @@ Je Schritt mit eigenem Ja.
 - **Andere Figur:** im Setup der Marke eine andere Figur wählen und speichern. Das wirkt ohne Neustart für die nächsten
   Szenen.
 - **Person entfernen:** widerrufen (Abschnitt 5 d).
-- **Ganz zurück:** den vorigen Stand auschecken und API und Arbeiter neu starten, wie in der Liste vom 16.12.2026. Der
+- **Ganz zurück:** den vorigen Stand auschecken und beide `marketing-api` (am PC und auf der VM) und den Arbeiter neu
+  starten, wie in der Liste vom 16.12.2026. Der
   alte Arbeiter liest die Figur nicht aus dem Setup und räumt den Zwischenspeicher der Personen nicht auf. Darum vorher
   jede Person widerrufen und das Aufräumen abwarten (Abschnitt 5 d), oder den Zwischenspeicher danach von Hand leeren
   (eigenes Ja).
@@ -339,10 +359,11 @@ Je Schritt mit eigenem Ja.
 - Ob die Lippen-Laufzeit einen Auftrag zur Zeit bearbeitet. Der Arbeiter schickt nie zwei zugleich (Sperrdatei). Nach
   einem Zeitlimit bleibt die Sperrdatei liegen, bis sie verfällt (960 Sekunden ohne Auffrischen); ob die Laufzeit dann
   noch am alten Auftrag rechnet, ist offen.
-- Hochladen von 48 MB über den Weg zum Mini-PC. Zwischenstationen können kleinere Grenzen haben.
+- Hochladen von 48 MiB über den Weg zur API. Zwischenstationen können kleinere Grenzen haben.
 - Wie die Lippen bei einem Clip aus dem Alltag aussehen. Die Probe hatte ein ruhiges Gesicht von vorn.
 - Die Lage des Kennzeichens in einem echten Video: quer unten rechts, hochkant oben rechts in der sicheren Zone.
-- Ein Widerruf von Anfang bis Ende, bis der Zwischenspeicher am Rechner des Arbeiters leer ist.
+- Ein Widerruf von Anfang bis Ende, bis der Zwischenspeicher am Rechner des Arbeiters leer ist. Danach von Hand in
+  `%LOCALAPPDATA%\VibeMind\werkbank\*\video` nachsehen: Dort räumt kein Durchlauf auf (Abschnitt 5 d).
 - Der Lippen-Clip in der Figur ist mit einem echten Render nur quer und in der Figur des Rahmens belegt
   (`workers/tests/test_video_rendern.py::test_echter_render_zeigt_clip`), hochkant und im Schritt `avatar` nicht.
 
@@ -365,5 +386,6 @@ Je Schritt mit eigenem Ja.
   ist ein Lippen-Aufruf: Er wartet höchstens `WARTEN_MAX_S` (1920 s) auf die Sperre und tauscht höchstens `ZEIT_S`
   (900 s) mit der Laufzeit aus, zusammen 2820 s; danach frischt der Arbeiter die Marke auf. Das gilt nur, solange diese
   beiden Werte in `workers/lippen.py` so bleiben.
-- Nach einem Absturz mitten im Zusammenfügen eines Videos können geholte Szenen-Clips im Arbeitsordner des Auftrags
-  (`<auftrag>\video`) liegen bleiben. Sie tragen keine Marke, und das stündliche Aufräumen sieht sie nicht.
+- Nach einem Absturz mitten im Zusammenfügen eines Videos bleiben die geholten Szenen-Clips im Ordner zum
+  Zusammenfügen (`<auftrag>\video`) liegen. Sie zeigen die Person, tragen keine Marke, und kein Aufräumen deckt den
+  Ordner ab; sicher leer wird er nur von Hand (Abschnitt 5 d).
