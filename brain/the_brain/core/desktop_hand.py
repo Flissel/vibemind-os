@@ -23,8 +23,8 @@ WERKZEUG = "desktop_hand_klick"
 EREIGNIS = "desktop.hand"
 GRENZE = 20000
 _ZAEHLER = itertools.count(1)
-_GRUENDE = ("not_aus", "aufgabe_laeuft", "gesperrt", "fenster_unlesbar", "dienst_fehler", "dienst_nicht_erreichbar",
-            "dienst_veraltet", "konfiguration", "eingabe_ungueltig")
+_GRUENDE = ("not_aus", "aufgabe_laeuft", "gesperrt", "fenster_unlesbar", "klick_ungewiss", "dienst_fehler",
+            "dienst_nicht_erreichbar", "dienst_veraltet", "konfiguration", "eingabe_ungueltig")
 
 
 def kontext() -> Any:
