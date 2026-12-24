@@ -27,6 +27,7 @@ from .einstellungen import Einstellungen
 
 ZEILE_HOECHSTENS = 8192
 TAKT_S = 0.02
+PORT_FRIST_S = 1.0               # so lange darf der Port noch belegt sein, wenn sonst alles vorbei ist
 
 _DURCHGEREICHT = ("SystemRoot", "SystemDrive", "windir", "ComSpec", "PATHEXT", "TEMP", "TMP", "USERPROFILE", "HOMEDRIVE",
                   "HOMEPATH", "LOCALAPPDATA", "APPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)",
@@ -102,6 +103,7 @@ class Programm:
         self._port = gehirn_port
         self._leser = Zeilenleser()
         self._sperre = threading.Lock()          # zwei Lesefäden und ``merkmale`` an einem Zeilenleser
+        self._leer_seit: float | None = None     # seit wann nur noch der Port fehlt
         self._job = _Job()
         try:
             self._prozess = subprocess.Popen(
@@ -147,7 +149,10 @@ class Programm:
         self._job.beenden()
 
     def aufgeraeumt(self, frist_s: float) -> bool:
-        """Ob alles vorbei ist: Hauptprozess weg, Kindprozesse beendet, Port frei, Ausgabe gelesen.
+        """Ob alles vorbei ist: Hauptprozess weg, Kindprozesse beendet, Ausgabe gelesen, Port frei.
+
+        Fehlt nur noch der Port, gilt das ``PORT_FRIST_S`` lang. Danach gehört er jemand anderem, denn von uns läuft
+        nichts mehr, das ihn halten könnte.
 
         Auf den Hauptprozess wird gewartet, die übrigen werden nach ihm beendet. Die Frist gilt für alles zusammen.
         """
@@ -168,7 +173,11 @@ class Programm:
         if self.laeuft():
             return False
         self._job.beenden()
-        return self._job.leer() and not any(f.is_alive() for f in self._faeden) and port_frei(self._port)
+        if not self._job.leer() or any(f.is_alive() for f in self._faeden):
+            return False
+        if self._leer_seit is None:
+            self._leer_seit = time.monotonic()
+        return port_frei(self._port) or time.monotonic() - self._leer_seit >= PORT_FRIST_S
 
 
 def _lesen(strom: BinaryIO, melden: Callable[[str], None], sperre: threading.Lock) -> None:

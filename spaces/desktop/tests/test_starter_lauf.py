@@ -95,7 +95,7 @@ class Buehne:
             datei.write_bytes(b"")
         self.jetzt = 1000.0
         self.merkmale = Merkmale()
-        self.rest = False                            # hält jemand Port oder Ausgabe noch?
+        self.rest = False                            # läuft noch ein Rest, oder hält jemand die Ausgabe?
         self.not_aus = lambda: False
         self.abo = lambda: True
         self.port = lambda: True

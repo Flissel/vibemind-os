@@ -2,7 +2,8 @@
 
 Es läuft höchstens einer. Ein Faden bereitet die Ziel-App vor, startet das fremde Programm und sieht danach im Takt
 nach, ob er es beenden muss: Stopp, Not-Aus, eigene Uhr, oder niemand fragt mehr nach dem Stand. Beendet ist ein
-Lauf erst, wenn das Programm samt Kindprozessen weg und sein Port frei ist; bis dahin beginnt nichts Neues.
+Lauf erst, wenn das Programm samt Kindprozessen weg ist; bis dahin beginnt nichts Neues. Auf seinen Port wird danach
+nur kurz gewartet: Ist er dann noch belegt, hält ihn jemand anderes, und erst der nächste Lauf wird abgewiesen.
 
 Den Port fragt immer nur einer: ``port_frei`` belegt ihn kurz, und ein zweiter Frager oder das anlaufende Programm
 hielte das für einen fremden Halter. Vor einem Lauf geschieht es unter der Sperre, ab dann nur noch in seinem Faden.
@@ -248,7 +249,7 @@ def _aufraeumen(lauf: _Lauf, programm: Programm) -> None:
             programm.beenden()
             if programm.aufgeraeumt(AUFRAEUMEN_S):
                 return
-            hinweis = "Prozess, Ausgabe oder Port"
+            hinweis = "Prozess oder Ausgabe"
         except Exception as fehler:  # noqa: BLE001 - aufgeben hieße, einen Rest als beendet zu melden
             hinweis = type(fehler).__name__
         if not gemeldet:

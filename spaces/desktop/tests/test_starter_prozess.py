@@ -17,7 +17,7 @@ import pytest
 
 from spaces.desktop.starter import prozess
 from spaces.desktop.starter.einstellungen import Einstellungen
-from spaces.desktop.starter.prozess import Programm, aufruf, port_frei, umgebung
+from spaces.desktop.starter.prozess import PORT_FRIST_S, Programm, aufruf, port_frei, umgebung
 
 nur_windows = pytest.mark.skipif(sys.platform != "win32", reason="Das fremde Programm und der Job gibt es nur unter Windows")
 
@@ -331,24 +331,45 @@ def test_ein_kind_das_den_port_noch_haelt_wird_abgeraeumt(buehne):
     assert p.endwert() == 0 and p.merkmale().gesagt == "fertig"
 
 
-@nur_windows
-def test_ein_fremder_halter_des_ports_bleibt_unberuehrt(buehne):
+@pytest.fixture
+def fremder():
+    """Ein Prozess außerhalb des Jobs, der einen freien Port hält."""
     port = _freier_port()
-    fremder = subprocess.Popen([PYTHON, str(STELLVERTRETER), "--kind", str(port)], stdin=subprocess.DEVNULL)
+    halter = subprocess.Popen([PYTHON, str(STELLVERTRETER), "--kind", str(port)], stdin=subprocess.DEVNULL)
     try:
         _bis(lambda: not port_frei(port), "Der Fremde hält den Port")
-        p = buehne.starten(port=port)
-        _bis(lambda: not p.laeuft(), "Hauptprozess zu Ende")
-        beginn = time.monotonic()
-        assert p.aufgeraeumt(0.5) is False
-        assert time.monotonic() - beginn < 2
-        p.beenden()
-        assert p.aufgeraeumt(0) is False
-        assert fremder.poll() is None
-        socket.create_connection(("127.0.0.1", port), timeout=2).close()
+        yield halter, port
     finally:
-        fremder.kill()
-        fremder.wait(GEDULD_S)
+        halter.kill()
+        halter.wait(GEDULD_S)
+
+
+@nur_windows
+def test_ein_fremder_halter_des_ports_haelt_nichts_auf_und_bleibt_unberuehrt(buehne, fremder):
+    """Ist der Job leer, gehört der Port jemand anderem. Eine kurze Frist bekommt er trotzdem."""
+    halter, port = fremder
+    p = buehne.starten(port=port, ausgabe="say: fertig\n")
+    _bis(lambda: not p.laeuft(), "Hauptprozess zu Ende")
+    beginn = time.monotonic()
+    assert p.aufgeraeumt(0) is False
+    assert p.aufgeraeumt(PORT_FRIST_S / 2) is False         # Die Frist gilt über mehrere Aufrufe hinweg.
+    assert p.aufgeraeumt(GEDULD_S) is True
+    assert PORT_FRIST_S <= time.monotonic() - beginn < PORT_FRIST_S + 3
+    assert p.endwert() == 0 and p.merkmale().gesagt == "fertig"
+    assert halter.poll() is None and not port_frei(port)
+    socket.create_connection(("127.0.0.1", port), timeout=2).close()
+    assert p.aufgeraeumt(0) is True
+
+
+@nur_windows
+def test_solange_der_job_nicht_leer_ist_laeuft_die_frist_nicht(buehne, fremder, monkeypatch):
+    _, port = fremder
+    p = buehne.starten(port=port)
+    leer = p._job.leer
+    monkeypatch.setattr(p._job, "leer", lambda: False)
+    assert p.aufgeraeumt(PORT_FRIST_S + 0.5) is False
+    monkeypatch.setattr(p._job, "leer", leer)
+    assert p.aufgeraeumt(PORT_FRIST_S / 2) is False
     assert p.aufgeraeumt(GEDULD_S) is True
 
 

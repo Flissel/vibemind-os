@@ -243,6 +243,20 @@ def test_ein_stopp_mitten_im_lauf_raeumt_alles_ab(brain, echt, werkstatt):  # no
     assert ende(brain, auftrag(brain))["zustand"] == "fertig"
 
 
+def test_nimmt_ein_fremder_den_port_waehrend_des_laufs_bleibt_der_desktop_nicht_gesperrt(  # noqa: F811
+        brain, echt, werkstatt):
+    werkstatt.programm(ausgabe=FERTIG, dauer_s=1)
+    werkstatt.starten()
+    kennung = auftrag(brain)
+    werkstatt.protokoll()
+    with socket.create_server(("127.0.0.1", werkstatt.gehirn_port)):       # erst jetzt: Es läuft schon
+        assert ende(brain, kennung)["zustand"] == "fertig"
+        assert ende(brain, auftrag(brain))["grund"] == "zweiter_port_belegt"
+        assert not haengt() and brain.post("/api/desktop/stopp").json()["ok"] is True
+    assert ende(brain, auftrag(brain))["zustand"] == "fertig"
+    assert len(werkstatt.zeilen("starts.jsonl")) == 2
+
+
 def test_eine_abgelehnte_bestaetigung_steht_im_bericht(brain, echt, werkstatt):  # noqa: F811
     werkstatt.programm(ausgabe="a1 ok=true\nlog: confirm false\nsay: Alles gesendet.\n")
     werkstatt.starten()

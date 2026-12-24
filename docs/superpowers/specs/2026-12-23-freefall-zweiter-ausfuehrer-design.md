@@ -167,7 +167,9 @@ Festlegungen der Koordination im Auftrag des Betreibers, soweit nicht anders ver
 ### Stopp, Trockenlauf, Rückfragen
 
 - F17: Anhalten beendet den Prozess des Clients samt Kindprozessen. Das Gehirn von Freefall beendet sich selbst,
-  sobald der Client weg ist; der Starter wartet, bis Port 8184 wieder frei ist, und meldet erst dann „beendet“.
+  sobald der Client weg ist; der Starter meldet erst „beendet“, wenn von beiden kein Prozess mehr läuft. Auf Port 8184
+  wartet er danach nur kurz: Ist er dann noch belegt, hält ihn ein fremdes Programm, und der nächste Lauf wird
+  abgewiesen (F5).
   Im Modus `background` hält das Programm weder Maus noch Tasten; übrig bleiben kann nur halb getippter Text.
 - F18: Zweimal Esc sehen Freefall und unser Sprachdienst zugleich. Beide halten an. Das ist gewollt.
 - F19: Im Trockenlauf startet der Starter Freefall mit `--mode dry-run` und ebenfalls mit der Ziel-App, damit es
