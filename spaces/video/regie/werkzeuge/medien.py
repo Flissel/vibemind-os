@@ -105,7 +105,8 @@ SATZ_ABLAGE = ("Ein Bild oder Clip des Laufs ließ sich nicht ablegen. Sorg für
 SATZ_GESPERRT = "Bezahlt wurde dafür nichts."
 SATZ_FASSUNG = ("Das Bestellbuch des Laufs {kennung} ist nicht lesbar, einer anderen Fassung dieses Films. Darum wird "
                 "nichts bezahlt. Schließ Programme, die es offen halten, oder stell es aus einer Sicherung wieder her, "
-                "dann starte noch einmal. Lösch es nicht: Was es ausgab, zählt sonst nicht mehr.")
+                "dann starte noch einmal. Lösch es nicht. Nur wenn es keine Sicherung gibt: Leg den Ordner dieser "
+                "Fassung beiseite, an einen anderen Ort als die Läufe; ihre Ausgaben zählen dann nicht mehr mit.")
 SATZ_UNKLAR = ("Ob der Lauf {kennung} zu diesem Film gehört, ist nicht zu erkennen: Bestellbuch, Stand und Auftrag "
                "geben es nicht her. Darum wird nichts bezahlt. Gehört er nicht dazu, verschieb seinen Ordner an einen "
                "anderen Ort, sonst stell sein Bestellbuch wieder her; dann starte noch einmal.")
@@ -311,18 +312,13 @@ def ausgegeben(lauf: Lauf) -> float:
     return _summe(_buch_lesen(lauf))
 
 
-def _satzende(text: object) -> str:
-    text = " ".join(str(text).split())
-    return text if text.endswith((".", "!", "?")) else f"{text}."
-
-
 def gehoert_zu(eintrag: dict, einschub: dict) -> bool:
     """Gilt dieser Eintrag fuer den Einschub? Ein Bild haengt nur am Motiv, auch als Startbild. Aeltere Buecher fuehren
     ein Startbild unter dem Schluessel seines Clips; dort zeigt der Auftragstext, zu welchem Motiv es gehoert."""
     if eintrag["art"] == "clip":
         return eintrag["motiv"] == mischung.motiv_schluessel(einschub)
     return (eintrag["motiv"] in (mischung.bild_schluessel(einschub), mischung.motiv_schluessel(einschub))
-            or eintrag["prompt"].startswith(f"{_satzende(einschub['motiv'])} {BILD_STIL}"))
+            or eintrag["prompt"].startswith(f"{mischung.satzende(einschub['motiv'])} {BILD_STIL}"))
 
 
 def _versuche(buch: dict, einschub: dict, art: str) -> list[dict]:
@@ -645,7 +641,7 @@ class _Beschaffung:
                             medium=eintrag["art"])
 
     def _text(self, m: _Motiv, feld: str, stil: str) -> str:
-        prompt = f"{_satzende(m.einschub[feld])} {stil}"
+        prompt = f"{mischung.satzende(m.einschub[feld])} {stil}"
         vergeben = {e["prompt"] for e in _film(self.buch, self.andere or [])}
         while prompt in vergeben:
             prompt += ZUSATZ
@@ -971,8 +967,13 @@ def kann_kosten(lauf: Lauf) -> bool:
 
 def vor_dem_bau(lauf: Lauf, *, bezahlt: bool) -> tuple[bool, bool]:
     """Solange noch keine Szene gebaut ist: Fehlt ein Bild oder Clip, und fehlt ein Bild, das noch niemand bestellt hat?
-    Vor den Texten beide Male ja, danach zaehlt, was da ist. Steht schon eine Szene, beide Male nein."""
-    if any(zeile["clip"] is not None for zeile in lauf.stand()["szenen"]):
+    Vor den Texten beide Male ja, danach zaehlt, was da ist. Stand schon eine Szene oder hat der Film schon Medien,
+    beide Male nein; eine Vertonung bringt beides mit, bei ihr zaehlt nur, was sie selbst gebaut hat."""
+    stand = lauf.stand()
+    if any(zeile["clip"] is not None for zeile in stand["szenen"]):
+        return False, False
+    if stand.get(VERTONT_VON) is None and (any(zeile["runde"] for zeile in stand["szenen"])
+                                           or any(e["zustand"] == BESTANDEN for e in bestellungen(lauf))):
         return False, False
     if lauf.schritt() != BAUEN:
         return True, True

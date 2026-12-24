@@ -85,6 +85,16 @@ def _einheitlich(text: object) -> str:
     return " ".join(str(text or "").split())
 
 
+def satzende(motiv: object) -> str:
+    """So steht ein Motiv im Auftragstext: mit oder ohne Punkt am Ende wird es dasselbe Bild."""
+    text = _einheitlich(motiv)
+    return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
+def _vergleichbar(motiv: object) -> str:
+    return satzende(motiv).casefold()
+
+
 def _text_fehler(name: str, wert: object, kleinste: int, groesste: int, *, ziffern: bool = True) -> list[str]:
     if not isinstance(wert, str) or not wert.strip():
         return [f"{name} fehlt oder ist kein Text."]
@@ -134,7 +144,7 @@ def _einschub_fehler(einschub: object, anzahl: int, mit_figur: bool, clip_erlaub
 def _zusammen_fehler(nr: object, mischung: list[dict]) -> list[str]:
     """Die Einschuebe einer Szene untereinander; jeder hat einen gueltigen Satz und eine gueltige Art."""
     arten = [einschub["art"] for einschub in mischung]
-    motive = [_einheitlich(e.get("motiv")).casefold() for e in mischung if e["art"] != "figur" and e.get("motiv")]
+    motive = [_vergleichbar(e["motiv"]) for e in mischung if e["art"] != "figur" and e.get("motiv")]
     fehler = []
     if arten.count("figur") > 1:
         fehler.append("Je Szene gibt es höchstens eine Figur.")
@@ -210,14 +220,14 @@ def _bilder(szene: dict) -> list[tuple[int, str, str]]:
     """Nummer, Art und vereinheitlichtes Motiv der Einschuebe, die ein Bild oder einen Clip brauchen; Unsinn faellt
     weg, den meldet ``pruefen``."""
     mischung = szene.get("mischung")
-    return [(i, e["art"], _einheitlich(e["motiv"]).casefold())
+    return [(i, e["art"], _vergleichbar(e["motiv"]))
             for i, e in enumerate(mischung if isinstance(mischung, list) else [], 1)
             if isinstance(e, dict) and e.get("art") in ("bild", "clip") and isinstance(e.get("motiv"), str)]
 
 
 def neben_fehler(szene: dict, andere: dict[int, dict]) -> list[str]:
     """Was in ``szene`` neben den anderen Szenen des Videos nicht geht: ein Motiv, das es dort schon gibt (gross und
-    klein geschrieben gleich), und ein Clip ueber ``CLIPS_MAX`` hinaus."""
+    klein, mit und ohne Schlusspunkt gleich), und ein Clip ueber ``CLIPS_MAX`` hinaus."""
     vergeben = {nr: _bilder(text) for nr, text in sorted(andere.items())}
     motive: dict[str, int] = {}
     for nr, bilder in vergeben.items():

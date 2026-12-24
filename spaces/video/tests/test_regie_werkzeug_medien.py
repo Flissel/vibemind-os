@@ -547,6 +547,7 @@ def test_unlesbare_fassung_heisst_nichts_bezahlen(neu: Any, monkeypatch: pytest.
     assert welt.bezahltes() == set() and zusammenfassung(andere)["film"] is None
     satz, (grund,) = medien.sperrsatz(andere), zusammenfassung(andere)["entfallen"]
     assert satz == medien.SATZ_FASSUNG.format(kennung=eine.kennung) and "Sicherung" in satz and "\\" not in satz
+    assert "beiseite" in satz and "zählen dann nicht mehr mit" in satz
     assert medien.SATZ_GESPERRT in grund and satz not in grund
 
 

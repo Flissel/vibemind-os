@@ -361,6 +361,37 @@ def test_ist_schon_eine_szene_gebaut_haelt_der_start_nicht(tmp_path: Path, monke
     assert "am PC läuft nicht" in " ".join(bericht(lauf)[1]["mischung"]["entfallen"])
 
 
+@pytest.mark.parametrize("medien_da", [True, False])
+def test_alle_szenen_zurueck_haelt_der_start_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   teile: BauteileAttrappe, medien_da: bool) -> None:
+    """Der Pruefer gibt alles zurueck, und der Lauf bricht vor den neuen Texten ab."""
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True)
+    rollen = Rollen([{nr: "Bitte kürzer." for nr in range(1, 9)}])
+
+    def bricht_ab(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+        if rolle == "regie" and lauf.stand()["befunde"]:
+            return Sitzung(0, "", "Abgebrochen.")
+        return rollen(lauf, rolle, max_turns)
+
+    los(lauf, teile, bricht_ab)
+    assert lauf.schritt() == "szenen" and not any(szene["clip"] for szene in lauf.stand()["szenen"])
+    if not medien_da:
+        (lauf.ordner / "medien" / "bestellbuch.json").unlink()
+    teile.quellen.lokal_an = False
+    teile.quellen.pruefung_fehlt = sichtpruefung.SATZ_MODELL_FEHLT
+    assert starten_lassen(teile, tmp_path, lauf, name="fortsetzen")[1] >= 1
+
+
+def test_hat_der_film_schon_bilder_haelt_der_start_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                         teile: BauteileAttrappe) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=True)
+    assert los(lauf, teile) == FERTIG
+    lauf.aendern(lambda stand: (stand.update(befunde=[]), [szene.update(clip=None) for szene in stand["szenen"]]))
+    next(lauf.ordner.glob("medien/*.jpg")).unlink()
+    teile.quellen.lokal_an = False
+    assert starten_lassen(teile, tmp_path, lauf, name="fortsetzen")[1] >= 1
+
+
 def test_unklarer_lauf_haelt_vor_dem_ersten_modellaufruf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                          teile: BauteileAttrappe,
                                                          capsys: pytest.CaptureFixture[str]) -> None:

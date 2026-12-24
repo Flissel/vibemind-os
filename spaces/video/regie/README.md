@@ -101,7 +101,8 @@ still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `n
   nicht oder lässt er sich nicht einbauen, steht dort sein Startbild. Ein Bild hat 2 Versuche.
 - **Halt beim Start:** Läuft die Bilderzeugung am PC nicht und kann nichts bezahlt werden, oder fehlt der Bildprüfung
   etwas, halten `starten` und `fortsetzen` vor dem ersten Modellaufruf und nennen die Auswege. Sobald eine Szene gebaut
-  ist, hält der Lauf dafür nicht mehr: Was dann ausfällt, bleibt Folie, und der Bericht nennt es.
+  war oder der Film schon Bilder hat, hält der Lauf dafür nicht mehr: Was dann ausfällt, bleibt Folie, und der Bericht
+  nennt es. Eine Vertonung hält dafür nie, sie nennt beim Start nur die Lücke.
 - **Ein fertiger Lauf holt nichts nach:** Fehlen ihm Bilder, ändert `fortsetzen` daran nichts; dafür braucht es einen
   neuen Lauf. Darum die Bilderzeugung vor dem Start einschalten oder die Obergrenze hoch genug setzen.
 - **Kosten:** `--credits 40` bei `neu` setzt die Obergrenze (0 bis 100) für den Film: den stummen Lauf und alle seine
@@ -118,7 +119,8 @@ still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `n
   auch, wenn er sich nicht findet. Die Datei nicht ändern und keinen Ordner einer Fassung löschen: Was sie ausgab, zählt
   sonst nicht mehr. Ist sie nicht lesbar, auch die einer anderen Fassung, oder ist bei einem kaputten Lauf nicht zu
   erkennen, ob er zum Film gehört, wird nichts bezahlt: Mit `--mit-kosten` hält schon der Start, solange noch etwas
-  fehlen kann, und sagt, welcher Lauf es ist und was zu tun ist. Kaputte Läufe anderer Filme stören nicht.
+  fehlen kann und die Obergrenze noch etwas hergibt, und sagt, welcher Lauf es ist und was zu tun ist. Kaputte Läufe
+  anderer Filme stören nicht.
 - **Neu bezahlt wird** ein Bild nur bei geändertem Motiv, ein Clip auch bei geänderter Bewegung. Sein Startbild gilt
   weiter, auch beim Wechsel zwischen Clip und Bild. Satz, Schlagwort und Unterzeile kosten nichts.
 - **Trockenlauf:** bestellt nichts und zeichnet Musterbilder, auch mit Obergrenze und ohne `--mit-kosten`.

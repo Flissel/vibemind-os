@@ -243,6 +243,15 @@ def test_bild_und_clip_mit_demselben_motiv_sind_doppelt() -> None:
     assert list(video_fehler({1: szene(einschub(2)), 2: szene(clip)})) == [2]
 
 
+def test_schlusspunkt_macht_kein_neues_motiv() -> None:
+    """Fuer ``medien.gehoert_zu`` ist es dasselbe Bild."""
+    motiv = einschub(2)["motiv"].rstrip(".")
+    ohne_punkt, mit_punkt = einschub(2, motiv=motiv), einschub(3, motiv=f"{motiv}. ")
+    assert list(video_fehler({1: szene(ohne_punkt), 2: szene(mit_punkt)})) == [2]
+    assert any("dasselbe Motiv" in satz for satz in fehler(szene(ohne_punkt, mit_punkt)))
+    assert video_fehler({1: szene(ohne_punkt), 2: szene(einschub(2, motiv=f"{motiv} at night."))}) == {}
+
+
 def test_dritter_clip_meldet_die_spaeteste_szene() -> None:
     szenen = {nr: szene(einschub(3, "clip", motiv=f"a quiet harbour, view {nr}"), nr=nr) for nr in (7, 2, 4)}
     ergebnis = video_fehler(szenen)

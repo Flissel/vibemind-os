@@ -62,6 +62,8 @@ SATZ_KEINE_BILDER = ("Die Bilderzeugung am PC läuft nicht, und bezahlen kann de
                      "fehlenden Bilder stünden nur Folien im Video. Starte die Bilderzeugung am PC und dann noch "
                      "einmal: {befehl}. Oder leg den Lauf neu an, mit --credits N für bezahlte Bilder oder mit "
                      "--nur-folien ohne Bilder.")
+SATZ_VERTONUNG_LUECKE = ("Der Vertonung fehlt mindestens ein Bild oder Clip, und neue gibt es gerade nicht: {grund} "
+                         "Die Vertonung läuft trotzdem weiter, dort bleibt die Folie.")
 
 # Ohne diese Angaben laeuft ein Video anders, als der Betreiber es kennt: ohne Video-Skill, ohne die Bilder, Codes und
 # Wissensquellen der Marke, ohne Musik oder mit einer anderen Stimme. Der Arbeiter der Werkbank bekommt sie von seinem
@@ -306,11 +308,11 @@ def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
 
 
 def _credits_nennen(lauf: Lauf, mit_kosten: bool, melden: Melden) -> None:
-    """``LaufFehler``, wenn dieser Start etwas bestellen koennte und der Schalter fehlt, oder wenn er bezahlen soll und
-    nicht darf: Der Lauf wuerde sonst ohne die bezahlten Bilder fertig."""
+    """``LaufFehler``, wenn dieser Start etwas bestellen koennte und der Schalter fehlt, oder wenn er bezahlen soll,
+    noch Geld uebrig hat und nicht darf: Der Lauf wuerde sonst ohne die bezahlten Bilder fertig."""
     sperre = medien.sperrsatz(lauf)
     if sperre:
-        if mit_kosten and medien.zu_beschaffen(lauf):
+        if mit_kosten and medien.ausgegeben(lauf) < lauf.daten.credits and medien.zu_beschaffen(lauf):
             raise LaufFehler(sperre)
         melden(sperre)
     elif medien.kann_kosten(lauf):
@@ -321,16 +323,23 @@ def _credits_nennen(lauf: Lauf, mit_kosten: bool, melden: Melden) -> None:
         melden(f"{grenze}, ausgegeben sind {medien.film_ausgegeben(lauf):g}.")
 
 
-def _bilder_moeglich(lauf: Lauf, befehl: str, t: Bauteile) -> None:
+def _bilder_moeglich(lauf: Lauf, befehl: str, t: Bauteile, melden: Melden) -> None:
     """``LaufFehler``, wenn aus einem Lauf mit Mischung schon absehbar ein reiner Folienfilm wuerde. Steht die erste
-    Szene, haelt das den Lauf nicht mehr auf: Dann bleibt es bei der Folie und einem Satz im Bericht."""
+    Szene, haelt das den Lauf nicht mehr auf: Dann bleibt es bei der Folie und einem Satz im Bericht. Eine Vertonung
+    haelt es nie auf, ihr Film ist bekannt."""
     bezahlt = medien.kann_kosten(lauf)          # ohne den Schalter kam der Start nicht bis hierher
     fehlt, neues_bild = medien.vor_dem_bau(lauf, bezahlt=bezahlt)
+    satz = sichtpruefung.bereit(t.quellen.augen) if fehlt else None
+    ohne_quelle = neues_bild and not bezahlt and not _pc_erzeugt_bilder(t)
+    if lauf.stand().get(vertonen.VERTONT_VON) is not None:
+        if satz is not None or ohne_quelle:
+            melden(SATZ_VERTONUNG_LUECKE.format(grund=satz or medien.SATZ_PC_AUS))
+        return
     noch_einmal = _befehl(lauf, befehl)
-    if fehlt and (satz := sichtpruefung.bereit(t.quellen.augen)) is not None:
+    if satz is not None:
         raise LaufFehler(f"{satz} {sichtpruefung.ABHILFE.get(satz, '')} Ohne diese Prüfung kommt kein Bild ins Video. "
                          f"Danach noch einmal: {noch_einmal}. Oder leg den Lauf mit --nur-folien neu an.")
-    if neues_bild and not bezahlt and not _pc_erzeugt_bilder(t):
+    if ohne_quelle:
         raise LaufFehler(SATZ_KEINE_BILDER.format(befehl=noch_einmal))
 
 
@@ -474,7 +483,7 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
         if not args.trocken and lauf.daten.mischung and lauf.daten.credits:
             _credits_nennen(lauf, args.mit_kosten, melden)
         if not args.trocken and lauf.daten.mischung:
-            _bilder_moeglich(lauf, args.befehl, t)
+            _bilder_moeglich(lauf, args.befehl, t, melden)
         if args.trocken:
             melden("Trockenlauf: Es antwortet kein Modell, die Texte sind Muster.")
         sitzung: SitzungStarten = _keine_sitzung if args.nur_bauen else trocken.sitzung

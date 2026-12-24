@@ -53,11 +53,12 @@ Motiv:
    nur ihr Speicher freigegeben. Clips gibt es lokal nicht: Dort steht das Startbild als Bild.
 3. Sonst bleibt die Folie.
 
-Einen reinen Folienfilm soll es nur mit `--nur-folien` geben. Solange noch keine Szene gebaut ist, halten `starten` und
-`fortsetzen` darum vor jedem Modellaufruf, wenn ein Bild fehlen kann und weder der PC es erzeugt noch die Obergrenze es
-bezahlt. Der Satz nennt die Auswege: die Bilderzeugung am PC starten, den Lauf mit `--credits N` oder mit `--nur-folien`
-neu anlegen. Dasselbe gilt, wenn die Bildprüfung nicht bereit ist. Kein Halt bei `--trocken` und wenn alles schon da
-ist. Fällt etwas erst während des Laufs aus, bleibt es bei der Folie und einem Hinweis im Bericht.
+Einen reinen Folienfilm soll es nur mit `--nur-folien` geben. Solange noch nie eine Szene gebaut war und der Film noch
+keine Bilder hat, halten `starten` und `fortsetzen` darum vor jedem Modellaufruf, wenn ein Bild fehlen kann und weder
+der PC es erzeugt noch die Obergrenze es bezahlt. Der Satz nennt die Auswege: die Bilderzeugung am PC starten, den Lauf
+mit `--credits N` oder mit `--nur-folien` neu anlegen. Dasselbe gilt, wenn die Bildprüfung nicht bereit ist. Kein Halt
+bei `--trocken`, bei einer Vertonung (sie nennt nur die Lücke) und wenn alles schon da ist. Fällt etwas erst während des
+Laufs aus, bleibt es bei der Folie und einem Hinweis im Bericht.
 
 Regeln für Geld:
 
@@ -66,7 +67,8 @@ Regeln für Geld:
   nie ein zweites Mal abgeschickt. Ohne Auftragsnummer wird nur gesucht.
 - Als ausgegeben zählt jede Bestellung, von der nicht sicher ist, dass sie nie abging. Verworfene Bilder zählen mit.
 - Darf der Lauf bezahlen, kann aber nicht zählen, was der Film schon ausgab, hält er beim Start, solange noch etwas zu
-  beschaffen sein kann. Der Satz nennt den Lauf, an dem es liegt, und was zu tun ist.
+  beschaffen sein kann und das eigene Buch die Obergrenze nicht ausschöpft. Der Satz nennt den Lauf, an dem es liegt,
+  und was zu tun ist.
 - Ein Bild hängt nur am Motiv, ein Clip an Motiv und Bewegung: Ändert sich nur die Bewegung oder die Art, gilt das
   Startbild weiter, mit seinen Versuchen.
 - Eine neue Runde nach dem Prüfer benutzt vorhandene Motive weiter. `vertonen` übernimmt sie samt Bestellbuch.
