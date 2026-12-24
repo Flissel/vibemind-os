@@ -32,7 +32,7 @@ SCHLIESSEN_VERSUCHE = 5
 SCHLIESSEN_TAKT_S = 0.2
 
 NOT_AUS = "Der Not-Aus ist gesetzt. Nichts gestartet. Zum Weitermachen die Datei STOP im Aufgaben-Ordner löschen."
-_BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Anhalten: zweimal Esc."
+BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Anhalten: zweimal Esc."
 _VERDECKT = " Ein anderes Fenster liegt darüber."
 _NICHT_VORN = " Das Fenster kam nicht nach vorn."
 _ABGELOEST_IM_BUCH = "Ein neuer Befehl hat diesen abgelöst."
@@ -124,7 +124,8 @@ class SchnelleSpur:
             return bool(self._laeufe)
 
     def loese_ab(self) -> bool:
-        """Löst ab, was läuft, und wartet höchstens ``ABLOESEN_S`` auf dessen Ende. Nicht aus ``fertig`` rufen.
+        """Löst ab, was läuft, und wartet höchstens ``ABLOESEN_S`` auf dessen Ende. Nicht aus ``fertig`` und nie zugleich
+        mit ``beginne`` rufen.
 
         ``True``: Von hier ist im Buch nichts mehr offen, ein anderer kann dort beginnen.
         """
@@ -194,7 +195,7 @@ class SchnelleSpur:
             if lauf.grund is not None:
                 return _aufgehoert(lauf.grund)
         if not frei:
-            return Ausgang("belegt", "hinweis", _BELEGT)
+            return Ausgang("belegt", "hinweis", BELEGT)
         nachgeholt = self._hole_nach()
         if lauf.grund is not None:
             return _aufgehoert(lauf.grund)
@@ -312,7 +313,7 @@ def _nicht_gestartet(lauf: _Lauf, fehler: Exception) -> Ausgang:
     if code == "not_aus":
         return Ausgang("not_aus", "fehler", NOT_AUS)
     if code == "aufgabe_laeuft":
-        return Ausgang("belegt", "hinweis", _BELEGT)
+        return Ausgang("belegt", "hinweis", BELEGT)
     if code == "aufgabe_beendet":       # jemand hat sie von außen beendet
         return _aufgehoert("abgebrochen")
     LOG.warning("Nichts gestartet (%s)", code)

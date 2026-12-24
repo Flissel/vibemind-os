@@ -26,6 +26,7 @@ LOG = logging.getLogger("desktop.sprache.uebergabe")
 
 KOPF_SPRACHE = "X-Vibemind-Sprache"
 ZEIT_S = 5.0
+ERREICHBAR_ZEIT_S = 1.5
 STOPP_ZEIT_S = 12.0         # das Gehirn wartet bis zu 8 s auf einen Start, der gerade unterwegs ist
 HOECHSTENS_BYTES = 64 * 1024
 
@@ -96,6 +97,13 @@ class Klient:
         self._senden = senden or _senden
         self._uhr = uhr
         self._benutzt: deque[str] = deque(maxlen=50)
+
+    def erreichbar(self) -> bool:
+        """Antwortet dort jemand mit JSON? Auch eine Ablehnung zählt. Über den Schlüssel sagt es nichts. Wirft nie."""
+        try:
+            return self._rufe("GET", "auftrag/ping", zeit_s=ERREICHBAR_ZEIT_S)[1] is not None
+        except Exception:
+            return False
 
     def auftrag(self, text: str, ausfuehrer: str | None = None) -> dict[str, Any]:
         satz = " ".join(text.split())       # so liest ihn auch das Gehirn
