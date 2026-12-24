@@ -831,8 +831,9 @@ def test_sperre_stat_verweigert_ist_ein_warteschritt(tmp_path):
         raise PermissionError(13, "gesperrt")
 
     immer._stat = nie_lesbar
-    with pytest.raises(PermissionError):                                   # dauerhaft verweigert: nach vielen Schritten
+    with pytest.raises(lippen.SperreAufgegeben):                           # dauerhaft verweigert: nach vielen Schritten
         immer.nehmen()
+    assert not immer.besitzt() and not _faden_laeuft()
 
 
 def _gestoert(echt, pfad: Path, nummer: int, fehler: OSError):
@@ -925,8 +926,9 @@ def test_nach_dem_nehmen_noch_einmal_geprueft(tmp_path):
     def haken(name):
         if name == "genommen" and not runden:
             runden.append(1)
-            pfad.unlink()
-            pfad.write_text("fremd")                                      # eben ersetzt
+            fremd = tmp_path / "fremd.tmp"
+            fremd.write_text("fremd")       # angelegt, solange die eigene noch liegt: sicher eine andere Identitaet
+            os.replace(fremd, pfad)                                       # eben ersetzt
 
     s = lippen.Sperre(pfad, warte=warte, jetzt=time.time)
     s.zwischenschritt = haken
@@ -985,6 +987,85 @@ def test_lippen_nach_zeitlimit_kein_weiteres_warten(ablage, tmp_path):
     assert len(bewegen.aufrufe) == 1 and l.ausfaelle == 3 and l.verbraucht_s == 2.0 and l.gekappt == 0
     assert (ablage / video_figuren.SPERRE).exists()                       # die liegen gelassene Sperre
     assert [r for r in _reste(ablage) if r != video_figuren.SPERRE] == []
+
+
+class Uhr:
+    """Gespielte Uhr: warte(s) rueckt sie vor, ohne zu schlafen. Mit `besitzer` frischt ein lebender Besitzer seine
+    Sperre bei jedem Schritt auf (Zeitstempel = gespielte Zeit)."""
+
+    def __init__(self, besitzer: Path | None = None):
+        self.t, self.schritte, self.besitzer = time.time(), 0, besitzer
+
+    def jetzt(self) -> float:
+        return self.t
+
+    def warte(self, s: float) -> None:
+        self.schritte += 1
+        self.t += s
+        if self.besitzer is not None:
+            os.utime(self.besitzer, (self.t, self.t))
+
+
+def test_lebender_besitzer_begrenzt_durch_warten_max(tmp_path):
+    """Ein Besitzer, der ewig auffrischt: nehmen gibt nach WARTEN_MAX_S auf, ohne Sperre, Faden oder Waechter."""
+    assert lippen.WARTEN_MAX_S == 2 * lippen.SPERRE_S
+    pfad = tmp_path / "lippen.sperre"
+    pfad.write_text("lebt")
+    uhr = Uhr(besitzer=pfad)
+    os.utime(pfad, (uhr.t, uhr.t))
+    start, vorher = uhr.t, os.stat(pfad)
+    s = lippen.Sperre(pfad, warte=uhr.warte, jetzt=uhr.jetzt)
+    with pytest.raises(lippen.SperreAufgegeben):
+        s.nehmen()
+    assert uhr.schritte == int(lippen.WARTEN_MAX_S / lippen.SPERRE_SCHRITT_S) + 1
+    assert uhr.t - start > lippen.WARTEN_MAX_S
+    nachher = os.stat(pfad)
+    assert (nachher.st_dev, nachher.st_ino) == (vorher.st_dev, vorher.st_ino) and pfad.read_text() == "lebt"
+    assert not s.besitzt() and not _faden_laeuft() and not (tmp_path / lippen.UEBERNAHME).exists()
+
+
+@pytest.mark.parametrize("ziel", ["sperre", "waechter"])
+def test_uebernahme_dauerhaft_verweigert_endet(tmp_path, caplog, ziel):
+    """Das Entfernen der liegen gebliebenen Sperre bzw. des liegen gebliebenen Waechters scheitert immer: nach
+    _VERWEIGERT_MAX Schritten ist Schluss (ein gelungener erster Blick setzt den Zaehler nicht zurueck)."""
+    pfad = _liegen_gebliebene(tmp_path / "lippen.sperre")
+    waechter = tmp_path / lippen.UEBERNAHME
+    if ziel == "waechter":
+        _liegen_gebliebene(waechter)
+    verweigert = pfad if ziel == "sperre" else waechter
+    echt = os.remove
+
+    def entfernen(p):
+        if Path(p) == verweigert:
+            raise PermissionError(13, "verweigert")
+        return echt(p)
+
+    gewartet = []
+    s = lippen.Sperre(pfad, warte=gewartet.append, jetzt=time.time)
+    s._entfernen = entfernen
+    caplog.set_level(logging.WARNING, logger="lippen")
+    with pytest.raises(lippen.SperreAufgegeben):
+        s.nehmen()
+    assert gewartet == [2.0] * lippen._VERWEIGERT_MAX
+    assert pfad.read_text() == "tot" and not s.besitzt() and not _faden_laeuft()
+    assert waechter.exists() is (ziel == "waechter")                      # der eigene Waechter ging jedes Mal
+    assert not any("uebernommen" in r.getMessage() for r in caplog.records)
+
+
+def test_lippen_nach_aufgegebener_sperre_kein_weiteres_warten(ablage, tmp_path):
+    wav = _stufen(tmp_path / "ton.wav", 6)
+    sperre = ablage / video_figuren.SPERRE
+    bewegen = Bewegen()
+    uhr = Uhr(besitzer=sperre)
+    l = _lippen(ablage, bewegen, warte=uhr.warte, jetzt=uhr.jetzt)
+    sperre.write_text("lebt")
+    os.utime(sperre, (uhr.t, uhr.t))
+    assert l.clip(wav, 0.0, 2.0) is None
+    schritte = uhr.schritte
+    assert schritte > 0 and l.ausfaelle == 1
+    assert l.clip(wav, 2.0, 2.0) is None and l.clip(wav, 4.0, 1.0) is None
+    assert uhr.schritte == schritte and bewegen.aufrufe == [] and l.ausfaelle == 3 and l.verbraucht_s == 0.0
+    assert sperre.read_text() == "lebt" and [r for r in _reste(ablage) if r != video_figuren.SPERRE] == []
 
 
 # --- figur_felder -------------------------------------------------------------------------------------------------

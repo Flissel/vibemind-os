@@ -68,6 +68,7 @@ SPERRE_SCHRITT_S = 2.0                   # Warteschritt an einer fremden Sperrda
 SPERRE_AUFFRISCHEN_S = 60.0              # Takt, in dem der Besitzer die Sperrdatei auffrischt
 UEBERNAHME = video_figuren.SPERRE + ".uebernahme"   # Waechterdatei fuer die Uebernahme einer liegen gebliebenen
 UEBERNAHME_S = 60                        # so alt: liegen gebliebene Waechterdatei
+WARTEN_MAX_S = 2 * SPERRE_S              # laenger wartet `Sperre.nehmen` nie, gleich warum
 BEREIT_KANTE = 480
 BEREIT_FPS = 25
 BEREIT_MAX_S = 10.0
@@ -104,6 +105,14 @@ class _Zeitlimit:
 
 
 ZEITLIMIT = _Zeitlimit()
+
+# Ergebnis eines Uebernahme-Versuchs in `Sperre`
+_GENOMMEN, _ANDERS, _FEHLER = "genommen", "anders", "fehler"
+
+
+class SperreAufgegeben(Exception):
+    """`Sperre.nehmen` hat aufgegeben (Wartezeit WARTEN_MAX_S abgelaufen oder Zugriffe dauerhaft gescheitert). Der
+    Lauf haelt dann keine Sperre und keinen Faden; `Lippen` zaehlt ihn als Ausfall und laeuft nicht mehr."""
 
 
 def _zahl(wert) -> bool:
@@ -496,10 +505,12 @@ class Sperre:
 
     Eine liegen gebliebene Waechterdatei wird nur entfernt, wenn sie bei einem zweiten Blick dieselbe Datei mit
     demselben Zeitstempel ist. Nach dem Nehmen prueft `nehmen` einmal, dass die Datei noch die eigene ist; sonst
-    wartet es weiter. Ein Zugriff verweigert (Windows: die Datei wird eben geloescht) und jeder Fehler im Dateisystem
-    waehrend einer Uebernahme ist ein weiterer Warteschritt; erst nach _VERWEIGERT_MAX verweigerten Schritten in Folge
-    wirft `nehmen` PermissionError. `zwischenschritt(name)` ist ein Haken fuer Tests ("alt_gesehen",
-    "waechter_alt_gesehen", "waechter_genommen", "genommen")."""
+    wartet es weiter. Ein verweigerter Zugriff (Windows: die Datei wird eben geloescht) und ein Fehler im Dateisystem
+    waehrend einer Uebernahme sind je ein weiterer Warteschritt. `nehmen` gibt mit SperreAufgegeben auf, wenn mehr
+    als _VERWEIGERT_MAX Zugriffe in Folge verweigert wurden, mehr als _VERWEIGERT_MAX Uebernahmen in Folge an einem
+    Fehler scheiterten (ein gelungener erster Blick setzt diesen Zaehler nicht zurueck) oder insgesamt WARTEN_MAX_S
+    vergangen sind (das begrenzt auch einen lebenden Besitzer und eine Schlange von Wartenden). `zwischenschritt(name)`
+    ist ein Haken fuer Tests ("alt_gesehen", "waechter_alt_gesehen", "waechter_genommen", "genommen")."""
 
     def __init__(self, pfad: Path, warte=time.sleep, jetzt=time.time):
         self.pfad = Path(pfad)
@@ -553,19 +564,32 @@ class Sperre:
         """Liegt an `pfad` noch genau die Datei, die `nehmen` angelegt hat (sicher festgestellt)?"""
         return self._eigen_stand() is True
 
-    def _verweigert(self, zaehler: int, fehler: OSError | None = None) -> int:
-        """Ein verweigerter Zugriff ist ein Warteschritt; zu viele in Folge werfen."""
-        zaehler += 1
-        if zaehler > _VERWEIGERT_MAX:
-            raise fehler if fehler is not None else PermissionError("Sperre dauerhaft nicht pruefbar")
-        self._warte(SPERRE_SCHRITT_S)
-        return zaehler
+    def _aufgeben(self, grund: str, fehler: BaseException | None = None) -> None:
+        log.warning("Lippen: Warten auf die Sperre aufgegeben (%s)", grund)
+        raise SperreAufgegeben(grund) from fehler
 
     def nehmen(self) -> None:
         """Wartet, bis die Sperre diesem Lauf gehoert, und prueft danach einmal, dass sie noch die eigene ist (sonst
-        wird weiter gewartet). Wirft nur, wenn das Dateisystem sie dauerhaft verweigert."""
-        verweigert = 0
+        wird weiter gewartet). Gibt mit SperreAufgegeben auf (dann haelt dieser Lauf keine Sperre und keinen Faden,
+        der Waechter ist frei): nach WARTEN_MAX_S insgesamt (gemessen mit `jetzt` ab dem ersten Schritt, von nichts
+        zurueckgesetzt), nach mehr als _VERWEIGERT_MAX verweigerten Zugriffen in Folge oder nach mehr als
+        _VERWEIGERT_MAX gescheiterten Uebernahmen in Folge."""
+        start = self._jetzt()
+        verweigert = 0                          # verweigerte Zugriffe in Folge (Anlegen, erster Blick, Nachpruefen)
+        gescheitert = 0                         # Uebernahmen mit Fehler im Dateisystem in Folge
+
+        def verweigert_schritt(fehler: BaseException | None = None) -> None:
+            nonlocal verweigert
+            verweigert += 1
+            if verweigert > _VERWEIGERT_MAX:
+                self._eigen = None
+                self._aufgeben("Zugriff dauerhaft verweigert", fehler)
+            self._warte(SPERRE_SCHRITT_S)
+
         while True:
+            if self._jetzt() - start > WARTEN_MAX_S:
+                self._eigen = None
+                self._aufgeben("Wartezeit abgelaufen")
             genommen = False
             try:
                 self._eigen = self._anlegen(self.pfad)
@@ -573,7 +597,7 @@ class Sperre:
             except FileExistsError:
                 pass
             except PermissionError as e:
-                verweigert = self._verweigert(verweigert, e)
+                verweigert_schritt(e)
                 continue
             if not genommen:
                 try:
@@ -581,17 +605,24 @@ class Sperre:
                 except FileNotFoundError:
                     continue                    # eben freigegeben
                 except PermissionError as e:
-                    verweigert = self._verweigert(verweigert, e)   # wird eben geloescht: naechster Schritt
+                    verweigert_schritt(e)       # wird eben geloescht: naechster Schritt
                     continue
                 verweigert = 0
                 if not self._frisch(st.st_mtime, SPERRE_S):
                     self._schritt("alt_gesehen")
-                    genommen = self._uebernehmen(st)
+                    ergebnis = self._uebernehmen(st)
+                    if ergebnis == _FEHLER:
+                        gescheitert += 1
+                        if gescheitert > _VERWEIGERT_MAX:
+                            self._aufgeben("Uebernahme scheitert dauerhaft")
+                    else:
+                        gescheitert = 0
+                    genommen = ergebnis == _GENOMMEN
             if genommen:
                 self._schritt("genommen")
                 stand = self._eigen_stand()
                 while stand is None:            # nicht pruefbar: die eigene Datei liegt vielleicht da, also nachsehen
-                    verweigert = self._verweigert(verweigert)
+                    verweigert_schritt()
                     stand = self._eigen_stand()
                 if stand:
                     break
@@ -603,35 +634,41 @@ class Sperre:
                                        daemon=True)
         self._faden.start()
 
-    def _waechter_pruefen(self) -> None:
+    def _waechter_pruefen(self) -> str:
         """Eine liegen gebliebene Waechterdatei entfernen, aber nur, wenn sie bei einem zweiten Blick noch dieselbe
-        Datei mit demselben Zeitstempel ist. Jeder Fehler heisst: im naechsten Schritt wieder."""
+        Datei mit demselben Zeitstempel ist. _ANDERS, wenn nichts zu tun war oder sie inzwischen eine andere ist;
+        _FEHLER, wenn ein Zugriff scheiterte."""
         try:
             st = self._stat(self.waechter)
+        except FileNotFoundError:
+            return _ANDERS
         except OSError:
-            return
+            return _FEHLER
         if self._frisch(st.st_mtime, UEBERNAHME_S):
-            return
+            return _ANDERS                      # ein anderer uebernimmt gerade
         self._schritt("waechter_alt_gesehen")
         try:
             if _abbild(self._stat(self.waechter)) != _abbild(st):
-                return                          # inzwischen eine andere Waechterdatei
-            log.warning("Lippen: liegen gebliebene Waechterdatei entfernt")
+                return _ANDERS                  # inzwischen eine andere Waechterdatei
             self._entfernen(self.waechter)
+        except FileNotFoundError:
+            return _ANDERS
         except OSError:
-            return
+            return _FEHLER
+        log.warning("Lippen: liegen gebliebene Waechterdatei entfernt")
+        return _ANDERS
 
-    def _uebernehmen(self, gesehen: os.stat_result) -> bool:
-        """Liegen gebliebene Sperre unter der Waechterdatei uebernehmen; True, wenn sie danach diesem Lauf gehoert.
-        Jeder Fehler im Dateisystem (verweigert, eben verschwunden, eben neu angelegt) gibt False: ein Warteschritt,
-        nie ein gescheiterter Lauf. Die eigene Waechterdatei geht auf jedem Weg."""
+    def _uebernehmen(self, gesehen: os.stat_result) -> str:
+        """Liegen gebliebene Sperre unter der Waechterdatei uebernehmen. _GENOMMEN: sie gehoert danach diesem Lauf.
+        _ANDERS: nicht noetig oder nicht jetzt (ein anderer war schneller, sie wurde aufgefrischt, der Waechter ist
+        belegt). _FEHLER: ein Zugriff im Dateisystem scheiterte (verweigert). Beides ist ein Warteschritt; `nehmen`
+        zaehlt _FEHLER in Folge. Die eigene Waechterdatei geht auf jedem Weg."""
         try:
             waechter = self._anlegen(self.waechter)
         except FileExistsError:
-            self._waechter_pruefen()
-            return False
+            return self._waechter_pruefen()
         except OSError:
-            return False
+            return _FEHLER
         try:
             self._schritt("waechter_genommen")
             try:
@@ -639,23 +676,27 @@ class Sperre:
             except FileNotFoundError:
                 jetzt_st = None
             except OSError:
-                return False
+                return _FEHLER
+            alter = None
             if jetzt_st is not None:
                 if _abbild(jetzt_st) != _abbild(gesehen) or self._frisch(jetzt_st.st_mtime, SPERRE_S):
-                    return False                # inzwischen eine andere Datei oder wieder aufgefrischt
-                log.warning("Lippen: liegen gebliebene Sperre uebernommen (%.0f s alt)",
-                            self._jetzt() - jetzt_st.st_mtime)
+                    return _ANDERS              # inzwischen eine andere Datei oder wieder aufgefrischt
+                alter = self._jetzt() - jetzt_st.st_mtime
                 try:
                     self._entfernen(self.pfad)
                 except FileNotFoundError:
                     pass                        # der Besitzer hat sie eben doch selbst freigegeben
                 except OSError:
-                    return False
+                    return _FEHLER
             try:
                 self._eigen = self._anlegen(self.pfad)
+            except FileExistsError:
+                return _ANDERS                  # ein anderer hat sie eben neu angelegt
             except OSError:
-                return False                    # schon wieder da oder verweigert
-            return True
+                return _FEHLER
+            if alter is not None:
+                log.warning("Lippen: liegen gebliebene Sperre uebernommen (%.0f s alt)", alter)
+            return _GENOMMEN
         finally:
             try:
                 if _kennung(self._stat(self.waechter)) == waechter:
@@ -718,8 +759,9 @@ class Lippen:
     auch ein Zeitlimit und eine nicht erlaubte Adresse), `gekappt` (Fenster ueber dem Rest von max_s), `verbraucht_s`
     (Sekunden Ton, die an die Laufzeit gingen, auch bei einem gescheiterten Lauf; Treffer im Speicher kosten nichts).
     Die Adresse wird hier einmal geprueft; ist sie nicht erlaubt, nimmt `clip` nie die Sperre und zaehlt keine
-    Sekunden. Nach dem ersten Zeitlimit gibt jeder weitere Aufruf von `clip` dieser Instanz sofort None (in
-    `ausfaelle` gezaehlt, ohne Sperre, ohne Warten, ohne Sekunden), damit der Rest der Szene nicht erneut wartet.
+    Sekunden. Nach dem ersten Zeitlimit und nachdem das Warten auf die Sperre einmal aufgegeben wurde
+    (SperreAufgegeben), gibt jeder weitere Aufruf von `clip` dieser Instanz sofort None (in `ausfaelle` gezaehlt,
+    ohne Sperre, ohne Warten, ohne Sekunden), damit der Rest der Szene nicht erneut wartet.
     bewegen(url, bereit, ton, ziel) -> True, False oder ZEITLIMIT, warte und jetzt sind austauschbar."""
 
     def __init__(self, url: str, kennung: str, fassung: str, bereit: Path, max_s: float, wurzel: Path | None = None,
@@ -734,7 +776,7 @@ class Lippen:
         self.ausfaelle = 0
         self.gekappt = 0
         self.verbraucht_s = 0.0
-        self._zeitlimit = False
+        self._eingestellt = False             # nach Zeitlimit oder aufgegebener Sperre: kein Lauf mehr
 
     def clip(self, wav: Path, ab_s: float, dauer_s: float) -> Path | None:
         """Pfad eines Videos mit bewegten Lippen fuer `dauer_s` Sekunden der WAV ab `ab_s`, oder None: dann bekommt
@@ -744,8 +786,8 @@ class Lippen:
         Die Sperrdatei ist danach frei, ausser nach einem Zeitlimit: dann verfaellt sie SPERRE_S spaeter."""
         if not _zahl(ab_s) or not _zahl(dauer_s) or ab_s < 0 or dauer_s < FENSTER_MIN_S:
             return None
-        if self._basis is None or self._zeitlimit:
-            self.ausfaelle += 1                 # nicht erlaubte Adresse oder schon ein Zeitlimit: kein Lauf mehr
+        if self._basis is None or self._eingestellt:
+            self.ausfaelle += 1                 # nicht erlaubte Adresse, schon ein Zeitlimit oder aufgegebene Sperre
             return None
         if dauer_s > self.max_s - self.verbraucht_s:
             self.gekappt += 1
@@ -783,7 +825,11 @@ class Lippen:
             if self._im_speicher(ziel):
                 return ziel
             sperre = Sperre(wurzel / video_figuren.SPERRE, self._warte, self._jetzt)
-            sperre.nehmen()
+            try:
+                sperre.nehmen()
+            except SperreAufgegeben:
+                self._eingestellt = True        # der Rest der Szene wartet nicht noch einmal
+                return None
             zeitlimit = False
             try:
                 if self._im_speicher(ziel):
@@ -798,7 +844,7 @@ class Lippen:
                     log.warning("Lippen: Lauf gescheitert (%s)", type(e).__name__)
                     antwort = False
                 if antwort is ZEITLIMIT:
-                    zeitlimit = self._zeitlimit = True
+                    zeitlimit = self._eingestellt = True
                     return None
                 if antwort is not True or not ergebnis.is_file():
                     return None
