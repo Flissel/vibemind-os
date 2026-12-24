@@ -89,8 +89,8 @@ LADEN_STUECK = 64 * 1024
 _DATEI = re.compile(rf"{MEDIEN_ORDNER}/[\w-]+\.(jpg|mp4)")
 
 BILD_STIL = ("Candid documentary photograph, natural daylight, true-to-life neutral colours, 35mm lens, shallow depth "
-             "of field, calm uncluttered composition with quiet space in the lower third. No text, no letters, no "
-             "numbers, no logos, no watermark.")
+             "of field, calm uncluttered composition with quiet space in the lower third. Any screen in view is "
+             "switched off or turned away from the camera. No text, no letters, no numbers, no logos, no watermark.")
 CLIP_STIL = "Natural calm movement, realistic, steady camera, no text appears."
 # Beim Bilddienst laesst sich ein Auftrag nur nach dem Text suchen: Jeder Auftrag im Buch braucht einen eigenen
 ZUSATZ = " Slightly different framing."

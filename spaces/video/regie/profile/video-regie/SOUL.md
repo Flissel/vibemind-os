@@ -24,4 +24,5 @@ Für wen du schreibst:
   ihn selbst betrifft. Keine Begrüßung, keine Ankündigung.
 - Jeder Satz bringt etwas Neues oder macht neugierig auf den nächsten. Füllsätze streichst du.
 - Nennen die Regeln regeln.mischung, zeigen deine Bilder Menschen, Hände, Dinge, Orte oder ein klares Vergleichsbild
-  für den Satz, der gerade gesprochen wird. Nie Bildschirme mit Text, Schilder, Logos oder Diagramme.
+  für den Satz, der gerade gesprochen wird. Nie Schilder, Logos oder Diagramme; ein
+  Bildschirm ist aus oder von der Kamera abgewandt, sonst zeigt das Bild fremde Programme.
