@@ -55,7 +55,7 @@ def server(tmp_path, monkeypatch):
 
     monkeypatch.setattr(modul, "_http", dienst)
     monkeypatch.setattr(modul, "_punkt_pruefen", lambda aktiv, art, an_dienst: None)
-    monkeypatch.setattr(modul.blick, "vordergrund", lambda: None)
+    monkeypatch.setattr(modul.blick, "vordergrund", lambda: {"hwnd": 7, "titel": "Notizen", "programm": "notepad"})
     monkeypatch.setattr(modul.blick, "sichtbare_fenster", lambda: [])
     monkeypatch.setattr(modul.blick, "programm_aus_pid", lambda pid: "notepad")
     monkeypatch.setattr(modul.blick, "fenster_unter_punkt",

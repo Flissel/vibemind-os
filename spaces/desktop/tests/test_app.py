@@ -28,6 +28,7 @@ class AppTests(unittest.TestCase):
     def setUp(self) -> None:
         self.server = load_server()
         self.app = self.server.app_start
+        self.ausfuehren = self.app.ausfuehren
         self.ordner = tempfile.TemporaryDirectory()
         self.addCleanup(self.ordner.cleanup)
         self.env = {"VIBEMIND_DESKTOP_AUFGABEN_DIR": self.ordner.name, "VIBEMIND_DESKTOP_AUSFUEHREN": "1"}
@@ -413,6 +414,138 @@ class AppTests(unittest.TestCase):
                 mock.patch.object(self.app.time, "monotonic", side_effect=[0.0, 100.0, 100.0, 100.0]):
             ergebnis = self.app.ausfuehren("editor", "oeffnen", schlafen=lambda s: None)
         self.assertEqual((ergebnis["getan"], ergebnis["fenster_da"]), ("gestartet", False))
+
+    # ─── Warten auf das Fenster (falsche Uhr) ────────────────────────────────
+
+    def _uhr_stellen(self, *ereignisse) -> None:
+        """Ab hier vergeht Zeit nur im Schlafen. ``ereignisse``: (Sekunde, Funktion)."""
+        self.jetzt, offen = 1000.0, sorted(ereignisse, key=lambda e: e[0])
+
+        def schlafen(s: float) -> None:
+            self.jetzt += s
+            while offen and self.jetzt - 1000.0 >= offen[0][0]:
+                offen.pop(0)[1]()
+
+        for ziel, name, wert in ((self.app.time, "monotonic", lambda: self.jetzt), (self.server, "_uhr", lambda: self.jetzt),
+                                 (self.app, "starten", lambda pfad: self.gestartet.append(str(pfad)) or 4242),
+                                 (self.app, "ausfuehren", lambda *a, **k: self.ausfuehren(*a, schlafen=schlafen, **k))):
+            p = mock.patch.object(ziel, name, wert)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _fenster(self, programm: str) -> None:
+        eintrag = self.app.PROGRAMME[programm]
+        self.klassen[99] = eintrag["klasse"] or ""
+        self.liste.insert(0, {"hwnd": 99, "titel": "Neu", "programm": eintrag["programm"]})
+
+    def _stop(self) -> None:
+        Path(self.ordner.name, "STOP").write_text("", encoding="utf-8")
+
+    def _gewartet(self) -> float:
+        return self.jetzt - 1000.0
+
+    def test_auf_office_wird_laenger_gewartet_und_das_fenster_dann_vorgeholt(self) -> None:
+        for programm in ("word", "excel", "powerpoint"):
+            with self.subTest(programm):
+                self.liste, self.vorgeholt = [], []
+                self._uhr_stellen((20, lambda: self._fenster(programm)))
+                stand = self.app_aufruf(programm=programm, modus="oeffnen")
+                self.assertEqual((stand["getan"], stand["fenster_da"], stand["vorn"]), ("gestartet", True, True))
+                self.assertEqual(self.vorgeholt, [99])
+                # Die Zeit bis zum Fenster steht beim Schritt.
+                self.assertEqual(self.buch(stand["task_id"])["schritte"][0]["dauer_ms"], 20000)
+                self.assertEqual(stand["dauer_ms"], 20000)
+
+    def test_auch_das_warten_auf_office_hat_ein_ende(self) -> None:
+        self._uhr_stellen((26, lambda: self._fenster("word")))
+        stand = self.app_aufruf(programm="word", modus="oeffnen")
+        self.assertEqual((stand["ok"], stand["fenster_da"], self.vorgeholt), (True, False, []))
+        self.assertEqual(stand["meldung"], "gestartet, kein Fenster erschienen")
+        self.assertEqual(self._gewartet(), 25.0)
+
+    def test_auf_die_anderen_wird_wie_bisher_gewartet(self) -> None:
+        self._uhr_stellen((9, lambda: self._fenster("editor")))
+        self.assertIs(self.app_aufruf(programm="editor", modus="oeffnen")["fenster_da"], False)
+        self.assertEqual(self._gewartet(), 8.0)
+
+    def test_das_warten_endet_bevor_das_gehirn_aufgibt(self) -> None:
+        # Der Aufruf stand schon 30 s in der Warteschlange: Von den 45 s bleiben 15.
+        def oeffnen():
+            return self.app_aufruf(programm="word", modus="oeffnen", beleg=zeichen)
+
+        def schritt():
+            kennung = self.server.aufgaben.beginnen("Probe", trocken=False)["id"]
+            stand = self.server.call_tool("desktop_task_step", {
+                "task_id": kennung, "action": "oeffnen", "programm": "word", "beleg": zeichen})
+            self.server.aufgaben.beenden(kennung, zustand="fertig", ergebnis="")
+            return stand["schritt"]
+
+        for ruf in (schritt, oeffnen):
+            with self.subTest(ruf.__name__), mock.patch.object(self.server, "beleg_pruefen", lambda *a, **k: True), \
+                    mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1"}):
+                self._uhr_stellen()
+                zeichen = f"{int(self.server.time.time()) - 30}.x"
+                stand = ruf()
+                self.assertEqual(stand["meldung"], "gestartet, kein Fenster erschienen")
+                self.assertTrue(13 <= self._gewartet() <= 15.25, self._gewartet())
+
+    def test_stop_beendet_das_warten_und_holt_nichts_mehr_nach_vorn(self) -> None:
+        self._uhr_stellen((3, self._stop))
+        stand = self.app_aufruf(programm="word", modus="oeffnen")
+        self.assertEqual((stand["ok"], stand["echt"], stand["getan"], stand["fenster_da"]), (True, True, "gestartet", False))
+        self.assertEqual((self._gewartet(), self.vorgeholt), (3.0, []))
+        self.assertEqual(self.buch(stand["task_id"])["zustand"], "fertig")
+
+    def test_liegt_stop_beim_erscheinen_des_fensters_bleibt_es_hinten(self) -> None:
+        self._uhr_stellen((3, lambda: (self._fenster("word"), self._stop())))
+        stand = self.app_aufruf(programm="word", modus="oeffnen")
+        self.assertEqual((stand["ok"], stand["getan"], stand["fenster_da"], stand["vorn"]), (True, "gestartet", True, False))
+        self.assertEqual((stand["meldung"], self.vorgeholt), ("gestartet, Fenster nicht vorn", []))
+
+    def test_stop_zwischen_den_beiden_versuchen_verhindert_den_zweiten(self) -> None:
+        def nach_vorn(hwnd: int) -> bool:
+            self.vorgeholt.append(hwnd)
+            self._stop()
+            return False
+
+        self._uhr_stellen((3, lambda: self._fenster("word")))
+        with mock.patch.object(self.app, "nach_vorn", nach_vorn), mock.patch.object(self.app, "vordergrund_hwnd", lambda: 0):
+            stand = self.app_aufruf(programm="word", modus="oeffnen")
+        self.assertEqual((stand["getan"], stand["vorn"], self.vorgeholt), ("gestartet", False, [99]))
+
+    def test_ist_stop_beim_warten_nicht_lesbar_gilt_das_als_halt(self) -> None:
+        def unlesbar() -> None:
+            self.server.aufgaben.not_aus = mock.Mock(side_effect=PermissionError("C:/geheim"))
+
+        with mock.patch.object(self.server.aufgaben, "not_aus", self.server.aufgaben.not_aus):
+            self._uhr_stellen((3, lambda: (self._fenster("word"), unlesbar())))
+            stand = self.app_aufruf(programm="word", modus="oeffnen")
+        self.assertEqual((stand["getan"], stand["vorn"], self.vorgeholt), ("gestartet", False, []))
+        self.assertNotIn("geheim", json.dumps(stand))
+
+    def test_wird_die_aufgabe_beim_warten_von_aussen_beendet_bleibt_das_ergebnis_ehrlich(self) -> None:
+        def beenden() -> None:
+            self.server.aufgaben.beenden(self.server.aufgaben.letzte()["id"], zustand="abgebrochen", ergebnis="Von außen")
+
+        self._uhr_stellen((3, beenden), (5, lambda: self._fenster("word")))
+        stand = self.app_aufruf(programm="word", modus="oeffnen")
+        self.assertEqual((stand["ok"], stand["getan"], stand["fenster_da"]), (True, "gestartet", False))
+        self.assertEqual((self._gewartet(), self.vorgeholt), (3.0, []))
+        buch = self.buch(stand["task_id"])
+        self.assertEqual((buch["zustand"], buch["ergebnis"], buch["schritte"][0]["ok"]), ("abgebrochen", "Von außen", True))
+
+    def test_auch_im_schritt_beendet_stop_das_warten(self) -> None:
+        kennung = self._aufgabe()
+        self._uhr_stellen((3, lambda: (self._fenster("word"), self._stop())))
+        self.assertEqual((self._oeffnen(kennung)["meldung"], self.vorgeholt), ("gestartet, Fenster nicht vorn", []))
+
+    def test_eine_kurz_unlesbare_fensterliste_nach_dem_start_heisst_nicht_nichts_angefasst(self) -> None:
+        roh = self.server.blick.sichtbare_fenster
+        self._uhr_stellen((5, lambda: self._fenster("word")))
+        with mock.patch.object(self.server.blick, "sichtbare_fenster",
+                               lambda: None if 0 < self._gewartet() < 5 else roh()):
+            stand = self.app_aufruf(programm="word", modus="oeffnen")
+        self.assertEqual((stand["ok"], stand["getan"], stand["vorn"]), (True, "gestartet", True))
 
     # ─── Liste, Buch, Not-Aus, Trockenlauf ───────────────────────────────────
 

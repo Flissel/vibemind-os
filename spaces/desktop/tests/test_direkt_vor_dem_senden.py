@@ -1,0 +1,698 @@
+"""Unmittelbar vor dem Senden wird noch einmal gelesen, was sich während der Fensterprüfung geändert haben kann.
+
+Die Prüfung des aktiven Fensters dauert bis zu 45 s. In dieser Zeit kann der Not-Aus gesetzt, die Aufgabe beendet oder
+das Fenster gewechselt worden sein. Kein Test klickt, tippt oder startet etwas: Desktop-Dienst und Fensterlage sind
+ersetzt. Titel und Namen sind erfunden.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+SERVER_PATH = Path(__file__).resolve().parents[1] / "mcp_server.py"
+GEPRUEFT, ANDERES = 4711, 9001
+TASTATUR = ({"action": "type", "text": "hallo"}, {"action": "key", "key": "enter"},
+            {"action": "hotkey", "keys": ["ctrl", "s"]})
+MAUS = ({"action": "click", "x": 1, "y": 2}, {"action": "scroll", "direction": "down", "amount": 1})
+APPS = ({"action": "vorholen", "programm": "editor"}, {"action": "oeffnen", "programm": "editor"})
+
+
+def load_server():
+    spec = importlib.util.spec_from_file_location("spaces_desktop_mcp_server_direkt", SERVER_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Aufbau(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = load_server()
+        ordner = tempfile.TemporaryDirectory()
+        self.addCleanup(ordner.cleanup)
+        self.ordner = Path(ordner.name)
+        env = mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUFGABEN_DIR": ordner.name,
+                                           "VIBEMIND_DESKTOP_AUSFUEHREN": "1", "VIBEMIND_DESKTOP_NUR_GETIPPT": ""})
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("DESKTOP_AUTOMATION_URL", None)
+        self.posts: list = []
+        self.gestartet: list = []
+        self.waehrend = lambda: None      # geschieht, während die Prüfung läuft
+        self.dienst_hwnd: object = GEPRUEFT
+        self.vorn: object = self.fenster()
+        self.unter: object = self.fenster()
+
+        def dienst(method, pfad, body=None, *, timeout):
+            if method == "POST":
+                self.posts.append((pfad, body))
+                return {"success": True}
+            self.waehrend()
+            return {"success": True, "window": {"title": "Notizen", "hwnd": self.dienst_hwnd}, "elements": []}
+
+        def ausfuehren(programm, modus, **_):
+            self.gestartet.append((programm, modus))
+            return {"getan": "vorgeholt", "fenster_da": True, "vorn": True, "gesperrt_uebersprungen": 0}
+
+        for ziel, name, wert in ((self.server, "_http", dienst),
+                                 (self.server.app_start, "ausfuehren", ausfuehren),
+                                 (self.server.blick, "vordergrund", lambda: self.vorn),
+                                 (self.server.blick, "sichtbare_fenster", lambda: []),
+                                 (self.server.blick, "programm_aus_pid", lambda pid: "editor"),
+                                 (self.server.blick, "fenster_unter_punkt", lambda x, y: self.unter),
+                                 (self.server.blick, "mauszeiger", lambda: (5, 6)),
+                                 (self.server.blick, "verdeckt_von", lambda hwnd: None)):
+            self.ersetzen(ziel, name, wert)
+
+    def ersetzen(self, ziel, name, wert) -> None:
+        p = mock.patch.object(ziel, name, wert)
+        p.start()
+        self.addCleanup(p.stop)
+
+    @staticmethod
+    def fenster(hwnd: object = GEPRUEFT, titel: str = "Notizen", programm: str = "editor") -> dict:
+        return {"hwnd": hwnd, "titel": titel, "programm": programm, "pid": 1, "monitor": 1}
+
+    def aufgabe(self) -> str:
+        """Eine neue Aufgabe, in der eben hingesehen wurde; die vorige verschwindet (Kennungen sind sekundengenau)."""
+        for alt in self.ordner.glob("dt-*.json"):
+            alt.unlink()
+        self.stop_weg()
+        kennung = self.server.call_tool("desktop_task_start", {"task": "Probe"})["id"]
+        self.server.aufgaben.hingesehen()
+        self.posts.clear()
+        self.gestartet.clear()
+        return kennung
+
+    def stop(self) -> None:
+        (self.ordner / "STOP").write_text("", encoding="utf-8")
+
+    def stop_weg(self) -> None:
+        (self.ordner / "STOP").unlink(missing_ok=True)
+
+    def buch(self, kennung: str) -> dict:
+        return json.loads((self.ordner / f"{kennung}.json").read_text(encoding="utf-8"))
+
+    def schritt(self, kennung: str, angaben: dict) -> dict:
+        return self.server.call_tool("desktop_task_step", {"task_id": kennung, **angaben})["schritt"]
+
+    def nach(self, ziel, name: str):
+        """Lässt ``waehrend`` nach dieser Funktion laufen (für Wege ohne Fensterprüfung)."""
+        echt = getattr(ziel, name)
+
+        def danach(*a, **k):
+            ergebnis = echt(*a, **k)
+            self.waehrend()
+            return ergebnis
+
+        return mock.patch.object(ziel, name, danach)
+
+    def dabei(self, angaben: dict):
+        """``waehrend`` läuft bei der Fensterprüfung; App-Schritte haben keine, dort nach dem Buchen."""
+        return self.nach(self.server.aufgaben, "schritt_beginnen") if angaben in APPS else contextlib.nullcontext()
+
+    def nichts_gesendet(self, kennung: str, meldung: str) -> None:
+        self.assertEqual((self.posts, self.gestartet), ([], []))
+        letzter = self.buch(kennung)["schritte"][-1]
+        self.assertEqual((letzter["ok"], letzter["echt"]), (False, False))
+        self.assertTrue(letzter["meldung"].startswith(meldung), letzter["meldung"])
+
+
+class NotAusTests(Aufbau):
+    """Punkt 3: Not-Aus, Zustand und Laufzeit gelten im Moment des Sendens."""
+
+    def test_not_aus_waehrend_der_pruefung_haelt_jede_handelnde_art_an(self) -> None:
+        self.waehrend = self.stop
+        for angaben in TASTATUR + MAUS:
+            with self.subTest(angaben["action"]):
+                kennung = self.aufgabe()
+                with self.assertRaisesRegex(self.server.ToolError, "^not_aus: die Datei STOP"):
+                    self.schritt(kennung, angaben)
+                self.nichts_gesendet(kennung, "not_aus: ")
+                self.assertEqual(self.buch(kennung)["zustand"], "laeuft")   # beendet wird sie vom Gehirn
+
+    def test_not_aus_nach_dem_buchen_haelt_auch_die_app_schritte_an(self) -> None:
+        self.waehrend = self.stop
+        for angaben in APPS:
+            with self.subTest(angaben["action"]):
+                kennung = self.aufgabe()
+                with self.dabei(angaben), \
+                        self.assertRaisesRegex(self.server.ToolError, "^not_aus: "):
+                    self.schritt(kennung, angaben)
+                self.nichts_gesendet(kennung, "not_aus: ")
+
+    def test_auch_im_trockenlauf(self) -> None:
+        self.waehrend = self.stop
+        with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUSFUEHREN": ""}):
+            for angaben in TASTATUR + MAUS + APPS:
+                with self.subTest(angaben["action"]):
+                    kennung = self.aufgabe()
+                    with self.dabei(angaben), \
+                            self.assertRaisesRegex(self.server.ToolError, "^not_aus: "):
+                        self.schritt(kennung, angaben)
+                    self.nichts_gesendet(kennung, "not_aus: ")
+
+    def test_wurde_die_aufgabe_waehrend_der_pruefung_beendet_geht_nichts_hinaus(self) -> None:
+        for angaben in TASTATUR + MAUS + APPS:
+            with self.subTest(angaben["action"]):
+                kennung = self.aufgabe()
+                self.waehrend = lambda kennung=kennung: (
+                    self.server.aufgaben.lesen(kennung)["zustand"] == "laeuft"
+                    and self.server.aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis="von Hand"))
+                with self.dabei(angaben), \
+                        self.assertRaisesRegex(self.server.ToolError, "^aufgabe_beendet: Zustand ist abgebrochen"):
+                    self.schritt(kennung, angaben)
+                self.nichts_gesendet(kennung, "aufgabe_beendet: ")
+                self.assertEqual(self.buch(kennung)["ergebnis"], "von Hand")
+
+    def test_laeuft_die_zeit_waehrend_der_pruefung_ab_geht_nichts_hinaus(self) -> None:
+        for angaben in TASTATUR + MAUS:
+            with self.subTest(angaben["action"]):
+                kennung = self.aufgabe()
+                with mock.patch.object(self.server.aufgaben, "LAUFZEIT_SEKUNDEN", 600):
+                    def ablaufen():
+                        self.server.aufgaben.LAUFZEIT_SEKUNDEN = -1
+                        self.stop()   # Beendet geht vor Not-Aus
+                    self.waehrend = ablaufen
+                    with self.assertRaisesRegex(self.server.ToolError, "^aufgabe_beendet: Zustand ist abgelaufen"):
+                        self.schritt(kennung, angaben)
+                self.nichts_gesendet(kennung, "aufgabe_beendet: ")
+
+    def test_ist_das_aufgabenbuch_unlesbar_geht_nichts_hinaus(self) -> None:
+        kennung = self.aufgabe()
+        self.waehrend = lambda: (self.ordner / f"{kennung}.json").write_text("{kaputt", encoding="utf-8")
+        with self.assertRaisesRegex(self.server.ToolError, "^aufgabenbuch_unlesbar"):
+            self.schritt(kennung, {"action": "key", "key": "enter"})
+        self.assertEqual(self.posts, [])
+
+    def test_laesst_sich_der_zustand_wegen_der_platte_nicht_lesen_geht_nichts_hinaus(self) -> None:
+        for angaben in ({"action": "key", "key": "enter"}, APPS[0]):
+            kennung = self.aufgabe()
+            with mock.patch.object(self.server.aufgaben, "noch_erlaubt", side_effect=PermissionError("belegt")), \
+                    self.assertRaisesRegex(self.server.ToolError, "^aufgabenbuch_unlesbar"):
+                self.schritt(kennung, angaben)
+            self.nichts_gesendet(kennung, "aufgabenbuch_unlesbar")
+
+    def test_warten_und_vermerk_bleiben_wie_sie_waren(self) -> None:
+        self.waehrend = self.stop
+        self.ersetzen(self.server.time, "sleep", lambda s: self.stop())
+        for angaben in ({"action": "wait", "seconds": 0}, {"action": "note", "text": "Vermerk"}):
+            kennung = self.aufgabe()
+            with self.nach(self.server.aufgaben, "schritt_beginnen"):
+                s = self.schritt(kennung, angaben)
+            self.assertEqual((s["ok"], s["echt"]), (True, False), angaben)
+
+    def test_ohne_aenderung_geht_jeder_schritt_genau_einmal_hinaus(self) -> None:
+        for angaben in TASTATUR + MAUS + APPS:
+            with self.subTest(angaben["action"]):
+                s = self.schritt(self.aufgabe(), angaben)
+                self.assertEqual((s["ok"], s["echt"]), (True, True), s["meldung"])
+                self.assertEqual(len(self.posts) + len(self.gestartet), 1)
+
+    def test_dauert_das_lesen_des_zustands_zu_lang_geht_nichts_hinaus(self) -> None:
+        # Bei ueberlasteter Platte dauert auch das Lesen: Die Frist gilt danach, nicht davor.
+        zeit = [1000.0]
+        self.ersetzen(self.server, "_uhr", lambda: zeit[0])
+        for angaben in ({"action": "click", "x": 1, "y": 2}, APPS[0]):
+            kennung = self.aufgabe()
+            echt = self.server.aufgaben.noch_erlaubt
+
+            def langsam(*a, **k):
+                echt(*a, **k)
+                zeit[0] += 161
+
+            with mock.patch.object(self.server.aufgaben, "noch_erlaubt", langsam):
+                s = self.schritt(kennung, angaben)
+            self.assertTrue(s["meldung"].startswith("schritt_zu_spaet: "), s["meldung"])
+            self.nichts_gesendet(kennung, "schritt_zu_spaet: ")
+
+    def test_der_punkt_wird_nach_dem_lesen_des_zustands_geprueft(self) -> None:
+        # Sonst laege zwischen der Pruefung des Punkts und dem Klick das Lesen von der Platte.
+        kennung = self.aufgabe()
+        echt = self.server.aufgaben.noch_erlaubt
+
+        def dabei_wechselt_das_fenster(*a, **k):
+            echt(*a, **k)
+            self.unter = self.fenster(ANDERES)
+
+        with mock.patch.object(self.server.aufgaben, "noch_erlaubt", dabei_wechselt_das_fenster):
+            self.schritt(kennung, {"action": "click", "x": 1, "y": 2})
+        self.nichts_gesendet(kennung, "punkt_verdeckt: ")
+
+    # ── Hand-Klick und App-Start ────────────────────────────────────────────
+
+    def test_hand_klick_not_aus_unmittelbar_vor_dem_senden(self) -> None:
+        self.waehrend = self.stop
+        with self.nach(self.server.blick, "fenster_unter_punkt"):
+            stand = self.server.call_tool("desktop_hand_klick", {"x": 1, "y": 2})
+        self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, "not_aus"))
+        self.nichts_gesendet(stand["task_id"], "not_aus: ")
+        buch = self.buch(stand["task_id"])
+        self.assertEqual((buch["zustand"], buch["ergebnis"]), ("fehlgeschlagen", "Hand: Klick abgelehnt (not_aus)"))
+
+    def test_app_not_aus_unmittelbar_vor_dem_start(self) -> None:
+        self.waehrend = self.stop
+        with self.nach(self.server.aufgaben, "schritt_beginnen"):
+            stand = self.server.call_tool("desktop_app", {"programm": "editor", "modus": "oeffnen"})
+        self.assertEqual((stand["ok"], stand["echt"], stand["meldung"]), (False, False, self.server.aufgaben.NOT_AUS))
+        self.nichts_gesendet(stand["task_id"], "not_aus: ")
+        self.assertEqual(self.buch(stand["task_id"])["zustand"], "fehlgeschlagen")
+
+    def test_app_mit_not_aus_heisst_nur_im_trockenlauf_trocken(self) -> None:
+        # Das Gehirn versteht trocken, vorgeholt und gestartet; bei ok=False nimmt es den Grund aus der Meldung.
+        self.waehrend = self.stop
+        for schalter, getan in (("1", "nichts"), ("", "trocken")):
+            self.stop_weg()
+            for alt in self.ordner.glob("dt-*.json"):  # Kennungen sind sekundengenau
+                alt.unlink()
+            with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUSFUEHREN": schalter}), \
+                    self.nach(self.server.aufgaben, "schritt_beginnen"):
+                stand = self.server.call_tool("desktop_app", {"programm": "editor", "modus": "oeffnen"})
+            self.assertEqual((stand["ok"], stand["getan"]), (False, getan))
+            self.assertEqual(self.gestartet, [])
+
+    def stop_unlesbar(self) -> None:
+        self.ersetzen(self.server.aufgaben, "not_aus", mock.Mock(side_effect=PermissionError("belegt")))
+
+    def test_ist_stop_beim_zweiten_lesen_nicht_lesbar_wird_nicht_geklickt_und_nichts_bleibt_offen(self) -> None:
+        self.waehrend = self.stop_unlesbar
+        with self.nach(self.server.blick, "fenster_unter_punkt"):
+            stand = self.server.call_tool("desktop_hand_klick", {"x": 1, "y": 2})
+        self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, False, "aufgabenbuch_unlesbar"))
+        self.nichts_gesendet(stand["task_id"], "aufgabenbuch_unlesbar: ")
+        self.assertEqual(self.buch(stand["task_id"])["zustand"], "fehlgeschlagen")
+
+    def test_ist_stop_beim_zweiten_lesen_nicht_lesbar_startet_keine_app_und_die_meldung_stimmt(self) -> None:
+        self.waehrend = self.stop_unlesbar
+        with self.nach(self.server.aufgaben, "schritt_beginnen"):
+            stand = self.server.call_tool("desktop_app", {"programm": "editor", "modus": "oeffnen"})
+        self.assertEqual((stand["ok"], stand["echt"], stand["meldung"]), (False, False, self.server.BUCH_UNLESBAR))
+        self.nichts_gesendet(stand["task_id"], "aufgabenbuch_unlesbar: ")
+        self.assertEqual(self.buch(stand["task_id"])["zustand"], "fehlgeschlagen")
+
+
+class BuchUnlesbarTests(Aufbau):
+    """Ist STOP beim Buchen des Schritts nicht lesbar, wird nicht gehandelt, und die Aufgabe bleibt nicht offen."""
+
+    AUFRUFE = (("desktop_app", {"programm": "editor", "modus": "oeffnen"}),
+               ("desktop_hand_klick", {"x": 1, "y": 2}))
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.ersetzen(self.server.time, "sleep", lambda s: None)
+
+    def ruf(self, werkzeug: str, angaben: dict) -> dict:
+        """STOP ist beim Anlegen der Aufgabe lesbar, danach nicht mehr."""
+        for alt in self.ordner.glob("dt-*.json"):
+            alt.unlink()
+        with mock.patch.object(self.server.aufgaben, "not_aus", side_effect=self.stop_lesen):
+            return self.server.call_tool(werkzeug, angaben)
+
+    def stop_lesen(self, env=None) -> bool:
+        if list(self.ordner.glob("dt-*.json")):
+            raise PermissionError("C:/geheim/STOP")
+        return False
+
+    def grund(self, stand: dict) -> str:
+        return stand.get("grund") or stand["meldung"]
+
+    def test_es_wird_nicht_gehandelt_und_die_aufgabe_ist_fehlgeschlagen(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                stand = self.ruf(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"]), (False, False))
+                self.assertTrue(self.grund(stand).startswith("aufgabenbuch_unlesbar"), stand)
+                self.assertEqual((self.posts, self.gestartet), ([], []))
+                buch = self.buch(stand["task_id"])
+                self.assertEqual((buch["zustand"], buch["schritte"]), ("fehlgeschlagen", []))
+                self.assertIn("aufgabenbuch_unlesbar", buch["ergebnis"])
+                self.assertNotIn("geheim", json.dumps([stand, buch]))
+        self.assertEqual(self.ruf("desktop_app", self.AUFRUFE[0][1])["meldung"], self.server.BUCH_UNLESBAR)
+
+    def test_haelt_nur_kurz_jemand_die_datei_wird_das_beenden_wiederholt(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                echt, versuche = self.server.aufgaben.beenden, []
+
+                def beenden(*a, **k):
+                    versuche.append(1)
+                    if len(versuche) < 3:
+                        raise PermissionError("C:/geheim")
+                    return echt(*a, **k)
+
+                with mock.patch.object(self.server.aufgaben, "beenden", beenden):
+                    stand = self.ruf(werkzeug, angaben)
+                self.assertEqual((len(versuche), self.buch(stand["task_id"])["zustand"]), (3, "fehlgeschlagen"))
+
+    def test_scheitert_auch_das_beenden_kommt_nur_die_eigene_meldung_an(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug), \
+                    mock.patch.object(self.server.aufgaben, "beenden", side_effect=PermissionError("C:/geheim")):
+                stand = self.ruf(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"]), (False, False))
+                self.assertTrue(self.grund(stand).startswith("aufgabenbuch_unlesbar"), stand)
+                self.assertNotIn("geheim", json.dumps(stand))
+                self.assertEqual((self.posts, self.gestartet), ([], []))
+
+    def test_ist_das_buch_erst_nach_dem_handeln_unlesbar_heisst_es_nicht_es_sei_nichts_geschehen(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug), \
+                    mock.patch.object(self.server.aufgaben, "schritt_abschliessen", side_effect=PermissionError("C:/geheim")):
+                for alt in self.ordner.glob("dt-*.json"):
+                    alt.unlink()
+                stand = self.server.call_tool(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"]), (True, True))
+                self.assertNotIn("aufgabenbuch_unlesbar", json.dumps(stand))
+                self.assertEqual(self.buch(stand["task_id"])["zustand"], "fertig")
+        self.assertEqual((len(self.gestartet), len(self.posts)), (1, 1))
+
+    def lesen_scheitert(self, mal: int) -> list:
+        """Die nächsten ``mal`` Leseversuche an einer Aufgabendatei scheitern, als hielte sie jemand fest."""
+        echt, noch = Path.read_text, [mal]
+
+        def lesen(pfad, *a, **k):
+            if pfad.name.startswith("dt-") and noch[0] > 0:
+                noch[0] -= 1
+                raise PermissionError("C:/geheim")
+            return echt(pfad, *a, **k)
+
+        self.ersetzen(Path, "read_text", lesen)
+        return noch
+
+    def neu(self) -> None:
+        for alt in self.ordner.glob("dt-*.json"):
+            alt.unlink()
+        self.stop_weg()
+
+    def test_ist_die_datei_beim_beenden_kurz_nicht_lesbar_wird_es_wiederholt(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                self.neu()
+                noch: list = []
+                self.waehrend = lambda: noch.append(self.lesen_scheitert(2))
+                with self.nach(self.server.aufgaben, "schritt_abschliessen"):
+                    stand = self.server.call_tool(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"], noch), (True, True, [[0]]))
+                self.assertEqual(self.buch(stand["task_id"])["zustand"], "fertig")
+
+    def test_bleibt_die_datei_beim_beenden_unlesbar_endet_es_nach_fuenf_versuchen(self) -> None:
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                self.neu()
+                noch: list = []
+                self.waehrend = lambda: noch.append(self.lesen_scheitert(9))
+                with self.nach(self.server.aufgaben, "schritt_abschliessen"):
+                    stand = self.server.call_tool(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"], noch), (True, True, [[4]]))
+                self.assertNotIn("aufgabenbuch_unlesbar", json.dumps(stand))
+                noch[0][0] = 0
+
+    def test_eine_schon_beendete_oder_unbekannte_aufgabe_wird_nicht_wiederholt(self) -> None:
+        def beendet() -> None:
+            kennung = self.server.aufgaben.letzte()["id"]
+            self.server.aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis="Stopp")
+
+        def weg() -> None:
+            next(self.ordner.glob("dt-*.json")).unlink()
+
+        schlaf = mock.Mock()
+        self.ersetzen(self.server.time, "sleep", schlaf)
+        for werkzeug, angaben in self.AUFRUFE:
+            for dazwischen in (beendet, weg):
+                with self.subTest(werkzeug, dazwischen=dazwischen.__name__):
+                    self.neu()
+                    self.waehrend = dazwischen
+                    with self.nach(self.server.aufgaben, "schritt_abschliessen"):
+                        stand = self.server.call_tool(werkzeug, angaben)
+                    self.assertEqual((stand["ok"], stand["echt"]), (True, True))
+                    schlaf.assert_not_called()
+                    if dazwischen is beendet:
+                        self.assertEqual(self.buch(stand["task_id"])["ergebnis"], "Stopp")
+
+    ENDE = {"state": "fertig", "result": "Erledigt."}
+
+    def test_das_werkzeug_zum_beenden_wiederholt_bei_kurzem_lesefehler(self) -> None:
+        kennung = self.aufgabe()
+        noch = self.lesen_scheitert(2)
+        stand = self.server.call_tool("desktop_task_finish", {"task_id": kennung, **self.ENDE})
+        self.assertEqual(noch, [0])
+        self.assertEqual(stand, self.buch(kennung))
+        self.assertEqual((stand["zustand"], stand["ergebnis"]), ("fertig", "Erledigt."))
+
+    def test_das_werkzeug_zum_beenden_behaelt_seine_fehlermeldungen(self) -> None:
+        schlaf = mock.Mock()
+        self.ersetzen(self.server.time, "sleep", schlaf)
+        kennung = self.aufgabe()
+        for angaben, meldung in (({"task_id": "dt-20260101-000000-abcdef"}, "aufgabe_unbekannt: keine Aufgabe mit dieser Kennung"),
+                                 ({"task_id": kennung, "state": "offen"},
+                                  "eingabe_ungueltig: zustand muss fertig, fehlgeschlagen oder abgebrochen sein"),
+                                 ({"task_id": kennung}, None),
+                                 ({"task_id": kennung}, "aufgabe_beendet: Zustand ist fertig")):
+            with self.subTest(meldung):
+                if meldung is None:
+                    self.server.call_tool("desktop_task_finish", {**self.ENDE, **angaben})
+                    continue
+                with self.assertRaises(self.server.ToolError) as fehler:
+                    self.server.call_tool("desktop_task_finish", {**self.ENDE, **angaben})
+                self.assertEqual(str(fehler.exception), meldung)
+        schlaf.assert_not_called()
+        kennung = self.aufgabe()
+        noch = self.lesen_scheitert(9)
+        with self.assertRaises(self.server.ToolError) as fehler:
+            self.server.call_tool("desktop_task_finish", {"task_id": kennung, **self.ENDE})
+        self.assertEqual((str(fehler.exception), noch, schlaf.call_count),
+                         ("aufgabenbuch_unlesbar: die Datei der Aufgabe ist nicht lesbar", [4], 4))
+        noch[0] = 0
+        with mock.patch.object(self.server.aufgaben.os, "replace", side_effect=PermissionError("C:/geheim")), \
+                self.assertRaises(self.server.ToolError) as fehler:
+            self.server.call_tool("desktop_task_finish", {"task_id": kennung, **self.ENDE})
+        self.assertEqual(str(fehler.exception), self.server.BUCH_UNLESBAR)
+
+    def gesperrter_schritt(self, nach: str, dazwischen) -> str:
+        """Ein Klick auf ein gesperrtes Fenster; ``dazwischen`` geschieht direkt nach der Buchfunktion ``nach``."""
+        kennung = self.aufgabe()
+        self.waehrend = dazwischen
+        with mock.patch.object(self.server, "_fenster_pruefen", lambda: (None, {"grund": "fenster"})), \
+                self.nach(self.server.aufgaben, nach), self.assertRaises(self.server.ToolError) as fehler:
+            self.schritt(kennung, MAUS[0])
+        self.assertEqual(str(fehler.exception), f"gesperrt: {self.server.SCHRITT_GESPERRT} [grund=fenster]")
+        self.assertEqual(self.posts, [])
+        return kennung
+
+    def test_ein_gesperrter_schritt_schliesst_die_aufgabe_auch_nach_kurzem_lesefehler(self) -> None:
+        for nach in ("schritt_beginnen", "schritt_abschliessen"):   # trifft erst das Nachtragen oder nur das Beenden
+            with self.subTest(nach):
+                noch: list = []
+                kennung = self.gesperrter_schritt(nach, lambda: noch.append(self.lesen_scheitert(3)))
+                self.assertEqual(noch, [[0]])
+                buch = self.buch(kennung)
+                self.assertEqual((buch["zustand"], buch["ergebnis"]), ("abgebrochen", self.server.SCHRITT_GESPERRT))
+
+    def test_scheitert_beim_gesperrten_schritt_das_beenden_ganz_bleibt_der_grund(self) -> None:
+        for fehler in (PermissionError("C:/geheim"),
+                       self.server.aufgaben.AufgabenFehler("aufgabenbuch_unlesbar: belegt")):
+            with self.subTest(type(fehler).__name__):
+                with mock.patch.object(self.server.aufgaben, "beenden", side_effect=fehler) as beenden:
+                    self.gesperrter_schritt("schritt_abschliessen", lambda: None)
+                self.assertEqual(beenden.call_count, 5)
+
+    def test_ist_die_aufgabe_beim_gesperrten_schritt_schon_beendet_gilt_das_fremde_ende(self) -> None:
+        schlaf = mock.Mock()
+        self.ersetzen(self.server.time, "sleep", schlaf)
+        kennung = self.gesperrter_schritt("schritt_abschliessen", lambda: self.server.aufgaben.beenden(
+            self.server.aufgaben.letzte()["id"], zustand="abgebrochen", ergebnis="Stopp"))
+        self.assertEqual(self.buch(kennung)["ergebnis"], "Stopp")
+        schlaf.assert_not_called()
+
+    def test_scheitert_nach_dem_handeln_das_lesen_beim_nachtragen_bleibt_der_wahre_ausgang(self) -> None:
+        wege = {"desktop_app": (self.server.app_start, "ausfuehren"), "desktop_hand_klick": (self.server, "_http")}
+        for werkzeug, angaben in self.AUFRUFE:
+            with self.subTest(werkzeug):
+                self.neu()
+                self.waehrend = lambda: self.lesen_scheitert(1)
+                with self.nach(*wege[werkzeug]):
+                    stand = self.server.call_tool(werkzeug, angaben)
+                self.assertEqual((stand["ok"], stand["echt"]), (True, True))
+                self.assertEqual((stand.get("meldung"), stand.get("grund")),
+                                 ("vorgeholt" if werkzeug == "desktop_app" else None, None))
+                buch = self.buch(stand["task_id"])
+                self.assertEqual(buch["zustand"], "fertig")
+                self.assertNotIn("aufgabenbuch_unlesbar", json.dumps([stand, buch]))
+
+    def test_scheitert_das_nachtragen_bleibt_der_genauere_grund_der_ablehnung(self) -> None:
+        """Nichts getan, aber der Grund steht fest: Ein Fehler beim Nachtragen ersetzt ihn nicht."""
+        app, klick = self.AUFRUFE
+        fehler = (PermissionError("C:/geheim"),
+                  self.server.aufgaben.AufgabenFehler("aufgabenbuch_unlesbar: die Datei der Aufgabe ist nicht lesbar"))
+        stop = mock.Mock()      # erst beim zweiten Lesen da: nach dem Buchen, direkt vor dem Handeln
+        faelle = (("not_aus", app, (self.server.aufgaben, "not_aus", stop)),
+                  ("start_zu_spaet", app, (self.server, "_zu_spaet", lambda eingang: True)),
+                  ("not_aus", klick, (self.server.aufgaben, "not_aus", stop)),
+                  ("fenster_unlesbar", klick, (self.server.blick, "fenster_unter_punkt", lambda x, y: None)),
+                  ("gesperrt", klick, (self.server.blick, "gesperrt", lambda programm, titel: True)))
+        for grund, (werkzeug, angaben), (ziel, name, ersatz) in faelle:
+            for ausnahme in fehler:
+                with self.subTest(werkzeug, grund=grund, ausnahme=type(ausnahme).__name__):
+                    self.neu()
+                    stop.side_effect = [False] * (2 if werkzeug == "desktop_app" else 3) + [True]
+                    with mock.patch.object(ziel, name, ersatz), \
+                            mock.patch.object(self.server.aufgaben, "schritt_abschliessen", side_effect=ausnahme):
+                        stand = self.server.call_tool(werkzeug, angaben)
+                    self.assertEqual((stand["ok"], stand["echt"]), (False, False))
+                    self.assertTrue(self.grund(stand).startswith(grund), stand)
+                    buch = self.buch(stand["task_id"])
+                    self.assertEqual(buch["zustand"], "fehlgeschlagen")
+                    self.assertIn(grund, buch["ergebnis"])
+                    self.assertNotIn("aufgabenbuch_unlesbar", json.dumps([stand, buch["ergebnis"]]))
+        self.assertEqual((self.posts, self.gestartet), ([], []))
+
+
+class VordergrundTests(Aufbau):
+    """Punkt 2: Tippen, Taste und Tastenkürzel gehen nur in das geprüfte Fenster."""
+
+    def vorn_wird(self, fenster: object) -> None:
+        self.waehrend = lambda: setattr(self, "vorn", fenster)
+
+    def abgelehnt(self, angaben: dict, meldung: str) -> None:
+        kennung = self.aufgabe()
+        s = self.schritt(kennung, angaben)
+        self.assertEqual(s["meldung"], meldung)
+        self.nichts_gesendet(kennung, meldung)
+        self.assertEqual(self.buch(kennung)["zustand"], "laeuft")   # der Aufrufer entscheidet
+
+    def test_wechselt_das_fenster_waehrend_der_pruefung_geht_nichts_hinaus(self) -> None:
+        for angaben in TASTATUR:
+            with self.subTest(angaben["action"]):
+                self.vorn = self.fenster()
+                self.vorn_wird(self.fenster(ANDERES, "Geheimer Titel", "geheimprogramm"))
+                self.abgelehnt(angaben, "fenster_gewechselt: das aktive Fenster ist nicht mehr das geprüfte; "
+                                        "nichts gesendet")
+                alles = "".join(d.read_text(encoding="utf-8") for d in self.ordner.glob("dt-*.json"))
+                self.assertNotIn("eheim", alles)
+
+    def test_ist_das_fenster_nicht_lesbar_geht_nichts_hinaus(self) -> None:
+        meldung = "fenster_nicht_pruefbar: das aktive Fenster ist nicht bestimmbar; nichts gesendet"
+        for vorn in (None, {}, "Fenster", *(self.fenster(h) for h in (None, "4711", 4711.0, True, 0))):
+            with self.subTest(vorn=vorn):
+                self.vorn = self.fenster()
+                self.vorn_wird(vorn)
+                self.abgelehnt(TASTATUR[0], meldung)
+
+    def test_kommt_der_titel_direkt_vor_dem_senden_nicht_an_geht_nichts_hinaus(self) -> None:
+        for angaben in TASTATUR:
+            with self.subTest(angaben["action"]):
+                self.vorn = self.fenster()
+                self.vorn_wird({**self.fenster(titel=""), "unlesbar": True})
+                self.abgelehnt(angaben, self.server.FENSTER_UNPRUEFBAR)
+
+    def test_ein_gesperrtes_programm_ohne_gelesenen_titel_bricht_die_aufgabe_ab(self) -> None:
+        self.vorn_wird({**self.fenster(titel="", programm="keepass"), "unlesbar": True})
+        kennung = self.aufgabe()
+        with self.assertRaisesRegex(self.server.ToolError, "^gesperrt: "):
+            self.schritt(kennung, TASTATUR[0])
+        self.nichts_gesendet(kennung, "gesperrt: ")
+        self.assertEqual(self.buch(kennung)["zustand"], "abgebrochen")
+
+    def test_nennt_niemand_das_gepruefte_fenster_geht_nichts_hinaus(self) -> None:
+        self.dienst_hwnd = None
+        for angaben in TASTATUR:
+            self.vorn = None
+            self.vorn_wird(self.fenster())   # jetzt lesbar, aber geprüft wurde ein unbekanntes
+            self.abgelehnt(angaben, "fenster_nicht_pruefbar: das aktive Fenster ist nicht bestimmbar; nichts gesendet")
+        self.dienst_hwnd = True   # kein Fenster, auch wenn True == 1 ist
+        self.vorn = None
+        self.vorn_wird(self.fenster(1))
+        self.abgelehnt(TASTATUR[0], "fenster_nicht_pruefbar: das aktive Fenster ist nicht bestimmbar; nichts gesendet")
+
+    def test_im_geprueften_fenster_geht_genau_ein_aufruf_hinaus_auch_mit_neuem_titel(self) -> None:
+        for angaben in TASTATUR:
+            with self.subTest(angaben["action"]):
+                self.vorn = self.fenster()
+                self.vorn_wird(self.fenster(titel="*Notizen"))
+                s = self.schritt(self.aufgabe(), angaben)
+                self.assertEqual((s["ok"], s["echt"], len(self.posts)), (True, True, 1), s["meldung"])
+
+    def test_dasselbe_fenster_in_anderer_schreibweise_ist_dasselbe(self) -> None:
+        # Der Desktop-Dienst liest die Kennung als 32-Bit-Zahl mit Vorzeichen, Windows hier als Zeiger ohne: Ab
+        # 0x80000000 sind es verschiedene Zahlen fuer dasselbe Fenster. Tippen waere dort sonst immer zu.
+        for dienst, hier in ((-2147415492, 0x80010A3C), (-2147415492, 0xFFFFFFFF80010A3C), (0x120A3C, 0x120A3C)):
+            with self.subTest(hier=hex(hier)):
+                self.dienst_hwnd, self.vorn = dienst, self.fenster(hier)
+                s = self.schritt(self.aufgabe(), TASTATUR[0])
+                self.assertEqual((s["ok"], len(self.posts)), (True, 1), s["meldung"])
+        self.dienst_hwnd, self.vorn = -2147415492, self.fenster(0x80010A3D)
+        self.assertTrue(self.schritt(self.aufgabe(), TASTATUR[0])["meldung"].startswith("fenster_gewechselt"))
+
+    def test_steht_im_selben_fenster_jetzt_etwas_gesperrtes_bricht_die_aufgabe_ab(self) -> None:
+        for angaben in TASTATUR:
+            with self.subTest(angaben["action"]):
+                self.vorn = self.fenster()
+                self.vorn_wird(self.fenster(titel="Beispielbank - Banking"))
+                kennung = self.aufgabe()
+                with self.assertRaises(self.server.ToolError) as fehler:
+                    self.schritt(kennung, angaben)
+                self.assertEqual(str(fehler.exception), f"gesperrt: {self.server.SCHRITT_GESPERRT} [grund=fenster]")
+                self.nichts_gesendet(kennung, "gesperrt: ")
+                buch = self.buch(kennung)
+                self.assertEqual((buch["zustand"], buch["ergebnis"]), ("abgebrochen", self.server.SCHRITT_GESPERRT))
+                self.assertNotIn("Beispielbank", json.dumps(buch))
+
+    def test_auch_im_trockenlauf_wird_das_fenster_geprueft(self) -> None:
+        with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_AUSFUEHREN": ""}):
+            self.vorn_wird(self.fenster(ANDERES))
+            self.abgelehnt(TASTATUR[1], self.server.FENSTER_GEWECHSELT)
+            self.vorn, self.waehrend = self.fenster(), lambda: None
+            s = self.schritt(self.aufgabe(), TASTATUR[1])
+            self.assertEqual((s["ok"], s["echt"]), (True, False))
+
+    def test_klick_und_scrollen_fragen_nicht_nach_dem_vordergrund(self) -> None:
+        # Fuer sie zaehlt das Fenster unter dem Punkt (test_punkt.py), nicht der Vordergrund.
+        for angaben in MAUS:
+            self.vorn = self.fenster()
+            self.vorn_wird(self.fenster(ANDERES))
+            s = self.schritt(self.aufgabe(), angaben)
+            self.assertEqual((s["ok"], len(self.posts)), (True, 1), s["meldung"])
+
+    def test_steht_unter_dem_punkt_im_selben_fenster_jetzt_etwas_gesperrtes_bricht_die_aufgabe_ab(self) -> None:
+        for angaben in MAUS:
+            with self.subTest(angaben["action"]):
+                self.unter = self.fenster()
+                self.waehrend = lambda: setattr(self, "unter", self.fenster(titel="Beispielbank - Banking"))
+                kennung = self.aufgabe()
+                with self.assertRaises(self.server.ToolError) as fehler:
+                    self.schritt(kennung, angaben)
+                self.assertEqual(str(fehler.exception), f"gesperrt: {self.server.SCHRITT_GESPERRT} [grund=fenster]")
+                self.nichts_gesendet(kennung, "gesperrt: ")
+                self.assertEqual(self.buch(kennung)["zustand"], "abgebrochen")
+                self.assertNotIn("Beispielbank", json.dumps(self.buch(kennung)))
+
+    def test_ein_anderes_gesperrtes_fenster_unter_dem_punkt_bleibt_punkt_verdeckt(self) -> None:
+        for angaben in MAUS:
+            self.unter = self.fenster(ANDERES, "Beispielbank - Banking")
+            kennung = self.aufgabe()
+            self.assertTrue(self.schritt(kennung, angaben)["meldung"].startswith("punkt_verdeckt: "))
+            self.nichts_gesendet(kennung, "punkt_verdeckt: ")
+            self.assertEqual(self.buch(kennung)["zustand"], "laeuft")
+
+    def test_zuletzt_das_fenster_erst_danach_wird_gesendet(self) -> None:
+        folge: list = []
+        for ziel, name in ((self.server.aufgaben, "noch_erlaubt"), (self.server, "_zu_spaet"),
+                           (self.server, "_vordergrund_pruefen")):
+            echt = getattr(ziel, name)
+            self.ersetzen(ziel, name, lambda *a, echt=echt, name=name, **k: (folge.append(name), echt(*a, **k))[1])
+        dienst = self.server._http
+        self.ersetzen(self.server, "_http", lambda *a, **k: (folge.append(a[0]), dienst(*a, **k))[1])
+        kennung = self.aufgabe()
+        folge.clear()
+        self.schritt(kennung, TASTATUR[0])
+        self.assertEqual(folge, ["GET", "noch_erlaubt", "_zu_spaet", "_vordergrund_pruefen", "POST"])
+
+
+if __name__ == "__main__":
+    unittest.main()

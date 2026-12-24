@@ -85,7 +85,10 @@ def _dienst_laden(ordner: Path):
         return {"success": True, "text": BILDSCHIRMTEXT, "monitors": []}
 
     server._http = attrappe
-    server.blick.vordergrund = lambda: None
+    # Vorn liegt immer dasselbe erfundene Fenster: Der Dienst sendet Tasten nur in das gepruefte.
+    vorn = {"hwnd": 1, "titel": "Beispielfenster", "programm": "beispiel.exe"}
+    server.blick.vordergrund = lambda: dict(vorn)
+    server.blick.fenster_unter_punkt = lambda x, y: dict(vorn)
     server.blick.sichtbare_fenster = lambda: list(SICHTBARE_FENSTER)
     server.blick.programm_aus_pid = lambda pid: "beispiel.exe"
     return server, gesendet

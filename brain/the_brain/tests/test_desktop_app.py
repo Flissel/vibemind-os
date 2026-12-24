@@ -277,3 +277,28 @@ def test_der_feste_aufruf_reicht_nur_einen_programmnamen_durch(monkeypatch):
     monkeypatch.delenv("VIBEMIND_DESKTOP_NUR_GETIPPT", raising=False)
     assert d.app("Öffne den Editor")["verdeckt_von"] == "electron"
     assert d.app("Öffne den Editor")["verdeckt_von"] is None
+
+
+@pytest.mark.parametrize("schalter, getan", [("1", "nichts"), ("", "trocken")])
+def test_not_aus_kurz_vor_dem_start_nennt_die_antwort_beim_namen(monkeypatch, tmp_path, schalter, getan):
+    """Der echte Werkzeug-Dienst: STOP kommt erst nach dem Buchen; das Programm wird nicht angefasst."""
+    from types import SimpleNamespace
+    monkeypatch.setenv("VIBEMIND_DESKTOP_AUFGABEN_DIR", str(tmp_path))
+    monkeypatch.setenv("VIBEMIND_DESKTOP_AUSFUEHREN", schalter)
+    monkeypatch.delenv("VIBEMIND_DESKTOP_NUR_GETIPPT", raising=False)
+    server = _server_laden()
+    gestartet, beginnen = [], server.aufgaben.schritt_beginnen
+
+    def mit_stop(*a, **k):
+        gebucht = beginnen(*a, **k)
+        (tmp_path / "STOP").write_text("", encoding="utf-8")
+        return gebucht
+
+    monkeypatch.setattr(server.aufgaben, "schritt_beginnen", mit_stop)
+    monkeypatch.setattr(server.app_start, "ausfuehren", lambda *a: gestartet.append(a))
+    monkeypatch.setattr(d, "fester_aufruf", lambda werkzeug, argumente, kontext: server.call_tool(werkzeug, argumente))
+    monkeypatch.setattr(d, "kontext", lambda: SimpleNamespace(plan_id="plan-test"))
+    ergebnis = d.app("Öffne den Editor")
+    assert gestartet == [] and (ergebnis["success"], ergebnis["error"], ergebnis["getan"]) == (False, "not_aus", getan)
+    assert d.antwort(ergebnis) is None
+    assert d.fehlersatz(ergebnis).startswith("Die Desktop-Steuerung ist angehalten (Not-Aus).")

@@ -36,6 +36,8 @@ PROGRAMME: dict[str, dict[str, Any]] = {
 OFFICE = ("word", "excel", "powerpoint")
 MODI = ("oeffnen", "vorholen")
 WARTEN_AUF_FENSTER_SEKUNDEN = 8.0
+# Office kalt gestartet war nach 8 s noch nicht zu sehen (am Geraet gemessen).
+WARTEN_AUF_OFFICE_SEKUNDEN = 25.0
 WARTEN_TAKT_SEKUNDEN = 0.25
 
 
@@ -203,14 +205,26 @@ def meldung(ergebnis: Mapping[str, Any]) -> str:
     return ", ".join(teile)
 
 
-def ausfuehren(schluessel: str, modus: str, *, schlafen: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+def _neues_fenster(schluessel: str) -> Optional[int]:
+    """``fenster_von`` nach dem Start: Eine gerade unlesbare Liste heisst "noch nicht gesehen", denn gestartet ist es."""
+    try:
+        return fenster_von(schluessel)[0]
+    except AppFehler:
+        return None
+
+
+def ausfuehren(schluessel: str, modus: str, *, schlafen: Callable[[float], None] = time.sleep,
+               darf: Callable[[], bool] = lambda: True) -> dict[str, Any]:
     """Fuehrt die Aktion wirklich aus. Ergebnis ohne Fenstertitel.
 
     ``getan``: "vorgeholt" (Fenster war offen und ist jetzt vorn), "gestartet" (neu gestartet,
-    ``fenster_da`` sagt, ob binnen weniger Sekunden ein Fenster erschien, ``vorn``, ob es danach
+    ``fenster_da`` sagt, ob beim Warten ein Fenster erschien, ``vorn``, ob es danach
     nachweislich das Vordergrundfenster ist), "nicht_offen" (nur
     vorholen verlangt, kein freies Fenster), "nicht_vorn" (Windows hat das Fenster nicht nach
     vorn gelassen).
+
+    ``darf`` wird nach dem Start vor jedem Warten und vor jedem Nach-vorn-Holen gefragt. Sagt es nein, bleibt es
+    beim Gestarteten: kein weiteres Warten, kein Nach-vorn-Holen.
     """
     if schluessel not in PROGRAMME or modus not in MODI:
         raise AppFehler("eingabe_ungueltig: unbekanntes Programm oder unbekannter Modus")
@@ -226,18 +240,18 @@ def ausfuehren(schluessel: str, modus: str, *, schlafen: Callable[[float], None]
     if pfad is None:
         raise AppFehler(f"programm_fehlt: {PROGRAMME[schluessel]['name']} ist auf diesem Rechner nicht installiert")
     starten(pfad)
-    ende = time.monotonic() + WARTEN_AUF_FENSTER_SEKUNDEN
-    while time.monotonic() < ende:
+    ende = time.monotonic() + (WARTEN_AUF_OFFICE_SEKUNDEN if schluessel in OFFICE else WARTEN_AUF_FENSTER_SEKUNDEN)
+    while time.monotonic() < ende and darf():
         schlafen(WARTEN_TAKT_SEKUNDEN)
-        neu, _ = fenster_von(schluessel)
+        neu = _neues_fenster(schluessel)
         if neu is not None:
             # Ein aus dem Hintergrund gestartetes Programm kommt NICHT von selbst nach vorn (am
             # Geraet gesehen, 01.12.2026). Nachhelfen und ehrlich melden, ob es geklappt hat: Ein
             # Tipp-Schritt danach traefe sonst das Fenster, das gerade vorn liegt.
-            vorn = vordergrund_hwnd() == neu or nach_vorn(neu)
-            if not vorn:
+            vorn = vordergrund_hwnd() == neu or (darf() and nach_vorn(neu))
+            if not vorn and darf():
                 schlafen(WARTEN_TAKT_SEKUNDEN)
-                vorn = vordergrund_hwnd() == neu or nach_vorn(neu)
+                vorn = vordergrund_hwnd() == neu or (darf() and nach_vorn(neu))
             return {"getan": "gestartet", "fenster_da": True, "vorn": bool(vorn),
                     "verdeckt_von": blick.verdeckt_von(neu) if vorn else None, "gesperrt_uebersprungen": gesperrt}
     return {"getan": "gestartet", "fenster_da": False, "vorn": False, "gesperrt_uebersprungen": gesperrt}

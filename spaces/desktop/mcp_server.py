@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, NoReturn, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aufgaben  # noqa: E402  (Geschwisterdatei; der Dienst wird als Skript gestartet)
@@ -141,7 +141,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "desktop_screen_read",
-        "description": "Read-only: text currently visible on the screen (OCR) and the monitor layout.",
+        "description": (
+            "Read-only: text currently visible on the screen (OCR) and the monitor layout. Returns only gesperrt=true "
+            "while a window on the block list is visible or active (password managers, banking, private browser "
+            "windows, login or payment fields) or a window cannot be read."
+        ),
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -154,7 +158,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "desktop_find",
-        "description": "Read-only: find a visible element by its text; returns click coordinates when found.",
+        "description": (
+            "Read-only: find a visible element by its text; returns click coordinates when found. Returns only "
+            "gesperrt=true under the same conditions as desktop_screen_read; only a find on the "
+            "screen counts as a look, not one from the cache (source pattern_store)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {"text": {"type": "string", "minLength": 1, "maxLength": 200}},
@@ -166,7 +174,7 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Read-only: save a picture of one monitor (1 = primary) and return its path, size and checksum. "
             "Refused with gesperrt while a window on the block list is visible or active (password managers, "
-            "banking, private browser windows, login fields): no picture is taken."
+            "banking, private browser windows, login fields) or a window cannot be read: no picture is taken."
         ),
         "inputSchema": {
             "type": "object",
@@ -189,8 +197,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "desktop_task_step",
         "description": (
             "Execute ONE step of a running task on the real screen and record it. "
-            "Refused with nicht_hingesehen unless desktop_elements, desktop_screen_read or desktop_find "
-            "was called since the previous step. "
+            "Refused with nicht_hingesehen unless desktop_elements, desktop_screen_read or desktop_find with a find "
+            "on the screen succeeded since the previous step. "
             "action: click (x, y), type (text), key (key), hotkey (keys), scroll (direction, amount), wait (seconds), "
             "note (text: a line for the journal, nothing is done on the screen)."
         ),
@@ -333,22 +341,27 @@ def _kurz(aufgabe: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _sichtbare_fenster() -> tuple[list[dict[str, Any]], bool]:
-    """Die sichtbaren Fenster durch die Sperrliste und ob eines davon gesperrt ist.
+def _fenster_eintrag(f: Any) -> dict[str, Any]:
+    """Ein sichtbares Fenster, wie es hinausgeht. Gesperrt oder unlesbar: nur ``{"gesperrt": True}``."""
+    if not isinstance(f, Mapping) or f.get("unlesbar"):
+        return {"gesperrt": True}
+    programm, titel = str(f.get("programm") or ""), " ".join(str(f.get("titel") or "").split())
+    if blick.gesperrt(programm, titel):
+        return {"gesperrt": True}
+    return {"gesperrt": False, "programm": programm, "titel": titel[:120]}
 
-    Nicht lesbar (anderes System, Fehler): leere Liste, nichts gesperrt; dann prueft der Aufrufer
-    nur das aktive Fenster.
+
+def _sichtbare_fenster() -> tuple[list[dict[str, Any]], bool]:
+    """Die sichtbaren Fenster durch die Sperrliste und ob deshalb Text und Foto zu bleiben.
+
+    Zu bleiben sie im Zweifel: wenn eines gesperrt oder unlesbar ist, wenn eines keinen Programmnamen hat
+    (dann ist nur der Titel geprueft) und wenn die ganze Liste nicht lesbar ist (dann ist sie hier leer).
     """
-    liste: list[dict[str, Any]] = []
-    for f in blick.sichtbare_fenster() or []:
-        if not isinstance(f, Mapping):
-            continue
-        programm, titel = str(f.get("programm") or ""), " ".join(str(f.get("titel") or "").split())
-        if blick.gesperrt(programm, titel):
-            liste.append({"gesperrt": True})
-        else:
-            liste.append({"gesperrt": False, "programm": programm, "titel": titel[:120]})
-    return liste[:FENSTER_HOECHSTENS], any(f["gesperrt"] for f in liste)
+    roh = blick.sichtbare_fenster()
+    if roh is None:
+        return [], True
+    liste = [_fenster_eintrag(f) for f in roh]
+    return liste[:FENSTER_HOECHSTENS], any(f["gesperrt"] or not f["programm"] for f in liste)
 
 
 def _aktives_fenster() -> Optional[dict[str, Any]]:
@@ -396,22 +409,33 @@ def _fenster_pruefen() -> tuple[Optional[dict[str, Any]], Optional[dict[str, str
     return {"titel": titel, "programm": programm, "alle": alle, "hwnd": hwnd}, None
 
 
-def _screen_read() -> dict[str, Any]:
-    """Text des Bildschirms. Der Dienst liest ihn aus ALLEN sichtbaren Fenstern. Deshalb geht gar
-    kein Text hinaus (und der Lese-Dienst wird nicht gefragt), wenn
+def _bildschirm_gesperrt() -> bool:
+    """Darf gerade nichts hinaus, was den ganzen Bildschirm zeigt (Text, Foto, Suche)?
+
+    Diese Dienste lesen ALLE sichtbaren Fenster. Darum wird vorher geprueft, und sie werden gar nicht gefragt, wenn
 
     - ein sichtbares Fenster nach Programm oder Titel auf der Sperrliste steht (Kennwortmanager,
-      Bank, privates Fenster, Anmeldung), oder
+      Bank, privates Fenster, Anmeldung),
+    - die Fensterliste oder ein Fenster darin nicht lesbar ist oder ein Fenster keinen Programmnamen hat, oder
     - das aktive Fenster ein Kennwort- oder Zahlungsfeld zeigt (Element-Pruefung wie bei
-      ``desktop_elements``), auch wenn Programm und Titel unverfaenglich sind, oder
+      ``desktop_elements``), auch wenn Programm und Titel unverfaenglich sind.
+
+    Die Element-Pruefung kann bis zu 45 s dauern. Danach wird die Fensterliste noch einmal gelesen: Was in
+    dieser Zeit dazukam, staende sonst mit im Bild.
+
     Lassen sich die Elemente des aktiven Fensters nicht pruefen, ist das ein Fehler (ToolError):
-    ebenfalls kein Text, und der Blick zaehlt nicht als Hinsehen.
+    ebenfalls nichts, und der Blick zaehlt nicht als Hinsehen.
 
     Grenze: Die Elemente anderer sichtbarer Fenster kann der Dienst nicht liefern; dort prueft nur
     Programm und Titel.
     """
     _, eines_gesperrt = _sichtbare_fenster()
-    if eines_gesperrt or _aktives_fenster() is None:
+    return eines_gesperrt or _aktives_fenster() is None or _sichtbare_fenster()[1]
+
+
+def _screen_read() -> dict[str, Any]:
+    """Text des Bildschirms; keiner, solange ``_bildschirm_gesperrt``."""
+    if _bildschirm_gesperrt():
         return {"text": "", "gekuerzt": False, "gesperrt": True, "monitore": []}
     antwort = _http("GET", "/api/mcp/read-screen", timeout=LESE_TIMEOUT)
     text = str(antwort.get("text") or "")
@@ -531,15 +555,7 @@ def _fenster() -> dict[str, Any]:
     roh = blick.sichtbare_fenster()
     if roh is None:
         raise ToolError("fenster_unlesbar: die Fensterliste ist auf diesem Rechner nicht lesbar")
-    liste: list[dict[str, Any]] = []
-    for f in roh:
-        if not isinstance(f, Mapping):
-            continue
-        programm, titel = str(f.get("programm") or ""), " ".join(str(f.get("titel") or "").split())
-        if blick.gesperrt(programm, titel):
-            liste.append({"gesperrt": True})
-        else:
-            liste.append({"gesperrt": False, "programm": programm, "titel": titel[:120]})
+    liste = [_fenster_eintrag(f) for f in roh]
     return {
         "fenster": liste[:FENSTER_HOECHSTENS],
         "anzahl": len(liste),
@@ -694,6 +710,47 @@ def beleg_pruefen(werkzeug: str, argumente: Mapping[str, Any], zeichen: Any, env
     return _beleg_einmal(zeichen, env, jetzt)
 
 
+def _stop_vor_dem_handeln() -> Optional[str]:
+    """STOP noch einmal, direkt vor Start oder Klick: Zwischen der ersten Pruefung und hier liegen Buchungen.
+
+    None: weiter. Sonst die Meldung; ist die Datei nicht pruefbar, gilt das wie ein Halt.
+    """
+    try:
+        return aufgaben.NOT_AUS if aufgaben.not_aus() else None
+    except OSError:
+        return BUCH_UNLESBAR
+
+
+def _beenden(kennung: Any, *, zustand: Any, ergebnis: str) -> dict[str, Any]:
+    """``aufgaben.beenden`` mit mehreren Versuchen, solange die Datei nicht lesbar oder nicht schreibbar ist.
+
+    Nach dem letzten Versuch kommt der Fehler durch. Jede andere Ablehnung (schon beendet, unbekannt) sofort.
+    """
+    for versuch in range(5):
+        try:
+            return aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis)
+        except (aufgaben.AufgabenFehler, OSError) as exc:
+            # Jemand haelt die Datei; Windows laesst dann keinen Tausch zu. Beim Lesen macht das Buch daraus
+            # einen eigenen Fehler.
+            belegt = isinstance(exc, OSError) or str(exc).startswith("aufgabenbuch_unlesbar")
+            if versuch == 4 or not belegt:
+                raise
+            time.sleep(0.2)
+    raise AssertionError("unerreichbar: der letzte Versuch kehrt zurueck oder wirft")
+
+
+def _eigene_aufgabe_beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
+    """Schliesst die kurze Aufgabe von ``_app`` und ``_hand_klick``. Deren Ausgang steht hier schon fest.
+
+    Laesst sich die Datei nicht lesen oder nicht schreiben, bleibt es bei der Antwort; die Aufgabe laeuft dann
+    ab. Hat sie jemand waehrend des Wartens beendet, gilt dessen Eintrag.
+    """
+    try:
+        _beenden(kennung, zustand=zustand, ergebnis=ergebnis)
+    except (aufgaben.AufgabenFehler, OSError):
+        pass
+
+
 def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Programm starten oder vorholen, gebucht als eigene kurze Aufgabe im Aufgabenbuch.
 
@@ -701,8 +758,11 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     Modus, Ausgang. Not-Aus (STOP) und eine laufende Aufgabe lehnen ab, bevor etwas geschieht.
     Ohne VIBEMIND_DESKTOP_AUSFUEHREN=1 wird nur gebucht. Fenstertitel stehen nirgends.
     """
+    empfangen = _uhr()
     _nur(arguments, {"programm", "modus", "beleg"})
-    arguments = _ohne_beleg("desktop_app", arguments)
+    ohne = _ohne_beleg("desktop_app", arguments)
+    eingang = min(empfangen, _eingang(arguments))
+    arguments = ohne
     schluessel, modus = arguments.get("programm"), arguments.get("modus")
     if schluessel not in app_start.PROGRAMME:
         raise ToolError("eingabe_ungueltig: programm muss eines von " + ", ".join(app_start.PROGRAMME) + " sein")
@@ -714,16 +774,22 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
     aufgabe = aufgaben.beginnen(text, trocken=trocken)
     kennung = aufgabe["id"]
     start = time.monotonic()
-    ok, echt, ergebnis = False, False, {"getan": "trocken", "fenster_da": None, "vorn": None, "gesperrt_uebersprungen": 0}
+    ok, echt, meldung = False, False, ""
+    ergebnis = {"getan": "trocken" if trocken else "nichts", "fenster_da": None, "vorn": None, "gesperrt_uebersprungen": 0}
     try:
         _, schritt = aufgaben.schritt_beginnen(
             kennung, art="app", angaben={"programm": schluessel, "modus": modus}, braucht_blick=False)
         try:
-            if trocken:
+            halt = _stop_vor_dem_handeln()
+            if halt:
+                meldung = halt
+            elif _zu_spaet(eingang):
+                meldung = "start_zu_spaet: der Rechner war zu langsam; nichts gestartet und nichts nach vorn geholt"
+            elif trocken:
                 ok, meldung = True, "trocken: gebucht, nicht ausgeführt"
             else:
                 echt = True  # ab hier kann Windows gehandelt haben
-                ergebnis = app_start.ausfuehren(schluessel, modus)
+                ergebnis = app_start.ausfuehren(schluessel, modus, darf=lambda: _darf_weiter(kennung, eingang))
                 ok = ergebnis["getan"] in ("vorgeholt", "gestartet")
                 meldung = app_start.meldung(ergebnis)
         except app_start.AppFehler as exc:
@@ -732,9 +798,10 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
             meldung = "start_fehlgeschlagen: Windows hat das Programm nicht gestartet"
         aufgaben.schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
                                       dauer_ms=int((time.monotonic() - start) * 1000))
-    except aufgaben.AufgabenFehler as exc:
-        meldung = str(exc)
-    aufgaben.beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen", ergebnis=f"{text}: {meldung}")
+    except (aufgaben.AufgabenFehler, OSError) as exc:
+        if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
+            meldung = BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)
+    _eigene_aufgabe_beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen", ergebnis=f"{text}: {meldung}")
     return {
         "task_id": kennung, "programm": schluessel, "modus": modus, "trocken": trocken, "ok": ok, "echt": echt,
         "getan": ergebnis["getan"], "fenster_da": ergebnis.get("fenster_da"),
@@ -751,7 +818,8 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
     Abgelehnt wird mit einem Grund-Code, nie mit einem Fenstertitel:
     ``not_aus`` (STOP), ``aufgabe_laeuft`` (Agent arbeitet), ``gesperrt`` (Fenster unter dem
-    Punkt steht auf der Sperrliste), ``fenster_unlesbar`` (im Zweifel nicht klicken).
+    Punkt steht auf der Sperrliste), ``fenster_unlesbar`` (im Zweifel nicht klicken),
+    ``aufgabenbuch_unlesbar`` (STOP nicht pruefbar oder Schritt nicht buchbar).
     Not-Aus und laufende Aufgabe lassen sich nicht buchen (das Buch lehnt dann selbst ab);
     sie kommen nur in der Antwort zurueck. Gesperrte Fenster werden mit Punkt gebucht.
     """
@@ -780,6 +848,8 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
             grund, meldung = "fenster_unlesbar", "fenster_unlesbar: das Fenster unter dem Punkt ist nicht lesbar"
         elif blick.gesperrt(unter.get("programm"), unter.get("titel")):
             grund, meldung = "gesperrt", "gesperrt: das Fenster unter dem Punkt steht auf der Sperrliste"
+        elif halt := _stop_vor_dem_handeln():
+            grund, meldung = halt.split(":", 1)[0], halt
         elif trocken:
             ok, meldung = True, "trocken: gebucht, nicht ausgeführt"
         else:
@@ -793,18 +863,34 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 meldung, grund = str(exc), str(exc).split(":", 1)[0]
         aufgaben.schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
                                       dauer_ms=int((time.monotonic() - start) * 1000))
-    except aufgaben.AufgabenFehler as exc:
-        grund, meldung = str(exc).split(":", 1)[0], str(exc)
-    aufgaben.beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen",
-                     ergebnis="Hand: Klick " + ("durchgereicht" if ok and echt else ("gebucht" if ok else f"abgelehnt ({grund})")))
+    except (aufgaben.AufgabenFehler, OSError) as exc:
+        if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
+            grund = (BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)).split(":", 1)[0]
+    _eigene_aufgabe_beenden(
+        kennung, zustand="fertig" if ok else "fehlgeschlagen",
+        ergebnis="Hand: Klick " + ("durchgereicht" if ok and echt else ("gebucht" if ok else f"abgelehnt ({grund})")))
     return {**antwort, "ok": ok, "echt": echt, "task_id": kennung, "grund": grund}
 
 
+def _fund_auf_dem_bildschirm(ergebnis: Mapping[str, Any]) -> bool:
+    """Hat die Suche jetzt etwas auf dem Bildschirm gefunden?
+
+    ``success`` allein genuegt nicht: Der Desktop-Dienst kann es auch ohne Fundort melden, und ein Treffer aus
+    seinem Zwischenspeicher (``source`` "pattern_store") stammt aus einer frueheren Suche.
+    """
+    ort = ergebnis.get("element_location")
+    return (ergebnis.get("success") is True
+            and not str(ergebnis.get("source") or "").startswith("pattern_store")
+            and isinstance(ort, Mapping) and ort.get("x") is not None and ort.get("y") is not None)
+
+
 def _find(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Sucht einen Text auf dem Bildschirm; nicht, solange ``_bildschirm_gesperrt``: Schon ein Fund verriete etwas."""
     _nur(arguments, {"text"})
-    antwort = _http(
-        "POST", "/api/mcp/find-element", {"text": _text(arguments, "text", hoechstens=200)}, timeout=SCHRITT_TIMEOUT
-    )
+    gesucht = _text(arguments, "text", hoechstens=200)
+    if _bildschirm_gesperrt():
+        return {"success": False, "gesperrt": True}
+    antwort = _http("POST", "/api/mcp/find-element", {"text": gesucht}, timeout=SCHRITT_TIMEOUT)
     if not isinstance(antwort, Mapping):
         raise ToolError("dienst_fehler: unlesbare Antwort bei /api/mcp/find-element")
     felder = ("success", "source", "element_location", "element", "matched_text", "confidence", "note", "error")
@@ -814,14 +900,11 @@ def _find(arguments: Mapping[str, Any]) -> dict[str, Any]:
 def _screenshot(arguments: Mapping[str, Any]) -> dict[str, Any]:
     _nur(arguments, {"monitor"})
     monitor = _ganzzahl({"monitor": arguments.get("monitor", 1)}, "monitor", lo=1, hi=8)
-    # Gleiche Regel wie beim Bildschirmtext: Ein Bild zeigt ALLE sichtbaren Fenster. Kein Bild, wenn
-    # eines nach Programm oder Titel gesperrt ist oder das aktive Fenster die Element-Pruefung nicht
-    # besteht. Lassen sich die Elemente nicht pruefen, wirft _aktives_fenster: ebenfalls kein Bild.
-    # Der Bild-Dienst wird dann gar nicht gefragt, und es entsteht keine Datei.
-    _, eines_gesperrt = _sichtbare_fenster()
-    if eines_gesperrt or _aktives_fenster() is None:
+    # Gleiche Regel wie beim Bildschirmtext. Lassen sich die Elemente nicht pruefen, wirft die Pruefung:
+    # ebenfalls kein Bild. Der Bild-Dienst wird dann gar nicht gefragt, und es entsteht keine Datei.
+    if _bildschirm_gesperrt():
         raise ToolError("gesperrt: kein Bildschirmfoto, solange ein gesperrtes Fenster "
-                        "(Kennwort, Bank, Anmeldung oder privat) sichtbar ist")
+                        "(Kennwort, Bank, Anmeldung oder privat) sichtbar oder die Fensterliste nicht lesbar ist")
     antwort = _http("GET", f"/api/desktop/screenshot?monitor={monitor}", timeout=LESE_TIMEOUT)
     bild = (antwort.get("screenshot") or {}) if isinstance(antwort, Mapping) else {}
     try:
@@ -925,6 +1008,7 @@ def _tipp_ausgang(antwort: Mapping[str, Any], ok: bool, meldung: str) -> tuple[b
     return echt, TIPP_NICHT_LESBAR
 
 
+BUCH_UNLESBAR = "aufgabenbuch_unlesbar: der Aufgaben-Ordner ist nicht les- oder schreibbar"
 SCHRITT_GESPERRT = ("Das aktive Fenster steht auf der Sperrliste (Kennwort, Bank, Anmeldung, privat oder eine "
                     "Datei mit Zugangsdaten); dort wird nichts geklickt und nichts getippt. Klick ein anderes Fenster an "
                     "und gib den Auftrag noch einmal.")
@@ -947,7 +1031,10 @@ PUNKT_UNPRUEFBAR = "punkt_nicht_pruefbar: das Fenster unter dem Punkt ist nicht 
 
 
 def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, Any]) -> Optional[str]:
-    """None, wenn der Klick (oder das Scrollen) das gepruefte aktive Fenster trifft; sonst die Meldung."""
+    """None, wenn der Klick (oder das Scrollen) das gepruefte aktive Fenster trifft; sonst die Meldung.
+
+    Steht in genau diesem Fenster inzwischen etwas Gesperrtes (Reiterwechsel), ist es ``FENSTER_GESPERRT``.
+    """
     if art == "click":
         punkt: Any = (an_dienst.get("x"), an_dienst.get("y"))
     elif art == "scroll":
@@ -960,7 +1047,48 @@ def _punkt_pruefen(aktiv: Mapping[str, Any], art: str, an_dienst: Mapping[str, A
     unter = blick.fenster_unter_punkt(punkt[0], punkt[1])
     if not isinstance(unter, Mapping) or not isinstance(unter.get("hwnd"), int):
         return PUNKT_UNPRUEFBAR
-    return None if unter["hwnd"] == hwnd else punkt_verdeckt_meldung(unter.get("programm"))
+    if unter["hwnd"] != hwnd:
+        return punkt_verdeckt_meldung(unter.get("programm"))
+    return FENSTER_GESPERRT if blick.gesperrt(unter.get("programm"), unter.get("titel")) else None
+
+
+# Tasten gehen an das Fenster, das im Moment des Sendens vorn liegt. Geprueft wurde das, was zu Beginn der
+# Fensterpruefung vorn lag; dazwischen liegen bis zu 45 s. Darum wird direkt vor dem Senden noch einmal gelesen.
+FENSTER_GEWECHSELT = "fenster_gewechselt: das aktive Fenster ist nicht mehr das geprüfte; nichts gesendet"
+FENSTER_UNPRUEFBAR = "fenster_nicht_pruefbar: das aktive Fenster ist nicht bestimmbar; nichts gesendet"
+FENSTER_GESPERRT = "gesperrt: aktives Fenster auf der Sperrliste"
+
+
+def _fensterkennung(wert: Any) -> Optional[int]:
+    """Ein hwnd, vergleichbar gemacht; None, wenn es keines ist.
+
+    Der Desktop-Dienst liest es als 32-Bit-Zahl mit Vorzeichen, ``blick`` als Zeiger ohne. Windows benutzt
+    davon nur 32 Bit: Ohne die Angleichung waere ein Fenster ab 0x80000000 nie dasselbe.
+    """
+    if not isinstance(wert, int) or isinstance(wert, bool):
+        return None
+    return (wert & 0xFFFFFFFF) or None
+
+
+def _vordergrund_pruefen(aktiv: Mapping[str, Any], art: str) -> Optional[str]:
+    """None, wenn Tippen und Tasten jetzt noch das gepruefte Fenster treffen; sonst die Meldung ohne Titel und Namen.
+
+    Fuer Klick und Scrollen gilt ``_punkt_pruefen``. Im selben Fenster kann inzwischen etwas Gesperrtes stehen
+    (Reiterwechsel): Dann ``FENSTER_GESPERRT``. Geprueft werden hier nur Programm und Titel, nicht die Elemente.
+    Kam der Titel nicht an (``unlesbar``), reicht das Programm fuer die Sperre, aber nie zum Senden.
+    """
+    if art not in ("type", "key", "hotkey"):
+        return None
+    vorn = blick.vordergrund()
+    geprueft = _fensterkennung(aktiv.get("hwnd"))
+    jetzt = _fensterkennung(vorn.get("hwnd")) if isinstance(vorn, Mapping) else None
+    if geprueft is None or jetzt is None:
+        return FENSTER_UNPRUEFBAR
+    if jetzt != geprueft:
+        return FENSTER_GEWECHSELT
+    if blick.gesperrt(vorn.get("programm"), vorn.get("titel")):
+        return FENSTER_GESPERRT
+    return FENSTER_UNPRUEFBAR if vorn.get("unlesbar") else None
 
 
 # Das Gehirn wartet 60 s auf eine Antwort (CAPABILITY_HTTP_TIMEOUT_S). Dauert es hier laenger, gilt der Aufruf dort
@@ -986,15 +1114,17 @@ def _zu_spaet(eingang: float) -> bool:
     return _uhr() - eingang > ANTWORT_FRIST_S
 
 
-def _zu_spaeten_start_schliessen(kennung: str) -> None:
-    for versuch in range(5):
-        try:
-            aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=START_ZU_SPAET)
-            return
-        except OSError:           # ein Leser haelt die Datei; Windows laesst dann keinen Tausch zu
-            if versuch == 4:
-                raise
-            time.sleep(0.2)
+def _darf_weiter(kennung: str, eingang: float) -> bool:
+    """Darf ein App-Start noch auf sein Fenster warten und es nach vorn holen?
+
+    Nein nach STOP, wenn die Aufgabe beendet oder abgelaufen ist, wenn das Buch nicht lesbar ist, und wenn das
+    Gehirn bald aufgibt: Die Zeit nach ``ANTWORT_FRIST_S`` bleibt fuer das Buchen und die Antwort.
+    """
+    try:
+        aufgaben.noch_erlaubt(kennung)
+    except (aufgaben.AufgabenFehler, OSError):
+        return False
+    return not _zu_spaet(eingang)
 
 
 def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -1005,9 +1135,47 @@ def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
     arguments = ohne
     aufgabe = aufgaben.beginnen(arguments.get("task"), trocken=not _ausfuehren_erlaubt(os.environ))
     if _zu_spaet(eingang):
-        _zu_spaeten_start_schliessen(aufgabe["id"])
+        _beenden(aufgabe["id"], zustand="abgebrochen", ergebnis=START_ZU_SPAET)
         raise ToolError("start_zu_spaet: der Rechner war zu langsam; die Aufgabe ist geschlossen, getan wurde nichts")
     return aufgabe
+
+
+def _schritt_ablehnen(kennung: str, nr: int, start: float, meldung: str) -> dict[str, Any]:
+    """Schließt einen gebuchten Schritt, bei dem nichts gesendet wurde. Die Aufgabe selbst bleibt, wie sie ist."""
+    schritt = aufgaben.schritt_abschliessen(
+        kennung, nr, ok=False, echt=False, meldung=meldung, dauer_ms=int((time.monotonic() - start) * 1000))
+    return {"task_id": kennung, "schritt": schritt}
+
+
+def _noch_erlaubt(kennung: str, nr: int, start: float) -> None:
+    """Not-Aus, Zustand und Laufzeit unmittelbar vor dem Handeln. Wirft ToolError, der Schritt ist dann geschlossen."""
+    try:
+        aufgaben.noch_erlaubt(kennung)
+        return
+    except aufgaben.AufgabenFehler as exc:
+        meldung = str(exc)
+    except OSError:
+        meldung = BUCH_UNLESBAR
+    try:
+        _schritt_ablehnen(kennung, nr, start, meldung)
+    except (aufgaben.AufgabenFehler, OSError):
+        pass  # der Grund der Ablehnung geht vor
+    raise ToolError(meldung)
+
+
+def _schritt_gesperrt(kennung: str, nr: int, start: float, sperre: Optional[Mapping[str, str]]) -> NoReturn:
+    """Das Fenster steht auf der Sperrliste: Schritt und Aufgabe schließen, dann ToolError."""
+    try:
+        _schritt_ablehnen(kennung, nr, start, FENSTER_GESPERRT)
+    except (aufgaben.AufgabenFehler, OSError):
+        pass  # nur das Nachtragen ist gescheitert; der Grund geht vor, und die Aufgabe endet trotzdem
+    try:
+        _beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
+    except (aufgaben.AufgabenFehler, OSError):
+        pass  # schon beendet oder die Datei bleibt belegt: der Schritt bleibt abgelehnt
+    # In Klammern der Grund fuer die Meldung des Gehirns, feste Form (siehe _fenster_pruefen).
+    zusatz = " ".join(f"{k}={v}" for k, v in (sperre or {}).items())
+    raise ToolError(f"gesperrt: {SCHRITT_GESPERRT} [{zusatz}]")
 
 
 def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -1030,44 +1198,35 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     # Vor jedem handelnden Schritt laeuft deshalb dieselbe Pruefung wie vor dem Lesen, auch im
     # Trockenlauf. Der Schritt steht dann als nicht ausgefuehrt im Aufgabenbuch.
     if art not in OHNE_BLICK:
-        aktiv = None
         try:
             aktiv, sperre = _fenster_pruefen()
-            frei = aktiv is not None
-            pruef_fehler = ""
         except ToolError as exc:
-            frei, pruef_fehler = False, str(exc)
-        if not frei:
-            gesperrt = not pruef_fehler
-            schritt = aufgaben.schritt_abschliessen(
-                kennung, begonnen["nr"], ok=False, echt=False,
-                meldung="gesperrt: aktives Fenster auf der Sperrliste" if gesperrt else pruef_fehler,
-                dauer_ms=int((time.monotonic() - start) * 1000))
-            if not gesperrt:
-                # Elemente nicht pruefbar: kein Schritt, die Aufgabe laeuft weiter (wie ein Dienstfehler).
-                return {"task_id": kennung, "schritt": schritt}
-            try:
-                aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis=SCHRITT_GESPERRT)
-            except aufgaben.AufgabenFehler:
-                pass  # schon beendet: der Schritt bleibt abgelehnt
-            # In Klammern der Grund fuer die Meldung des Gehirns, feste Form (siehe _fenster_pruefen).
-            zusatz = " ".join(f"{k}={v}" for k, v in (sperre or {}).items())
-            raise ToolError(f"gesperrt: {SCHRITT_GESPERRT} [{zusatz}]")
-        # Trifft der Klick ueberhaupt das gepruefte Fenster? Sonst kein Schritt; die Aufgabe laeuft
-        # weiter, der Aufrufer entscheidet (die Schleife beendet sie mit Grund).
-        verdeckt = _punkt_pruefen(aktiv, art, an_dienst)
-        if verdeckt:
-            schritt = aufgaben.schritt_abschliessen(
-                kennung, begonnen["nr"], ok=False, echt=False, meldung=verdeckt,
-                dauer_ms=int((time.monotonic() - start) * 1000))
-            return {"task_id": kennung, "schritt": schritt}
+            # Elemente nicht pruefbar: kein Schritt, die Aufgabe laeuft weiter (wie ein Dienstfehler).
+            return _schritt_ablehnen(kennung, begonnen["nr"], start, str(exc))
+        if aktiv is None:
+            _schritt_gesperrt(kennung, begonnen["nr"], start, sperre)
+
+    if art not in OHNE_HANDLUNG:
+        # Die Fensterpruefung dauert bis zu 45 s. Not-Aus und Zustand gelten im Moment des Sendens, nicht des
+        # Buchens. Reihenfolge: erst das Buch (Lesen kann bei ueberlasteter Platte dauern), dann die Frist,
+        # zuletzt das Fenster; danach wird gesendet.
+        _noch_erlaubt(kennung, begonnen["nr"], start)
+        if _zu_spaet(eingang):
+            return _schritt_ablehnen(kennung, begonnen["nr"], start,
+                                     "schritt_zu_spaet: der Rechner war zu langsam; nichts ausgeführt")
+    if art not in OHNE_BLICK:
+        # Trifft der Klick, das Scrollen oder die Taste ueberhaupt das gepruefte Fenster? Sonst kein Schritt;
+        # die Aufgabe laeuft weiter, der Aufrufer entscheidet (die Schleife beendet sie mit Grund).
+        abweichung = _punkt_pruefen(aktiv, art, an_dienst) or _vordergrund_pruefen(aktiv, art)
+        if abweichung == FENSTER_GESPERRT:
+            _schritt_gesperrt(kennung, begonnen["nr"], start, {"grund": "fenster"})
+        if abweichung:
+            return _schritt_ablehnen(kennung, begonnen["nr"], start, abweichung)
 
     ok, echt, meldung = True, False, "ausgeführt"
     if art in OHNE_BLICK:
         aktiv = None
     try:
-        if art not in ("wait", "note") and _zu_spaet(eingang):
-            raise ToolError("schritt_zu_spaet: der Rechner war zu langsam; nichts ausgeführt")
         if art in APP_SCHRITTE:
             # Ein Schritt der laufenden Aufgabe (das Werkzeug desktop_app braeuchte eine eigene Aufgabe,
             # und es laeuft nur eine). Gestartet wird nur mit "oeffnen".
@@ -1075,7 +1234,7 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 meldung = "trocken: gebucht, nicht ausgeführt"
             else:
                 echt = True
-                ausgang = app_start.ausfuehren(ins_buch["programm"], art)
+                ausgang = app_start.ausfuehren(ins_buch["programm"], art, darf=lambda: _darf_weiter(kennung, eingang))
                 ok = ausgang["getan"] in ("vorgeholt", "gestartet")
                 meldung = app_start.meldung(ausgang)
         elif art == "wait":
@@ -1131,12 +1290,15 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         if name in BLICK_WERKZEUGE:
             if name == "desktop_find":
                 ergebnis = _find(arguments)
+                gesehen = _fund_auf_dem_bildschirm(ergebnis)
             else:
                 _nur(arguments, set())
                 ergebnis = _screen_read() if name == "desktop_screen_read" else _elements()
+                gesehen = ergebnis.get("gesperrt") is not True
             # Nur ein gelungener Blick zählt. Ein gesperrtes Lesen hat nichts gesehen: Danach darf
-            # kein Schritt folgen, als wäre der Bildschirm geprüft worden.
-            if ergebnis.get("gesperrt") is not True:
+            # kein Schritt folgen, als wäre der Bildschirm geprüft worden. Eine Suche hat nur etwas
+            # gesehen, wenn sie auf dem Bildschirm etwas gefunden hat.
+            if gesehen:
                 aufgaben.hingesehen()
             return ergebnis
         if name == "desktop_screenshot":
@@ -1147,7 +1309,7 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
             return _task_step(arguments)
         if name == "desktop_task_finish":
             _nur(arguments, {"task_id", "state", "result"})
-            return aufgaben.beenden(
+            return _beenden(
                 arguments.get("task_id"), zustand=arguments.get("state"), ergebnis=str(arguments.get("result") or "")
             )
         if name == "desktop_task_status":
@@ -1160,7 +1322,7 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
     except aufgaben.AufgabenFehler as exc:
         raise ToolError(str(exc)) from None
     except OSError:
-        raise ToolError("aufgabenbuch_unlesbar: der Aufgaben-Ordner ist nicht les- oder schreibbar") from None
+        raise ToolError(BUCH_UNLESBAR) from None
     raise ToolError(f"werkzeug_unbekannt: {name}")
 
 

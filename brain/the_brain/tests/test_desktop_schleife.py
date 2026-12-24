@@ -286,6 +286,9 @@ class Aufbau:
         monkeypatch.setattr(self.server.app_start, "starten", nie)
         monkeypatch.setattr(self.server.app_start, "nach_vorn", nie)
         monkeypatch.setattr(self.server, "_punkt_pruefen", lambda aktiv, art, an_dienst: self.punkt)
+        # Vorn liegt noch das gepruefte Fenster (die Pruefung selbst: test_direkt_vor_dem_senden.py, dort daneben).
+        self.vordergrund_pruefen = self.server._vordergrund_pruefen
+        monkeypatch.setattr(self.server, "_vordergrund_pruefen", lambda aktiv, art: None)
 
     def werkzeug(self, name, argumente):
         self.aufrufe.append(name)
@@ -1879,6 +1882,46 @@ def test_ein_strom_ohne_abschluss_ist_keine_leere_antwort(monkeypatch):
             agent("frage")
 
 
+def test_ein_abgeschlossener_strom_nur_mit_leerraum_ist_keine_antwort(monkeypatch):
+    import core.capability_targets as ziele
+    from core.desktop_schleife import AgentOhneAntwort, anschluss
+
+    monkeypatch.setattr(ziele.OpenFangExecutor, "call_with_arg", lambda self, nachricht: {
+        "ok": True, "result": {"response": " \n\t ", "tool_calls": [], "stream": True, "abgeschlossen": True,
+                               "stream_fehler": False}})
+    with pytest.raises(AgentOhneAntwort):
+        anschluss(tagesrest=lambda: 1, laufzeit=None)["agent"]("frage")
+
+
+OHNE_ANTWORT = "brain-desktop hat nicht geantwortet; danach wurde kein Schritt mehr ausgeführt."
+
+
+@pytest.mark.parametrize("leer", ["", "  \n\t "])
+def test_eine_leere_antwort_kostet_nur_einen_lauf(echt, openfang, leer):
+    # Nach einem Anmeldefehler des Abos kommt ein abgeschlossener Strom ohne Text und ohne Fehlerzeichen an.
+    from core.desktop_bericht import einzelbericht, eintrag_aus_abschluss
+    openfang.agent_antworten = [leer, j(aktion="fertig", ergebnis="nie gefragt")]
+    ok, ergebnis, _ = nach_aufgabenstart(_start_umschlag(echt), herkunft="getippt", tagesrest=5, laufzeit=LAUFZEIT)
+    assert (ok, ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == (
+        False, "fehlgeschlagen", "agent_nicht_erreichbar", 1)
+    assert len(openfang.nachrichten) == 1 and echt.dienst_aufrufe == []
+    assert openfang.werkzeuge.count("desktop_task_finish") == 1
+    buch = echt.buch(ergebnis["task_id"])
+    assert (buch["zustand"], buch["ergebnis"], buch["schritte"]) == ("fehlgeschlagen", OHNE_ANTWORT, [])
+    bericht = einzelbericht(eintrag_aus_abschluss({**ergebnis, "aufgabe": buch}))
+    assert "Der Desktop-Agent hat nicht geantwortet." in bericht and "zulässig" not in bericht
+
+
+def test_eine_leere_antwort_in_runde_zwei_leugnet_den_ersten_schritt_nicht(echt, openfang):
+    openfang.agent_antworten = [j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"), "",
+                                j(aktion="fertig", ergebnis="nie gefragt")]
+    ok, ergebnis, _ = nach_aufgabenstart(_start_umschlag(echt), herkunft="getippt", tagesrest=5, laufzeit=LAUFZEIT)
+    assert (ok, ergebnis["grund"], ergebnis["agentenlaeufe"]) == (False, "agent_nicht_erreichbar", 2)
+    assert len(openfang.nachrichten) == 2 and len(echt.dienst_aufrufe) == 1
+    assert openfang.werkzeuge.count("desktop_task_finish") == 1
+    assert echt.buch(ergebnis["task_id"])["ergebnis"] == OHNE_ANTWORT
+
+
 def test_ein_gescheiterter_abo_lauf_kostet_nur_eine_runde(echt):
     from core.desktop_schleife import AgentOhneAntwort
     kennung = echt.start()
@@ -1890,7 +1933,7 @@ def test_ein_gescheiterter_abo_lauf_kostet_nur_eine_runde(echt):
 
     ergebnis = echt.lauf(kennung, agent)
     assert (ergebnis["zustand"], ergebnis["grund"], len(laeufe)) == ("fehlgeschlagen", "agent_nicht_erreichbar", 1)
-    assert ergebnis["ergebnis"] == "brain-desktop hat nicht geantwortet; es wurde kein Schritt ausgeführt."
+    assert ergebnis["ergebnis"] == OHNE_ANTWORT
 
 
 def test_ein_trockenlauf_sagt_was_er_getan_haette(trocken):
@@ -2082,7 +2125,7 @@ def test_meldungen_nennen_den_denkenden_agenten(echt):
 
     kennung = echt.start()
     ergebnis = echt.lauf(kennung, faellt_aus, denker="hermes-desktop")
-    assert ergebnis["ergebnis"] == "hermes-desktop hat nicht geantwortet; es wurde kein Schritt ausgeführt."
+    assert ergebnis["ergebnis"] == "hermes-desktop hat nicht geantwortet; danach wurde kein Schritt mehr ausgeführt."
     zweite = echt.start()
     ergebnis = echt.lauf(zweite, echt.agent_mit(), denker="hermes-desktop", budget_rest=lambda: 0)
     assert ergebnis["ergebnis"] == "Das Tagesbudget von hermes-desktop reicht fuer keine Runde."
@@ -2174,6 +2217,48 @@ def test_fenster_wird_nach_dem_blick_gesperrt_kein_schritt_und_ende_mit_grund(ec
     buch = echt.buch(kennung)
     assert (buch["zustand"], buch["ergebnis"]) == ("abgebrochen", echt.server.SCHRITT_GESPERRT)
     assert [(s["ok"], s["echt"]) for s in buch["schritte"]] == [(False, False)]
+
+
+@pytest.mark.parametrize("fehlschlaege, eintrag", [
+    (0, "dienst"),       # der Werkzeug-Dienst schliesst selbst; der Abschluss der Schleife aendert daran nichts
+    (6, "schleife"),     # Schritt (1) und Aufgabe (5 Versuche) sind nicht schreibbar, danach geht es wieder
+])
+def test_eine_gesperrte_aufgabe_ist_danach_immer_geschlossen(echt, monkeypatch, fehlschlaege, eintrag):
+    from core.desktop_bericht import einzelbericht, eintrag_aus_abschluss
+    aufgaben, noch = echt.server.aufgaben, []
+    schreiben, beginnen = aufgaben._schreiben, aufgaben.schritt_beginnen
+
+    def belegt(pfad, aufgabe):
+        if noch and noch[0] > 0:
+            noch[0] -= 1
+            raise PermissionError("belegt")
+        return schreiben(pfad, aufgabe)
+
+    def gebucht(*a, **k):
+        schritt = beginnen(*a, **k)
+        noch.append(fehlschlaege)       # ab hier haelt jemand die Datei
+        return schritt
+
+    monkeypatch.setattr(aufgaben, "_schreiben", belegt)
+    monkeypatch.setattr(aufgaben, "schritt_beginnen", gebucht)
+    monkeypatch.setattr(echt.server.time, "sleep", lambda s: None)
+    kennung = echt.start()
+
+    def agent(nachricht):
+        echt.vorn = {"programm": "keepass.exe", "titel": "Tresor", "hwnd": 7}
+        return j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen")
+
+    ergebnis = echt.lauf(kennung, agent)
+    assert noch == [0] and echt.dienst_aufrufe == []
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == ("abgebrochen", "fenster_gesperrt", 1)
+    assert echt.aufrufe.count("desktop_task_finish") == 1
+    buch = echt.buch(kennung)
+    satz = {"dienst": echt.server.SCHRITT_GESPERRT, "schleife": ergebnis["ergebnis"]}[eintrag]
+    assert (buch["zustand"], buch["ergebnis"]) == ("abgebrochen", satz)
+    assert len(set((echt.server.SCHRITT_GESPERRT, ergebnis["ergebnis"]))) == 2     # sonst sagte der Vergleich nichts
+    bericht = einzelbericht(eintrag_aus_abschluss({**ergebnis, "aufgabe": buch}))
+    assert bericht.startswith("Nicht geschafft: ") and ergebnis["ergebnis"][:60] in bericht and "Tresor" not in bericht
+    assert echt.start()         # und die naechste Aufgabe beginnt sofort
 
 
 def test_reiter_mit_zugangsdaten_taucht_nach_dem_blick_auf_kein_schritt(echt):
@@ -2270,6 +2355,62 @@ def test_ein_alter_werkzeug_dienst_ohne_not_aus_im_stand_laeuft_wie_bisher(echt)
     ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=werkzeug, agent=agent, uhr=lambda: 0.0, budget_rest=lambda: 30)
     assert (ergebnis["zustand"], ergebnis["grund"]) == ("abgebrochen", "not_aus")
     assert echt.dienst_aufrufe == []
+
+
+# ── Was sich waehrend der Fensterpruefung eines Schritts aendert, haelt ihn auf (24.12.2026) ─────
+
+
+@pytest.mark.parametrize("lage, zustand, grund, abschluesse", [
+    # abschluesse: wie oft die Schleife selbst schliesst. Am gesperrten Fenster tut es zuerst der Werkzeug-Dienst, und
+    # ihr Abschluss bleibt folgenlos (``beendet`` zaehlt nur die gelungenen).
+    ("fensterwechsel", "fehlgeschlagen", "schritt_fehlgeschlagen", 1),
+    ("gesperrter_titel", "abgebrochen", "fenster_gesperrt", 1),
+    ("stop", "abgebrochen", "not_aus", 1),
+])
+def test_eine_aenderung_waehrend_der_fensterpruefung_haelt_das_tippen_auf(
+        echt, monkeypatch, lage, zustand, grund, abschluesse):
+    aufgaben = echt.server.aufgaben
+    monkeypatch.setattr(echt.server, "_vordergrund_pruefen", echt.vordergrund_pruefen)   # hier die echte Pruefung
+    echt.vorn = {"hwnd": 7, "titel": "Start", "programm": "notepad"}
+    danach = {"fensterwechsel": {"hwnd": 8, "titel": "Geheimer Titel", "programm": "notepad"},
+              "gesperrter_titel": {"hwnd": 7, "titel": "Beispielbank - Banking", "programm": "notepad"}}
+    im_schritt, beendet = [], []
+    pruefen, beginnen, beenden = echt.server._fenster_pruefen, aufgaben.schritt_beginnen, aufgaben.beenden
+
+    def mit_aenderung():
+        ergebnis = pruefen()
+        if im_schritt:
+            if lage == "stop":
+                (echt.ordner / "STOP").write_text("", encoding="utf-8")
+            else:
+                echt.vorn = danach[lage]
+        return ergebnis
+
+    def merken(*a, **k):
+        gebucht = beginnen(*a, **k)
+        if k["art"] == "type":
+            im_schritt.append(1)
+        return gebucht
+
+    def zaehlen(*a, **k):
+        ergebnis = beenden(*a, **k)
+        beendet.append(k["zustand"])
+        return ergebnis
+
+    monkeypatch.setattr(echt.server, "_fenster_pruefen", mit_aenderung)
+    monkeypatch.setattr(aufgaben, "schritt_beginnen", merken)
+    monkeypatch.setattr(aufgaben, "beenden", zaehlen)
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(aktion="type", text="Hallo Welt", warum="Text schreiben")))
+
+    assert len(im_schritt) == 1 and echt.dienst_aufrufe == []
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == (zustand, grund, 1)
+    assert beendet == [zustand] and echt.aufrufe.count("desktop_task_finish") == abschluesse
+    buch = echt.buch(kennung)
+    assert buch["zustand"] == zustand
+    assert [(s["ok"], s["echt"]) for s in buch["schritte"] if s["art"] == "type"] == [(False, False)]
+    gesagt = json.dumps([buch, ergebnis], ensure_ascii=False)
+    assert "Geheimer Titel" not in gesagt and "Beispielbank" not in gesagt
 
 
 # ── Wirkung eines Tipp-Schritts (Lauf 51, 01.12.2026) ────────────────────────────────────────────
@@ -2716,6 +2857,34 @@ def test_oeffne_word_geht_auch_an_einem_gesperrten_fenster_und_ohne_den_agenten(
     assert gerufen == [("word", "oeffnen")] and ergebnis["agentenlaeufe"] == 0 and echt.dienst_aufrufe == []
     buch = echt.buch(kennung)
     assert (buch["zustand"], [(s["art"], s["ok"], s["echt"]) for s in buch["schritte"]]) == ("fertig", [("oeffnen", True, True)])
+
+
+@pytest.mark.parametrize("auftrag", ["Öffne Word", AUFTRAG])
+def test_endet_die_aufgabe_von_aussen_waehrend_das_oeffnen_wartet_gilt_das_fremde_ende(echt, monkeypatch, auftrag):
+    from core.desktop_bericht import einzelbericht, eintrag_aus_abschluss
+    echt.vorn = GESPERRT_VORN
+    handlungen, gesehen = _app_windows(echt, monkeypatch, []), []
+    kennung = echt.start(auftrag)
+    monkeypatch.setattr(echt.server.app_start, "starten", lambda pfad: handlungen.append("start"))
+
+    def fenster():
+        """Es erscheint keines. Beim ersten Nachsehen nach dem Start beendet jemand die Aufgabe."""
+        if handlungen:
+            gesehen.append(1)
+            assert len(gesehen) == 1, "nach dem Ende wird nicht weiter gewartet"
+            echt.server.call_tool("desktop_task_finish", {"task_id": kennung, "state": "abgebrochen", "result": "Stopp"})
+        return []
+
+    monkeypatch.setattr(echt.server.blick, "sichtbare_fenster", fenster)
+    ergebnis = echt.lauf(kennung, echt.agent_mit())
+    assert (handlungen, gesehen, ergebnis["agentenlaeufe"], echt.dienst_aufrufe) == (["start"], [1], 0, [])
+    assert echt.aufrufe.count("desktop_task_finish") == 1    # der eigene Abschluss kommt zu spaet und aendert nichts
+    buch = echt.buch(kennung)
+    assert (buch["zustand"], buch["ergebnis"]) == ("abgebrochen", "Stopp")
+    assert [(s["art"], s["ok"], s["echt"]) for s in buch["schritte"]] == [("oeffnen", True, True)]
+    eintrag = eintrag_aus_abschluss({**ergebnis, "aufgabe": buch})
+    assert (eintrag["zustand"], eintrag["grund"]) == ("abgebrochen", "von_aussen_beendet")
+    assert einzelbericht(eintrag).startswith("Angehalten: ")
 
 
 def test_liegt_das_programm_schon_vorn_geschieht_nichts(echt, monkeypatch):
