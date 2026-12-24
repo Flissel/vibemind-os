@@ -339,6 +339,8 @@ def mauszeiger() -> Optional[tuple[int, int]]:
 def fenster_unter_punkt(x: int, y: int) -> Optional[dict[str, Any]]:
     """Das Hauptfenster unter einem Bildschirmpunkt: hwnd, titel, programm. None, wenn nicht lesbar.
 
+    Nicht lesbar ist es auch, wenn es einen Titel hat, der nicht ankam: Er koennte etwas Gesperrtes nennen.
+
     Fuer die Sperrliste vor einem durchgereichten Klick: geprueft wird das Fenster, das den Klick
     bekaeme, nicht das gerade aktive.
     """
@@ -358,7 +360,8 @@ def fenster_unter_punkt(x: int, y: int) -> Optional[dict[str, Any]]:
         hwnd = user32.GetAncestor(hwnd, 2) or hwnd  # GA_ROOT
         laenge = user32.GetWindowTextLengthW(hwnd)
         puffer = ctypes.create_unicode_buffer(max(laenge, 0) + 1)
-        user32.GetWindowTextW(hwnd, puffer, laenge + 1)
+        if not user32.GetWindowTextW(hwnd, puffer, laenge + 1) and laenge > 0:
+            return None
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         return {"hwnd": int(hwnd), "titel": puffer.value, "programm": programm_aus_pid(int(pid.value))}
@@ -367,7 +370,7 @@ def fenster_unter_punkt(x: int, y: int) -> Optional[dict[str, Any]]:
 
 
 def vordergrund() -> Optional[dict[str, Any]]:
-    """Das aktive Fenster: hwnd, titel, pid, programm, monitor. None, wenn nicht lesbar."""
+    """Das aktive Fenster: hwnd, titel, pid, programm, monitor. None, wenn nicht lesbar (auch nur der Titel)."""
     if sys.platform != "win32":
         return None
     try:
@@ -382,7 +385,8 @@ def vordergrund() -> Optional[dict[str, Any]]:
         griff = wintypes.HWND(hwnd)  # als Zahl lehnte ctypes eine Kennung ueber 32 Bit ab
         laenge = user32.GetWindowTextLengthW(griff)
         puffer = ctypes.create_unicode_buffer(laenge + 1)
-        user32.GetWindowTextW(griff, puffer, laenge + 1)
+        if not user32.GetWindowTextW(griff, puffer, laenge + 1) and laenge > 0:
+            return None
         pid = wintypes.DWORD()
         user32.GetWindowThreadProcessId(griff, ctypes.byref(pid))
         try:

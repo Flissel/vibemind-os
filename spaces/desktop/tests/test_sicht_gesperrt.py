@@ -280,7 +280,7 @@ class NachgebautesWindowsTests(unittest.TestCase):
 
         user32 = mock.Mock(spec=["IsWindowVisible", "GetWindow", "GetWindowLongPtrW", "GetWindowTextLengthW",
                                  "GetWindowTextW", "GetWindowThreadProcessId", "EnumWindows",
-                                 "GetForegroundWindow", "MonitorFromWindow"])
+                                 "GetForegroundWindow", "MonitorFromWindow", "WindowFromPoint", "GetAncestor"])
         user32.IsWindowVisible = eigenschaft("IsWindowVisible", "sichtbar", 1)
         user32.GetWindow = eigenschaft("GetWindow", "besitzer", None)
         user32.GetWindowLongPtrW = eigenschaft("GetWindowLongPtrW", "stil", 0)
@@ -288,6 +288,8 @@ class NachgebautesWindowsTests(unittest.TestCase):
         user32.GetWindowTextW, user32.GetWindowThreadProcessId, user32.EnumWindows = titel, pid, alle
         user32.GetForegroundWindow = mock.Mock(side_effect=lambda: next(iter(self.fenster)))
         user32.MonitorFromWindow = mock.Mock(return_value=None)
+        user32.WindowFromPoint = mock.Mock(side_effect=lambda punkt: next(iter(self.fenster)))
+        user32.GetAncestor = mock.Mock(side_effect=lambda hwnd, _art: hwnd)
         dwmapi = mock.Mock(spec=["DwmGetWindowAttribute"])
         dwmapi.DwmGetWindowAttribute = verborgen
         for ziel, name, wert in ((ctypes, "WinDLL", lambda name, **_: {"user32": user32, "dwmapi": dwmapi}[name]),
@@ -323,6 +325,23 @@ class NachgebautesWindowsTests(unittest.TestCase):
         self.assertEqual(self.blick.sichtbare_fenster(), [{"hwnd": gross, "titel": "Notizen", "programm": "prog10"}])
         self.assertEqual(self.blick.vordergrund(),
                          {"hwnd": gross, "titel": "Notizen", "pid": 10, "programm": "prog10", "monitor": None})
+
+    def test_ein_nicht_gelesener_titel_macht_vordergrund_und_punkt_unlesbar(self) -> None:
+        # Ein leerer Titel hiesse: geprueft und unverfaenglich. Dabei kam er nur nicht an.
+        self.fenster = {1: {"titel": "Geheim", "gelesen": "", "pid": 10}}
+        self.assertIsNone(self.blick.vordergrund())
+        self.assertIsNone(self.blick.fenster_unter_punkt(5, 6))
+
+    def test_ein_fenster_ohne_titel_bleibt_lesbar(self) -> None:
+        self.fenster = {1: {"titel": "", "pid": 10}}
+        self.assertEqual(self.blick.vordergrund(),
+                         {"hwnd": 1, "titel": "", "pid": 10, "programm": "prog10", "monitor": None})
+        self.assertEqual(self.blick.fenster_unter_punkt(5, 6), {"hwnd": 1, "titel": "", "programm": "prog10"})
+
+    def test_ein_gelesener_titel_kommt_an(self) -> None:
+        self.fenster = {1: {"titel": "Notizen", "pid": 10}}
+        self.assertEqual(self.blick.vordergrund()["titel"], "Notizen")
+        self.assertEqual(self.blick.fenster_unter_punkt(5, 6), {"hwnd": 1, "titel": "Notizen", "programm": "prog10"})
 
     def test_bricht_windows_die_aufzaehlung_ab_ist_die_liste_nicht_lesbar(self) -> None:
         self.fenster, self.enum_ergebnis = {1: {"titel": "Notizen"}}, 0
