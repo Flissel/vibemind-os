@@ -581,6 +581,21 @@ def test_desktop_ende_ohne_buch_schreibt_stand_und_ergebnis(graph, tmp_path):
     assert (s["auftrag_id"], s["stand"], s["schritte"]) == ("dt-3", "gescheitert", None)
 
 
+@pytest.mark.parametrize("ausfuehrer, agent", [
+    ("zweiter", "desktop-zweiter"), ("schleife", "desktop-schleife"), (None, "desktop-schleife"),
+    ("ganz neu", "desktop-schleife"), (["zweiter"], "desktop-schleife")])
+def test_desktop_spur_nennt_den_der_fuhr(graph, tmp_path, ausfuehrer, agent):
+    assert bs.aus_desktop(AUFGABE, ausfuehrer=ausfuehrer) == {**bs.aus_desktop(AUFGABE), "agent": agent}
+    pe = PlanExecutor(kg=SimpleNamespace(client=object()), recorder=PlanRecorder(path=tmp_path / "plaene.jsonl"))
+    pe.attach_decision_graph(graph)
+    ende = pe._desktop_ende({"plan_id": "fenster-1-1", "trace_id": "a0000006"}, SimpleNamespace(capability="x"))
+    ohne_buch = {"task_id": "dt-4", "zustand": "fehlgeschlagen", "ergebnis": "e", "ausfuehrer": ausfuehrer}
+    ende({**ohne_buch, "task_id": "dt-1", "aufgabe": AUFGABE})
+    ende(ohne_buch)
+    assert frist.warten(2)
+    assert {s["auftrag_id"]: s["agent"] for s in graph.bereichs_spuren("a0000006")} == {"dt-1": agent, "dt-4": agent}
+
+
 # ── Stufen des Coding-Dienstes und Aenderungen der Ideen ─────────────────────────────────
 STAND = {"auftrag": "c-20261201-0123abcd", "zustand": "fehlgeschlagen", "stufen": [
     {"stufe": "annahme", "zustand": "fertig", "dauer_s": 0.0, "fehler": None},

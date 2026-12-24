@@ -226,3 +226,22 @@ def test_die_gruende_der_leitstelle_haben_einen_satz(code):
 def test_unbekannter_grund_nennt_den_code():
     assert grund_satz("etwas_neues") == "Der Grund ist nicht bekannt. (etwas_neues)"
     assert grund_satz(None) == UNBEKANNT
+
+
+@pytest.mark.parametrize(("code", "satz"), [
+    ("keine_ziel_app", "Der Auftrag nennt keine App, die der zweite Ausführer bedienen darf."),
+    ("braucht_bestaetigung", "Ein Schritt hätte eine Bestätigung gebraucht und wurde deshalb nicht ausgeführt."),
+    ("ziel_app_startet_nicht", "Die gemeinte App ließ sich nicht öffnen."),
+    ("ziel_app_nicht_offen", "Die gemeinte App ist nicht offen; im Trockenlauf wird sie nicht gestartet."),
+    ("zweiter_beschaeftigt", "Der zweite Ausführer ist mit seinem letzten Lauf noch nicht zu Ende."),
+    ("zweiter_unvollstaendig", "Das Programm des zweiten Ausführers ist nicht vollständig installiert."),
+    ("zweiter_port_belegt", "Der Port, den der zweite Ausführer braucht, ist belegt."),
+    ("zweiter_abo_nicht_erreichbar", "Der Abo-Zugang für den zweiten Ausführer antwortet nicht."),
+    ("zweiter_schluessel",
+     "Der zweite Ausführer nimmt den Schlüssel nicht an, oder die Uhren gehen mehr als eine Minute auseinander."),
+    ("zweiter_aufruf_falsch", "Der zweite Ausführer wurde falsch aufgerufen; das ist ein Fehler im Starter."),
+    ("zweiter_anderer_laeuft", "Es läuft schon ein anderes Freefall."),
+    ("zweiter_abgebrochen", "Der zweite Ausführer brach unerwartet ab."),
+])
+def test_die_saetze_des_zweiten_sind_woertlich_vereinbart(code, satz):
+    assert grund_satz(code) == satz

@@ -15,10 +15,12 @@ noch. So lange startet weder er noch die Schleife etwas Neues (``haengt``), und 
 wieder, nie zwei zugleich. Das gilt nur in diesem Prozess.
 
 **Trockenlauf.** Ob echte Klicks an sind, weiß allein der Werkzeug-Dienst. Wie die Schleife liest die Fahrt es aus
-dem Aufgabenbuch (``trocken``); steht dort nicht klar "nein", gilt es als Trockenlauf.
+dem Aufgabenbuch (``trocken``); steht dort nicht klar "nein", gilt es als Trockenlauf. Ein Ausführer mit
+``nimmt_trocken`` erfährt es beim Start.
 
 **Fremder Text.** Was das Programm meldet und antwortet, wird gekürzt und von Steuerzeichen befreit. Es landet in der
-Spur und im Ergebnis, nie im Log, und aus seiner Antwort zählt nur, ob ``zustand`` genau "fertig" ist.
+Spur und im Ergebnis, nie im Log. Aus seiner Antwort zählt, ob ``zustand`` genau "fertig" ist, sonst sein Grund, wenn
+er in ``GRUENDE_DES_ZWEITEN`` steht, und die Zahl seiner Schritte.
 
 Angebunden ist noch nichts: ``ZweiterAusfuehrer`` ist ein Platzhalter, der sagt, warum er nicht fährt. Offen, bevor
 ein echtes Programm als ``verbindung`` dahinterkommt:
@@ -68,6 +70,15 @@ MAX_ERGEBNIS_ZEICHEN = 500                    # wie im Aufgabenbuch
 MAX_MELDUNG_ZEICHEN = 200
 MAX_SPUR_ZEILEN = 40       # gezählt wird weiter
 
+# Nur diese Gründe darf das Programm selbst nennen, jeder andere wird ``zweiter_gescheitert``: Der Bericht und der
+# Messrahmen (``spaces/desktop/probeaufgaben/rahmen.py``) schließen aus dem Grund, was geschehen ist.
+GRUENDE_DES_ZWEITEN = frozenset({
+    "keine_ziel_app", "braucht_bestaetigung", "ziel_app_startet_nicht", "ziel_app_nicht_offen", "fenster_gesperrt",
+    "zweiter_beschaeftigt", "zweiter_nicht_eingerichtet", "zweiter_unvollstaendig", "zweiter_port_belegt",
+    "zweiter_abo_nicht_erreichbar", "zweiter_nicht_erreichbar", "zweiter_schluessel", "zweiter_aufruf_falsch",
+    "zweiter_anderer_laeuft", "zweiter_abgebrochen", "budget_erschoepft", "zeitgrenze", "gestoppt", "not_aus",
+})
+
 FREMDE_PORTS = (8765, 8766)
 _URL = re.compile(r"http://(127\.0\.0\.1|localhost|\[::1\]|host\.docker\.internal)(?::([0-9]{1,5}))?(?:/[\w./~-]*)?",
                   re.IGNORECASE | re.ASCII)
@@ -75,14 +86,16 @@ _URL = re.compile(r"http://(127\.0\.0\.1|localhost|\[::1\]|host\.docker\.interna
 
 class Ausfuehrer(Protocol):
     name: str
-    # True nur, wenn er im Trockenlauf von sich aus nichts anfasst: ``fuehre`` sagt ihm nicht, dass es einer ist.
+    # True nur, wenn er im Trockenlauf nichts anfasst. Dass es einer ist, sagt ihm ``fuehre`` nur, wenn er dazu
+    # ``nimmt_trocken = True`` trägt (darf fehlen); dann bekommt es zusätzlich ``trocken: bool``.
     kann_trocken: bool
 
     def bereit(self) -> Optional[str]:
         """None heißt bereit, sonst ein Grund-Code mit Satz in ``desktop_bericht``. Antwortet in wenigen Sekunden."""
 
     def fuehre(self, auftrag: str, *, melden: Callable[[str], None], halt: threading.Event) -> dict:
-        """Fährt den Auftrag zu Ende: ``{"zustand", "ergebnis", "grund"?}``. Kehrt erst zurück, wenn die Maus frei ist."""
+        """Fährt den Auftrag zu Ende: ``{"zustand", "ergebnis", "grund"?, "schritte"?}``. Kehrt erst zurück, wenn die
+        Maus frei ist."""
 
     def stoppen(self) -> None:
         """Sofort anhalten. Aus jedem Faden, auch mehrfach und auch, wenn nichts mehr läuft."""
@@ -92,14 +105,16 @@ class Ausfuehrer(Protocol):
 
 
 class ZweiterAusfuehrer:
-    """Das fremde Programm. ``verbindung`` ist die Stelle dafür: ``auftrag(text, melden, halt) -> dict``, ``stopp()``."""
+    """Das fremde Programm. ``verbindung`` ist die Stelle dafür: ``auftrag(text, melden, halt) -> dict``, ``stopp()``
+    und, wenn es das gibt, ``bereit()``. Trägt sie ``kann_trocken = True``, bekommt ``auftrag`` dazu ``trocken=``."""
 
     name = ZWEITER
-    kann_trocken = False
 
     def __init__(self, adresse: Optional[str], *, verbindung: Any = None, zeit_s: float = 2.0) -> None:
         self._adresse = (adresse or "").strip()
         self._verbindung, self._zeit_s = verbindung, zeit_s
+        # Einmal gelesen: Wer als trockenlauffähig geprüft wurde, bekommt ``trocken`` dann auch.
+        self.kann_trocken = self.nimmt_trocken = getattr(verbindung, "kann_trocken", None) is True
 
     def bereit(self) -> Optional[str]:
         if not self._adresse:
@@ -109,14 +124,25 @@ class ZweiterAusfuehrer:
             return "zweiter_adresse_unzulaessig"
         if not _erreichbar(ziel, self._zeit_s):
             return "zweiter_nicht_erreichbar"
-        return "zweiter_anbindung_fehlt" if self._verbindung is None else None
+        if self._verbindung is None:
+            return "zweiter_anbindung_fehlt"
+        fragen = getattr(self._verbindung, "bereit", None)
+        grund = None if fragen is None else fragen()
+        return None if grund is None else _erlaubter_grund(grund)
 
-    def fuehre(self, auftrag: str, *, melden: Callable[[str], None], halt: threading.Event) -> dict:
-        return self._verbindung.auftrag(auftrag, melden, halt)
+    def fuehre(self, auftrag: str, *, melden: Callable[[str], None], halt: threading.Event,
+               trocken: bool = True) -> dict:
+        mehr = {"trocken": trocken} if self.nimmt_trocken else {}
+        return self._verbindung.auftrag(auftrag, melden, halt, **mehr)
 
     def stoppen(self) -> None:
         if self._verbindung is not None:
             self._verbindung.stopp()
+
+
+def _erlaubter_grund(angabe: Any) -> str:
+    """Der Grund, den das Programm nennt, wenn es ihn nennen darf."""
+    return angabe if isinstance(angabe, str) and angabe in GRUENDE_DES_ZWEITEN else "zweiter_gescheitert"
 
 
 def _ziel(adresse: str) -> Optional[tuple[str, int]]:
@@ -181,7 +207,7 @@ def _abschliessen(werkzeug: Callable[[str, dict], Any], task_id: str, zustand: s
                   schon_beendet: bool = False) -> dict[str, Any]:
     """Schließt das Buch und liefert dieselben Schlüssel wie ``fuehre_aufgabe``, dazu ``ausfuehrer``.
 
-    ``aufrufe`` zählt hier die Meldungen des Programms: Es schreibt nicht ins Buch, im Bericht sind das seine Schritte.
+    ``aufrufe`` sind hier die Schritte des Programms, denn es schreibt nicht ins Buch (``_schritte``).
     """
     for versuch in range(0 if schon_beendet else 3):
         try:
@@ -332,6 +358,12 @@ def _sauber(text: Any, hoechstens: int) -> str:
     return " ".join("".join(zeichen).split())[:hoechstens]
 
 
+def _schritte(fahrt: _Fahrt) -> int:
+    """Die Schritte, die das Programm in seiner Antwort nennt, sonst die Zahl seiner Meldungen."""
+    genannt = fahrt.antwort.get("schritte") if isinstance(fahrt.antwort, Mapping) else None
+    return genannt if type(genannt) is int and genannt >= 0 else fahrt.meldungen
+
+
 def _buch_aus_datei(task_id: str) -> Optional[dict[str, Any]]:
     """Der Eintrag aus dem Ordner des Aufgabenbuchs; ``None``, wenn er von hier nicht lesbar ist."""
     try:
@@ -401,7 +433,7 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
 
         def abschluss(zustand: str, grund: str, text: str, schon_beendet: bool = False) -> dict[str, Any]:
             return _abschliessen(werkzeug, task_id, zustand, grund, text, ausfuehrer=ausfuehrer.name,
-                                 aufrufe=fahrt.meldungen, trocken=trocken, schon_beendet=schon_beendet)
+                                 aufrufe=_schritte(fahrt), trocken=trocken, schon_beendet=schon_beendet)
 
         # Den Platz nehmen, BEVOR das Buch gelesen wird: Ein Stopp schließt das Buch und hält danach noch einmal
         # an (``steht``). So sieht entweder diese Fahrt das geschlossene Buch oder der Stopp diese Fahrt.
@@ -432,7 +464,7 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
             ende = waechter.ende()                # ``bereit`` kann Sekunden gedauert haben
             if ende is not None:
                 return abschluss(*ende)
-            if not _losfahren(fahrt, auftrag, spur, herkunft):
+            if not _losfahren(fahrt, auftrag, spur, herkunft, trocken is not False):
                 return abschluss(*_GESTOPPT)
 
             while ende is None and _lebt(fahrt.faden):
@@ -450,8 +482,11 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
                 return abschluss(*ende)
             text = _sauber(antwort.get("ergebnis"), MAX_ERGEBNIS_ZEICHEN)
             if not fertig:
-                text = text or _sauber(antwort.get("grund"), MAX_ERGEBNIS_ZEICHEN)
-                return abschluss("fehlgeschlagen", "zweiter_gescheitert", text or grund_satz("zweiter_gescheitert"))
+                grund = _erlaubter_grund(antwort.get("grund"))
+                if grund == "zweiter_gescheitert":
+                    text = text or _sauber(antwort.get("grund"), MAX_ERGEBNIS_ZEICHEN)
+                angehalten = antwort.get("zustand") == "abgebrochen" and grund in ("gestoppt", "not_aus")
+                return abschluss("abgebrochen" if angehalten else "fehlgeschlagen", grund, text or grund_satz(grund))
             text = text or "Der zweite Ausführer meldet die Aufgabe als fertig."
             return abschluss("fertig", "zweiter_meldet_fertig",
                              f"Trockenlauf – nichts ausgeführt. {text}" if trocken is not False else text)
@@ -468,7 +503,8 @@ def fremd_fahren(ausfuehrer: Ausfuehrer) -> Callable[..., dict[str, Any]]:
     return fahren
 
 
-def _losfahren(fahrt: _Fahrt, auftrag: str, spur: Optional[Callable[[str], None]], herkunft: str) -> bool:
+def _losfahren(fahrt: _Fahrt, auftrag: str, spur: Optional[Callable[[str], None]], herkunft: str,
+               trocken: bool) -> bool:
     """Startet den Faden des Programms. False, wenn vorher ein Halt kam."""
     def melden(text: Any) -> None:
         with _SPERRE:
@@ -486,9 +522,11 @@ def _losfahren(fahrt: _Fahrt, auftrag: str, spur: Optional[Callable[[str], None]
         except Exception:  # noqa: BLE001 - die Spur darf die Aufgabe nie stören
             pass
 
+    mehr = {"trocken": trocken} if getattr(fahrt.ausfuehrer, "nimmt_trocken", None) is True else {}
+
     def lauf() -> None:
         try:
-            fahrt.antwort = fahrt.ausfuehrer.fuehre(auftrag, melden=melden, halt=fahrt.halt)
+            fahrt.antwort = fahrt.ausfuehrer.fuehre(auftrag, melden=melden, halt=fahrt.halt, **mehr)
             fahrt.zurueck = True
         except Exception as fehler:  # noqa: BLE001 - ohne Antwort ist die Aufgabe gescheitert
             logger.warning("[desktop] %s: zweiter Ausführer: %s", fahrt.task_id, type(fehler).__name__)
