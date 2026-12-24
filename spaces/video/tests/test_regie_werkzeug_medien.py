@@ -1409,6 +1409,16 @@ def test_echtes_bild_bestellen(programm: dict[str, Any], als_liste: bool) -> Non
                                 "16:9", "--wait", "--json"]
 
 
+@pytest.mark.parametrize("bestellt, in_der_liste", [(medien.BILD_MODELL, "nano_banana_pro"), (hf.MODELL, hf.MODELL)])
+def test_verlorener_auftrag_wird_unter_dem_namen_der_auftragsliste_gesucht(
+        monkeypatch: pytest.MonkeyPatch, bestellt: str, in_der_liste: str) -> None:
+    """Die Auftragsliste fuehrt Bilder unter einem anderen Namen als die Bestellung (gemessen am 24.12.2026)."""
+    liste = [{"id": f"{art}-0000001", "job_type": art, "params": {"prompt": "x"}, "created_at": "2026-12-24T10:00:01Z"}
+             for art in ("nano_banana_pro", hf.MODELL)]
+    monkeypatch.setattr(hf, "_lauf", lambda args, zeit: (0, json.dumps(liste)))
+    assert Quellen.echt().nummer_suchen("x", "2026-12-24T10:00:00", bestellt) == f"{in_der_liste}-0000001"
+
+
 @pytest.mark.parametrize("antwort", [(0, ""), (1, "{}"), (0, "[]"), (0, '{"id": 5}'), hf.HfFehler("Zeitlimit")])
 def test_nach_dem_start_ist_alles_unklar(programm: dict[str, Any], antwort: Any) -> None:
     programm["antwort"] = antwort
