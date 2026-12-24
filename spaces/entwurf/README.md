@@ -93,6 +93,9 @@ Einen Prototyp hat ein Modell gebaut, vielleicht nach Text aus dem Netz. Er gilt
   etwa zu einem anderen Dienst auf diesem Rechner. Das kann nur eine Seite darum herum. Wer einen Prototyp
   öffnet, bekommt deshalb eine eigene Seite ohne Skripte, die ihn in einem Rahmen zeigt und dort nur Adressen
   dieses Dienstes zulässt. Die Adresszeile zeigt dadurch keine Unterseiten an.
+  Die Browser-Ansicht der Claude-App lädt in einem Rahmen mit `sandbox` keine weiteren Dateien von diesem Rechner,
+  gemessen am 24.12.2026 auch an einer Testseite ohne diesen Dienst. Prototypen erscheinen dort ohne Gestaltung.
+  Edge, Electron 33.3.1 (VibeMind-App) und Electron 39.2.7 (Rowboat) zeigen sie richtig. Die `sandbox` bleibt.
 
 Gemessen in Chrome und Edge kamen nicht durch: Umleitung per Skript, Meta-Refresh, einfache Links, `_top`,
 `_blank`, Formulare, `fetch`, Beacon, Bilder, `prefetch` und Speculation Rules.
