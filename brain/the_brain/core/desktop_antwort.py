@@ -72,6 +72,9 @@ def _zahl(wert: Any) -> Optional[int]:
 
 def fehlersatz_desktop(fehler: Any) -> str:
     text = str(fehler or "")
+    if "maus_nicht_frei" in text:
+        from .desktop_bericht import grund_satz  # erst hier: Das Modul braucht dieses
+        return grund_satz("maus_nicht_frei")
     for teil, satz in _FEHLER:
         if teil in text:
             return satz

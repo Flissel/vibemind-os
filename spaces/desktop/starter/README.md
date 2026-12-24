@@ -361,8 +361,7 @@ annimmt. Belegt bloß ein anderes Programm Port 8184, sperrt das nichts: Der nä
 `zweiter_port_belegt`, die Schleife arbeitet weiter.
 
 Ist der Desktop belegt, endet jeder Auftrag mit „Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei. …“.
-So steht es im Fenster des Sprachdienstes und im Block oben. Bei einer im Chat getippten Aufgabe steht nur „Die
-Desktop-Aufgabe ist nicht gelungen.“ Das hilft:
+So steht es im Fenster des Sprachdienstes, im Block oben und im Chat. Das hilft:
 
 1. **Den Starter neu starten:** Strg+C, dann wieder `& $python -m spaces.desktop.starter`. Das Programm endet mit ihm, und
    das Gehirn gibt den Platz nach wenigen Sekunden frei.

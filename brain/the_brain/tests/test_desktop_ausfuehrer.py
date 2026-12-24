@@ -19,6 +19,7 @@ import pytest
 
 from core import desktop_ausfuehrer as modul
 from core import desktop_leitstelle
+from core.desktop_antwort import antwort_fuer_desktop
 from core.desktop_ausfuehrer import (
     ADRESSE, SCHALTER, SCHLEIFE, ZWEITER, ZweiterAusfuehrer, fahrer, fremd_fahren, gewaehlt, haengt, halt_setzen,
 )
@@ -736,8 +737,9 @@ def test_ein_haengender_fremder_haelt_die_maus_und_sperrt_auch_die_schleife(echt
 
     anderer = bauen()
     for fahrer_ in (None, fremd_fahren(anderer)):          # Schleife und zweiter, im Hintergrund
-        ok, ergebnis, _ = start(echt, fahrer_)
+        ok, ergebnis, fehler = start(echt, fahrer_)
         assert (ok, ergebnis["grund"]) == (False, "maus_nicht_frei")
+        assert antwort_fuer_desktop("desktop_task_start", ok, ergebnis, fehler) == grund_satz("maus_nicht_frei", ZWEITER)
         buch = echt.buch(ergebnis["task_id"])              # auch der Schleife sagt das Buch, was hilft
         assert (buch["zustand"], buch["ergebnis"]) == ("abgebrochen", grund_satz("maus_nicht_frei", ZWEITER))
     ok, ergebnis, _ = nach_aufgabenstart(                  # die Schleife ohne Hintergrund
