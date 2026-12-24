@@ -1882,6 +1882,46 @@ def test_ein_strom_ohne_abschluss_ist_keine_leere_antwort(monkeypatch):
             agent("frage")
 
 
+def test_ein_abgeschlossener_strom_nur_mit_leerraum_ist_keine_antwort(monkeypatch):
+    import core.capability_targets as ziele
+    from core.desktop_schleife import AgentOhneAntwort, anschluss
+
+    monkeypatch.setattr(ziele.OpenFangExecutor, "call_with_arg", lambda self, nachricht: {
+        "ok": True, "result": {"response": " \n\t ", "tool_calls": [], "stream": True, "abgeschlossen": True,
+                               "stream_fehler": False}})
+    with pytest.raises(AgentOhneAntwort):
+        anschluss(tagesrest=lambda: 1, laufzeit=None)["agent"]("frage")
+
+
+OHNE_ANTWORT = "brain-desktop hat nicht geantwortet; danach wurde kein Schritt mehr ausgeführt."
+
+
+@pytest.mark.parametrize("leer", ["", "  \n\t "])
+def test_eine_leere_antwort_kostet_nur_einen_lauf(echt, openfang, leer):
+    # Nach einem Anmeldefehler des Abos kommt ein abgeschlossener Strom ohne Text und ohne Fehlerzeichen an.
+    from core.desktop_bericht import einzelbericht, eintrag_aus_abschluss
+    openfang.agent_antworten = [leer, j(aktion="fertig", ergebnis="nie gefragt")]
+    ok, ergebnis, _ = nach_aufgabenstart(_start_umschlag(echt), herkunft="getippt", tagesrest=5, laufzeit=LAUFZEIT)
+    assert (ok, ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == (
+        False, "fehlgeschlagen", "agent_nicht_erreichbar", 1)
+    assert len(openfang.nachrichten) == 1 and echt.dienst_aufrufe == []
+    assert openfang.werkzeuge.count("desktop_task_finish") == 1
+    buch = echt.buch(ergebnis["task_id"])
+    assert (buch["zustand"], buch["ergebnis"], buch["schritte"]) == ("fehlgeschlagen", OHNE_ANTWORT, [])
+    bericht = einzelbericht(eintrag_aus_abschluss({**ergebnis, "aufgabe": buch}))
+    assert "Der Desktop-Agent hat nicht geantwortet." in bericht and "zulässig" not in bericht
+
+
+def test_eine_leere_antwort_in_runde_zwei_leugnet_den_ersten_schritt_nicht(echt, openfang):
+    openfang.agent_antworten = [j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"), "",
+                                j(aktion="fertig", ergebnis="nie gefragt")]
+    ok, ergebnis, _ = nach_aufgabenstart(_start_umschlag(echt), herkunft="getippt", tagesrest=5, laufzeit=LAUFZEIT)
+    assert (ok, ergebnis["grund"], ergebnis["agentenlaeufe"]) == (False, "agent_nicht_erreichbar", 2)
+    assert len(openfang.nachrichten) == 2 and len(echt.dienst_aufrufe) == 1
+    assert openfang.werkzeuge.count("desktop_task_finish") == 1
+    assert echt.buch(ergebnis["task_id"])["ergebnis"] == OHNE_ANTWORT
+
+
 def test_ein_gescheiterter_abo_lauf_kostet_nur_eine_runde(echt):
     from core.desktop_schleife import AgentOhneAntwort
     kennung = echt.start()
@@ -1893,7 +1933,7 @@ def test_ein_gescheiterter_abo_lauf_kostet_nur_eine_runde(echt):
 
     ergebnis = echt.lauf(kennung, agent)
     assert (ergebnis["zustand"], ergebnis["grund"], len(laeufe)) == ("fehlgeschlagen", "agent_nicht_erreichbar", 1)
-    assert ergebnis["ergebnis"] == "brain-desktop hat nicht geantwortet; es wurde kein Schritt ausgeführt."
+    assert ergebnis["ergebnis"] == OHNE_ANTWORT
 
 
 def test_ein_trockenlauf_sagt_was_er_getan_haette(trocken):
@@ -2085,7 +2125,7 @@ def test_meldungen_nennen_den_denkenden_agenten(echt):
 
     kennung = echt.start()
     ergebnis = echt.lauf(kennung, faellt_aus, denker="hermes-desktop")
-    assert ergebnis["ergebnis"] == "hermes-desktop hat nicht geantwortet; es wurde kein Schritt ausgeführt."
+    assert ergebnis["ergebnis"] == "hermes-desktop hat nicht geantwortet; danach wurde kein Schritt mehr ausgeführt."
     zweite = echt.start()
     ergebnis = echt.lauf(zweite, echt.agent_mit(), denker="hermes-desktop", budget_rest=lambda: 0)
     assert ergebnis["ergebnis"] == "Das Tagesbudget von hermes-desktop reicht fuer keine Runde."

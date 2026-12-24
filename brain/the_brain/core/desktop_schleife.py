@@ -60,8 +60,8 @@ class VerlaufNichtLeerbar(RuntimeError):
 
 
 class AgentOhneAntwort(RuntimeError):
-    """Der Lauf von brain-desktop brach ab (Strom mit Fehler oder ohne Abschluss), z. B. weil der
-    Abo-Wrapper mit Code 2 endete. Keine leere Antwort: kein zweiter Versuch, kein Vertragsfehler."""
+    """Der Lauf von brain-desktop brachte keine Antwort: Der Strom brach ab (Fehler oder ohne Abschluss, z. B.
+    weil der Abo-Wrapper mit Code 2 endete) oder endete ohne Text. Kein zweiter Versuch, kein Vertragsfehler."""
 
 
 def _in_worten(schritt: Mapping[str, Any], ziel: Any = None) -> str:
@@ -659,7 +659,7 @@ def fuehre_aufgabe(
                                  f"{denker} hat ein Werkzeug angesetzt; die Schleife wurde beendet.")
             except Exception:  # noqa: BLE001 - Agent nicht erreichbar, Budget, Zeit, Abo-Lauf gescheitert
                 return abschluss("fehlgeschlagen", "agent_nicht_erreichbar",
-                                 f"{denker} hat nicht geantwortet; es wurde kein Schritt ausgeführt.")
+                                 f"{denker} hat nicht geantwortet; danach wurde kein Schritt mehr ausgeführt.")
 
             try:
                 # Hat sich das Fenster seit dem letzten Schritt geaendert (ein Dialog ist aufgegangen),
@@ -930,6 +930,9 @@ def anschluss(*, tagesrest: Callable[[], int], laufzeit: Optional[Mapping[str, A
             ergebnis = ergebnis.get("response")
         if not isinstance(ergebnis, str):
             raise RuntimeError(f"{denker} lieferte keinen Text")
+        if not ergebnis.strip():
+            # So kommt ein Anmeldefehler des Abos an: abgeschlossen, ohne Text, ohne Fehlerzeichen.
+            raise AgentOhneAntwort(f"{denker}: leere Antwort")
         if denker_fehlertext(ergebnis):
             # Sonst pruefte der Vertrag die Fehlermeldung als Vorschlag, lehnte sie ab und fragte
             # ein zweites Mal: ein weiterer Lauf fuer nichts.
