@@ -11,12 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from spaces.marketing.workers import video_rendern, werkbank_ablage
+from spaces.marketing.workers import video_rendern, video_zusammen, werkbank_ablage
 from spaces.marketing.workers import werkbank_arbeiter as wa
 from spaces.marketing.workers.bild_worker import ApiFehler
 from spaces.marketing.workers.tests.kurzform_hilfen import KONZEPT, bilder_anlegen
-from spaces.marketing.workers.tests.test_werkbank_arbeiter import (AID_A, BILD, SATZ, F, FakeApi, Fragen,  # noqa: F401
-                                                                    sprechen_fake, werk, wirft, zeile)
+from spaces.marketing.workers.tests.test_werkbank_arbeiter import (AID_A, AID_B, BILD, SATZ, F,  # noqa: F401
+                                                                    FakeApi, Fragen, sprechen_fake, werk, wirft, zeile)
 from spaces.marketing.workers.tests.test_werkbank_arbeiter_kurzform import KurzApi
 from spaces.marketing.workers.tests.test_werkbank_arbeiter_motive import (ALLE_ERLEDIGT, REEL_MOTIVE,  # noqa: F401
                                                                           BildNeuApi, bild_neu, ohne_schlaf, reel_szene)
@@ -209,7 +209,9 @@ def test_bildfigur_nicht_bereit_baut_ohne_figur(F):
                          **{**F, "rendern": render}) == "clip"
     erklaer = render.aufrufe[0].szene["erklaer"]
     assert erklaer["figur"] is None and not wa.video_slides.figur_von(erklaer)
-    assert render.aufrufe[0].kw == {} and not api.rufe("hinweis") and len(sprechen_fake.gerufen) == 1
+    assert render.aufrufe[0].kw == {} and len(sprechen_fake.gerufen) == 1
+    # Schluss-Fix F5: das Werk bekommt einen Hinweis, dass dieses Video ohne die Figur entsteht
+    assert _hinweise(api) == [(f"figur_nicht_bereit_{TAG}", wa.SATZ_FIGUR_NICHT_BEREIT)]
 
 
 # --- Person: bauen mit Lippen ---------------------------------------------------------------------------------------
@@ -635,6 +637,7 @@ def test_behaltener_ton_person_nicht_bereit_wartet(bild_neu, tmp_path, monkeypat
     F = bild_neu
     render = Render()
     F["rendern"] = render
+    uhr = F["jetzt"] = Uhr()             # Schluss-Fix F1: "nicht bereit" gilt PERSON_NICHT_BEREIT_S lang
     felder = Felder(person_felder(tmp_path / "ablage"))
     api = BildNeuApi(motive=ALLE_ERLEDIGT)
 
@@ -658,6 +661,7 @@ def test_behaltener_ton_person_nicht_bereit_wartet(bild_neu, tmp_path, monkeypat
     assert [k for k, _ in _hinweise(api) if k.startswith("person_nicht_bereit")] == [f"person_nicht_bereit_{TAG}"]
     assert (f"person_nicht_bereit_{TAG}", SATZ_PERSON_NICHT_BEREIT) in _hinweise(api)
     felder.antwort = person_felder(tmp_path / "ablage")
+    uhr.t += wa.PERSON_NICHT_BEREIT_S
     assert erzeugt(z2) == "clip"
     assert len(F["sprechen"].gerufen) == 1 and callable(render.aufrufe[1].kw["lippen"])
 
@@ -906,12 +910,13 @@ def test_warten_frischt_ton_und_auftrag_auf(bild_neu, tmp_path, monkeypatch, fal
 def test_texte_warten_auf_person(F, tmp_path):
     z = [zeile(n, format="hoch") for n in (1, 2)]
     api = FakeApi([werk(stand="text_ok", szenen=z, eingabe=dict(ERKLAER), setup=SETUP_PERSON)])
-    felder, fragen = Felder({"grund": "person_nicht_bereit"}), Fragen()
-    kw = dict(fragen=fragen, figur_felder=felder, lippen_bereit=lambda: True, personen=lambda: None, **F)
+    felder, fragen, uhr = Felder({"grund": "person_nicht_bereit"}), Fragen(), Uhr()
+    kw = dict(fragen=fragen, figur_felder=felder, lippen_bereit=lambda: True, personen=lambda: None, jetzt=uhr, **F)
     ein_durchlauf(api, **kw)
     assert fragen.nachrichten == [] and api.zaehlt("aufruf") == 0
     assert not [k for k, _ in _hinweise(api) if not k.startswith("person_nicht_bereit")]   # kein eigener Hinweis
     felder.antwort = person_felder(tmp_path)
+    uhr.t += wa.PERSON_NICHT_BEREIT_S                    # Schluss-Fix F1: so lange gilt "nicht bereit"
     ein_durchlauf(api, **kw)
     assert fragen.nachrichten                            # der naechste Durchlauf prueft gegen die Person
 
@@ -920,13 +925,14 @@ def test_reel_plan_wartet_auf_person(F, tmp_path, monkeypatch):
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
     bilder_anlegen(tmp_path, monkeypatch)
     api = KurzApi([werk(eingabe=REEL_KURZ, setup=SETUP_PERSON)])
-    felder = Felder({"grund": "person_nicht_bereit"})
+    felder, uhr = Felder({"grund": "person_nicht_bereit"}), Uhr()
     kw = dict(fragen=wirft(AssertionError("Modell beruehrt")), figur_felder=felder, lippen_bereit=lambda: True,
-              personen=lambda: None, **F)
+              personen=lambda: None, jetzt=uhr, **F)
     assert ein_durchlauf(api, **kw) != "fehler"
     assert api.zaehlt("kurzform") == 0 and not api.rufe("gliederung_aufgegeben")
     assert not [k for k, _ in _hinweise(api) if not k.startswith("person_nicht_bereit")]
     felder.antwort = person_felder(tmp_path / "ablage")
+    uhr.t += wa.PERSON_NICHT_BEREIT_S                    # Schluss-Fix F1: so lange gilt "nicht bereit"
     assert ein_durchlauf(api, **kw) == "gliederung" and api.zaehlt("kurzform") == 1
 
 
@@ -1049,3 +1055,293 @@ def test_logzeilen_ohne_kennung(F, tmp_path, caplog):
                   **{**kw, "rendern": Render(fehler=RuntimeError(f"{KENNUNG} {NAME}"))})
     assert caplog.records
     assert KENNUNG not in caplog.text and NAME not in caplog.text and "figurname" not in caplog.text.lower()
+
+
+# --- Schluss-Fix F1: ein Clip, der sich nicht vorbereiten laesst, wird nicht in jedem Durchlauf neu geholt ----------
+
+class Uhr:
+    """Eingespritzte Uhr fuer `jetzt` (wie time.monotonic)."""
+
+    def __init__(self, t: float = 1000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def test_person_nicht_bereit_wird_gemerkt(F):
+    assert wa.PERSON_NICHT_BEREIT_S == 600
+    api, felder, uhr = _api(SETUP_PERSON), Felder({"grund": "person_nicht_bereit"}), Uhr()
+    kw = dict(figur_felder=felder, lippen_bereit=lambda: True, personen=lambda: None, jetzt=uhr, **F)
+    assert ein_durchlauf(api, **kw) == "wartet" and len(felder.werte) == 1
+    uhr.t += wa.PERSON_NICHT_BEREIT_S - 1
+    assert ein_durchlauf(api, **kw) == "wartet" and len(felder.werte) == 1      # gemerkt: nichts geholt
+    assert not sprechen_fake.gerufen and not api.rufe("szene_nehmen")
+    assert _hinweise(api) == [(f"person_nicht_bereit_{TAG}", SATZ_PERSON_NICHT_BEREIT)]
+    uhr.t += 1
+    assert ein_durchlauf(api, **kw) == "wartet" and len(felder.werte) == 2      # nach 600 s ein neuer Versuch
+    api.werke[0]["setup"] = {**SETUP_PERSON, "figur": {**SETUP_PERSON["figur"], "fassung": "d" * 64}}
+    assert ein_durchlauf(api, **kw) == "wartet" and len(felder.werte) == 3      # neue Fassung: sofort versucht
+    api.werke[0]["setup"] = {**SETUP_PERSON, "figur": {**SETUP_PERSON["figur"], "ausschnitt": "ende"}}
+    assert ein_durchlauf(api, **kw) == "wartet" and len(felder.werte) == 4      # neuer Ausschnitt ebenso
+    assert not sprechen_fake.gerufen
+
+
+def test_person_nicht_bereit_nach_einer_ausnahme_gemerkt(F):
+    api, felder, uhr = _api(SETUP_PERSON), Felder(RuntimeError("kaputt")), Uhr()
+    kw = dict(figur_felder=felder, lippen_bereit=lambda: True, personen=lambda: None, jetzt=uhr, **F)
+    assert ein_durchlauf(api, **kw) == "wartet" and ein_durchlauf(api, **kw) == "wartet"
+    assert len(felder.werte) == 1 and not sprechen_fake.gerufen
+
+
+def test_bereite_person_je_durchlauf_einmal_fuer_alle_werke(F, tmp_path):
+    """Zwei Werke derselben Marke mit derselben Person: im Durchlauf eine Feststellung (der Clip wird nicht je Werk
+    geprueft); der naechste Durchlauf stellt sie neu fest."""
+    werke = [werk(aid=aid, stand="text_ok", szenen=[zeile(3, aid=aid, stand="text_ok", sprechtext=SATZ, bild=BILD)],
+                  eingabe=dict(ERKLAER), setup=SETUP_PERSON) for aid in (AID_A, AID_B)]
+    api, felder = FakeApi(werke), Felder(person_felder(tmp_path))
+    kw = dict(figur_felder=felder, lippen_bereit=lambda: False, personen=lambda: None, **F)
+    assert ein_durchlauf(api, **kw) == "wartet"
+    assert len(felder.werte) == 1
+    assert sorted(h["aid"] for h in api.rufe("hinweis")) == sorted([AID_A, AID_B])     # beide warten
+    ein_durchlauf(api, **kw)
+    assert len(felder.werte) == 2 and not sprechen_fake.gerufen
+
+
+# --- Schluss-Fix F2: nach einem Zeitlimit warten Personen eine Sperrfrist lang vor dem Sprechen ---------------------
+
+class LippenAttrappe:
+    """Wie lippen.Lippen fuer eine Szene: jedes Fenster ein Ausfall; `eingestellt` wie nach einem Zeitlimit."""
+
+    def __init__(self, eingestellt: bool):
+        self.ausfaelle, self.gekappt, self._eingestellt = 0, 0, eingestellt
+
+    @property
+    def eingestellt(self) -> bool:
+        return self._eingestellt
+
+    def clip(self, wav, ab_s, dauer_s):
+        self.ausfaelle += 1
+        return None
+
+
+def _neue_szene(api, nr: int, aid: str = AID_A) -> None:
+    z = zeile(nr, aid=aid, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD)
+    for w in api.werke:
+        if w["auftrag"] == aid:
+            w["szenen"] = [{**z, "stand": "text_ok"}]
+    api.nehmen[aid] = z
+
+
+@pytest.mark.parametrize("eingestellt", [True, False])
+def test_zeitlimit_laesst_personen_warten(F, tmp_path, monkeypatch, eingestellt):
+    monkeypatch.setattr(wa, "_lippen_fuer", lambda figur: LippenAttrappe(eingestellt))
+    api, uhr, gefragt = _api(SETUP_PERSON), Uhr(), []
+
+    def lippen_bereit():
+        gefragt.append(uhr.t)
+        return True
+    kw = dict(figur_felder=Felder(person_felder(tmp_path)), lippen_bereit=lippen_bereit, personen=lambda: None,
+              jetzt=uhr, **{**F, "rendern": Render(lippen_rufe=[(0.0, 2.0)])})
+    assert ein_durchlauf(api, **kw) == "clip" and len(sprechen_fake.gerufen) == 1
+    _neue_szene(api, 4)
+    uhr.t += wa.lippen.SPERRE_S - 1
+    if not eingestellt:                               # nur gescheitert: keine Pause
+        assert ein_durchlauf(api, **kw) == "clip" and len(sprechen_fake.gerufen) == 2
+        return
+    assert ein_durchlauf(api, **kw) == "wartet"
+    assert len(sprechen_fake.gerufen) == 1 and len(gefragt) == 1          # in der Pause nicht gefragt
+    assert (f"lippen_wartet_{TAG}", SATZ_LIPPEN_WARTET) in _hinweise(api)
+    uhr.t += 1
+    assert ein_durchlauf(api, **kw) == "clip" and len(sprechen_fake.gerufen) == 2
+
+
+def test_zeitlimit_pausiert_auch_das_naechste_werk_im_selben_durchlauf(F, tmp_path, monkeypatch):
+    monkeypatch.setattr(wa, "_lippen_fuer", lambda figur: LippenAttrappe(True))
+    zeilen = {aid: zeile(3, aid=aid, stand="wird_erzeugt", sprechtext=SATZ, bild=BILD) for aid in (AID_A, AID_B)}
+    werke = [werk(aid=aid, stand="text_ok", szenen=[{**z, "stand": "text_ok"}], eingabe=dict(ERKLAER),
+                  setup=SETUP_PERSON) for aid, z in zeilen.items()]
+    api = FakeApi(werke, nehmen=zeilen)           # vergibt beide Szenen (SzenenApi leerte nach dem ersten Clip)
+    render = Render(lippen_rufe=[(0.0, 2.0)])
+    assert ein_durchlauf(api, figur_felder=Felder(person_felder(tmp_path)), lippen_bereit=lambda: True,
+                         personen=lambda: None, **{**F, "rendern": render}) == "wartet"
+    assert len(sprechen_fake.gerufen) == 1 and len(render.aufrufe) == 1
+    assert [h["aid"] for h in api.rufe("hinweis") if h["key"].startswith("lippen_wartet")] == [AID_B]
+
+
+def test_behaltener_ton_rendert_auch_in_der_pause(bild_neu, tmp_path, monkeypatch):
+    """Die Ausnahme fuer eine Szene aus dem behaltenen Ton bleibt: sie prueft die Lippen-Laufzeit nicht."""
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    F = bild_neu
+    render = Render()
+    F["rendern"] = render
+    api, felder, erzeugt = _reel_mit_ton(F, tmp_path, SETUP_PERSON)
+    wa._gedaechtnis(api)["lippen_pause_bis"] = time.monotonic() + 3600       # wie nach einem Zeitlimit
+    z2 = reel_szene(variante=2, layout_versatz=-1, ton_aus_variante=1)
+    assert erzeugt(z2, SETUP_PERSON) == "clip"
+    assert len(F["sprechen"].gerufen) == 1 and callable(render.aufrufe[1].kw["lippen"])
+
+
+# --- Schluss-Fix F5: eine Bildfigur, die sich nicht holen laesst, bekommt einen Hinweis -----------------------------
+
+def test_bildfigur_nicht_bereit_hinweis_einmal_je_tag(F):
+    api, felder, render = _api(SETUP_ABLAGE), Felder({"grund": "figur_nicht_bereit"}), Render()
+    kw = dict(figur_felder=felder, lippen_bereit=lambda: False, personen=lambda: None, **{**F, "rendern": render})
+    assert ein_durchlauf(api, **kw) == "clip"
+    assert _hinweise(api) == [(f"figur_nicht_bereit_{TAG}", wa.SATZ_FIGUR_NICHT_BEREIT)]
+    _neue_szene(api, 4)
+    assert ein_durchlauf(api, **kw) == "clip" and len(render.aufrufe) == 2
+    assert len(api.rufe("hinweis")) == 1                                   # derselbe Tag: kein zweiter Hinweis
+    assert len(sprechen_fake.gerufen) == 2
+
+
+def test_bildfigur_nicht_feststellbar_hinweis(F):
+    api, render = _api(SETUP_ABLAGE), Render()
+    assert ein_durchlauf(api, figur_felder=Felder(RuntimeError("kaputt")), personen=lambda: None,
+                         **{**F, "rendern": render}) == "clip"
+    assert _hinweise(api) == [(f"figur_nicht_bereit_{TAG}", wa.SATZ_FIGUR_NICHT_BEREIT)]
+    assert render.aufrufe[0].szene["erklaer"]["figur"] is None
+
+
+# --- Schluss-Fix F10: bleibt nach dem Leeren die Marke, bleibt der Ordner fuer das stuendliche Aufraeumen ----------
+
+def _sperren_auch_unlink(monkeypatch, gesperrt: set[str]) -> None:
+    """Wie eine gesperrte Datei: os.remove und os.unlink scheitern fuer die genannten Namen."""
+    _sperren(monkeypatch, gesperrt)
+    echt = os.unlink
+
+    def unlink(pfad, *a, **k):
+        if Path(pfad).name in gesperrt:
+            raise PermissionError(13, "gesperrt")
+        return echt(pfad, *a, **k)
+    monkeypatch.setattr(wa.os, "unlink", unlink)
+
+
+def test_fertige_szene_mit_gesperrter_datei_behaelt_marke(F, tmp_path, monkeypatch):
+    gesperrt = {"figur_halb.png"}
+    _sperren_auch_unlink(monkeypatch, gesperrt)
+    api = _api(SETUP_PERSON)
+    assert ein_durchlauf(api, figur_felder=Felder(person_felder(tmp_path / "ablage")), lippen_bereit=lambda: True,
+                         personen=lambda: None, **{**F, "rendern": Render(dateien=RENDER_DATEIEN)}) == "clip"
+    ordner = tmp_ordner(F)
+    assert sorted(p.name for p in ordner.iterdir()) == ["figur_halb.png", wa.PERSON_MARKE, "stimme.wav"]
+    gesperrt.clear()                                     # das Hindernis ist weg: das stuendliche Aufraeumen findet ihn
+    assert wa._lippen_reste_aufraeumen(tmp_path, time.time() + 2 * wa.LIPPEN_RESTE_S) == 2   # Datei, dann Marke
+    assert sorted(p.name for p in ordner.iterdir()) == ["stimme.wav"]
+
+
+def test_veralteter_clip_mit_gesperrter_datei_behaelt_marke(F, tmp_path, monkeypatch):
+    _sperren_auch_unlink(monkeypatch, {"figur_halb.png"})
+    api = _api(SETUP_PERSON)          # 409 "nimmt keinen Clip mehr an": wie heute ohne Fehler, aber die Marke bleibt
+    api.clip_fehler = ApiFehler(409, f"Die Szene nimmt {wa.STALE_CLIP} mehr an")
+    assert ein_durchlauf(api, figur_felder=Felder(person_felder(tmp_path / "ablage")), lippen_bereit=lambda: True,
+                         personen=lambda: None, **{**F, "rendern": Render(dateien=RENDER_DATEIEN)}) is not None
+    assert not api.rufe("szene_fehler")
+    ordner = tmp_ordner(F)
+    assert sorted(p.name for p in ordner.iterdir()) == ["figur_halb.png", wa.PERSON_MARKE, "stimme.wav"]
+
+
+def test_fertige_szene_ohne_hindernis_ordner_weg(F, tmp_path):
+    api = _api(SETUP_PERSON)
+    assert ein_durchlauf(api, figur_felder=Felder(person_felder(tmp_path / "ablage")), lippen_bereit=lambda: True,
+                         personen=lambda: None, **{**F, "rendern": Render(dateien=RENDER_DATEIEN)}) == "clip"
+    assert not tmp_ordner(F).exists()
+
+
+# --- Schluss-Fix F6: Ordner zum Zusammenfuegen nach einem Absturz ----------------------------------------------------
+
+def _zusammen(wurzel: Path, aid8: str, alter_s: float, namen=("01.mp4", "02.mp4.teil")) -> Path:
+    ordner = wurzel / aid8 / wa.ZUSAMMEN_ORDNER
+    ordner.mkdir(parents=True, exist_ok=True)
+    t = time.time() - alter_s
+    for name in namen:
+        (ordner / name).write_bytes(b"x")
+        os.utime(ordner / name, (t, t))
+    return ordner
+
+
+def test_zusammen_ordner_name_wie_video_zusammen():
+    ordner = video_zusammen.arbeitsordner("0123abcd")
+    assert wa.ZUSAMMEN_ORDNER == ordner.name and ordner.parent.name == "0123abcd"
+    assert ordner.parent.parent == wa.arbeitsordner("0123abcd", 1).parent.parent     # dieselbe Wurzel
+    assert wa.ZUSAMMEN_RESTE_S == 24 * 3600
+
+
+def test_zusammen_reste_nach_einem_tag(tmp_path):
+    jetzt = time.time()
+    alt = _zusammen(tmp_path, "0123abcd", wa.ZUSAMMEN_RESTE_S + 60)
+    frisch = _zusammen(tmp_path, "feedbeef", wa.ZUSAMMEN_RESTE_S - 600)
+    gemischt = _zusammen(tmp_path, "abcdef01", wa.ZUSAMMEN_RESTE_S + 60)
+    _zusammen(tmp_path, "abcdef01", 60, namen=("03.mp4",))                    # die neueste Datei zaehlt
+    mit_unterordner = _zusammen(tmp_path, "abcdef02", wa.ZUSAMMEN_RESTE_S + 60)
+    (mit_unterordner / "unter").mkdir()
+    (mit_unterordner / "unter" / "x.mp4").write_bytes(b"x")
+    fremd = _zusammen(tmp_path / "anderes", "0123abcd", wa.ZUSAMMEN_RESTE_S + 60)   # tiefer: kein Auftrag
+    anders_benannt = tmp_path / "abcdef03" / "videos"
+    anders_benannt.mkdir(parents=True)
+    _alt(anders_benannt / "01.mp4", wa.ZUSAMMEN_RESTE_S + 60)
+    szene = _alt(tmp_path / "abcdef04" / "s1" / "roh.mp4", wa.ZUSAMMEN_RESTE_S + 60)
+    assert wa._zusammen_reste_aufraeumen(tmp_path, jetzt) == 4                # zwei je alter Ordner
+    assert not alt.exists() and (tmp_path / "0123abcd").is_dir()
+    assert sorted(p.name for p in frisch.iterdir()) == ["01.mp4", "02.mp4.teil"]
+    assert sorted(p.name for p in gemischt.iterdir()) == ["01.mp4", "02.mp4.teil", "03.mp4"]
+    assert [p.name for p in mit_unterordner.iterdir()] == ["unter"] and (mit_unterordner / "unter" / "x.mp4").is_file()
+    assert sorted(p.name for p in fremd.iterdir()) == ["01.mp4", "02.mp4.teil"]
+    assert (anders_benannt / "01.mp4").is_file() and szene.is_file()
+
+
+def test_zusammen_reste_datei_in_der_zukunft_haelt(tmp_path):
+    jetzt = time.time()
+    ordner = _zusammen(tmp_path, "0123abcd", wa.ZUSAMMEN_RESTE_S + 60)
+    _zusammen(tmp_path, "0123abcd", -3600, namen=("zukunft.mp4",))
+    assert wa._zusammen_reste_aufraeumen(tmp_path, jetzt) == 0
+    assert sorted(p.name for p in ordner.iterdir()) == ["01.mp4", "02.mp4.teil", "zukunft.mp4"]
+
+
+def test_zusammen_reste_leerer_ordner_bleibt(tmp_path):
+    leer = tmp_path / "0123abcd" / wa.ZUSAMMEN_ORDNER
+    leer.mkdir(parents=True)
+    assert wa._zusammen_reste_aufraeumen(tmp_path, time.time()) == 0 and leer.is_dir()
+
+
+def test_zusammen_reste_hinter_verknuepfung(tmp_path, tmp_path_factory):
+    jetzt = time.time()
+    aussen = tmp_path_factory.mktemp("aussen_zusammen")
+    _alt(aussen / "01.mp4", wa.ZUSAMMEN_RESTE_S + 60)
+    _alt(aussen / wa.ZUSAMMEN_ORDNER / "01.mp4", wa.ZUSAMMEN_RESTE_S + 60)
+    (tmp_path / "0123abcd").mkdir()
+    links = [tmp_path / "0123abcd" / wa.ZUSAMMEN_ORDNER, tmp_path / "feedbeef"]
+    _verbinden(links[0], aussen)
+    _verbinden(links[1], aussen)
+    try:
+        assert wa._zusammen_reste_aufraeumen(tmp_path, jetzt) == 0
+        assert (aussen / "01.mp4").is_file() and (aussen / wa.ZUSAMMEN_ORDNER / "01.mp4").is_file()
+    finally:
+        for link in links:
+            os.rmdir(link)
+
+
+def test_zusammen_reste_wirft_nie(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING)
+    ordner = _zusammen(tmp_path, "0123abcd", wa.ZUSAMMEN_RESTE_S + 60)
+    _sperren(monkeypatch, {"01.mp4"})
+    assert wa._zusammen_reste_aufraeumen(tmp_path, time.time()) == 1
+    assert sorted(p.name for p in ordner.iterdir()) == ["01.mp4"]
+    assert "PermissionError" in caplog.text and str(ordner) not in caplog.text and "0123abcd" not in caplog.text
+    assert wa._zusammen_reste_aufraeumen(tmp_path / "fehlt", time.time()) == 0
+
+
+def test_zusammen_reste_im_stuendlichen_aufraeumen_ohne_liste(F, tmp_path, monkeypatch):
+    """Wie die beiden anderen Ordner-Aufraeumer: auch wenn die Liste der Personen nicht lesbar ist."""
+    monkeypatch.setattr(wa.video_figuren, "personen_aufraeumen", lambda gueltig, wurzel=None: 0)
+    ordner = _zusammen(tmp_path, "0123abcd", wa.ZUSAMMEN_RESTE_S + 60)
+    assert ein_durchlauf(FakeApi([]), personen=lambda: None, **F) == "leer"
+    assert not ordner.exists()
+
+
+# --- Schluss-Fix F8: die Stunde fuer markierte Ordner liegt klar ueber einem Lippen-Lauf -----------------------------
+
+def test_lippen_lauf_klar_unter_der_frist_markierter_ordner():
+    """Ein Lippen-Lauf haelt die Marke hoechstens WARTEN_MAX_S + ZEIT_S lang ohne Auffrischen; die Frist der
+    markierten Ordner (LIPPEN_RESTE_S) liegt mindestens zehn Minuten darueber."""
+    assert wa.lippen.WARTEN_MAX_S + wa.lippen.ZEIT_S + 600 <= wa.LIPPEN_RESTE_S

@@ -1136,6 +1136,64 @@ def test_figur_felder_nicht_bereit(ablage):
     assert lippen.figur_felder(person, nie, nie, nie) == {"grund": "person_nicht_bereit"}
 
 
+# --- Schluss-Fix F2: eingestellt sagt, ob die Laeufe nach einem Zeitlimit oder aufgegebenem Warten ruhen --------------
+
+def test_eingestellt_nach_zeitlimit(ablage, tmp_path):
+    wav = _stufen(tmp_path / "ton.wav", 4)
+    l = _lippen(ablage, Bewegen(fehler=TimeoutError()), warte=lambda s: pytest.fail("darf nicht warten"))
+    assert l.eingestellt is False
+    assert l.clip(wav, 0.0, 2.0) is None and l.eingestellt is True
+    with pytest.raises(AttributeError):
+        l.eingestellt = False                                             # nur lesbar
+    assert l.eingestellt is True
+
+
+def test_eingestellt_nach_aufgegebenem_warten(ablage, tmp_path):
+    wav = _stufen(tmp_path / "ton.wav", 4)
+    sperre = ablage / video_figuren.SPERRE
+    uhr = Uhr(besitzer=sperre)
+    l = _lippen(ablage, Bewegen(), warte=uhr.warte, jetzt=uhr.jetzt)
+    sperre.write_text("lebt")
+    os.utime(sperre, (uhr.t, uhr.t))
+    assert l.clip(wav, 0.0, 2.0) is None and l.eingestellt is True
+
+
+@pytest.mark.parametrize("art", ["gescheitert", "obergrenze", "fremde_adresse"])
+def test_nicht_eingestellt_bei_anderen_gruenden(ablage, tmp_path, art):
+    """Die anderen beiden Gruende fuer None (Obergrenze, gescheiterter Lauf) stellen nichts ein."""
+    wav = _stufen(tmp_path / "ton.wav", 4)
+    if art == "fremde_adresse":
+        l = lippen.Lippen("http://localhost:8901", KENNUNG, FASSUNG, _person(ablage), 40.0, wurzel=ablage,
+                          bewegen=Bewegen())
+    else:
+        l = _lippen(ablage, Bewegen(ergebnis=False), max_s=1.0 if art == "obergrenze" else 40.0)
+    assert l.clip(wav, 0.0, 2.0) is None and l.eingestellt is False
+    assert (l.ausfaelle, l.gekappt) == ((0, 1) if art == "obergrenze" else (1, 0))
+
+
+# --- Schluss-Fix F7, F9, F11: Kopplungen an andere Module ----------------------------------------------------------
+
+def test_temp_ordner_der_lippen_hat_eigene_frist_im_zwischenspeicher():
+    """Ein Lippen-Lauf haelt seinen temporaeren Ordner bis zu WARTEN_MAX_S + ZEIT_S; das Aufraeumen des
+    Zwischenspeichers laesst ihn bei einer gueltigen Person so lange liegen."""
+    assert lippen._TEMP_PRAEFIX == video_figuren.LIPPEN_REST_PRAEFIX
+    assert video_figuren.LIPPEN_REST_SEKUNDEN_MAX >= lippen.WARTEN_MAX_S + lippen.ZEIT_S
+
+
+def test_kennzeichen_wie_in_der_komposition():
+    from spaces.marketing.claw import video_slides
+    assert lippen.KENNZEICHEN == video_slides.KENNZEICHEN == "KI-generiert"
+
+
+def test_bildfigur_nicht_bereit_sagt_nicht_warten(ablage, caplog):
+    caplog.set_level(logging.WARNING, logger="lippen")
+    satz, fassung = _bilder()
+    bild = _werte(figur="eule", figur_name="Eule", figur_quelle="ablage", figur_fassung=fassung)
+    assert lippen.figur_felder(bild, nie, nie, nie) == {"grund": "figur_nicht_bereit"}
+    assert caplog.records and "wartet" not in caplog.text and "ohne" in caplog.text
+    assert "wartet" not in lippen.figur_felder.__doc__.split("FIGUR_NICHT_BEREIT", 1)[1].split(".", 1)[0]
+
+
 # --- echter Oeffner gegen einen Wegwerf-Server auf 127.0.0.1 ------------------------------------------------------
 
 class _Handler(http.server.BaseHTTPRequestHandler):

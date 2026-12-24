@@ -86,7 +86,9 @@ FIGUR_NICHT_BEREIT = "figur_nicht_bereit"
 _HOST = "127.0.0.1"
 _PFADE = ("/healthz", "/lipsync")
 _AUSSCHNITT_FAKTOR = {"anfang": "0", "mitte": "0.5", "ende": "1"}
-_TEMP_PRAEFIX = ".lippen-"               # passt auf video_figuren.REST_MUSTER: Reste raeumt personen_aufraeumen
+# passt auf video_figuren.REST_MUSTER: Reste raeumt personen_aufraeumen, bei einer gueltigen Person erst nach
+# video_figuren.LIPPEN_REST_SEKUNDEN_MAX (mindestens WARTEN_MAX_S + ZEIT_S, so lange haelt ein Lauf den Ordner)
+_TEMP_PRAEFIX = video_figuren.LIPPEN_REST_PRAEFIX
 _TEMP_ENDUNG = ".teil"
 _VERWEIGERT_MAX = 30                     # Zugriff verweigert in Folge (Windows: Datei wird eben geloescht), ~60 s
 _BLOCK = 64 * 1024
@@ -761,7 +763,9 @@ class Lippen:
     Die Adresse wird hier einmal geprueft; ist sie nicht erlaubt, nimmt `clip` nie die Sperre und zaehlt keine
     Sekunden. Nach dem ersten Zeitlimit und nachdem das Warten auf die Sperre einmal aufgegeben wurde
     (SperreAufgegeben), gibt jeder weitere Aufruf von `clip` dieser Instanz sofort None (in `ausfaelle` gezaehlt,
-    ohne Sperre, ohne Warten, ohne Sekunden), damit der Rest der Szene nicht erneut wartet.
+    ohne Sperre, ohne Warten, ohne Sekunden), damit der Rest der Szene nicht erneut wartet; `eingestellt` sagt das.
+    `clip` liefert also aus drei Gruenden nichts: Obergrenze erreicht (`gekappt`), Lauf gescheitert (`ausfaelle`),
+    eingestellt nach einem Zeitlimit oder aufgegebenen Warten (`ausfaelle` und `eingestellt`).
     bewegen(url, bereit, ton, ziel) -> True, False oder ZEITLIMIT, warte und jetzt sind austauschbar."""
 
     def __init__(self, url: str, kennung: str, fassung: str, bereit: Path, max_s: float, wurzel: Path | None = None,
@@ -777,6 +781,12 @@ class Lippen:
         self.gekappt = 0
         self.verbraucht_s = 0.0
         self._eingestellt = False             # nach Zeitlimit oder aufgegebener Sperre: kein Lauf mehr
+
+    @property
+    def eingestellt(self) -> bool:
+        """True nach einem Zeitlimit oder einem aufgegebenen Warten auf die Sperre: diese Instanz laeuft nicht mehr.
+        Der Arbeiter laesst die Personen danach eine Weile vor dem Sprechen warten. Nur lesbar."""
+        return self._eingestellt
 
     def clip(self, wav: Path, ab_s: float, dauer_s: float) -> Path | None:
         """Pfad eines Videos mit bewegten Lippen fuer `dauer_s` Sekunden der WAV ab `ab_s`, oder None: dann bekommt
@@ -871,11 +881,12 @@ class Lippen:
 # --- Felder der Figur ---------------------------------------------------------------------------------------------
 
 def figur_felder(w: Werte, holen_bild, holen_clip, vorbereiten=vorbereiten) -> dict:
-    """Felder der Figur einer Marke fuer die Szenen. {} = ohne Figur. Ein Feld "grund" (FIGUR_NICHT_BEREIT oder
-    PERSON_NICHT_BEREIT) heisst: die Figur ist noch nicht bereit, der Aufrufer wartet und baut die Szene nicht;
-    dann gibt es kein Feld "figur". Sonst figur, figur_name, schild, figur_art ("mundbilder" oder "person"); eine
-    Figur der Ablage dazu figur_ablage und figur_fassung, eine Person dazu figur_bereit (Pfad von bereit.mp4) und
-    kennzeichen KENNZEICHEN. holen_bild(kennung, bild) -> bytes, holen_clip(kennung) -> bytes,
+    """Felder der Figur einer Marke fuer die Szenen. {} = ohne Figur. Ein Feld "grund" heisst: die Figur ist noch
+    nicht bereit, und es gibt kein Feld "figur". Bei PERSON_NICHT_BEREIT (eine Person) wartet der Aufrufer und baut
+    die Szene nicht (sie spraeche sonst ohne die Person); bei FIGUR_NICHT_BEREIT (eine Bildfigur der Ablage) baut er
+    die Szene ohne Figur und gibt dem Werk einen Hinweis. Sonst figur, figur_name, schild, figur_art ("mundbilder"
+    oder "person"); eine Figur der Ablage dazu figur_ablage und figur_fassung, eine Person dazu figur_bereit (Pfad von
+    bereit.mp4) und kennzeichen KENNZEICHEN. holen_bild(kennung, bild) -> bytes, holen_clip(kennung) -> bytes,
     vorbereiten(quelle, ordner, ausschnitt) -> True wie `vorbereiten`. Wirft nie."""
     person = getattr(w, "figur_art", "") == "person"
     try:
@@ -894,7 +905,7 @@ def figur_felder(w: Werte, holen_bild, holen_clip, vorbereiten=vorbereiten) -> d
         if w.figur_quelle == "ablage":
             gefunden = video_setup.figur_ablage(w, holen_bild)
             if gefunden is None:
-                log.warning("Lippen: Figur der Ablage nicht bereit, das Werk wartet")
+                log.warning("Lippen: Figur der Ablage nicht bereit, die Szene entsteht ohne sie")
                 return {"grund": FIGUR_NICHT_BEREIT}
             return {**felder, "figur_ablage": str(gefunden[0]), "figur_fassung": gefunden[1]}
         return felder
