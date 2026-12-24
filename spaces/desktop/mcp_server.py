@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import json
 import os
 import sys
@@ -23,7 +24,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping, NoReturn, Optional
+from typing import Any, Callable, Mapping, NoReturn, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aufgaben  # noqa: E402  (Geschwisterdatei; der Dienst wird als Skript gestartet)
@@ -251,6 +252,13 @@ class ToolError(Exception):
     """Fehler, dessen Text an den Aufrufer zurück darf."""
 
 
+class AusgangUngewiss(ToolError):
+    """Der Dienst kann die Anfrage bekommen und ausgeführt haben; eine brauchbare Antwort kam nicht.
+
+    Text und Code sind die eines gewöhnlichen ``ToolError``: Wer nur liest, braucht den Unterschied nicht.
+    """
+
+
 class ProgrammUnbekannt(ToolError):
     """Windows nennt das Programm des aktiven Fensters nicht; gesperrt ist es nach Titel und Elementen nicht."""
 
@@ -269,6 +277,11 @@ def _ausfuehren_erlaubt(env: Mapping[str, str]) -> bool:
 
 
 def _http(method: str, pfad: str, body: Mapping[str, Any] | None = None, *, timeout: int) -> Any:
+    """Eine Anfrage an den Desktop-Dienst. Jeder Fehlschlag ist ein ``ToolError``.
+
+    Ein reiner ``ToolError`` heisst: sicher nichts getan (Verbindung abgewiesen, HTTP 4xx). Kann die Anfrage
+    angekommen sein, ist es ``AusgangUngewiss``.
+    """
     daten = None if body is None else json.dumps(body).encode("utf-8")
     request = urllib.request.Request(
         _basis(os.environ) + pfad,
@@ -282,11 +295,29 @@ def _http(method: str, pfad: str, body: Mapping[str, Any] | None = None, *, time
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             raise ToolError(f"dienst_veraltet: der Desktop-Dienst kennt {pfad} nicht") from None
-        raise ToolError(f"dienst_fehler: HTTP {exc.code} bei {pfad}") from None
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise ToolError("dienst_nicht_erreichbar: der Desktop-Dienst antwortet nicht") from None
-    except (ValueError, UnicodeDecodeError):
-        raise ToolError(f"dienst_fehler: unlesbare Antwort bei {pfad}") from None
+        art = ToolError if 400 <= exc.code < 500 else AusgangUngewiss
+        raise art(f"dienst_fehler: HTTP {exc.code} bei {pfad}") from None
+    except OSError as exc:  # auch URLError und TimeoutError
+        abgewiesen = isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, ConnectionRefusedError)
+        art = ToolError if abgewiesen else AusgangUngewiss
+        raise art("dienst_nicht_erreichbar: der Desktop-Dienst antwortet nicht") from None
+    except (http.client.HTTPException, ValueError, RecursionError):
+        # mittendrin abgerissen, keine HTTP-Antwort, kein JSON (RecursionError: endlos verschachtelt)
+        raise AusgangUngewiss(f"dienst_fehler: unlesbare Antwort bei {pfad}") from None
+
+
+def _handeln(pfad: str, angaben: Mapping[str, Any], eingang: float) -> Mapping[str, Any]:
+    """Klick, Text, Tasten oder Mausrad an den Desktop-Dienst, genau einmal. Die Antwort sagt ja oder nein.
+
+    Sagt sie weder das eine noch das andere, ist der Ausgang so ungewiss wie ganz ohne Antwort. Gewartet wird
+    hoechstens bis ``HANDELN_FRIST_S`` nach ``eingang``. War die letzte Pruefung so langsam, dass davon nichts
+    uebrig ist, bleibt eine Sekunde: Null hiesse fuer den Socket "nicht warten", weniger waere ein Fehler.
+    """
+    rest = eingang + HANDELN_FRIST_S - _uhr()
+    antwort = _http("POST", pfad, angaben, timeout=min(SCHRITT_TIMEOUT, max(1, rest)))
+    if not isinstance(antwort, Mapping) or not isinstance(antwort.get("success"), bool):
+        raise AusgangUngewiss(f"dienst_fehler: Antwort ohne Ergebnis bei {pfad}")
+    return antwort
 
 
 def _nur(arguments: Mapping[str, Any], erlaubt: set[str]) -> None:
@@ -745,33 +776,81 @@ def _stop_vor_dem_handeln() -> Optional[str]:
         return BUCH_UNLESBAR
 
 
-def _beenden(kennung: Any, *, zustand: Any, ergebnis: str) -> dict[str, Any]:
-    """``aufgaben.beenden`` mit mehreren Versuchen, solange die Datei nicht lesbar oder nicht schreibbar ist.
+def _buch_belegt(exc: Exception) -> bool:
+    """Jemand haelt die Datei; Windows laesst dann keinen Tausch zu. Beim Lesen macht das Buch daraus einen eigenen Fehler."""
+    return isinstance(exc, OSError) or (
+        isinstance(exc, aufgaben.AufgabenFehler) and str(exc).startswith("aufgabenbuch_unlesbar"))
+
+
+def _eintragen(eintrag: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Ein Eintrag ins Buch mit mehreren Versuchen, solange die Datei nicht lesbar oder nicht schreibbar ist.
 
     Nach dem letzten Versuch kommt der Fehler durch. Jede andere Ablehnung (schon beendet, unbekannt) sofort.
     """
     for versuch in range(5):
         try:
-            return aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis)
+            return eintrag()
         except (aufgaben.AufgabenFehler, OSError) as exc:
-            # Jemand haelt die Datei; Windows laesst dann keinen Tausch zu. Beim Lesen macht das Buch daraus
-            # einen eigenen Fehler.
-            belegt = isinstance(exc, OSError) or str(exc).startswith("aufgabenbuch_unlesbar")
-            if versuch == 4 or not belegt:
+            if versuch == 4 or not _buch_belegt(exc):
                 raise
             time.sleep(0.2)
     raise AssertionError("unerreichbar: der letzte Versuch kehrt zurueck oder wirft")
 
 
+def _beenden(kennung: Any, *, zustand: Any, ergebnis: str) -> dict[str, Any]:
+    def eintrag() -> dict[str, Any]:
+        _nachtragen()
+        return aufgaben.beenden(kennung, zustand=zustand, ergebnis=ergebnis)
+
+    return _eintragen(eintrag)
+
+
+def _schritt_abschliessen(kennung: str, nr: int, **ausgang: Any) -> dict[str, Any]:
+    return _eintragen(lambda: aufgaben.schritt_abschliessen(kennung, nr, **ausgang))
+
+
+# Getane Schritte, deren Ausgang nicht ins Buch kam: (Aufgabe, Nummer) -> Schritt. Im Buch stehen sie als "läuft" mit
+# ok = None; der Denker saehe darin einen Klick ohne Ausgang und machte ihn vielleicht noch einmal. Gemerkt wird nur
+# fuer eine Aufgabe (es laeuft nie mehr als eine), also hoechstens MAX_SCHRITTE Eintraege.
+_NACHZUTRAGEN: dict[tuple[str, int], dict[str, Any]] = {}
+
+
+def _merken(kennung: str, schritt: dict[str, Any]) -> None:
+    for alt in [k for k in _NACHZUTRAGEN if k[0] != kennung]:
+        del _NACHZUTRAGEN[alt]
+    _NACHZUTRAGEN[(kennung, schritt["nr"])] = schritt
+
+
+def _nachtragen() -> None:
+    """Ein Versuch je gemerktem Schritt, ohne Warten; wirft nie. Nur eine belegte Datei laesst ihn gemerkt."""
+    for (kennung, nr), schritt in list(_NACHZUTRAGEN.items()):
+        try:
+            aufgaben.schritt_abschliessen(
+                kennung, nr, **{feld: schritt[feld] for feld in ("ok", "echt", "meldung", "dauer_ms")})
+        except Exception as exc:  # noqa: BLE001 - das Nachtragen haelt weder den Stand noch einen Schritt auf
+            if _buch_belegt(exc):
+                continue
+        del _NACHZUTRAGEN[(kennung, nr)]
+
+
+def _mit_gemerkten(aufgabe: dict[str, Any]) -> dict[str, Any]:
+    """Der Stand aus dem Buch, ergaenzt um die Ausgaenge, die noch nicht hineinkamen."""
+    for (kennung, nr), gemerkt in _NACHZUTRAGEN.items():
+        for schritt in aufgabe["schritte"] if aufgabe.get("id") == kennung else ():
+            if isinstance(schritt, dict) and schritt.get("nr") == nr:
+                schritt.update(gemerkt)
+    return aufgabe
+
+
 def _eigene_aufgabe_beenden(kennung: str, *, zustand: str, ergebnis: str) -> None:
     """Schliesst die kurze Aufgabe von ``_app`` und ``_hand_klick``. Deren Ausgang steht hier schon fest.
 
-    Laesst sich die Datei nicht lesen oder nicht schreiben, bleibt es bei der Antwort; die Aufgabe laeuft dann
-    ab. Hat sie jemand waehrend des Wartens beendet, gilt dessen Eintrag.
+    Laesst sich die Datei nicht lesen oder nicht schreiben oder hat sie jemand veraendert, bleibt es bei der
+    Antwort; die Aufgabe laeuft dann ab. Hat sie jemand waehrend des Wartens beendet, gilt dessen Eintrag.
     """
     try:
         _beenden(kennung, zustand=zustand, ergebnis=ergebnis)
-    except (aufgaben.AufgabenFehler, OSError):
+    except Exception:  # noqa: BLE001 - gleich warum: Der Ausgang steht fest
         pass
 
 
@@ -820,11 +899,13 @@ def _app(arguments: Mapping[str, Any]) -> dict[str, Any]:
             meldung = str(exc)
         except OSError:
             meldung = "start_fehlgeschlagen: Windows hat das Programm nicht gestartet"
-        aufgaben.schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
-                                      dauer_ms=int((time.monotonic() - start) * 1000))
+        try:
+            _schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
+                                  dauer_ms=int((time.monotonic() - start) * 1000))
+        except Exception:  # noqa: BLE001 - gleich warum: Der Ausgang steht fest, nur das Nachtragen ist gescheitert
+            pass
     except (aufgaben.AufgabenFehler, OSError) as exc:
-        if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
-            meldung = BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)
+        meldung = BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)
     _eigene_aufgabe_beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen", ergebnis=f"{text}: {meldung}")
     return {
         "task_id": kennung, "programm": schluessel, "modus": modus, "trocken": trocken, "ok": ok, "echt": echt,
@@ -845,7 +926,12 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     beendet oder abgelaufen), ``aufgabenbuch_unlesbar`` (STOP oder Aufgabe nicht pruefbar oder Schritt nicht
     buchbar), ``klick_zu_spaet`` (das Gehirn wartet nicht mehr), ``gesperrt`` (Fenster unter dem Punkt steht
     auf der Sperrliste), ``fenster_unlesbar`` (Fenster oder sein Programm nicht bestimmbar, im Zweifel
-    nicht klicken). Scheitert der Klick selbst, steht der Code des Fehlers da (etwa ``dienst_fehler``).
+    nicht klicken). Nimmt der Dienst den Klick nicht an oder meldet er keinen Erfolg, steht der Code des Fehlers
+    da (etwa ``dienst_fehler``).
+
+    ``klick_ungewiss`` ist keine Ablehnung: Der Klick ging hinaus, eine brauchbare Antwort kam nicht. Er kann
+    angekommen sein, darum steht das so in der Antwort (``echt`` ist wahr), im Schritt und in der Aufgabe.
+
     Liegt STOP schon beim Eintritt oder laeuft eine Aufgabe, laesst sich nichts buchen (das Buch lehnt dann
     selbst ab); das kommt nur in der Antwort zurueck. Was nach dem Buchen ablehnt, steht mit Punkt im Buch.
 
@@ -872,6 +958,7 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
     kennung = aufgabe["id"]
     start = time.monotonic()
     ok, echt, grund, meldung = False, False, None, ""
+    ungewiss = ""  # Code des Fehlers, wenn der Klick trotzdem angekommen sein kann
     try:
         _, schritt = aufgaben.schritt_beginnen(
             kennung, art="click", angaben={**punkt, "quelle": "hand"}, braucht_blick=False)
@@ -896,20 +983,26 @@ def _hand_klick(arguments: Mapping[str, Any]) -> dict[str, Any]:
         else:
             echt = True  # ab hier kann der Dienst geklickt haben
             try:
-                ergebnis = _http("POST", "/api/mcp/click", punkt, timeout=SCHRITT_TIMEOUT)
-                ok = isinstance(ergebnis, Mapping) and ergebnis.get("success") is True
+                ok = _handeln("/api/mcp/click", punkt, eingang)["success"]
                 meldung = "ausgeführt" if ok else "dienst_fehler: der Desktop-Dienst meldet keinen Erfolg"
                 grund = None if ok else "dienst_fehler"
+            except AusgangUngewiss as exc:
+                ungewiss, grund = str(exc).split(":", 1)[0], "klick_ungewiss"
+                meldung = f"klick_ungewiss: der Klick kann angekommen sein ({exc})"
             except ToolError as exc:
                 meldung, grund = str(exc), str(exc).split(":", 1)[0]
-        aufgaben.schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
-                                      dauer_ms=int((time.monotonic() - start) * 1000))
+        try:
+            _schritt_abschliessen(kennung, schritt["nr"], ok=ok, echt=echt, meldung=meldung,
+                                  dauer_ms=int((time.monotonic() - start) * 1000))
+        except Exception:  # noqa: BLE001 - gleich warum: Der Ausgang steht fest, nur das Nachtragen ist gescheitert
+            pass
     except (aufgaben.AufgabenFehler, OSError) as exc:
-        if not meldung:  # sonst steht der Ausgang fest: Nur das Nachtragen im Buch ist gescheitert
-            grund = (BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)).split(":", 1)[0]
-    _eigene_aufgabe_beenden(
-        kennung, zustand="fertig" if ok else "fehlgeschlagen",
-        ergebnis="Hand: Klick " + ("durchgereicht" if ok and echt else ("gebucht" if ok else f"abgelehnt ({grund})")))
+        grund = (BUCH_UNLESBAR if isinstance(exc, OSError) else str(exc)).split(":", 1)[0]
+    if ok:
+        ausgang = "durchgereicht" if echt else "gebucht"
+    else:
+        ausgang = f"ungewiss ({ungewiss})" if ungewiss else f"abgelehnt ({grund})"
+    _eigene_aufgabe_beenden(kennung, zustand="fertig" if ok else "fehlgeschlagen", ergebnis=f"Hand: Klick {ausgang}")
     return {**antwort, "ok": ok, "echt": echt, "task_id": kennung, "grund": grund}
 
 
@@ -1140,6 +1233,9 @@ def _vordergrund_pruefen(aktiv: Mapping[str, Any], art: str) -> Optional[str]:
 # als gescheitert: Am 23.12.2026 brauchte das Anlegen der Aufgabendatei bei ueberlasteter Platte fast drei Minuten.
 # Dann darf weder eine Aufgabe offen bleiben noch ein Klick nachkommen.
 ANTWORT_FRIST_S = 45
+# Bis hier, ebenfalls ab dem Eingang, wartet der Dienst auf den Ausgang eines gesendeten Schritts. Danach bleiben noch
+# das Nachtragen im Buch (bis zu fuenf Versuche) und die Antwort, bevor das Gehirn aufgibt.
+HANDELN_FRIST_S = 55
 START_ZU_SPAET = "Zu spät angelegt: Auf diesen Start wartet niemand mehr."
 _uhr = time.monotonic
 
@@ -1187,7 +1283,7 @@ def _task_start(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 def _schritt_ablehnen(kennung: str, nr: int, start: float, meldung: str) -> dict[str, Any]:
     """Schließt einen gebuchten Schritt, bei dem nichts gesendet wurde. Die Aufgabe selbst bleibt, wie sie ist."""
-    schritt = aufgaben.schritt_abschliessen(
+    schritt = _schritt_abschliessen(
         kennung, nr, ok=False, echt=False, meldung=meldung, dauer_ms=int((time.monotonic() - start) * 1000))
     return {"task_id": kennung, "schritt": schritt}
 
@@ -1234,6 +1330,7 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
     warum = arguments.get("why")
     if isinstance(warum, str) and warum.strip():
         ins_buch = {**ins_buch, "warum": warum.strip()[:120]}
+    _nachtragen()
     # Not-Aus, Laufzeit und Obergrenze werden hier vor jedem einzelnen Schritt geprüft.
     aufgabe, begonnen = aufgaben.schritt_beginnen(kennung, art=art, angaben=ins_buch, braucht_blick=art not in OHNE_BLICK)
 
@@ -1291,11 +1388,11 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
             meldung = "trocken: gebucht, nicht ausgeführt"
         else:
             echt = True  # ab hier kann der Dienst gehandelt haben, auch wenn die Antwort ausbleibt
-            antwort = _http("POST", pfad, an_dienst, timeout=SCHRITT_TIMEOUT)
-            ok = isinstance(antwort, Mapping) and antwort.get("success") is True
+            antwort = _handeln(pfad, an_dienst, eingang)
+            ok = antwort["success"]
             if not ok:
                 meldung = "der Desktop-Dienst meldet keinen Erfolg"
-            if art == "type" and isinstance(antwort, Mapping):
+            if art == "type":
                 echt, meldung = _tipp_ausgang(antwort, ok, meldung)
             # Tasten gehen an das aktive Fenster, auch wenn ein anderes darueber liegt. Dann sieht
             # niemand, was getippt wurde: Das steht beim Schritt dabei (nur der Programmname).
@@ -1303,6 +1400,8 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
                 darueber = blick.verdeckt_von(aktiv.get("hwnd"))
                 if darueber:
                     meldung = meldung + VERDECKT_HINWEIS + darueber
+    except AusgangUngewiss as exc:
+        ok, meldung = False, f"schritt_ungewiss: der Schritt kann angekommen sein ({exc})"
     except ToolError as exc:
         ok, meldung = False, str(exc)
     except app_start.AppFehler as exc:
@@ -1311,9 +1410,17 @@ def _task_step(arguments: Mapping[str, Any]) -> dict[str, Any]:
         if art not in APP_SCHRITTE:
             raise
         ok, meldung = False, "start_fehlgeschlagen: Windows hat das Programm nicht gestartet"
-    schritt = aufgaben.schritt_abschliessen(
-        kennung, begonnen["nr"], ok=ok, echt=echt, meldung=meldung, dauer_ms=int((time.monotonic() - start) * 1000)
-    )
+    dauer_ms = int((time.monotonic() - start) * 1000)
+    try:
+        schritt = _schritt_abschliessen(kennung, begonnen["nr"], ok=ok, echt=echt, meldung=meldung, dauer_ms=dauer_ms)
+    except Exception:  # noqa: BLE001 - gleich warum: Nach dem Handeln darf nur das Nachtragen scheitern
+        if not echt:
+            raise
+        # Ein Fehler hiesse beim Gehirn "abgelehnt", obwohl gehandelt wurde. Darum derselbe Schritt, wie er im Buch
+        # stuende (Meldung ebenso gekuerzt), mit dem Merkmal, dass er dort fehlt.
+        schritt = {**begonnen, "ok": bool(ok), "echt": True, "meldung": meldung[:200], "dauer_ms": dauer_ms,
+                   "nicht_im_buch": True}
+        _merken(kennung, schritt)
     return {"task_id": kennung, "schritt": schritt}
 
 
@@ -1360,14 +1467,16 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
             )
         if name == "desktop_task_status":
             _nur(arguments, {"task_id"})
+            _nachtragen()
             if arguments.get("task_id"):
                 # not_aus steht dabei, damit die Schleife den Not-Aus VOR einem Modellaufruf sieht
                 # (Lauf 51: nach STOP lief noch eine Runde an). Nur gemeldet, nicht ins Buch geschrieben.
                 # ausfuehren ist der Schalter von heute (im Buch steht nur ``trocken`` vom Start): Daran sieht der
                 # zweite Ausführer, dass jemand echte Klicks ausgeschaltet hat. Auch das steht nur hier.
-                return {**aufgaben.lesen(arguments["task_id"]), "not_aus": aufgaben.not_aus(),
+                return {**_mit_gemerkten(aufgaben.lesen(arguments["task_id"])), "not_aus": aufgaben.not_aus(),
                         "ausfuehren": _ausfuehren_erlaubt(os.environ)}
-            return aufgaben.letzte() or {"aufgabe": None}
+            letzte = aufgaben.letzte()
+            return _mit_gemerkten(letzte) if letzte else {"aufgabe": None}
     except aufgaben.AufgabenFehler as exc:
         raise ToolError(str(exc)) from None
     except OSError:

@@ -10,6 +10,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -275,6 +277,7 @@ class Aufbau:
                     for e in ELEMENTE] + list(self.eintraege)}
             return {"success": True, "text": self.bildschirmtext, "monitors": []}
 
+        self.echtes_http = self.server._http  # fuer Tests mit einem Attrappen-Server (siehe halber_dienst)
         monkeypatch.setattr(self.server, "_http", dienst)
         # Unter jedem Punkt liegt hier das gepruefte Fenster (die Pruefung selbst: spaces/desktop/tests/test_punkt.py).
         self.punkt = None
@@ -1616,6 +1619,204 @@ def test_hand_klick_auf_gesperrtes_fenster_wird_abgelehnt_mit_grund(echt, openfa
     assert [(m["quelle"], m["ok"], m.get("grund")) for m in marken] == [("hand", False, "gesperrt")]
 
 
+@pytest.fixture
+def halber_dienst(echt, monkeypatch):
+    """Alles Handelnde geht ueber das echte ``_http`` an einen lokalen Server, dessen Antwort mittendrin abreisst.
+
+    Gelesen wird weiter aus der Attrappe in ``Aufbau``. Die Liste nennt jede Anfrage, die am Server ankam.
+    """
+    angekommen: list = []
+
+    class Griff(BaseHTTPRequestHandler):
+        def do_POST(self):
+            inhalt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            angekommen.append((self.path, inhalt))
+            self.send_response(200)
+            self.send_header("Content-Length", "500")
+            self.end_headers()
+            self.wfile.write(b'{"success": tr')
+
+        def log_message(self, *_):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Griff)    # der freie Port kommt vom System
+    faden = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    faden.start()
+    monkeypatch.setenv("DESKTOP_AUTOMATION_URL", f"http://127.0.0.1:{server.server_address[1]}")
+    lesen = echt.server._http
+    monkeypatch.setattr(echt.server, "_http", lambda method, pfad, body=None, *, timeout: (
+        echt.echtes_http if method == "POST" else lesen)(method, pfad, body, timeout=timeout))
+    yield angekommen
+    server.shutdown()
+    server.server_close()
+    faden.join(5)
+    assert not faden.is_alive()
+
+
+def test_hand_klick_mit_ungewissem_ausgang_kommt_als_genau_dieser_code_an(echt, openfang, halber_dienst, monkeypatch):
+    from core import desktop_hand, desktop_klicks
+    monkeypatch.setattr(echt.server.blick, "fenster_unter_punkt",
+                        lambda x, y: {"hwnd": 1, "titel": "Unbenannt - Editor", "programm": "notepad"})
+    ergebnis = desktop_hand.klicken(300, 400)
+    assert (ergebnis["ok"], ergebnis["echt"], ergebnis["grund"]) == (False, True, "klick_ungewiss"), ergebnis
+    assert halber_dienst == [("/api/mcp/click", {"x": 300, "y": 400})]
+    marken = desktop_klicks.klicks(0)["klicks"]
+    assert [(m["quelle"], m["ok"], m["echt"], m.get("grund")) for m in marken] == [("hand", False, True, "klick_ungewiss")]
+
+
+@pytest.mark.parametrize("aktion, pfad, inhalt", [
+    (dict(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen"), "/api/mcp/click", {"x": 100, "y": 200}),
+    (dict(aktion="type", text="Hallo Welt", warum="Text"), "/api/mcp/type", {"text": "Hallo Welt"}),
+    (dict(aktion="key", key="tab", warum="weiter"), "/api/mcp/key", {"key": "tab"}),
+    (dict(aktion="scroll", direction="down", amount=3, warum="weiter"), "/api/mcp/scroll", {"direction": "down", "amount": 3}),
+])
+def test_ein_schritt_mit_ungewissem_ausgang_beendet_die_aufgabe_ohne_wiederholung(echt, halber_dienst, aktion, pfad, inhalt):
+    kennung = echt.start()
+    # Der Agent wuerde es noch einmal versuchen; gefragt wird er nicht mehr.
+    ergebnis = echt.lauf(kennung, echt.agent_mit(j(**aktion), j(**aktion)))
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == (
+        "fehlgeschlagen", "schritt_fehlgeschlagen", 1)
+    assert halber_dienst == [(pfad, inhalt)]
+    buch = echt.buch(kennung)
+    assert (buch["zustand"], buch["ergebnis"]) == ("fehlgeschlagen", ergebnis["ergebnis"])
+    [schritt] = buch["schritte"]
+    assert (schritt["ok"], schritt["echt"]) == (False, True) and schritt["meldung"].startswith("schritt_ungewiss: ")
+    assert "kann angekommen sein" in buch["ergebnis"]
+    assert echt.werkzeug("desktop_task_start", {"task": "Die nächste"})["zustand"] == "laeuft"
+
+
+# ─── Gehandelt, aber das Aufgabenbuch laesst sich danach nicht schreiben ─────
+
+
+@pytest.fixture
+def buchsperre(echt, monkeypatch):
+    """``sperre["zu"]``: Solange es wahr ist, laesst sich keine Aufgabendatei schreiben. Sie faellt mit dem Senden zu."""
+    sperre = {"zu": False, "beim_senden": True, "antwort": {"success": True}}
+    schreiben, dienst = echt.server.aufgaben._schreiben, echt.server._http
+
+    def belegt(pfad, aufgabe):
+        if sperre["zu"]:
+            raise PermissionError("belegt")
+        return schreiben(pfad, aufgabe)
+
+    def senden(method, pfad, body=None, *, timeout):
+        antwort = dienst(method, pfad, body, timeout=timeout)
+        if method != "POST":
+            return antwort
+        sperre["zu"] = sperre["beim_senden"]
+        if isinstance(sperre["antwort"], Exception):
+            raise sperre["antwort"]
+        return sperre["antwort"]
+
+    monkeypatch.setattr(echt.server.aufgaben, "_schreiben", belegt)
+    monkeypatch.setattr(echt.server, "_http", senden)
+    monkeypatch.setattr(echt.server.time, "sleep", lambda s: None)
+    return sperre
+
+
+KLICK_AUF_EDITOR = j(aktion="click", x=100, y=200, ziel="Editor", warum="öffnen")
+EIN_KLICK = [("/api/mcp/click", {"x": 100, "y": 200})]
+
+
+def _nach_dem_schritt(echt, sperre):
+    """Das Werkzeug der Schleife; nach dem ersten Schritt gibt der Fremde die Datei wieder frei."""
+    def werkzeug(name, argumente):
+        try:
+            return echt.werkzeug(name, argumente)
+        finally:
+            if name == "desktop_task_step":
+                sperre["zu"] = sperre["beim_senden"] = False
+    return werkzeug
+
+
+def test_ein_schritt_der_nicht_ins_buch_kam_beendet_die_aufgabe_nicht_als_abgelehnt(echt, buchsperre):
+    kennung = echt.start()
+    ergebnis = fuehre_aufgabe(
+        kennung, AUFTRAG, werkzeug=_nach_dem_schritt(echt, buchsperre), uhr=lambda: 0.0, budget_rest=lambda: 30,
+        agent=echt.agent_mit(KLICK_AUF_EDITOR, j(aktion="fertig", ergebnis="Der Editor ist offen.")))
+    assert (ergebnis["zustand"], ergebnis["grund"]) == ("fertig", "agent_meldet_fertig")
+    assert echt.dienst_aufrufe == EIN_KLICK
+    buch = echt.buch(kennung)
+    assert (buch["zustand"], buch["ergebnis"]) == ("fertig", "Der Editor ist offen.")
+    assert [(s["ok"], s["echt"], s["meldung"]) for s in buch["schritte"]] == [(True, True, "ausgeführt")]
+    assert echt.start()
+
+
+@pytest.mark.parametrize("frei_nach", ["desktop_task_step", "desktop_task_status"])
+def test_die_naechste_frage_nennt_den_wahren_ausgang_auch_wenn_der_schritt_nicht_ins_buch_kam(echt, buchsperre, frei_nach):
+    """Sonst saehe der Denker ``"ok": null`` und klickte dasselbe noch einmal.
+
+    ``desktop_task_step``: Die Datei ist zu Beginn der Runde 2 wieder frei. ``desktop_task_status``: Dann laesst sie sich
+    lesen, aber noch nicht schreiben, und wird erst danach frei.
+    """
+    kennung, gesendet, staende = echt.start(), [], []
+
+    def werkzeug(name, argumente):
+        antwort = echt.werkzeug(name, argumente)
+        if name == "desktop_task_step":
+            gesendet.append(antwort["schritt"])
+            buchsperre["beim_senden"] = False
+        if gesendet and name == frei_nach:
+            buchsperre["zu"] = False
+        if gesendet and name == "desktop_task_status":
+            staende.append(antwort["schritte"][0].get("nicht_im_buch"))
+        return antwort
+
+    def agent(nachricht):
+        echt.fragen.append(nachricht)
+        [zeile] = [z for z in nachricht.splitlines() if z.startswith("BISHERIGE SCHRITTE: ")]
+        schritte = json.loads(zeile.split(": ", 1)[1])
+        if any(s["ok"] is True for s in schritte):
+            return j(aktion="fertig", ergebnis="Der Editor ist offen.")
+        return KLICK_AUF_EDITOR
+
+    ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=werkzeug, agent=agent, uhr=lambda: 0.0, budget_rest=lambda: 30)
+    assert gesendet[0]["nicht_im_buch"] is True
+    assert '"nr": 1, "art": "click", "ok": true' in echt.fragen[1]
+    assert (ergebnis["zustand"], ergebnis["agentenlaeufe"], echt.dienst_aufrufe) == ("fertig", 2, EIN_KLICK)
+    assert staende == [True if frei_nach == "desktop_task_status" else None, None]
+    [schritt] = echt.buch(kennung)["schritte"]
+    assert (schritt["ok"], schritt["echt"], schritt["meldung"]) == (True, True, "ausgeführt")
+
+
+def test_ein_ungewisser_schritt_ohne_buch_heisst_ungewiss_und_nicht_abgelehnt(echt, buchsperre):
+    buchsperre["antwort"] = echt.server.AusgangUngewiss("dienst_nicht_erreichbar: der Desktop-Dienst antwortet nicht")
+    kennung = echt.start()
+    ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=_nach_dem_schritt(echt, buchsperre), uhr=lambda: 0.0,
+                              budget_rest=lambda: 30, agent=echt.agent_mit(KLICK_AUF_EDITOR, KLICK_AUF_EDITOR))
+    assert (ergebnis["zustand"], ergebnis["grund"], ergebnis["agentenlaeufe"]) == (
+        "fehlgeschlagen", "schritt_fehlgeschlagen", 1)
+    assert ergebnis["ergebnis"].startswith("schritt_ungewiss: ") and "kann angekommen sein" in ergebnis["ergebnis"]
+    assert echt.dienst_aufrufe == EIN_KLICK
+    assert (echt.buch(kennung)["zustand"], echt.buch(kennung)["ergebnis"]) == ("fehlgeschlagen", ergebnis["ergebnis"])
+
+
+def test_bleibt_das_buch_nach_dem_klick_gesperrt_endet_die_schleife_ohne_zweiten_klick(echt, buchsperre):
+    kennung = echt.start()
+    ergebnis = echt.lauf(kennung, echt.agent_mit(KLICK_AUF_EDITOR, KLICK_AUF_EDITOR))
+    assert ergebnis["zustand"] == "fehlgeschlagen" and ergebnis["grund"] != "schritt_abgelehnt"
+    assert "abgelehnt" not in ergebnis["ergebnis"]
+    assert echt.dienst_aufrufe == EIN_KLICK
+    assert echt.aufrufe[-1] == "desktop_task_finish"
+
+
+def test_ist_das_buch_beim_naechsten_schritt_wieder_gesperrt_wird_er_vor_dem_senden_abgelehnt(echt, buchsperre):
+    kennung = echt.start()
+    fragen = []
+
+    def agent(nachricht):
+        fragen.append(nachricht)
+        buchsperre["zu"] = len(fragen) == 2
+        return KLICK_AUF_EDITOR
+
+    ergebnis = fuehre_aufgabe(kennung, AUFTRAG, werkzeug=_nach_dem_schritt(echt, buchsperre), agent=agent,
+                              uhr=lambda: 0.0, budget_rest=lambda: 30)
+    assert (ergebnis["zustand"], ergebnis["grund"], len(fragen)) == ("fehlgeschlagen", "schritt_abgelehnt", 2)
+    assert ergebnis["ergebnis"] == echt.server.BUCH_UNLESBAR
+    assert echt.dienst_aufrufe == EIN_KLICK
+    assert echt.buch(kennung)["zustand"] == "fehlgeschlagen"
+
+
 def test_hand_klick_ohne_freigabe_erreicht_nichts(echt, openfang):
     from core import desktop_hand
     openfang.freigabe = "pending"
@@ -2221,7 +2422,7 @@ def test_fenster_wird_nach_dem_blick_gesperrt_kein_schritt_und_ende_mit_grund(ec
 
 @pytest.mark.parametrize("fehlschlaege, eintrag", [
     (0, "dienst"),       # der Werkzeug-Dienst schliesst selbst; der Abschluss der Schleife aendert daran nichts
-    (6, "schleife"),     # Schritt (1) und Aufgabe (5 Versuche) sind nicht schreibbar, danach geht es wieder
+    (10, "schleife"),    # Schritt und Aufgabe (je 5 Versuche) sind nicht schreibbar, danach geht es wieder
 ])
 def test_eine_gesperrte_aufgabe_ist_danach_immer_geschlossen(echt, monkeypatch, fehlschlaege, eintrag):
     from core.desktop_bericht import einzelbericht, eintrag_aus_abschluss

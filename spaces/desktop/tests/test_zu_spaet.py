@@ -6,6 +6,7 @@ Kein Test klickt, tippt oder startet etwas. Texte und Titel sind erfunden.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 import tempfile
@@ -23,7 +24,7 @@ def load_server():
     return module
 
 
-class ZuSpaetTests(unittest.TestCase):
+class ZuSpaetBasis(unittest.TestCase):
     def setUp(self) -> None:
         self.server = load_server()
         self.jetzt = 1000.0
@@ -39,6 +40,7 @@ class ZuSpaetTests(unittest.TestCase):
             self.aufrufe.append(pfad.split("?")[0])
             return {"success": True}
 
+        self.echtes_http = self.server._http
         self.ersetzen(self.server, "_uhr", lambda: self.jetzt)
         self.ersetzen(self.server, "_http", dienst)
         self.ersetzen(self.server, "_fenster_pruefen", lambda: ({"hwnd": 7}, None))
@@ -70,6 +72,8 @@ class ZuSpaetTests(unittest.TestCase):
         self.server.aufgaben.hingesehen()
         return kennung
 
+
+class ZuSpaetTests(ZuSpaetBasis):
     def test_ein_zu_spaeter_start_laesst_keine_offene_aufgabe_zurueck(self) -> None:
         with self.dauert("beginnen", 161), self.assertRaisesRegex(self.server.ToolError, "^start_zu_spaet: "):
             self.server.call_tool("desktop_task_start", {"task": "Öffne Word"})
@@ -216,6 +220,96 @@ class ZuSpaetTests(unittest.TestCase):
                 self.assertRaisesRegex(self.server.ToolError, "^start_zu_spaet: "):
             self.server.call_tool("desktop_task_start", {"task": "Öffne Word"})
         self.assertEqual((self.server.aufgaben.letzte()["zustand"], len(versuche)), ("abgebrochen", 3))
+
+
+class SendezeitTests(ZuSpaetBasis):
+    """Der handelnde Aufruf wartet nur, solange das Gehirn noch auf die Antwort wartet."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.grenzen: list = []        # (Methode, Zeitgrenze) an ``urlopen``, also hinter dem echten ``_http``
+        self.wanduhr = 1_800_000_000.0
+        self.ersetzen(self.server.time, "time", lambda: self.wanduhr)
+        self.ersetzen(self.server, "beleg_pruefen", lambda *a, **k: True)
+        self.ersetzen(self.server, "_http", self.echtes_http)
+        self.ersetzen(self.server.urllib.request, "urlopen", self.urlopen)
+
+    def urlopen(self, request, *, timeout):
+        self.grenzen.append((request.get_method(), timeout))
+        raise TimeoutError      # die Grenze läuft ab, ohne dass der Test wartet
+
+    def schritt(self, vorher: float, **zeiten) -> dict:
+        """Ein Klick innerhalb einer Aufgabe. ``vorher``: Sekunden vom Eingang bis zum Senden."""
+        self.wanduhr += 1       # Kennungen sind sekundengenau
+        kennung = self.aufgabe()
+        with self.warten(vorher, **zeiten) as beleg:
+            schritt = self.server.call_tool("desktop_task_step", {
+                "task_id": kennung, "action": "click", "x": 5, "y": 5, "why": "x", **beleg})["schritt"]
+        self.server.aufgaben.beenden(kennung, zustand="abgebrochen", ergebnis="")
+        return schritt
+
+    def hand(self, vorher: float, **zeiten) -> dict:
+        self.wanduhr += 1
+        with self.warten(vorher, **zeiten) as beleg:
+            return self.server.call_tool("desktop_hand_klick", {"x": 5, "y": 6, **beleg})
+
+    @contextlib.contextmanager
+    def warten(self, vorher: float, *, beleg: bool = False, hier: float = 0.0, fenster: float = 0.0):
+        """Ohne Beleg vergeht ``vorher`` beim Buchen; mit Beleg schon in der Schlange davor (es steht im Zeichen) und
+        ``hier`` zusätzlich beim Buchen. ``fenster`` ist die Dauer der letzten Prüfung, nach der Frage nach der Frist."""
+        def punkt(aktiv, art, an_dienst):
+            self.jetzt += fenster
+
+        def unter(x, y):
+            self.jetzt += fenster
+            return {"hwnd": 7, "titel": "Notizen", "programm": "editor"}
+
+        with mock.patch.dict(os.environ, {"VIBEMIND_DESKTOP_NUR_GETIPPT": "1" if beleg else ""}), \
+                mock.patch.object(self.server, "_punkt_pruefen", punkt), \
+                mock.patch.object(self.server.blick, "fenster_unter_punkt", unter), \
+                self.dauert("schritt_beginnen", hier if beleg else vorher):
+            yield {"beleg": f"{int(self.wanduhr - vorher)}.x"} if beleg else {}
+
+    def test_die_zeitgrenze_ist_der_rest_bis_55_sekunden_nach_dem_eingang(self) -> None:
+        for ruf in (self.schritt, self.hand):
+            for beleg in (False, True):
+                for vorher, grenze in ((0, 30), (25, 30), (26, 29), (40, 15), (45, 10)):
+                    with self.subTest(ruf.__name__, beleg=beleg, vorher=vorher):
+                        self.grenzen.clear()
+                        self.assertIs(ruf(vorher, beleg=beleg)["echt"], True)
+                        self.assertEqual(self.grenzen, [("POST", grenze)])
+
+    def test_die_schlange_davor_und_die_zeit_hier_zaehlen_zusammen(self) -> None:
+        for ruf in (self.schritt, self.hand):
+            with self.subTest(ruf.__name__):
+                self.grenzen.clear()
+                ruf(20, beleg=True, hier=20)
+                self.assertEqual(self.grenzen, [("POST", 15)])
+
+    def test_laeuft_die_kuerzere_grenze_ab_ist_der_ausgang_ungewiss(self) -> None:
+        schritt = self.schritt(40)
+        self.assertEqual((schritt["ok"], schritt["echt"]), (False, True))
+        self.assertTrue(schritt["meldung"].startswith("schritt_ungewiss: "), schritt["meldung"])
+        stand = self.hand(40)
+        self.assertEqual((stand["ok"], stand["echt"], stand["grund"]), (False, True, "klick_ungewiss"))
+
+    def test_auch_nach_einer_langsamen_letzten_pruefung_ist_die_grenze_nie_null_oder_weniger(self) -> None:
+        for ruf in (self.schritt, self.hand):
+            for fenster in (15, 30):       # beim Senden sind 55 oder 70 s vergangen
+                with self.subTest(ruf.__name__, fenster=fenster):
+                    self.grenzen.clear()
+                    self.assertIs(ruf(40, fenster=fenster)["echt"], True)
+                    self.assertEqual(self.grenzen, [("POST", 1)])
+
+    def test_wer_nur_liest_behaelt_seine_zeiten(self) -> None:
+        self.ersetzen(self.server, "_bildschirm_gesperrt", lambda: False)
+        for werkzeug, angaben, grenze in (("desktop_find", {"text": "x"}, ("POST", self.server.SCHRITT_TIMEOUT)),
+                                          ("desktop_screenshot", {}, ("GET", self.server.LESE_TIMEOUT))):
+            with self.subTest(werkzeug):
+                self.grenzen.clear()
+                with self.assertRaises(self.server.ToolError):
+                    self.server.call_tool(werkzeug, angaben)
+                self.assertEqual(self.grenzen, [grenze])
 
 
 if __name__ == "__main__":
