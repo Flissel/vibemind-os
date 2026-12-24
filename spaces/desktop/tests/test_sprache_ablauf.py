@@ -1,10 +1,11 @@
-"""Der Weg vom Tastendruck bis zum Bericht, mit Attrappen für Mikrofon, Erkenner, Gehirn und Not-Aus.
+"""Der Weg vom Tastendruck bis zum Bericht, mit Attrappen für Mikrofon, Erkenner, Gehirn, schnelle Spur und Not-Aus.
 
 Die Uhr stellt der Test. Gewartet wird nur auf Fäden, und nie länger als nötig.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -14,13 +15,17 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from spaces.desktop import aufgaben
 from spaces.desktop.sprache import ablauf as modul
 from spaces.desktop.sprache import dienst
 from spaces.desktop.sprache.ablauf import Ablauf, befehl
 from spaces.desktop.sprache.anzeige import Meldung, StilleAnzeige, fenstertext
 from spaces.desktop.sprache.aufnahme import AufnahmeFehler
+from spaces.desktop.sprache.befehle import Befehl
 from spaces.desktop.sprache.einstellungen import laden
 from spaces.desktop.sprache.erkenner import Erkannt, ErkennerFehler
+from spaces.desktop.sprache.protokoll import Protokoll
+from spaces.desktop.sprache.schnell import Ausgang, SchnelleSpur
 from spaces.desktop.sprache.uebergabe import LeitstelleSagtNein, LeitstelleWeg
 
 SATZ = "Öffne den Editor"
@@ -130,7 +135,13 @@ class Klient:
         self.auftrag_fehler: Exception | None = None
         self.stopp_antworten: list = []     # leer: angehalten
         self.berichte: list = []
+        self.da = True
+        self.gefragt = 0                    # wie oft „Bist du da?“ kam
         self.tore = {"auftrag": Tor(), "stopp": Tor()}
+
+    def erreichbar(self) -> bool:
+        self.gefragt += 1
+        return self.da
 
     def auftrag(self, text, ausfuehrer=None) -> dict:
         assert ausfuehrer is None
@@ -164,6 +175,50 @@ class Klient:
         return was
 
 
+class Spur:
+    """Steht für ``SchnelleSpur``: Der Test sagt mit ``ende``, wann und wie ein Befehl ausgeht."""
+
+    def __init__(self) -> None:
+        self.verlauf: list = []
+        self.laufend: list = []         # je Befehl sein ``fertig``
+        self.kein_faden = False
+        self.geloest = True
+        self.tor = Tor()                # hält ``loese_ab`` an
+        self.gesperrt = lambda: False   # hält der rufende Faden die Sperre des Ablaufs?
+
+    def beginne(self, befehl, fertig) -> None:
+        if self.kein_faden:
+            raise RuntimeError("kein Faden")
+        self.verlauf.append(befehl)
+        self.laufend.append(fertig)
+
+    def ende(self, code="geoeffnet", text="Editor ist offen.", *, art="hinweis", wartezeit_ms=None, nr=0) -> None:
+        """Der Ausgang des ältesten Befehls oder des mit dieser Nummer, aus einem eigenen Faden."""
+        faden = threading.Thread(target=self.laufend.pop(nr), args=(Ausgang(code, art, text, wartezeit_ms),))
+        faden.start()
+        faden.join(5)
+        assert not faden.is_alive()
+
+    def angehalten(self) -> None:
+        self.ende("abgebrochen", "Angehalten.")
+
+    def halte_an(self) -> bool:
+        self.verlauf.append("halte_an")
+        return bool(self.laufend)
+
+    def loese_ab(self) -> bool:
+        assert not self.gesperrt()
+        self.verlauf.append("loese_ab")
+        self.tor.durch()
+        return self.geloest
+
+    def schliessen(self, sekunden) -> None:
+        assert not self.gesperrt()
+        self.verlauf.append("schliessen")
+        while self.laufend:
+            self.angehalten()
+
+
 class Buehne:
     def __init__(self, **angaben) -> None:
         self.jetzt = 1000.0
@@ -174,6 +229,9 @@ class Buehne:
         self.ablauf = Ablauf(**{**dict(
             erkenner=self.erkenner, mikrofon=self.mikrofon, klient=self.klient, zeige=self.gezeigt.append,
             bedenkzeit_s=0.0, not_aus=self._not_aus, abfrage_s=0.002, uhr=lambda: self.jetzt), **angaben})
+        self.spur = angaben.get("schnell")
+        if isinstance(self.spur, Spur):
+            self.spur.gesperrt = self.ablauf._sperre._is_owned
 
     def _not_aus(self):
         self.not_aus_gerufen += 1
@@ -211,6 +269,13 @@ class Buehne:
         bis(lambda: kennung in self.klient.abgefragt, "Verfolgung")
         return kennung
 
+    def befiehl(self, satz=SATZ) -> None:
+        """Spricht einen Befehl für die schnelle Spur und wartet, bis er läuft."""
+        zahl = len(self.spur.laufend)
+        self.sprich(satz)
+        bis(lambda: len(self.spur.laufend) > zahl, "Befehl läuft")
+        self.satz_vorbei()
+
     def runden(self, zahl=3) -> None:
         """Lässt die Verfolgung ein paar Runden drehen; dafür muss ein Auftrag offen sein."""
         vorher = len(self.klient.abgefragt)
@@ -225,6 +290,8 @@ class Buehne:
     def ende(self) -> None:
         for tor in (*self.mikrofon.tore.values(), self.erkenner.tor, *self.klient.tore.values()):
             tor.auf()
+        if isinstance(self.spur, Spur):
+            self.spur.tor.auf()
         self.ablauf.schliessen()
 
 
@@ -246,6 +313,12 @@ def buehne():
 @pytest.fixture
 def b(buehne) -> Buehne:
     return buehne()
+
+
+@pytest.fixture
+def s(buehne) -> Buehne:
+    """Mit schneller Spur."""
+    return buehne(schnell=Spur())
 
 
 # --- Befehle -------------------------------------------------------------------------------
@@ -1541,6 +1614,721 @@ def test_auch_nach_dem_ende_der_verfolgung_haelt_esc_noch_an(b):
     b.bis_zeigt("fehler", NOT_AUS)
 
 
+# --- Not-Aus und Gehirn vor dem Start ------------------------------------------------------
+
+AUFTRAG = "Schreib einen Brief"                 # kein Befehl der schnellen Spur
+LIEGT = "Der Not-Aus ist gesetzt. Nichts gestartet. Zum Weitermachen die Datei STOP im Aufgaben-Ordner löschen."
+WEG = "Das Gehirn ist nicht erreichbar. Nichts gestartet."
+
+
+@pytest.mark.parametrize("mit_spur", [False, True])
+@pytest.mark.parametrize("satz", [SATZ, AUFTRAG, "Öffne Xylofon"])
+def test_liegt_der_not_aus_startet_nichts(buehne, mit_spur, satz):
+    b = buehne(schnell=Spur() if mit_spur else None, not_aus_liegt=lambda: True)
+    b.sprich(satz)
+    b.bis_zeigt("fehler", LIEGT)
+    b.ruhig()
+    assert b.klient.verlauf == [] and b.klient.gefragt == 0 and "verstanden" not in b.arten()
+    assert not mit_spur or b.spur.verlauf == []
+
+
+def test_trotz_not_aus_gehen_stopp_und_bericht(buehne):
+    b = buehne(schnell=Spur(), not_aus_liegt=lambda: True)
+    b.klient.berichte = [{"text": "Erledigt (0)"}]
+    b.sprich("Bericht")
+    b.bis_zeigt("bericht", "Erledigt (0)")
+    b.satz_vorbei()
+    b.sprich("Stopp")
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf == ["bericht", "stopp"] and b.spur.verlauf == ["halte_an"]
+
+
+def test_ist_der_not_aus_nicht_lesbar_geht_es_weiter(buehne, caplog):
+    """Aufgabenbuch und Werkzeug-Dienst prüfen selbst noch einmal."""
+    def liegt():
+        raise OSError(SATZ)
+
+    b = buehne(schnell=Spur(), not_aus_liegt=liegt)
+    b.befiehl()
+    b.gib_auftrag(AUFTRAG)
+    assert b.klient.auftraege == [AUFTRAG] and "OSError" in caplog.text and SATZ not in caplog.text
+
+
+@pytest.mark.parametrize("mit_spur", [False, True])
+def test_ohne_gehirn_startet_kein_auftrag_und_nichts_ist_ungewiss(buehne, mit_spur):
+    b = buehne(schnell=Spur() if mit_spur else None, bedenkzeit_s=30)
+    b.klient.da = False
+    b.sprich(AUFTRAG)
+    b.bis_zeigt("fehler", WEG)
+    b.ruhig()
+    b.ablauf.stopp()
+    b.ruhig()
+    assert b.klient.verlauf == [] and b.not_aus_gerufen == 0 and "verstanden" not in b.arten()
+
+
+def test_nach_esc_fragt_niemand_mehr_nach_dem_gehirn(b):
+    b.erkenner.tor.zu()
+    b.sprich(AUFTRAG)
+    assert b.erkenner.tor.da.wait(5)
+    b.ablauf.stopp()
+    b.erkenner.tor.auf()
+    b.ruhig()
+    assert b.klient.gefragt == 0 and b.letzte == ("hinweis", ABGEBROCHEN)
+
+
+def test_ohne_schnelle_spur_geht_jeder_befehl_ans_gehirn(b):
+    for satz in (SATZ, "Öffne Xylofon"):
+        b.gib_auftrag(satz)
+    assert b.klient.auftraege == [SATZ, "Öffne Xylofon"]
+
+
+# --- Schnelle Spur -------------------------------------------------------------------------
+
+EDITOR = Befehl("editor", "oeffnen")
+UNBEKANNT = ("Das Programm kenne ich nicht: Xylofon. Ich kann Editor, Chrome, Explorer, Word, Excel und PowerPoint "
+             "öffnen.")
+BELEGT = "Es läuft gerade eine andere Desktop-Aufgabe. Nichts gestartet. Anhalten: „Stopp“ sagen."
+NICHT_ABGESCHLOSSEN = ("Der vorige Befehl ist noch nicht abgeschlossen. Nichts gestartet. Bitte gleich noch einmal "
+                       "sprechen.")
+FEHLT = "Word ließ sich nicht öffnen: Es ist auf diesem Rechner nicht installiert."
+
+
+def test_ein_befehl_geht_ohne_gehirn(s):
+    s.klient.da = False
+    s.befiehl()
+    assert s.letzte == ("laeuft", SATZ) and s.ablauf.offen()
+    s.spur.ende()
+    assert s.letzte == ("hinweis", "Editor ist offen.")
+    s.ruhig()
+    assert s.arten() == ["hoert", "erkennt", "laeuft", "hinweis"]
+    assert s.spur.verlauf == [EDITOR] and s.klient.verlauf == [] and s.klient.gefragt == 0
+
+
+def test_ein_befehl_wartet_keine_bedenkzeit(buehne):
+    def warten(ereignis, sekunden):
+        assert sekunden != 30
+        return ereignis.wait(sekunden)
+
+    b = buehne(schnell=Spur(), bedenkzeit_s=30, warten=warten)
+    b.befiehl()
+    assert b.letzte == ("laeuft", SATZ) and "verstanden" not in b.arten()
+
+
+def test_nach_dem_befehl_kann_sofort_gesprochen_werden(s):
+    s.befiehl()
+    s.befiehl(ZWEITER)
+    assert s.spur.verlauf == [EDITOR, Befehl("chrome", "vorholen")] and s.letzte == ("laeuft", ZWEITER)
+    s.spur.ende("abgeloest", "")
+    assert s.letzte == ("laeuft", ZWEITER) and s.ablauf.offen()
+    s.spur.ende("vorgeholt", "Chrome ist vorn.")
+    assert s.letzte == ("hinweis", "Chrome ist vorn.")
+    s.ruhig()
+    assert s.texte("hinweis") == ["Chrome ist vorn."]
+
+
+def test_ein_unbekanntes_programm_geht_nicht_ans_gehirn(s, caplog):
+    caplog.set_level(logging.DEBUG)
+    s.sprich("Öffne Xylofon")
+    s.bis_zeigt("hinweis", UNBEKANNT)
+    s.ruhig()
+    assert s.klient.verlauf == [] and s.klient.gefragt == 0 and s.spur.verlauf == []
+    assert "Xylofon" not in caplog.text and "Xylofon" not in repr(s.ablauf.letzte)
+
+
+def test_startet_kein_faden_sagt_er_es_und_der_naechste_befehl_geht(s):
+    s.spur.kein_faden = True
+    s.sprich(SATZ)
+    s.bis_zeigt("fehler", "Der Befehl ließ sich nicht ausführen. Nichts gestartet.")
+    s.ruhig()
+    assert "laeuft" not in s.arten()
+    s.spur.kein_faden = False
+    s.befiehl()
+
+
+def test_ohne_anzeige_startet_auch_die_schnelle_spur_nichts(s):
+    s.erkenner.tor.zu()
+    s.sprich(SATZ)
+    assert s.erkenner.tor.da.wait(5)
+    s.ablauf.anzeige_ausgefallen()
+    s.erkenner.tor.auf()
+    s.ruhig()
+    assert s.spur.verlauf == [] and s.klient.verlauf == []
+
+
+@pytest.mark.parametrize("wie", ["taste", "zuruf"])
+def test_stopp_waehrend_der_erkennung_verhindert_den_start(s, wie):
+    s.erkenner.tor.zu()
+    s.sprich(SATZ)
+    assert s.erkenner.tor.da.wait(5)
+    s.ablauf.stopp(zuruf=wie == "zuruf")
+    s.erkenner.tor.auf()
+    s.satz_vorbei()
+    s.ruhig()
+    assert s.spur.verlauf == ["halte_an"] and s.klient.verlauf == ([] if wie == "taste" else ["stopp"])
+
+
+def test_ein_stopp_im_letzten_augenblick_trifft_den_satz_oder_die_spur(buehne, monkeypatch):
+    """Vor dem Start hält ihn der Satz auf. Sobald der Satz vorbei ist, läuft der Befehl schon und wird angehalten."""
+    tor, echt = Tor(), modul.verstehe
+
+    def verstehe(text):
+        tor.durch()
+        return echt(text)
+
+    monkeypatch.setattr(modul, "verstehe", verstehe)
+    b = buehne(schnell=Spur())
+    tor.zu()
+    b.sprich(SATZ)
+    assert tor.da.wait(5)
+    b.ablauf.stopp()
+    tor.auf()
+    b.ruhig()
+    assert b.spur.verlauf == ["halte_an"] and b.letzte == ("hinweis", ABGEBROCHEN)
+    b.befiehl()
+    b.ablauf.stopp()
+    assert b.spur.verlauf == ["halte_an", EDITOR, "halte_an"]
+
+
+def test_esc_bei_schneller_spur_fragt_das_gehirn_nicht(s):
+    s.befiehl()
+    s.ablauf.stopp()
+    assert s.spur.verlauf == [EDITOR, "halte_an"]
+    s.spur.angehalten()
+    assert s.letzte == ("hinweis", "Angehalten.")
+    s.ruhig()
+    assert s.klient.verlauf == [] and s.not_aus_gerufen == 0
+
+
+@pytest.mark.parametrize("ungewiss", [False, True])
+def test_ist_auch_beim_gehirn_etwas_offen_haelt_esc_beides_an(s, ungewiss):
+    if ungewiss:
+        s.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+        s.sprich(AUFTRAG)
+        s.satz_vorbei()
+    else:
+        s.gib_auftrag(AUFTRAG)
+    s.befiehl()
+    s.klient.tore["stopp"].zu()
+    s.ablauf.stopp()
+    assert s.spur.verlauf[-1] == "halte_an"         # sofort, auch wenn das Gehirn nicht antwortet
+    assert s.klient.tore["stopp"].da.wait(5)
+    s.spur.angehalten()
+    assert s.letzte == ("hinweis", "Angehalten.")
+    s.klient.tore["stopp"].auf()
+    s.bis_zeigt("hinweis", f"{ANGEHALTEN['text']}\nAngehalten.")
+
+
+@pytest.mark.parametrize("wie", ["zuruf", "http"])
+def test_ein_zuruf_haelt_die_spur_und_das_gehirn_an(s, wie):
+    s.befiehl()
+    if wie == "http":
+        with dienst.server_bauen(replace(laden({}), port=0), s.ablauf, StilleAnzeige(), s.erkenner) as server:
+            assert server.wege["/stopp"][1]() == {"ok": True}
+    else:
+        s.sprich("Stopp")
+    bis(lambda: s.klient.verlauf == ["stopp"])
+    assert s.spur.verlauf == [EDITOR, "halte_an"]
+
+
+def test_scheitert_der_faden_zum_anhalten_steht_die_spur_trotzdem(s, monkeypatch):
+    s.befiehl()
+    with monkeypatch.context() as m:
+        m.setattr(threading.Thread, "start", lambda faden: (_ for _ in ()).throw(RuntimeError("kein Speicher")))
+        with pytest.raises(RuntimeError):
+            s.ablauf.stopp(zuruf=True)
+    assert s.spur.verlauf[-1] == "halte_an"
+
+
+@pytest.mark.parametrize("zuerst", ["spur", "gehirn"])
+@pytest.mark.parametrize("antwort, art, text", [
+    (NICHTS_LIEF, "hinweis", NICHTS_LIEF["text"]), (LeitstelleWeg("weg"), "fehler", NOT_AUS),
+    (HAENGT, "fehler", FREMD)],
+    ids=["gelungen", "not_aus", "fremd"])
+def test_angehalten_und_die_antwort_des_gehirns_stehen_zusammen(s, zuerst, antwort, art, text):
+    s.befiehl()
+    s.klient.stopp_antworten = [antwort]
+    s.klient.tore["stopp"].zu()
+    s.sprich("Stopp")
+    assert s.klient.tore["stopp"].da.wait(5)
+    if zuerst == "spur":
+        s.spur.angehalten()
+        s.bis_zeigt("hinweis", "Angehalten.")
+        s.klient.tore["stopp"].auf()
+    else:
+        s.klient.tore["stopp"].auf()
+        s.bis_zeigt(art, text)
+        s.spur.angehalten()
+    s.bis_zeigt(art, f"{text}\nAngehalten.")
+    s.ruhig()
+    s.lesezeit_vorbei()
+    assert s.ablauf._nachrichten == [] and s.letzte == (art, f"{text}\nAngehalten.")
+
+
+@pytest.mark.parametrize("zuerst", ["spur", "gehirn"])
+def test_auch_mit_einem_neuen_satz_verdraengt_angehalten_den_fehlschlag_nicht(s, zuerst):
+    s.befiehl()
+    s.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    s.klient.tore["stopp"].zu()
+    s.ablauf.stopp(zuruf=True)
+    assert s.klient.tore["stopp"].da.wait(5)
+    s.erkenner.tor.zu()
+    s.sprich(AUFTRAG)
+    assert s.erkenner.tor.da.wait(5)
+    if zuerst == "spur":            # „Angehalten.“ wartet dann hinter dem neuen Satz
+        s.spur.angehalten()
+        assert s.letzte == ("erkennt", "")
+        s.klient.tore["stopp"].auf()
+    else:
+        s.klient.tore["stopp"].auf()
+        s.bis_zeigt("fehler", f"{NOT_AUS}\n{NICHT_NEU}")
+        s.erkenner.tor.auf()
+        s.satz_vorbei()
+        s.spur.angehalten()
+    s.bis_zeigt("fehler", f"{NOT_AUS}\n{NICHT_NEU}\nAngehalten.")
+    s.erkenner.tor.auf()
+    s.satz_vorbei()
+    assert s.klient.auftraege == [] and s.ablauf._nachrichten == []
+
+
+def test_ein_alter_erfolg_verspricht_nichts_ueber_einen_neueren_befehl(s):
+    s.gib_auftrag(AUFTRAG)
+    alter_stopp(s, ANGEHALTEN)
+    s.befiehl()
+    s.klient.tore["stopp"].auf()
+    bis(lambda: s.ablauf._halt_bei is None and not any(f.is_alive() for f in s.ablauf._stopps))
+    assert s.letzte == ("laeuft", SATZ) and ANGEHALTEN["text"] not in s.texte()
+
+
+def test_der_fehler_eines_abgeloesten_befehls_verdraengt_den_neueren_nicht_und_geht_nicht_verloren(s):
+    s.gib_auftrag(AUFTRAG)
+    s.befiehl("Öffne Word")
+    s.befiehl()
+    s.spur.ende("gescheitert", FEHLT, art="fehler")
+    s.runden()
+    assert s.letzte == ("laeuft", SATZ)
+    s.spur.ende()
+    assert s.letzte == ("hinweis", "Editor ist offen.")
+    s.runden()
+    assert s.letzte == ("hinweis", "Editor ist offen.")
+    s.lesezeit_vorbei()
+    s.bis_zeigt("fehler", FEHLT)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("laeuft", AUFTRAG)
+
+
+def test_auch_ein_schon_fertiger_neuerer_befehl_bleibt_lesbar(s):
+    s.befiehl("Öffne Word")
+    s.befiehl()
+    s.spur.ende("belegt", BELEGT, nr=1)
+    s.spur.ende("gescheitert", FEHLT, art="fehler")
+    assert s.letzte == ("hinweis", BELEGT)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("fehler", FEHLT)
+
+
+def test_ein_ausgang_waehrend_der_naechsten_aufnahme_kommt_danach(s):
+    s.befiehl()
+    s.ablauf.druck()
+    s.spur.ende()
+    assert s.letzte == ("hoert", "") and s.ablauf.offen()
+    s.ablauf.abbruch("zu_kurz")
+    s.bis_zeigt("hinweis", "Editor ist offen.")
+    s.ruhig()
+
+
+def test_ein_ausgang_waehrend_das_mikrofon_oeffnet_geht_nicht_verloren(s):
+    s.befiehl()
+    s.mikrofon.tore["beginnen"].zu()
+    taste = threading.Thread(target=s.ablauf.druck)
+    taste.start()
+    assert s.mikrofon.tore["beginnen"].da.wait(5)
+    s.spur.ende()
+    s.mikrofon.tore["beginnen"].auf()
+    taste.join(5)
+    assert s.texte("hinweis") == [] and s.letzte == ("hoert", "")
+    s.ablauf.abbruch("zu_kurz")
+    s.bis_zeigt("hinweis", "Editor ist offen.")
+
+
+@pytest.mark.parametrize("grund", ["zu_kurz", "kombination"])
+def test_nach_dem_antippen_steht_der_laufende_befehl_wieder_da(s, grund):
+    s.befiehl()
+    s.ablauf.druck()
+    s.ablauf.abbruch(grund)
+    s.bis_zeigt("laeuft", SATZ)
+    s.spur.ende()
+    assert s.letzte == ("hinweis", "Editor ist offen.")
+
+
+def test_nach_dem_antippen_geht_ein_auftrag_beim_gehirn_dem_befehl_vor(s):
+    s.gib_auftrag(AUFTRAG)
+    s.befiehl()
+    s.ablauf.druck()
+    s.ablauf.abbruch("zu_kurz")
+    s.bis_zeigt("laeuft", AUFTRAG)
+
+
+def test_nach_einem_gescheiterten_alten_stopp_steht_der_neuere_befehl_wieder_da(s):
+    s.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    s.klient.tore["stopp"].zu()
+    s.ablauf.stopp(zuruf=True)
+    assert s.klient.tore["stopp"].da.wait(5)
+    s.befiehl()
+    s.klient.tore["stopp"].auf()
+    s.bis_zeigt("fehler", NOT_AUS)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("laeuft", SATZ)
+
+
+def test_ein_angehaltener_befehl_verdraengt_den_fehlschlag_des_gehirns_nicht(s):
+    """Er hängt noch in Windows. „Läuft“ stünde sonst da, wo „Not-Aus gesetzt“ stehen bleiben soll."""
+    s.befiehl()
+    s.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    s.sprich("Stopp")
+    s.bis_zeigt("fehler", NOT_AUS)
+    s.lesezeit_vorbei()
+    with s.ablauf._sperre:
+        s.ablauf._zeige_stand()
+    assert s.letzte == ("fehler", NOT_AUS)
+    s.spur.angehalten()
+    assert s.letzte == ("fehler", f"{NOT_AUS}\nAngehalten.")
+
+
+def test_ein_abgeloester_befehl_nimmt_sein_laeuft_wieder_weg(s):
+    """Er hing in Windows, der neuere war belegt. Danach stand der ältere wieder da."""
+    s.befiehl("Öffne Word")
+    s.befiehl()
+    s.spur.ende("belegt", NICHT_ABGESCHLOSSEN, nr=1)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("laeuft", "Öffne Word")
+    s.spur.ende("abgeloest", "")
+    assert s.letzte == ("bereit", "")
+    s.ruhig()
+
+
+def test_kurz_vor_seinem_ende_kommt_das_laeuft_eines_befehls_nicht_zurueck(mit_protokoll):
+    """Zwischen Ausgang und Ende schreibt er seine Zeile. Genau da dreht der Verfolger eine Runde."""
+    b = mit_protokoll(schnell=Spur())
+    reihe_ein = b.ablauf._schreiber.reihe_ein
+
+    def dazwischen(**werte):
+        with b.ablauf._sperre:
+            b.ablauf._zeige_stand()
+        reihe_ein(**werte)
+
+    b.ablauf._schreiber.reihe_ein = dazwischen
+    b.befiehl()
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.bis_zeigt("laeuft", SATZ)
+    b.spur.ende("abgeloest", "")
+    b.ruhig()
+    assert b.letzte == ("bereit", "")
+
+
+OHNE_FENSTER = "Word ist gestartet, das Fenster ist noch nicht zu sehen."
+
+
+def test_ein_ueberholter_hinweis_entfaellt_sobald_der_neuere_befehl_fertig_ist(mit_protokoll):
+    b = mit_protokoll(schnell=Spur())
+    b.befiehl("Öffne Word")
+    b.erkenner.saetze.append("Hol Word nach vorn")
+    b.ablauf.druck()
+    b.spur.ende("gestartet_ohne_fenster", OHNE_FENSTER)
+    b.ablauf.los()
+    bis(lambda: b.spur.laufend)
+    b.satz_vorbei()
+    b.spur.ende("vorgeholt", "Word ist vorn.")
+    b.ruhig()                   # ohne Lesezeit: Es wartet nichts mehr
+    assert b.texte("hinweis") == ["Word ist vorn."]
+    assert [z["ausgang"] for z in b.zeilen()] == ["gestartet_ohne_fenster", "vorgeholt"]
+
+
+def test_auch_ein_hinweis_der_erst_nach_dem_neueren_befehl_kommt_entfaellt(s):
+    s.befiehl("Öffne Word")
+    s.befiehl()
+    s.spur.ende(nr=1)
+    s.spur.ende("vorgeholt", "Word ist vorn.")
+    s.ruhig()
+    assert s.texte("hinweis") == ["Editor ist offen."]
+
+
+def test_ein_belegter_befehl_ueberholt_den_vorigen_nicht(s):
+    """Er hat nichts gestartet: Was aus dem vorigen wurde, stimmt noch."""
+    s.befiehl("Hol Word nach vorn")
+    s.befiehl()
+    s.spur.ende("belegt", NICHT_ABGESCHLOSSEN, nr=1)
+    s.spur.ende("vorgeholt", "Word ist vorn.")
+    assert s.letzte == ("hinweis", NICHT_ABGESCHLOSSEN)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("hinweis", "Word ist vorn.")
+
+
+NICHT_OFFEN = "Word ist nicht offen."
+
+
+def test_nach_einem_erfolg_kommt_der_fehler_des_vorigen_befehls_nicht_wieder(s):
+    s.befiehl("Geh zu Word")
+    s.spur.ende("gescheitert", NICHT_OFFEN, art="fehler")
+    assert s.letzte == ("fehler", NICHT_OFFEN)
+    s.jetzt += 2
+    s.befiehl("Öffne Word")
+    s.spur.ende("geoeffnet", "Word ist offen.")
+    s.ruhig()                   # ohne Lesezeit: Es wartet nichts mehr
+    assert s.letzte == ("hinweis", "Word ist offen.") and s.texte("fehler") == [NICHT_OFFEN]
+
+
+@pytest.mark.parametrize("ursache", ["gehirn_weg", "erst_bei_der_uebergabe", "not_aus", "kein_faden"])
+def test_nach_einem_erfolg_kommt_nichts_gestartet_nicht_wieder(buehne, ursache):
+    liegt = [ursache == "not_aus"]
+    s = buehne(schnell=Spur(), not_aus_liegt=lambda: liegt[0])
+    s.klient.da = ursache != "gehirn_weg"
+    s.klient.auftrag_fehler = LeitstelleWeg("aus", ungewiss=False)
+    s.spur.kein_faden = ursache == "kein_faden"
+    s.sprich(SATZ if ursache == "kein_faden" else AUFTRAG)
+    s.satz_vorbei()
+    art, fehler = s.letzte
+    assert art == "fehler" and "Nichts gestartet." in fehler
+    liegt[0] = s.spur.kein_faden = False
+    s.jetzt += 2
+    s.befiehl()
+    s.spur.ende()
+    s.ruhig()
+    assert s.letzte == ("hinweis", "Editor ist offen.") and s.texte("fehler") == [fehler]
+
+
+def test_ein_belegter_befehl_nimmt_den_fehler_davor_nicht_weg(s):
+    s.befiehl("Geh zu Word")
+    s.spur.ende("gescheitert", NICHT_OFFEN, art="fehler")
+    s.befiehl()
+    s.spur.ende("belegt", BELEGT)
+    s.lesezeit_vorbei()
+    s.bis_zeigt("fehler", NICHT_OFFEN)
+
+
+def test_ein_aelterer_befehl_nimmt_einen_neueren_fehler_nicht_weg(s):
+    s.befiehl()
+    s.klient.da = False
+    s.sprich(AUFTRAG)
+    s.bis_zeigt("fehler", WEG)
+    s.satz_vorbei()
+    s.ablauf.druck()
+    s.spur.ende()
+    s.ablauf.abbruch("zu_kurz")
+    s.bis_zeigt("fehler", f"{WEG}\nEditor ist offen.")
+
+
+def test_derselbe_fehler_steht_auch_nach_einer_unterbrechung_nur_einmal_an(s):
+    s.klient.da = False
+    for _ in range(2):
+        s.sprich(AUFTRAG)
+        s.bis_zeigt("fehler", WEG)
+        s.satz_vorbei()
+    s.ruhig()
+    assert s.texte("fehler") == [WEG] * 2
+
+
+def test_zwei_gleiche_fehler_der_spur_stehen_nicht_doppelt_da(s):
+    for _ in range(2):
+        s.befiehl("Geh zu Word")
+    s.ablauf.druck()
+    for _ in range(2):
+        s.spur.ende("gescheitert", NICHT_OFFEN, art="fehler")
+    s.ablauf.abbruch("zu_kurz")
+    s.bis_zeigt("fehler", NICHT_OFFEN)
+
+
+@pytest.mark.parametrize("was", ["ungewiss", "not_aus", "selbst_eingreifen", "bericht"])
+def test_was_noch_gilt_kommt_auch_nach_einem_neueren_befehl_wieder(s, was):
+    if was == "bericht":
+        s.klient.staende[s.gib_auftrag(AUFTRAG)] = stand("fertig", bericht="Erledigt: eins.")
+        s.bis_zeigt("bericht", "Erledigt: eins.")
+    elif was == "ungewiss":
+        s.klient.auftrag_fehler = LeitstelleWeg("Zeit um")
+        s.sprich(AUFTRAG)
+        s.satz_vorbei()
+    else:
+        s.klient.stopp_antworten = [LeitstelleWeg("weg")]
+        s.not_aus_ergebnis = was == "not_aus"
+        s.sprich("Stopp")
+        bis(lambda: s.letzte[0] == "fehler")
+        bis(lambda: s.ablauf._halt_bei is None)
+    steht = s.letzte
+    assert steht[1] in (modul._UNGEWISS, NOT_AUS, SELBST, "Erledigt: eins.")
+    s.jetzt += 2
+    s.befiehl()
+    s.spur.ende()
+    assert s.letzte == ("hinweis", "Editor ist offen.")
+    s.lesezeit_vorbei()
+    s.bis_zeigt(*steht)
+
+
+def test_ein_haengender_befehl_haelt_die_berichte_des_gehirns_nicht_ewig_auf(s):
+    kennung = s.gib_auftrag(AUFTRAG)
+    s.befiehl()
+    s.klient.staende[kennung] = stand("fertig", bericht="Erledigt: eins.")
+    bis(lambda: not s.ablauf._offen)
+    assert s.letzte == ("laeuft", SATZ)
+    s.jetzt += modul.BEFEHL_S
+    s.bis_zeigt("bericht", "Erledigt: eins.")
+
+
+def test_offen_zaehlt_einen_befehl_bis_seine_zeile_im_protokoll_ist(buehne):
+    offen = []
+
+    class Schreibt:
+        def schreibe(self, **werte):
+            pass
+
+    b = buehne(schnell=Spur(), protokoll=Schreibt())
+    reihe_ein = b.ablauf._schreiber.reihe_ein
+    b.ablauf._schreiber.reihe_ein = lambda **werte: (offen.append(b.ablauf.offen()), reihe_ein(**werte))
+    b.befiehl()
+    assert b.ablauf.offen()
+    b.spur.ende("abgeloest", "")
+    assert offen == [True] and not b.ablauf.offen()
+
+
+# --- Schnelle Spur und Gehirn --------------------------------------------------------------
+
+
+def test_vor_der_uebergabe_wird_die_schnelle_spur_abgeloest(s):
+    s.befiehl()
+    s.klient.tore["auftrag"].zu()
+    s.sprich(AUFTRAG)
+    assert s.klient.tore["auftrag"].da.wait(5)
+    assert s.spur.verlauf == [EDITOR, "loese_ab"] and s.klient.verlauf == ["auftrag"]
+    s.spur.ende("abgeloest", "")
+    s.klient.tore["auftrag"].auf()
+    s.bis_zeigt("laeuft", AUFTRAG)
+
+
+def test_wer_in_der_bedenkzeit_verwirft_loest_nichts_ab(buehne):
+    b = buehne(schnell=Spur(), bedenkzeit_s=30)
+    b.sprich(AUFTRAG)
+    b.bis_zeigt("verstanden", AUFTRAG)
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.satz_vorbei()
+    assert b.spur.verlauf == []
+
+
+def test_laesst_sich_die_spur_nicht_abloesen_wird_nichts_uebergeben(s):
+    s.spur.geloest = False
+    s.sprich(AUFTRAG)
+    s.bis_zeigt("hinweis", NICHT_ABGESCHLOSSEN)
+    s.ruhig()
+    assert s.klient.verlauf == []
+
+
+@pytest.mark.parametrize("geloest", [True, False])
+@pytest.mark.parametrize("wie", ["stopp", "anzeige_ausgefallen"])
+def test_ein_stopp_beim_abloesen_verhindert_die_uebergabe(s, geloest, wie):
+    s.spur.geloest = geloest
+    s.spur.tor.zu()
+    s.sprich(AUFTRAG)
+    assert s.spur.tor.da.wait(5)
+    getattr(s.ablauf, wie)()
+    s.spur.tor.auf()
+    s.ruhig()
+    assert s.klient.verlauf == [] and s.letzte == ("hinweis", ABGEBROCHEN)
+
+
+def test_druck_beim_abloesen_wird_abgelehnt(s):
+    """Der Arbeiter wartet da und könnte die Aufnahme nicht beenden."""
+    s.spur.tor.zu()
+    s.sprich(AUFTRAG)
+    assert s.spur.tor.da.wait(5)
+    s.ablauf.druck()
+    assert s.letzte[1].startswith("Der vorige Satz ist noch in Arbeit.")
+    s.spur.tor.auf()
+    bis(lambda: s.klient.auftraege == [AUFTRAG])
+    assert s.mikrofon.verlauf == ["beginnen", "beenden"]
+
+
+def test_ein_gescheiterter_alter_stopp_verhindert_auch_beim_abloesen_die_uebergabe(s):
+    s.klient.tore["stopp"].zu()
+    s.klient.stopp_antworten = [LeitstelleWeg("weg")]
+    s.ablauf.stopp(zuruf=True)
+    assert s.klient.tore["stopp"].da.wait(5)
+    s.spur.tor.zu()
+    s.sprich(AUFTRAG)
+    assert s.spur.tor.da.wait(5)
+    s.klient.tore["stopp"].auf()
+    s.bis_zeigt("fehler", f"{NOT_AUS}\n{NICHT_NEU}")
+    s.spur.tor.auf()
+    s.ruhig()
+    assert s.klient.verlauf == ["stopp"]
+
+
+def test_schliessen_haelt_die_schnelle_spur_an_und_wartet_auf_sie(s):
+    s.befiehl()
+    s.ablauf.schliessen()
+    assert s.spur.verlauf == [EDITOR, "halte_an", "schliessen"] and not s.spur.laufend
+
+
+def test_schliessen_haelt_die_spur_an_bevor_es_auf_einen_stopp_wartet(s, monkeypatch):
+    monkeypatch.setattr(modul, "STOPP_ENDE_S", 0.05)
+    s.gib_auftrag(AUFTRAG)
+    alter_stopp(s, ANGEHALTEN)
+    s.befiehl()
+    gehalten = []
+    monkeypatch.setattr(s.ablauf._stopps[0], "join", lambda sekunden: gehalten.append(s.spur.verlauf[-1]))
+    s.ablauf.schliessen()
+    assert gehalten == ["halte_an"]
+
+
+@pytest.fixture
+def eigenes_buch(tmp_path, monkeypatch):
+    monkeypatch.setenv("VIBEMIND_DESKTOP_AUFGABEN_DIR", str(tmp_path / "buch"))
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+
+
+def test_eine_fremde_aufgabe_haelt_der_zuruf_an_und_nicht_esc(buehne, eigenes_buch):
+    """Sie kommt aus dem Chat oder von einem anderen Agenten: Hier ist nichts offen, also bliebe Esc örtlich."""
+    aufgaben.beginnen("Probe", trocken=True)
+    rufe = []
+    b = buehne(schnell=SchnelleSpur(trocken=False, starten=lambda *a, **k: rufe.append(a)))
+    b.sprich(SATZ)
+    b.bis_zeigt("hinweis", BELEGT)
+    b.ruhig()
+    assert rufe == [] and b.klient.verlauf == []
+    b.sprich("Stopp")
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert b.klient.verlauf == ["stopp"]
+
+
+def test_mit_der_echten_schnellen_spur(buehne, eigenes_buch):
+    """Eigenes Aufgabenbuch, eine Attrappe statt Windows: Der wartende Befehl weicht dem Auftrag ans Gehirn."""
+    rufe = []
+
+    def starten(programm, modus, *, darf):
+        rufe.append((programm, modus))
+        if programm == "word":
+            bis(lambda: not darf(), "darf sagt nein")
+        return {"getan": "gestartet", "fenster_da": programm != "word", "vorn": programm != "word",
+                "verdeckt_von": None, "gesperrt_uebersprungen": 0}
+
+    b = buehne(schnell=SchnelleSpur(trocken=False, starten=starten))
+    b.sprich(SATZ)
+    b.bis_zeigt("hinweis", "Editor ist offen.")
+    b.ruhig()
+    b.sprich("Öffne Word")
+    bis(lambda: len(rufe) == 2)
+    b.gib_auftrag(AUFTRAG)
+    b.bis_zeigt("laeuft", AUFTRAG)
+    b.klient.staende["da-1"] = stand("fertig", bericht="Erledigt.")
+    b.bis_zeigt("bericht", "Erledigt.")
+    b.lesezeit_vorbei()
+    b.sprich("Öffne Word")
+    bis(lambda: len(rufe) == 3)
+    b.ablauf.stopp()
+    b.bis_zeigt("hinweis", "Angehalten.")
+    b.ruhig()
+    assert rufe == [("editor", "oeffnen"), ("word", "oeffnen"), ("word", "oeffnen")]
+    assert "stopp" not in b.klient.verlauf
+
+
 # --- Ende, Protokoll -----------------------------------------------------------------------
 
 
@@ -1631,3 +2419,358 @@ def test_kein_satz_und_kein_schluessel_im_log(b, caplog):
     assert offene and "RuntimeError" in caplog.text
     for text in (caplog.text, repr(b.ablauf), repr(offene), repr(b.ablauf.letzte)):
         assert SATZ not in text and schluessel not in text
+
+
+# --- Protokoll je Satz ---------------------------------------------------------------------
+
+KENNWORT = "Kirschbaum"
+
+
+@pytest.fixture
+def mit_protokoll(buehne, tmp_path):
+    """Eine Bühne mit Protokoll. ``zeilen`` beendet sie zuerst: Dann ist alles geschrieben."""
+    datei = tmp_path / "protokoll.jsonl"
+
+    def bauen(**angaben) -> Buehne:
+        b = buehne(**{"protokoll": Protokoll(datei), **angaben})
+
+        def zeilen() -> list[dict]:
+            b.ende()
+            for name in ("sprache-arbeiter", "sprache-protokoll"):      # erst wer einreiht, dann wer schreibt
+                for faden in [f for f in threading.enumerate() if f.name == name]:
+                    faden.join(5)
+            return [json.loads(z) for z in datei.read_text(encoding="utf-8").splitlines()] if datei.exists() else []
+
+        b.zeilen, b.datei = zeilen, datei
+        return b
+
+    return bauen
+
+
+def test_eine_zeile_je_satz_ohne_den_satz(mit_protokoll):
+    b = mit_protokoll()
+    b.gib_auftrag(f"Öffne den Editor und schreibe {KENNWORT}")
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["programm"]) == ("uebergeben", "gehirn", None)
+    assert KENNWORT not in b.datei.read_text(encoding="utf-8")
+
+
+def test_die_zeile_nennt_messwerte_und_zeiten(mit_protokoll):
+    def warten(ereignis, sekunden):
+        if sekunden == 1.5:
+            b.jetzt += 1.5
+            return False
+        return ereignis.wait(sekunden)
+
+    b = mit_protokoll(bedenkzeit_s=1.5, warten=warten)
+    b.erkenner.tor.zu()
+    b.klient.tore["auftrag"].zu()
+    b.sprich(Erkannt(SATZ, "de", -0.25, 0.125, geraten="en", anteil=0.5, dauer_s=2.0, durchgaenge=2))
+    assert b.erkenner.tor.da.wait(5)
+    b.jetzt += 2
+    b.erkenner.tor.auf()
+    assert b.klient.tore["auftrag"].da.wait(5)
+    b.jetzt += 0.25
+    b.klient.tore["auftrag"].auf()
+    b.satz_vorbei()
+    b.jetzt += 60                       # was danach geschieht, zählt nicht mehr
+    (zeile,) = b.zeilen()
+    del zeile["zeit"]
+    assert zeile == {
+        "ton_s": 0.1, "erkennung_s": 2.0, "durchgaenge": 2, "geraten": "en", "anteil": 0.5, "sprache": "de",
+        "sicherheit": -0.25, "kein_ton": 0.125, "spur": "gehirn", "ausgang": "uebergeben", "programm": None,
+        "bis_start_ms": 3500, "seit_loslassen_ms": 3750}
+
+
+@pytest.mark.parametrize("satz, ausgang", [
+    ("Stopp", "stopp"), ("Was ist fertig?", "bericht"), (Erkannt("", "de", -9.0, 1.0), "nichts_verstanden"),
+    (Erkannt("Hm ja", "de", -1.0, 0.9), "kein_ton"), (Erkannt(SATZ, "de", -1.5, 0.0), "unsicher"),
+    ("Vielen Dank fürs Zuschauen!", "floskel"), ("a" * 501, "zu_lang")],
+    ids=["stopp", "bericht", "nichts_verstanden", "kein_ton", "unsicher", "floskel", "zu_lang"])
+def test_was_kein_auftrag_wird_steht_mit_seinem_grund_da(mit_protokoll, satz, ausgang):
+    b = mit_protokoll()
+    b.klient.berichte = [{"text": "Erledigt (0)"}]
+    b.sprich(satz)
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["bis_start_ms"]) == (ausgang, "keine", None)
+    assert zeile["seit_loslassen_ms"] == 0 and zeile["ton_s"] == 0.1 and zeile["sprache"] == "de"
+
+
+@pytest.mark.parametrize("fehler, ausgang", [
+    (LeitstelleSagtNein("voll"), "abgelehnt"), (LeitstelleWeg("aus", ungewiss=False), "gehirn_weg"),
+    (LeitstelleWeg("Zeit um"), "ungewiss"), (RuntimeError(KENNWORT), "ungewiss")],
+    ids=["abgelehnt", "gehirn_weg", "zeit_um", "ausnahme"])
+def test_eine_gescheiterte_uebergabe_steht_mit_ihrem_grund_da(mit_protokoll, fehler, ausgang):
+    b = mit_protokoll()
+    b.klient.auftrag_fehler = fehler
+    b.sprich(SATZ)
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["bis_start_ms"]) == (ausgang, "gehirn", 0)
+
+
+@pytest.mark.parametrize("antwort, ausgang", [
+    (LeitstelleSagtNein("nicht_belegt"), "abgelehnt"), (LeitstelleWeg("Zeit um"), "gehirn_weg"), ({}, "fehler")],
+    ids=["nein", "weg", "leer"])
+def test_ein_bericht_der_nicht_kommt_steht_mit_seinem_grund_da(mit_protokoll, antwort, ausgang):
+    b = mit_protokoll()
+    b.klient.berichte = [antwort]
+    b.sprich("Bericht")
+    b.satz_vorbei()
+    assert [z["ausgang"] for z in b.zeilen()] == [ausgang]
+
+
+@pytest.mark.parametrize("wo", ["beginnen", "beenden", "erkennen"])
+def test_ein_ausfall_von_mikrofon_oder_erkenner_ist_ein_fehler_ohne_messwerte(mit_protokoll, wo):
+    b = mit_protokoll()
+    if wo == "erkennen":
+        b.sprich(ErkennerFehler("Das Modell fehlt."))
+    else:
+        b.mikrofon.fehler[wo] = AufnahmeFehler("Kein Ton.")
+        b.ablauf.druck()
+        b.ablauf.los()
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["erkennung_s"], zeile["durchgaenge"]) == ("fehler", "keine", None, None)
+    assert zeile["ton_s"] == (0.1 if wo == "erkennen" else None)
+    assert zeile["seit_loslassen_ms"] == (None if wo == "beginnen" else 0)
+
+
+@pytest.mark.parametrize("ende", ["stopp", "anzeige_ausgefallen", "schliessen"])
+@pytest.mark.parametrize("phase", ["aufnahme", "erkennen", "unsinn", "bedenkzeit"])
+def test_ein_abgebrochener_satz_steht_als_abgebrochen_da(mit_protokoll, monkeypatch, phase, ende):
+    monkeypatch.setattr(modul, "SCHLIESSEN_S", 0.05)
+    b = mit_protokoll(bedenkzeit_s=30)
+    if phase == "aufnahme":
+        b.ablauf.druck()
+    elif phase == "bedenkzeit":
+        b.sprich(SATZ)
+        b.bis_zeigt("verstanden", SATZ)
+    else:
+        b.erkenner.tor.zu()
+        b.sprich(SATZ if phase == "erkennen" else Erkannt("", "de", -9.0, 1.0))
+        assert b.erkenner.tor.da.wait(5)
+    getattr(b.ablauf, ende)()
+    b.erkenner.tor.auf()
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["bis_start_ms"]) == ("abgebrochen", "keine", None)
+    assert zeile["seit_loslassen_ms"] == (None if phase == "aufnahme" else 0)
+
+
+def test_ein_ersetzter_satz_und_sein_nachfolger_haben_je_eine_zeile(mit_protokoll):
+    b = mit_protokoll(bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    b.sprich("Stopp")
+    b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+    assert [z["ausgang"] for z in b.zeilen()] == ["abgebrochen", "stopp"]
+
+
+@pytest.mark.parametrize("grund, gehalten_s, ausgaenge", [
+    ("zu_kurz", 0.1, []), ("zu_kurz", 0.31, []),        # gemessen hat der Tastenwächter, etwas früher
+    ("kombination", 0.1, []), ("kombination", 0.4, ["abgebrochen"]), ("zu_lang", 60, ["zu_lang"])])
+def test_verworfene_aufnahmen_zaehlen_nur_wenn_jemand_gesprochen_haben_kann(mit_protokoll, grund, gehalten_s, ausgaenge):
+    """Sonst schriebe mit ``strg_rechts`` jedes Kopieren eine Zeile."""
+    b = mit_protokoll()
+    b.ablauf.druck()
+    b.jetzt += gehalten_s
+    b.ablauf.abbruch(grund)
+    b.satz_vorbei()
+    assert [z["ausgang"] for z in b.zeilen()] == ausgaenge
+
+
+@pytest.mark.parametrize("gehalten_s, ausgaenge", [(0.1, ["uebergeben"]), (0.4, ["uebergeben", "abgebrochen"])])
+def test_ob_jemand_gesprochen_hat_sagt_allein_die_dauer(mit_protokoll, gehalten_s, ausgaenge):
+    """Ist etwas offen, zeigt auch eine kurze Kombination einen Hinweis. Gesprochen hat trotzdem niemand."""
+    b = mit_protokoll()
+    b.gib_auftrag()
+    b.ablauf.druck()
+    b.jetzt += gehalten_s
+    b.ablauf.abbruch("kombination")
+    assert ANDERE_TASTE in b.texte("hinweis")
+    b.satz_vorbei()
+    assert [z["ausgang"] for z in b.zeilen()] == ausgaenge
+
+
+def test_laesst_sich_das_mikrofon_nach_dem_antippen_nicht_schliessen_steht_es_da(mit_protokoll):
+    b = mit_protokoll()
+    b.mikrofon.fehler["verwerfen"] = AufnahmeFehler(NICHT_ZU)
+    b.ablauf.druck()
+    b.ablauf.abbruch("zu_kurz")
+    b.satz_vorbei()
+    assert [z["ausgang"] for z in b.zeilen()] == ["fehler"]
+
+
+def test_auch_beim_schliessen_geht_keine_zeile_verloren(mit_protokoll):
+    """Der Arbeiter ist da schon weg."""
+    b = mit_protokoll()
+    b.mikrofon.tore["beginnen"].zu()
+    b.mikrofon.fehler["beginnen"] = AufnahmeFehler("Geht nicht auf.")
+    taste = threading.Thread(target=b.ablauf.druck)
+    taste.start()
+    assert b.mikrofon.tore["beginnen"].da.wait(5)
+    b.ablauf.schliessen()
+    b.mikrofon.tore["beginnen"].auf()
+    taste.join(5)
+    assert [z["ausgang"] for z in b.zeilen()] == ["fehler"]
+
+
+def test_verarbeite_schreibt_auch_eine_zeile(mit_protokoll):
+    b = mit_protokoll()
+    b.erkenner.saetze.append(SATZ)
+    b.ablauf.verarbeite(np.zeros(8000, dtype="float32"))
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["ton_s"], zeile["seit_loslassen_ms"]) == ("uebergeben", 0.5, 0)
+
+
+def test_ein_schreibfehler_haelt_keinen_satz_auf(mit_protokoll, caplog):
+    b = mit_protokoll()
+    b.datei.mkdir()
+    b.gib_auftrag()
+    b.gib_auftrag(ZWEITER)
+    b.ende()
+    assert b.klient.auftraege == [SATZ, ZWEITER] and b.texte("fehler") == []
+    assert "Protokoll" in caplog.text and SATZ not in caplog.text
+
+
+class HaengendesProtokoll:
+    def __init__(self) -> None:
+        self.tor = Tor()
+        self.tor.zu()
+
+    def schreibe(self, **werte) -> None:
+        self.tor.durch()
+
+
+def test_haengt_das_schreiben_kommt_ein_gesprochenes_stopp_trotzdem_an(buehne):
+    protokoll = HaengendesProtokoll()
+    b = buehne(protokoll=protokoll)
+    try:
+        b.sprich(Erkannt("", "de", -9.0, 1.0))
+        assert protokoll.tor.da.wait(5)
+        b.satz_vorbei()
+        b.sprich("Stopp")
+        b.bis_zeigt("hinweis", ANGEHALTEN["text"])
+        assert b.klient.verlauf == ["stopp"] and b.mikrofon.verlauf == ["beginnen", "beenden"] * 2
+        b.mikrofon.fehler["beginnen"] = AufnahmeFehler("Geht nicht auf.")
+        beginn = time.monotonic()
+        b.ablauf.druck()                # auch der Tasten-Faden wartet nicht
+        assert time.monotonic() - beginn < 1
+        b.gib_auftrag()
+    finally:
+        protokoll.tor.auf()
+
+
+def test_ein_haengendes_schreiben_haelt_das_beenden_nicht_auf(buehne, monkeypatch):
+    monkeypatch.setattr(modul, "PROTOKOLL_ENDE_S", 0.05, raising=False)
+    protokoll = HaengendesProtokoll()
+    b = buehne(protokoll=protokoll)
+    try:
+        b.sprich(SATZ)
+        assert protokoll.tor.da.wait(5)
+        beginn = time.monotonic()
+        b.ablauf.schliessen()
+        assert time.monotonic() - beginn < 2
+    finally:
+        protokoll.tor.auf()
+        monkeypatch.undo()
+
+
+def test_schliessen_wartet_auf_die_letzte_zeile(buehne):
+    geschrieben = []
+
+    class Traege:
+        def schreibe(self, **werte):
+            time.sleep(0.2)
+            geschrieben.append(werte["ausgang"])
+
+    b = buehne(protokoll=Traege(), bedenkzeit_s=30)
+    b.sprich(SATZ)
+    b.bis_zeigt("verstanden", SATZ)
+    b.ablauf.schliessen()
+    assert geschrieben == ["abgebrochen"]
+
+
+def test_geschrieben_wird_ohne_sperre_und_nur_im_eigenen_faden(buehne):
+    """Hängt die Platte, müssen Esc, der Arbeiter und der Verfolger weiter gehen."""
+    frei, faeden = [], []
+
+    class Langsam:
+        def schreibe(self, **werte):
+            faeden.append(threading.current_thread().name)
+
+            def greif():
+                frei.append(b.ablauf._sperre.acquire(timeout=2))
+                if frei[-1]:
+                    b.ablauf._sperre.release()
+
+            anderer = threading.Thread(target=greif)
+            anderer.start()
+            anderer.join(5)
+
+    b = buehne(protokoll=Langsam())
+    b.gib_auftrag()
+    for satz in ("Stopp", Erkannt("", "de", -9.0, 1.0), RuntimeError("x")):
+        b.sprich(satz)
+        b.satz_vorbei()
+        bis(lambda: b.ablauf._halt_bei is None, "Ende des Stopps")
+    b.mikrofon.fehler["beginnen"] = AufnahmeFehler("Geht nicht auf.")
+    b.ablauf.druck()
+    b.ende()
+    assert frei == [True] * 5 and faeden == ["sprache-protokoll"] * 5
+
+
+# --- Protokoll der schnellen Spur ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("wartezeit_ms, bis_start_ms", [(250, 2250), (0, 2000), (None, None)])
+def test_die_zeile_eines_befehls_kommt_mit_seinem_ausgang(mit_protokoll, wartezeit_ms, bis_start_ms):
+    b = mit_protokoll(schnell=Spur())
+    b.erkenner.tor.zu()
+    b.sprich(Erkannt(SATZ, "de", -0.25, 0.125, dauer_s=2.0, durchgaenge=1))
+    assert b.erkenner.tor.da.wait(5)
+    b.jetzt += 2
+    b.erkenner.tor.auf()
+    bis(lambda: b.spur.laufend)
+    b.satz_vorbei()
+    b.jetzt += 1.5
+    b.spur.ende("geoeffnet", wartezeit_ms=wartezeit_ms)
+    b.jetzt += 60
+    (zeile,) = b.zeilen()
+    assert (zeile["spur"], zeile["ausgang"], zeile["programm"]) == ("schnell", "geoeffnet", "editor")
+    assert (zeile["bis_start_ms"], zeile["seit_loslassen_ms"]) == (bis_start_ms, 3500)
+    assert (zeile["erkennung_s"], zeile["sprache"], zeile["ton_s"]) == (2.0, "de", 0.1)
+
+
+@pytest.mark.parametrize("satz, angaben, erwartet", [
+    (SATZ, {"not_aus_liegt": lambda: True}, ("not_aus", "keine", None)),
+    ("Öffne Xylofon", {}, ("unbekanntes_programm", "keine", None)),
+    (AUFTRAG, {}, ("gehirn_weg", "gehirn", None))], ids=["not_aus", "unbekannt", "gehirn_weg"])
+def test_was_gar_nicht_erst_startet_steht_mit_seinem_grund_da(mit_protokoll, satz, angaben, erwartet):
+    b = mit_protokoll(schnell=Spur(), **angaben)
+    b.klient.da = False
+    b.sprich(satz)
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["spur"], zeile["programm"]) == erwartet and zeile["bis_start_ms"] is None
+    assert "Xylofon" not in b.datei.read_text(encoding="utf-8")
+
+
+def test_belegt_vor_der_uebergabe_und_kein_faden_haben_auch_eine_zeile(mit_protokoll):
+    b = mit_protokoll(schnell=Spur())
+    b.spur.geloest, b.spur.kein_faden = False, True
+    for satz in (AUFTRAG, SATZ):
+        b.sprich(satz)
+        b.satz_vorbei()
+    assert [(z["ausgang"], z["spur"], z["programm"], z["bis_start_ms"]) for z in b.zeilen()] == [
+        ("belegt", "gehirn", None, None), ("gescheitert", "schnell", "editor", None)]
+
+
+def test_auch_beim_schliessen_hat_jeder_befehl_genau_eine_zeile(mit_protokoll):
+    b = mit_protokoll(schnell=Spur())
+    b.befiehl()
+    b.befiehl(ZWEITER)
+    b.spur.ende("abgeloest", "")
+    assert [(z["ausgang"], z["programm"]) for z in b.zeilen()] == [("abgeloest", "editor"), ("abgebrochen", "chrome")]

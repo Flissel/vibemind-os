@@ -187,6 +187,26 @@ def test_nur_der_stopp_darf_laenger_dauern():
     assert [a["zeit_s"] for a in gehirn.anfragen] == [5.0, 5.0, 5.0, 12.0]
 
 
+@pytest.mark.parametrize("schluessel", [K, ""])
+@pytest.mark.parametrize("status, antwort", [
+    (200, {"id": "ping"}), (404, {"ok": False, "grund": "unbekannt"}), (404, []), (500, {"detail": "x"})])
+def test_erreichbar_ist_das_gehirn_sobald_es_json_spricht(status, antwort, schluessel):
+    gehirn = Gehirn(status, antwort)
+    assert klient(gehirn, schluessel=schluessel).erreichbar() is True
+    [anfrage] = gehirn.anfragen
+    assert (anfrage["methode"], anfrage["url"]) == ("GET", f"{BRAIN}/api/desktop/auftrag/ping")
+    assert anfrage["zeit_s"] == 1.5 and anfrage["koerper"] is None and KOPF not in anfrage["koepfe"]
+
+
+@pytest.mark.parametrize("antwort", [
+    b"<html>", b"", b"x" * 70_000, TimeoutError(), urllib.error.URLError(ConnectionRefusedError()),
+    http.client.RemoteDisconnected(), ValueError("kaputte Adresse")],
+    ids=["html", "leer", "zu_gross", "zeit_um", "abgewiesen", "getrennt", "unerwartet"])
+def test_nicht_erreichbar_wirft_nie(antwort):
+    gehirn = Gehirn(200, antwort)
+    assert klient(gehirn).erreichbar() is False and len(gehirn.anfragen) == 1
+
+
 def test_kein_repr_und_kein_fehlertext_zeigt_satz_oder_schluessel(caplog):
     caplog.set_level(logging.DEBUG)
     k = klient(Gehirn(antwort=TimeoutError()))
