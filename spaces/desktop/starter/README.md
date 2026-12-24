@@ -399,8 +399,8 @@ Freefall entstehen kann; andere Gründe betreffen jede Desktop-Aufgabe.
 | `zweiter_anderer_laeuft` | Ein von Hand geöffnetes Freefall beenden |
 | `keine_ziel_app` | Im Auftrag genau eine App nennen, und zwar am Anfang: „In Word schreibe …“, „Schreibe im Editor …“, „Öffne Excel und …“. Ohne Verneinung und mit höchstens 2000 Zeichen |
 | `ziel_app_nicht_offen` | Trockenlauf: Die App vorher selbst öffnen. Sonst: Sie ging gleich nach dem Start wieder zu; selbst öffnen |
-| `ziel_app_startet_nicht` | Die App von Hand öffnen und den Auftrag noch einmal geben |
-| `fenster_gesperrt` | Ein Fenster der App steht auf der Sperrliste; dieses Fenster schließen |
+| `ziel_app_startet_nicht` | Die App von Hand öffnen und den Auftrag noch einmal geben. Ist sie schon offen, ließen sich die Fenster gerade nicht lesen: noch einmal versuchen |
+| `fenster_gesperrt` | Ein Fenster der App steht auf der Sperrliste; dieses Fenster schließen. Findet sich keines, ließ sich irgendein Fenster gerade nicht auslesen: noch einmal versuchen |
 | `zweiter_gescheitert` | Freefall hat es nicht geschafft. Am Bildschirm nachsehen, wie weit es kam, dann einfacher sagen oder von Hand erledigen |
 | `zweiter_abgebrochen` | Starter oder Freefall endete mitten im Auftrag, oder das Gehirn meldete sich 30 Sekunden lang nicht. Läuft der Starter noch? Am Bildschirm nachsehen, dann neu versuchen |
 | `zweiter_aufruf_falsch` | Ein Fehler im Starter oder eine andere Fassung von Freefall als 0.3.0; Fassung prüfen, sonst melden |

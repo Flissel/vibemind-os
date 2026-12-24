@@ -282,7 +282,8 @@ Ob es besser wäre als die Schleife, misst der Rahmen für [Probeaufgaben](../pr
 - **Programme öffnen:** „Öffne Word“, „Kannst du bitte Excel starten?“ oder „Open the editor“ öffnet Editor, Chrome,
   Explorer, Word, Excel oder PowerPoint, sonst nichts. Das Programm startet ohne Datei und ohne Angaben aus dem Satz. Ist es
   schon offen, kommt es nach vorn. Dabei wird kein Modell gefragt, und es geht auch, wenn vorn ein gesperrtes Fenster
-  liegt, denn dort geschieht nichts. Was danach im Satz steht, läuft im neuen Fenster mit allen Prüfungen.
+  liegt, denn dort geschieht nichts. Was danach im Satz steht, läuft im neuen Fenster mit allen Prüfungen. Das alles gilt
+  für die Schleife. Der zweite Ausführer kennt nur Word, Excel und den Editor und fragt auch zum Öffnen das Modell.
 - **Word, Excel und PowerPoint im Text:** „Schreibe Hallo in Word“ und „Schreibe, die Zahlen stehen in der Excel-Tabelle“
   sind gleich gebaut. Darum holen solche Sätze kein Office-Programm nach vorn: Ist es nicht schon vorn, wird nichts getippt.
   Sicher geht „Öffne Word und schreibe Hallo“. Für ein anderes Ziel zuerst den Ort nennen: „Schreibe im Chat, die Zahlen

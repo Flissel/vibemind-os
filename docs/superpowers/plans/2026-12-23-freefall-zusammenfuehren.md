@@ -3,6 +3,9 @@
 `cc/desktop-nacharbeiten` kommt zuerst nach master, dieser Zweig danach. Geprüft gegen dessen Stand `60116db1`, gemeinsame
 Basis `b994b8ae`. Steht er inzwischen woanders, die Zeilen hier zuerst noch einmal vergleichen.
 
+**Erledigt am 24.12.2026:** Der Zweig `cc/desktop-freefall-auf-master` enthält alles, was hier steht, auf dem Stand `9b51a414` von
+master. Diese Anleitung bleibt nur als Beleg stehen.
+
 ## Zwei Konflikte: Keine der beiden Seiten ist richtig
 
 **`brain/the_brain/core/desktop_bericht.py`, `_teile`:** Unsere Seite verlöre den Hinweis des Werkzeug-Dienstes, die andere den
