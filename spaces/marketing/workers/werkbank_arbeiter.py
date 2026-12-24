@@ -99,6 +99,11 @@ SATZ_LIPPEN_AUSGEFALLEN = "Eine Szene zeigt die Figur ohne Lippen-Bewegung, weil
 SATZ_LIPPEN_GEKAPPT = ("Eine Szene zeigt die Figur teils ohne Lippen-Bewegung, weil die Obergrenze je Szene erreicht "
                        "war.")
 SATZ_FIGUR_NICHT_BEREIT = "Die Figur der Marke ließ sich gerade nicht holen. Dieses Video entsteht ohne sie."
+# am fertigen Video (Schlusswelle F19): eine Person darin ist nicht mehr gueltig, oder das liess sich nicht pruefen
+SATZ_PERSON_WIDERRUFEN = ("Dieses Video zeigt eine Person, deren Einwilligung inzwischen widerrufen ist. Prüfe es vor "
+                          "der Freigabe oder verwirf es.")
+SATZ_PERSON_UNGEPRUEFT = ("Ob die Person in diesem Video noch eingewilligt hat, ließ sich gerade nicht prüfen. Prüfe "
+                          "es vor der Freigabe.")
 PERSONEN_ABSTAND_S = 3600        # die Liste der Personen hoechstens einmal je Stunde lesen und aufraeumen
 PERSONEN_FEHLER_ABSTAND_S = 600  # nach einer nicht lesbaren Liste der naechste Versuch
 # eine Person, deren Clip sich nicht holen oder vorbereiten liess, so lange nicht neu versuchen (je Kennung, Fassung
@@ -2544,6 +2549,8 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
             phase = "melden"
             engine = "chatterbox" if gesprochen.rueckfall else str(gesprochen.engine)
             c.api.szene_clip(sid, variante, name, round(float(dauer), 2), stimme, engine)
+            if person:                        # erst nach der Meldung: diese Person ist jetzt im Video (wirft nie)
+                _person_vermerken(aid, figur)
             c.selbst(aid)                     # Selbstlauf (112): der Clip-Vorschlag wird sofort entschieden
         except ApiFehler as e:
             if phase == "melden" and e.code == 409 and STALE_CLIP in e.grund:
@@ -2594,6 +2601,44 @@ def _schritt(werk: dict, schritt, c: _Lauf) -> str | None:
         return "fehler"
 
 
+def _person_vermerken(aid: str, figur: object) -> None:
+    """Die Person einer gemeldeten Szene im Vermerk des Auftrags (werkbank_ablage.person_vermerken): nur Kennung und
+    Fassung. Wirft nie; ein fehlender Vermerk heisst nur, dass _personen_pruefen nichts zu pruefen hat."""
+    try:
+        if isinstance(figur, dict) and not werkbank_ablage.person_vermerken(aid, figur.get("figur"),
+                                                                             figur.get("figur_fassung")):
+            LOG.warning("Person der Szene nicht vermerkt")
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Person der Szene nicht vermerkt (%s)", type(e).__name__)
+
+
+def _personen_pruefen(c: _Lauf, werk: dict) -> None:
+    """Vor dem Zusammenfuegen (Schlusswelle F19): sind die vermerkten Personen des Auftrags noch gueltig? Dieselbe
+    Regel wie _personen_aufraeumen: c.personen_quelle() als frozenset ist lesbar; None, jede andere Antwort und jede
+    Ausnahme heissen nicht lesbar. Eine nicht mehr gueltige Person (auch eine andere Fassung) gibt den Hinweis
+    person_widerrufen_f<n>, eine nicht lesbare Liste person_ungeprueft_f<n>, n = die Fassung des Videos, das gleich
+    entsteht (die Pruefseite zeigt ihn, solange das Video diese Fassung ist). Ohne Vermerk wird nichts gefragt. Nur ein
+    Hinweis: das Video wird trotzdem zusammengefuegt und gemeldet. Wirft nie."""
+    try:
+        aid = str(werk["auftrag"])
+        vermerkt = werkbank_ablage.personen_vermerkt(aid)
+        if not vermerkt:
+            return
+        n = int(werk.get("video_fassung") or 0) + 1
+        try:
+            gueltig = c.personen_quelle()
+        except Exception as e:  # noqa: BLE001 - auch RecursionError: nicht lesbar
+            LOG.warning("Liste der Personen vor dem Video nicht lesbar (%s)", type(e).__name__)
+            gueltig = None
+        if not isinstance(gueltig, frozenset):
+            c.hinweis(aid, f"person_ungeprueft_f{n}", SATZ_PERSON_UNGEPRUEFT)
+        elif vermerkt - gueltig:
+            LOG.warning("Video zeigt eine Person, die nicht mehr gueltig ist")
+            c.hinweis(aid, f"person_widerrufen_f{n}", SATZ_PERSON_WIDERRUFEN)
+    except Exception as e:  # noqa: BLE001 - die Pruefung haelt das Video nie auf
+        LOG.warning("Personen vor dem Video nicht geprueft (%s)", type(e).__name__)
+
+
 def _fertig(c: _Lauf, werk: dict) -> str | None:
     if c.fertigstellen is None or not werk.get("alle_fertig"):
         return None
@@ -2615,6 +2660,7 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
                   tuple(str(u.get("datei")) for u in werk.get("hf_uebergaenge") or [] if isinstance(u, dict)))
     if schluessel in c.gedaechtnis["aufgegeben"]:
         return None
+    _personen_pruefen(c, werk)            # nur ein Hinweis, haelt nichts auf (wirft nie)
     try:
         ergebnis = c.fertigstellen(_MeldeApi(c.api, c.gedaechtnis["meldungen_offen"]), werk)
     except Exception:
@@ -2703,7 +2749,8 @@ _AUFGERAEUMT: dict = {"tag": None}
 
 
 def _taeglich_aufraeumen(heute: date, jetzt: float) -> None:
-    """Einmal am Tag je Prozess alte Ordner `ton` und `auftrag` der Ablage loeschen (werkbank_ablage.aufraeumen).
+    """Einmal am Tag je Prozess alte Ordner `ton` und `auftrag` der Ablage und den alten Vermerk der Personen
+    loeschen (werkbank_ablage.aufraeumen).
     Nur zwischen zwei Durchlaeufen gerufen, also nie mitten im Schritt eines Auftrags. Ein Fehler steht nur im Log;
     versucht wird es erst am naechsten Tag wieder."""
     if _AUFGERAEUMT["tag"] == heute:

@@ -61,7 +61,7 @@ Setup bleibt wie heute.
 - Lassen sich die Bilder einer hochgeladenen Bildfigur nicht holen, entsteht die Szene ohne Figur, ohne Warten. Das
   Werk bekommt dazu einmal je Tag den Hinweis „Die Figur der Marke ließ sich gerade nicht holen. Dieses Video entsteht
   ohne sie.“ (`SATZ_FIGUR_NICHT_BEREIT`). Das betrifft auch Marken ohne Person: Die Stimme ist dann schon bezahlt.
-  Die Prüfseite zeigt diesen Hinweis in diesem Stand nicht (Abschnitt 4, „Was das Werk zeigt“).
+  Die Prüfseite zeigt ihn am selben Tag (Abschnitt 4, „Was das Werk zeigt“).
 - Halb fertige Videos bekommen für ihre offenen Szenen schon die neue Figur. Ein Video kann so mitten im Entstehen
   die Figur wechseln.
 
@@ -295,12 +295,19 @@ Laufzeit nicht erlaubt“, und Videos mit Personen warten. Danach den Arbeiter n
 Wahlweise `WERKBANK_LIPPEN_MAX_S`: Sekunden Lippen-Bewegung je Szene, Vorgabe 40 (`lippen.max_s`). Ein Wert über 600
 gilt als 600. Keine Zahl, keine endliche Zahl, 0 oder weniger gibt 40.
 
-**Was das Werk zeigt.** Jeder Hinweis kommt einmal je Werk und Tag. Die Sätze stehen in
-`workers/werkbank_arbeiter.py`. Der Arbeiter legt sie am Werk ab (Feld `hinweise` der Werkbank-Daten des Werks). Die
-Prüfseite zeigt in diesem Stand keinen davon: Sie zeigt gespeicherte Hinweise nur für eine feste Liste von Schlüsseln
-(`api/oberflaeche/werkbank_pruefen.py`, `gespeicherte_hinweise`), und die Schlüssel unten (`lippen_wartet_*`,
-`person_nicht_bereit_*`, `lippen_ausgefallen_*`, `lippen_gekappt_*`, `figur_nicht_bereit_*`) stehen nicht darin. Bis
-das nachgezogen ist (offener Punkt, Abschnitt 8), sieht man sie nur in den Daten des Werks.
+**Was das Werk zeigt.** Jeder Hinweis kommt einmal je Werk und Tag, die am fertigen Video (Abschnitt 5 d) einmal je
+Fassung des Videos. Die Sätze stehen in
+`workers/werkbank_arbeiter.py`. Der Arbeiter legt sie am Werk ab (Feld `hinweise` der Werkbank-Daten des Werks), die
+Prüfseite des Videos zeigt den gespeicherten Satz (`api/oberflaeche/werkbank_pruefen.py`, `gespeicherte_hinweise`),
+jeden Satz einmal:
+
+- `lippen_wartet_*` und `person_nicht_bereit_*` (das Video wartet): nur am Tag des Hinweises und nur, solange eine
+  Szene des Werks auf ihren Clip wartet.
+- `lippen_ausgefallen_*`, `lippen_gekappt_*` und `figur_nicht_bereit_*` (eine Szene entstand ohne Lippen-Bewegung oder
+  ohne Figur): nur am Tag des Hinweises, auch wenn das Video schon fertig ist. Am nächsten Tag ist der Satz von der
+  Seite weg; welche Szene es war, steht nicht dabei.
+- `person_widerrufen_f<n>` und `person_ungeprueft_f<n>` (Abschnitt 5 d): solange das Video des Werks die Fassung `n`
+  ist.
 
 - Vor dem Sprechen wartet ein Video einer Marke mit einer Person, wenn die Zeile aus ist oder die Laufzeit auf
   `/healthz` nicht in 5 Sekunden antwortet: „Die Lippen-Bewegung für die Figur der Marke läuft gerade nicht. Das
@@ -412,9 +419,24 @@ entstehen ohne sie. Eine Szene, die beim Widerruf schon gebaut wird, baut mit de
 sagt das beim Widerrufen: „Fertige Videos mit dieser Person bleiben bestehen. Videos, die gerade in Arbeit sind,
 behalten die schon gebauten Szenen mit der Person und werden damit fertig. Wer das nicht will, verwirft solche Videos
 vorher.“ Ein Werk, das ohne die Person weiterlaufen soll, also vor dem Widerruf verwerfen. Videos in Arbeit beim
-Widerruf anzuhalten ist ein Folgebau (Abschnitt 8). Offen ist auch ein Hinweis am fertigen Video, dass es eine
-inzwischen widerrufene Person zeigt: Er ist nicht gebaut. Vor dem Übergeben an Sales also selbst prüfen, ob ein
-Video eine Person zeigt, deren Einwilligung inzwischen widerrufen ist.
+Widerruf anzuhalten ist ein Folgebau (Abschnitt 8).
+
+**Hinweis am fertigen Video.** Nach jeder gemeldeten Szene mit einer Person vermerkt der Arbeiter deren Kennung und
+Fassung im Ordner des Auftrags (`%LOCALAPPDATA%\VibeMind\werkbank\<aid8>\personen.json`, kein Name). Direkt bevor er das
+Video zusammenfügt, vergleicht er den Vermerk mit der Liste der gültigen Personen, mit derselben Abfrage und derselben
+Regel wie das stündliche Aufräumen. Ist eine vermerkte Person nicht mehr gültig (auch: eine andere Fassung), bekommt das
+Werk „Dieses Video zeigt eine Person, deren Einwilligung inzwischen widerrufen ist. Prüfe es vor der Freigabe oder
+verwirf es.“ Ist die Liste nicht lesbar: „Ob die Person in diesem Video noch eingewilligt hat, ließ sich gerade nicht
+prüfen. Prüfe es vor der Freigabe.“ Die Prüfseite zeigt den Satz, solange das Video diese Fassung ist. Es bleibt ein
+Hinweis: Das Video wird trotzdem zusammengefügt und gemeldet, und der Selbstlauf übergibt ohnehin nie an Sales. Grenzen:
+
+- Geprüft wird nur beim Zusammenfügen. Wird die Person erst danach widerrufen, kommt kein Hinweis. Vor dem Übergeben an
+  Sales also bei einem älteren Video selbst prüfen.
+- Der Vermerk sammelt jede Person, die je eine gemeldete Szene des Auftrags hatte. Wurde eine Szene später ohne sie neu
+  gebaut, kann der Hinweis kommen, obwohl das Video sie nicht mehr zeigt.
+- Der Vermerk geht im täglichen Aufräumen nach derselben Frist wie der behaltene Ton (14 Tage ohne neue Szene mit
+  Person). Fügt der Arbeiter erst danach zusammen, prüft er nichts.
+- Ein kaputter oder fehlender Vermerk heißt: nichts zu prüfen, kein Hinweis.
 
 ## 6. Zurück
 
@@ -461,9 +483,10 @@ Je Schritt mit eigenem Ja.
   im Zwischenspeicher neu vor, und die Lippen-Clips dieser Fassung gehen.
 - Fertige Videos bleiben nach einem Widerruf. Videos in Arbeit behalten die schon gebauten Szenen mit der Person und
   werden damit fertig. Folgebau: Videos in Arbeit beim Widerruf anhalten.
-- Kein Hinweis am fertigen Video, wenn es eine inzwischen widerrufene Person zeigt (nicht gebaut; Abschnitt 5 d).
-- Die Hinweise zu Lippen, Person und Bildfigur legt der Arbeiter am Werk ab, die Prüfseite zeigt sie nicht
-  (Abschnitt 4). Folgebau: ihre Schlüssel in `gespeicherte_hinweise` aufnehmen.
+- Der Hinweis am fertigen Video prüft nur beim Zusammenfügen und kann nach einer neu gebauten Szene zu viel melden
+  (Abschnitt 5 d).
+- Die Hinweise zu Szenen ohne Lippen-Bewegung oder ohne Figur stehen nur am Tag des Hinweises auf der Prüfseite und
+  nennen die Szene nicht (Abschnitt 4).
 - Die Ablage der beiden `marketing-api` wird nicht gegen die Datenbank abgeglichen: Ein Clip, der nach einem Widerruf
   über die andere API liegen blieb, bleibt dort, bis der Betreiber ihn entfernt. Folgebau: Ablage gegen Datenbank
   abgleichen.

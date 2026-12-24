@@ -266,8 +266,11 @@ Nachbarsätze; wie viele Lippen-Clips je Fassung im Speicher bleiben (Vorgabe: d
 6. Videos in Arbeit beim Widerruf anhalten, statt sie mit den schon gebauten Szenen der Person fertig zu bauen.
 7. Die Ablage beider `marketing-api` gegen die Datenbank abgleichen: Clips von Personen, die es nicht mehr gibt,
    entfernen (etwa nach einem Widerruf über die andere API).
-8. Ein Hinweis am fertigen Video, wenn es eine Person zeigt, deren Einwilligung inzwischen widerrufen ist. In der
-   Schlusswelle nicht gebaut: Die Prüfseite zeigt gespeicherte Hinweise nur für bekannte Schlüssel, dafür bräuchte
-   es eine Änderung an der Seite.
-9. Die Hinweise zu Lippen, Person und Bildfigur auf der Prüfseite zeigen (ihre Schlüssel in
-   `werkbank_pruefen.gespeicherte_hinweise` aufnehmen).
+8. Der Hinweis am fertigen Video prüft nur beim Zusammenfügen. Gebaut in der Schlusswelle: Der Arbeiter vermerkt je
+   Auftrag Kennung und Fassung jeder Person einer gemeldeten Szene, vergleicht den Vermerk direkt vor dem
+   Zusammenfügen mit der Liste der gültigen Personen (dieselbe Abfrage und Regel wie das stündliche Aufräumen) und
+   gibt `person_widerrufen_f<n>` oder, bei nicht lesbarer Liste, `person_ungeprueft_f<n>`; die Prüfseite zeigt den
+   Satz, solange das Video die Fassung `n` ist. Offen: ein Widerruf nach dem Zusammenfügen, und der Vermerk vergisst
+   keine Person, deren Szene später ohne sie neu gebaut wurde.
+9. Die Prüfseite zeigt die Hinweise zu Lippen, Person und Bildfigur (gebaut in der Schlusswelle); die Hinweise zu
+   Szenen ohne Lippen-Bewegung oder ohne Figur stehen dort nur am Tag des Hinweises und nennen die Szene nicht.

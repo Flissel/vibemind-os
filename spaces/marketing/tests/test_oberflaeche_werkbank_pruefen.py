@@ -2136,6 +2136,94 @@ def test_hinweis_nur_lokal_gilt_auch_ohne_wartende_szene(monkeypatch):
     assert werkbank_pruefen.gespeicherte_hinweise(d) == [satz]
 
 
+# --- Hinweise zur Figur einer Person und zur Lippen-Bewegung (Plan 2026-12-24-avatar-lippen) ----------------------
+# Der Arbeiter schreibt sie mit seinem Satz; die Seite zeigt den gespeicherten Satz escaped. Warten (lippen_wartet,
+# person_nicht_bereit): wie setup_nicht_lesbar am selben Tag und solange eine Szene wartet. Eine Szene ohne Lippen
+# oder ohne Figur (lippen_ausgefallen, lippen_gekappt, figur_nicht_bereit): wie stimme_nur_lokal am selben Tag. Eine
+# widerrufene oder nicht pruefbare Person im Video (person_widerrufen_f<n>, person_ungeprueft_f<n>): solange das
+# Video die Fassung n ist.
+
+LIPPEN_SATZ = "Die Lippen-Bewegung läuft gerade nicht <i>jetzt</i>. Das Video wartet."
+FIGUR_SATZ = "Die Figur ließ sich nicht holen & so."
+WIDERRUF_SATZ = "Dieses Video zeigt eine Person, deren Einwilligung widerrufen ist <b>!</b>."
+
+WARTEN_KEYS = ("lippen_wartet_2026_12_15", "person_nicht_bereit_2026_12_15")
+SZENEN_KEYS = ("lippen_ausgefallen_2026_12_15", "lippen_gekappt_2026_12_15", "figur_nicht_bereit_2026_12_15")
+SZENE_WARTET_STAENDE = ("text_ok", "wird_erzeugt")
+
+
+def _mit_video(fassung, *hinweise, staende=("fertig",)) -> dict:
+    d = _mit_hinweisen(*hinweise, staende=staende)
+    d["werk"]["video_fassung"] = fassung
+    return d
+
+
+@pytest.mark.parametrize("key", WARTEN_KEYS + SZENEN_KEYS)
+def test_hinweis_person_und_lippen_am_selben_tag_gezeigt(c, a, monkeypatch, key):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    _vier(a)                                                     # Szene 2 wartet in text_ok
+    d = _mit_hinweisen((key, LIPPEN_SATZ))
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == [LIPPEN_SATZ]
+    a.zaehler = d["werkbank"]
+    t = _seite(c)
+    assert _hinweis_zeile(LIPPEN_SATZ) in t and LIPPEN_SATZ not in t           # escaped, nie roh
+
+
+@pytest.mark.parametrize("key", WARTEN_KEYS + SZENEN_KEYS)
+def test_hinweis_person_und_lippen_von_gestern_nicht_gezeigt(monkeypatch, key):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    for anders in (key.replace("2026_12_15", "2026_12_14"), key + "x", key[:-3], key.rsplit("_", 3)[0]):
+        assert werkbank_pruefen.gespeicherte_hinweise(_mit_hinweisen((anders, LIPPEN_SATZ))) == [], anders
+
+
+@pytest.mark.parametrize("key", WARTEN_KEYS)
+def test_hinweis_warten_auf_person_weg_wenn_keine_szene_mehr_wartet(monkeypatch, key):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    for staende in (("clip_wartet", "fertig"), ("fertig",), ()):
+        assert werkbank_pruefen.gespeicherte_hinweise(_mit_hinweisen((key, LIPPEN_SATZ), staende=staende)) == []
+    for wartet in SZENE_WARTET_STAENDE:
+        d = _mit_hinweisen((key, LIPPEN_SATZ), staende=("fertig", wartet))
+        assert werkbank_pruefen.gespeicherte_hinweise(d) == [LIPPEN_SATZ]
+
+
+@pytest.mark.parametrize("key", SZENEN_KEYS)
+def test_hinweis_szene_ohne_lippen_gilt_auch_im_fertigen_video(monkeypatch, key):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    d = _mit_hinweisen((key, FIGUR_SATZ), staende=("fertig", "fertig"))
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == [FIGUR_SATZ]
+
+
+@pytest.mark.parametrize("art", ["widerrufen", "ungeprueft"])
+def test_hinweis_person_im_video_gilt_fuer_diese_fassung(c, a, art):
+    _rohvideo(a)                                                 # Video der Fassung 2
+    a.zaehler = _mit_video(2, (f"person_{art}_f2", WIDERRUF_SATZ))["werkbank"]
+    t = _seite(c)
+    assert _hinweis_zeile(WIDERRUF_SATZ) in t and WIDERRUF_SATZ not in t
+    assert werkbank_pruefen.gespeicherte_hinweise(_mit_video(2, (f"person_{art}_f2", WIDERRUF_SATZ))) == [
+        WIDERRUF_SATZ]
+    for fassung in (0, 1, 3, None, "2"):                         # noch nicht gemeldet oder eine andere Fassung
+        d = _mit_video(fassung, (f"person_{art}_f2", WIDERRUF_SATZ))
+        assert werkbank_pruefen.gespeicherte_hinweise(d) == [], fassung
+    for key in (f"person_{art}_f", f"person_{art}_2", f"person_{art}_f2x", f"person_{art}", f"person_{art}_f-2"):
+        assert werkbank_pruefen.gespeicherte_hinweise(_mit_video(2, (key, WIDERRUF_SATZ))) == [], key
+
+
+def test_unbekannter_schluessel_bleibt_unsichtbar(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    _vier(a)
+    for key in ("lippen_2026_12_15", "person_2026_12_15", "figur_2026_12_15", "lippen_wartet_x_2026_12_15",
+                "unbekannt_2026_12_15", "person_geloescht_f2"):
+        d = _mit_video(2, (key, LIPPEN_SATZ), staende=("fertig", "text_ok"))
+        assert werkbank_pruefen.gespeicherte_hinweise(d) == [], key
+        a.zaehler = d["werkbank"]
+        assert _hinweis_zeile(LIPPEN_SATZ) not in _seite(c), key
+
+
 def test_stimme_skript_schickt_einmal():
     skript = werkbank_pruefen.SKRIPT_DATEI.read_text(encoding="utf-8")
     teil = skript[skript.index("function einmalSenden"):]

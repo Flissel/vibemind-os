@@ -1345,3 +1345,210 @@ def test_lippen_lauf_klar_unter_der_frist_markierter_ordner():
     """Ein Lippen-Lauf haelt die Marke hoechstens WARTEN_MAX_S + ZEIT_S lang ohne Auffrischen; die Frist der
     markierten Ordner (LIPPEN_RESTE_S) liegt mindestens zehn Minuten darueber."""
     assert wa.lippen.WARTEN_MAX_S + wa.lippen.ZEIT_S + 600 <= wa.LIPPEN_RESTE_S
+
+
+# --- Addendum A2 (F19): Vermerk der Personen je Auftrag und Hinweis am fertigen Video ------------------------------
+
+def _person_szene_fertig(F, tmp_path, api=None, **mehr):
+    """Eine Szene mit Person bis zur Meldung des Clips (Render-Attrappe, Lippen bereit)."""
+    api = api or _api(SETUP_PERSON)
+    kw = dict(figur_felder=Felder(person_felder(tmp_path)), lippen_bereit=lambda: True, personen=lambda: None,
+              **{**F, "rendern": Render(), **mehr})
+    return api, ein_durchlauf(api, **kw)
+
+
+def test_vermerk_erst_nach_gemeldeter_personen_szene(F, tmp_path):
+    api, ergebnis = _person_szene_fertig(F, tmp_path)
+    assert ergebnis == "clip" and api.zaehlt("szene_clip") == 1
+    assert werkbank_ablage.personen_vermerkt(AID_A) == frozenset({(KENNUNG, FASSUNG)})
+    inhalt = werkbank_ablage.personen_datei(AID_A).read_text(encoding="utf-8")
+    assert NAME not in inhalt and "/" not in inhalt and "\\" not in inhalt     # nur Kennung und Fassung, kein Pfad
+
+
+def test_kein_vermerk_wenn_die_meldung_scheitert(F, tmp_path):
+    api = _api(SETUP_PERSON)
+    api.clip_fehler = ApiFehler(500, "kaputt")
+    _person_szene_fertig(F, tmp_path, api=api)
+    assert api.zaehlt("szene_clip") == 1 and werkbank_ablage.personen_vermerkt(AID_A) is None
+
+
+@pytest.mark.parametrize("setup", ["fehlt", SETUP_ABLAGE])
+def test_kein_vermerk_ohne_person(F, tmp_path, setup):
+    api = _api(setup)
+    felder = Felder({} if setup == "fehlt" else {"figur": "eule", "figur_name": "Eule", "schild": "Maskottchen",
+                                                  "figur_art": "mundbilder"})
+    assert ein_durchlauf(api, figur_felder=felder, lippen_bereit=lambda: True, personen=lambda: None,
+                         **{**F, "rendern": Render()}) == "clip"
+    assert werkbank_ablage.personen_vermerkt(AID_A) is None
+
+
+def test_vermerk_scheitert_still(F, tmp_path, monkeypatch):
+    def wirft_(*a, **k):
+        raise OSError("voll")
+    monkeypatch.setattr(wa.werkbank_ablage, "person_vermerken", wirft_)
+    api, ergebnis = _person_szene_fertig(F, tmp_path)
+    assert ergebnis == "clip" and api.zaehlt("szene_clip") == 1
+
+
+class Zusammen:
+    """Attrappe fuer fertigstellen: merkt, welche Hinweise an der Fake-API beim Aufruf schon gemeldet waren."""
+
+    def __init__(self, api):
+        self.api, self.hinweise_vorher, self.gerufen = api, None, 0
+
+    def __call__(self, melde_api, werk_):
+        self.gerufen += 1
+        self.hinweise_vorher = _hinweise(self.api)
+        return "video"
+
+
+def _fertiges_werk(fassung=0):
+    # video_veraltet: auch eine spaetere Fassung wird zusammengefuegt (sonst nur die erste)
+    return werk(AID_A, "text_ok", alle_fertig=True, video_fassung=fassung, video_veraltet=fassung != 0,
+                szenen=[zeile(1, stand="fertig", variante=0, clip_datei="wb-0123abcd-s01-f0.mp4")])
+
+
+def _zusammen_lauf(F, monkeypatch, personen, fassung=0, api=None):
+    api = api or FakeApi([_fertiges_werk(fassung)])
+    zusammen = Zusammen(api)
+    r = ein_durchlauf(api, fertigstellen=zusammen, personen=personen, **F)
+    assert zusammen.gerufen == 1                                          # das Video wird immer zusammengefuegt
+    return api, zusammen, r
+
+
+def test_widerrufene_person_hinweis_vor_dem_video(F, monkeypatch):
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+    api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset({("andere", "e" * 64)}), fassung=1)
+    assert r == "video"                                                   # das Video wird trotzdem gemeldet
+    erwartet = [("person_widerrufen_f2", wa.SATZ_PERSON_WIDERRUFEN)]
+    assert zusammen.hinweise_vorher == erwartet and _hinweise(api) == erwartet
+    assert KENNUNG not in wa.SATZ_PERSON_WIDERRUFEN and NAME not in wa.SATZ_PERSON_WIDERRUFEN
+
+
+def test_andere_fassung_derselben_person_gilt_als_widerrufen(F, monkeypatch):
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+    api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset({(KENNUNG, "e" * 64)}))
+    assert r == "video" and [k for k, _ in _hinweise(api)] == ["person_widerrufen_f1"]
+
+
+def test_gueltige_person_kein_hinweis(F, monkeypatch):
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+    api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset({(KENNUNG, FASSUNG), ("andere", "e" * 64)}))
+    assert r == "video" and _hinweise(api) == [] and zusammen.hinweise_vorher == []
+
+
+@pytest.mark.parametrize("antwort", [None, [("x", "y")], RuntimeError("weg"), RecursionError()])
+def test_nicht_lesbare_liste_anderer_hinweis(F, monkeypatch, antwort):
+    """Dieselbe Regel wie das stuendliche Aufraeumen: nur eine frozenset ist lesbar; None, alles andere und jede
+    Ausnahme heissen nicht lesbar."""
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+
+    def personen():
+        if isinstance(antwort, BaseException):
+            raise antwort
+        return antwort
+    api, zusammen, r = _zusammen_lauf(F, monkeypatch, personen)
+    erwartet = [("person_ungeprueft_f1", wa.SATZ_PERSON_UNGEPRUEFT)]
+    assert r == "video" and zusammen.hinweise_vorher == erwartet and _hinweise(api) == erwartet
+
+
+@pytest.mark.parametrize("inhalt", [None, b"", b"kaputt", b"[[1, 2]]"])
+def test_fehlender_oder_kaputter_vermerk_ohne_hinweis(F, monkeypatch, inhalt):
+    if inhalt is not None:
+        datei = werkbank_ablage.personen_datei(AID_A)
+        datei.parent.mkdir(parents=True, exist_ok=True)
+        datei.write_bytes(inhalt)
+    gefragt = []
+    api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: gefragt.append(1) or frozenset())
+    assert r == "video" and _hinweise(api) == [] and len(gefragt) == 1   # nur das stuendliche Aufraeumen fragte
+
+
+def test_pruefung_wirft_nie(F, monkeypatch):
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+
+    def wirft_(*a, **k):
+        raise OSError("weg")
+    monkeypatch.setattr(wa.werkbank_ablage, "personen_vermerkt", wirft_)
+    api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset())
+    assert r == "video" and _hinweise(api) == []
+
+
+def test_hinweis_scheitert_video_kommt_trotzdem(F, monkeypatch):
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+    api = FakeApi([_fertiges_werk()])
+
+    def hinweis(aid, key, satz):
+        raise ApiFehler(500, "kaputt")
+    api.hinweis = hinweis
+    _, _, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset(), api=api)
+    assert r == "video"
+
+
+def test_hinweis_am_video_erscheint_auf_der_pruefseite(F, monkeypatch):
+    """Die Schluessel, die der Arbeiter schreibt, zeigt die Pruefseite, sobald das Video gemeldet ist (Fassung n)."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+    for personen, satz in ((lambda: frozenset(), wa.SATZ_PERSON_WIDERRUFEN), (lambda: None, wa.SATZ_PERSON_UNGEPRUEFT)):
+        api, _, r = _zusammen_lauf(F, monkeypatch, personen, fassung=1)
+        hinweise = [{"key": k, "satz": s} for k, s in _hinweise(api)]
+        vorher = {"werk": {"video_fassung": 1, "szenen": []}, "werkbank": {"hinweise": hinweise}}
+        nachher = {"werk": {"video_fassung": 2, "szenen": []}, "werkbank": {"hinweise": hinweise}}
+        assert werkbank_pruefen.gespeicherte_hinweise(vorher) == []          # noch nicht gemeldet
+        assert werkbank_pruefen.gespeicherte_hinweise(nachher) == [satz]
+
+
+def test_hinweise_der_figur_erscheinen_auf_der_pruefseite():
+    """Die Schluessel der Hinweise zu Lippen, Person und Bildfigur (mit Tag) kennt die Pruefseite."""
+    from spaces.marketing.api.oberflaeche import werkbank_pruefen
+    for vorsilbe in ("lippen_wartet", "person_nicht_bereit", "lippen_ausgefallen", "lippen_gekappt",
+                     "figur_nicht_bereit"):
+        key = f"{vorsilbe}_{date.today():%Y_%m_%d}"
+        d = {"werk": {"szenen": [{"nr": 1, "stand": "text_ok"}]},
+             "werkbank": {"hinweise": [{"key": key, "satz": "S."}]}}
+        assert werkbank_pruefen.gespeicherte_hinweise(d) == ["S."], key
+
+
+# --- Addendum A3: kein Aufraeumen sieht einen Ordner ausserhalb der Testordner ------------------------------------
+
+def test_aufraeumen_wie_im_betrieb_sieht_nur_testordner(F, monkeypatch, tmp_path_factory):
+    """Das stuendliche Aufraeumen so gerufen wie im Durchlauf, ohne eingespritztes `ordner` und ohne einen Pfad dieses
+    Tests: jeder Ordner, den es ansieht, liegt unter dem Testordner (conftest lenkt LOCALAPPDATA,
+    WERKBANK_FIGUREN_ABLAGE und die Spiegel dorthin)."""
+    basis = tmp_path_factory.getbasetemp().resolve()
+    gesehen, an = [], [False]
+    echt_scandir, echt_iterdir, echt_listdir = os.scandir, Path.iterdir, os.listdir
+
+    def scandir(pfad="."):
+        if an[0]:
+            gesehen.append(Path(pfad))
+        return echt_scandir(pfad)
+
+    def iterdir(self):
+        if an[0]:
+            gesehen.append(Path(self))
+        return echt_iterdir(self)
+
+    def listdir(pfad="."):
+        if an[0]:
+            gesehen.append(Path(pfad))
+        return echt_listdir(pfad)
+    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    monkeypatch.setattr(os, "listdir", listdir)
+    echt_aufraeumen = wa._personen_aufraeumen
+
+    def beobachtet(c):
+        an[0] = True
+        try:
+            echt_aufraeumen(c)
+        finally:
+            an[0] = False
+    monkeypatch.setattr(wa, "_personen_aufraeumen", beobachtet)
+    ohne_ordner = {k: v for k, v in F.items() if k != "ordner"}
+    for o in (wa.arbeitsordner("0123abcd", 1).parent.parent, wa.video_figuren.ablage()):
+        o.mkdir(parents=True, exist_ok=True)                           # damit die Aufraeumer hineinsehen
+    assert ein_durchlauf(FakeApi([]), personen=lambda: frozenset(), **ohne_ordner) == "leer"
+    wurzeln = {wa.arbeitsordner("0123abcd", 1).parent.parent.resolve(), wa.video_figuren.ablage().resolve()}
+    assert wurzeln <= {p.resolve() for p in gesehen}                    # alle Aufraeumer liefen
+    draussen = [p for p in gesehen if not p.resolve().is_relative_to(basis)]
+    assert draussen == []

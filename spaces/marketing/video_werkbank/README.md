@@ -216,10 +216,10 @@ raeumt er bei einer gueltigen Person erst nach `video_figuren.LIPPEN_REST_SEKUND
 Wartet eine Szene mit behaltenem Ton, gelten ihr Ton und der Ordner des Auftrags als benutzt
 (`werkbank_ablage.ton_benutzt`, `auftrag_benutzt`): Die Frist des taeglichen Aufraeumens zaehlt ab dem Warten.
 
-Die Hinweise dieser Tabelle legt der Arbeiter am Werk ab. Die Pruefseite zeigt sie in diesem Stand nicht: Sie zeigt
-gespeicherte Hinweise nur fuer die Schluessel, die `api/oberflaeche/werkbank_pruefen.gespeicherte_hinweise` kennt, und
-`lippen_wartet_*`, `lippen_ausgefallen_*`, `lippen_gekappt_*`, `person_nicht_bereit_*` und `figur_nicht_bereit_*`
-gehoeren nicht dazu (offener Punkt).
+Die Hinweise dieser Tabelle legt der Arbeiter am Werk ab, die Pruefseite zeigt den gespeicherten Satz
+(`api/oberflaeche/werkbank_pruefen.gespeicherte_hinweise`): `lippen_wartet_*` und `person_nicht_bereit_*` am Tag des
+Hinweises, solange eine Szene wartet; `lippen_ausgefallen_*`, `lippen_gekappt_*` und `figur_nicht_bereit_*` nur am Tag
+des Hinweises; `person_widerrufen_f<n>` und `person_ungeprueft_f<n>` (unten) solange das Video die Fassung `n` ist.
 
 **Kopien einer Person und Widerruf.** Der Arbeiter liest beim Start und danach hoechstens stuendlich die Liste der
 Personen und entfernt jede, die nicht mehr darin steht, aus dem Zwischenspeicher; eine nicht lesbare Liste loescht
@@ -237,9 +237,14 @@ Ordner-Aufraeumer laufen auch, wenn die Liste der Personen nicht lesbar ist.
 
 Widerruf an der Markenseite: Lag der Clip nicht in der Ablage dieser `marketing-api` oder blieb er liegen, sagt die
 Seite das statt „geloescht“ (`m_widerrufen_anderswo`), und das Log warnt ohne Kennung und Namen. Der Satz am Widerruf
-sagt, dass fertige Videos bleiben und Videos in Arbeit die schon gebauten Szenen mit der Person behalten. Ein Hinweis
-am fertigen Video, dass es eine inzwischen widerrufene Person zeigt, ist nicht gebaut (offener Punkt). Das Formular
-fuer Personen zeigt die Seite erst, wenn es die Funktion aus Migration 121 gibt (`video_setup.personen_eingerichtet`).
+sagt, dass fertige Videos bleiben und Videos in Arbeit die schon gebauten Szenen mit der Person behalten. Nach jeder
+gemeldeten Szene mit Person vermerkt der Arbeiter Kennung und Fassung im Ordner des Auftrags
+(`<aid8>\personen.json`, `werkbank_ablage.person_vermerken`); direkt vor dem Zusammenfuegen vergleicht
+`_personen_pruefen` den Vermerk mit der Liste der gueltigen Personen (dieselbe Abfrage und Regel wie das stuendliche
+Aufraeumen) und gibt `person_widerrufen_f<n>` oder, bei nicht lesbarer Liste, `person_ungeprueft_f<n>`. Das ist nur
+ein Hinweis, das Video wird trotzdem gemeldet; das taegliche Aufraeumen nimmt den Vermerk nach der Frist des
+behaltenen Tons mit. Das Formular fuer Personen zeigt die Seite erst, wenn es die Funktion aus Migration 121 gibt
+(`video_setup.personen_eingerichtet`).
 Zeiten und Rueckweg: `docs/operations/2026-12-24-avatar-lippen-ausrollen.md`.
 
 ## Probe nachspielen

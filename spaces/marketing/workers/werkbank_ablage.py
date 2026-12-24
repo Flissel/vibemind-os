@@ -8,11 +8,14 @@ Kennung ohne Bindestriche):
   ueber diesen Ordner (``video_bild.finden(..., auftrag_ordner=...)``), nie ueber einen eingerichteten Bildordner.
 - ``<aid8>/ton/s<NN>``: Ton einer Reel-Szene nach dem Hochladen (alle WAV-Dateien, ``ablauf.json`` und ``ton.json``),
   damit die Szene spaeter mit einem neuen Bild gerendert werden kann, ohne neu zu sprechen.
+- ``<aid8>/personen.json``: Vermerk der Personen (nur Kennung und Fassung), deren Szene fuer diesen Auftrag gemeldet
+  wurde; der Arbeiter vergleicht ihn vor dem Zusammenfuegen mit den gueltigen Personen (Schlusswelle F19).
 
 ``ton.json`` = ``{"meta": <dict des Aufrufers>, "gesprochen": {...}}``; ``gesprochen`` traegt jedes Feld von
 ``video_stimme.Gesprochen`` und seinen Saetzen, ``wav`` und ``aufnahme`` nur als Dateinamen, nie als Pfad.
 ``ton_sichern`` baut das Ziel erst daneben (``<ziel>.teil``) und tauscht es dann als Ganzes aus; ``ton_laden`` wirft
-nie und gibt bei fehlender oder kaputter Ablage ``None``. ``aufraeumen`` loescht nur Ordner ``ton`` und ``auftrag``.
+nie und gibt bei fehlender oder kaputter Ablage ``None``. ``aufraeumen`` loescht nur Ordner ``ton`` und ``auftrag``
+und den Vermerk ``personen.json``.
 
 Dieses Modul importiert den Arbeiter nicht (der Arbeiter importiert die Ablage) und schreibt nichts ausser in den
 genannten Ordnern."""
@@ -296,8 +299,9 @@ def _neueste(ordner: Path) -> float:
 
 def aufraeumen(jetzt: float, tage: int = 14) -> int:
     """Loescht unter ``wurzel()`` je Auftrag die Ordner ``ton`` und ``auftrag``, deren neueste Datei aelter als
-    ``tage`` Tage ist (gemessen an ``jetzt``, Sekunden seit 1970). Rueckgabe: Zahl der geloeschten Ordner. Alles
-    andere (Arbeitsordner der Szenen, Dateien, Verknuepfungen) bleibt; ein Fehler betrifft nur seinen Ordner."""
+    ``tage`` Tage ist (gemessen an ``jetzt``, Sekunden seit 1970), und den Vermerk ``personen.json``, der aelter ist
+    (_vermerk_aufraeumen). Rueckgabe: Zahl der geloeschten Ordner. Alles andere (Arbeitsordner der Szenen, Dateien,
+    Verknuepfungen) bleibt; ein Fehler betrifft nur seinen Ordner oder Vermerk."""
     grenze = float(jetzt) - int(tage) * _TAG_S
     try:
         auftraege = sorted(wurzel().iterdir())
@@ -316,4 +320,95 @@ def aufraeumen(jetzt: float, tage: int = 14) -> int:
                 geloescht += 1
             except OSError as e:
                 LOG.warning("Alter Ordner %s liess sich nicht entfernen (%s)", name, type(e).__name__)
+        _vermerk_aufraeumen(auftrag / PERSONEN_DATEI, grenze)
     return geloescht
+
+
+# --- Vermerk der Personen eines Auftrags (Schlusswelle F19) ---------------------------------------------------------
+
+PERSONEN_DATEI = "personen.json"
+_VERMERK_MAX = 64 * 1024              # mehr ist kein Vermerk des Arbeiters
+_KENNUNG = re.compile(r"[a-z0-9_]{1,30}")      # wie video_figuren.KENNUNG_MUSTER
+_FASSUNG = re.compile(r"[0-9a-f]{64}")         # wie video_figuren.FASSUNG_MUSTER
+
+
+def personen_datei(aid: str) -> Path:
+    """Vermerk der Personen, deren Szene fuer diesen Auftrag gemeldet wurde: ``wurzel() / aid8 / "personen.json"``,
+    eine Liste ``[[kennung, fassung], ...]``. Nur Kennung und Fassung, nie ein Name."""
+    return wurzel() / _aid8(aid) / PERSONEN_DATEI
+
+
+def _paar_ok(kennung: object, fassung: object) -> bool:
+    return (isinstance(kennung, str) and isinstance(fassung, str) and bool(_KENNUNG.fullmatch(kennung))
+            and bool(_FASSUNG.fullmatch(fassung)))
+
+
+def _vermerk_lesen(datei: Path) -> frozenset | None:
+    if _verweis(datei.parent.parent) or _verweis(datei.parent) or not stat.S_ISREG(os.lstat(datei).st_mode):
+        return None
+    if os.lstat(datei).st_size > _VERMERK_MAX:
+        return None
+    daten = json.loads(datei.read_bytes().decode("utf-8"))
+    if not isinstance(daten, list):
+        return None
+    paare = set()
+    for eintrag in daten:
+        if not (isinstance(eintrag, list) and len(eintrag) == 2 and _paar_ok(eintrag[0], eintrag[1])):
+            return None
+        paare.add((eintrag[0], eintrag[1]))
+    return frozenset(paare)
+
+
+def personen_vermerkt(aid: str) -> frozenset | None:
+    """Die vermerkten Personen ``{(kennung, fassung), ...}``. None, wenn es keinen Vermerk gibt, er kaputt ist (kein
+    JSON, kein gueltiges Paar) oder er oder ein Ordner darueber eine Verknuepfung ist. Wirft nie."""
+    try:
+        datei = personen_datei(aid)
+        if not os.path.lexists(datei):
+            return None
+        return _vermerk_lesen(datei)
+    except Exception as e:  # noqa: BLE001 - ein kaputter Vermerk haelt den Arbeiter nie auf
+        LOG.info("Vermerk der Personen nicht lesbar (%s)", type(e).__name__)
+        return None
+
+
+def person_vermerken(aid: str, kennung: str, fassung: str) -> bool:
+    """Nimmt die Person (Kennung und Fassung) in den Vermerk des Auftrags auf; ein kaputter Vermerk wird ersetzt.
+    Geschrieben wird daneben (``.teil``) und dann getauscht. Nichts geschieht bei einer ungueltigen Kennung oder
+    Fassung, oder wenn der Ordner des Auftrags, die Ablage oder der Vermerk eine Verknuepfung ist (False). Wirft nie."""
+    try:
+        if not _paar_ok(kennung, fassung):
+            return False
+        datei = personen_datei(aid)
+        if _verweis(datei.parent.parent) and os.path.lexists(datei.parent.parent):
+            return False
+        datei.parent.mkdir(parents=True, exist_ok=True)
+        if _verweis(datei.parent.parent) or _verweis(datei.parent):
+            return False
+        if os.path.lexists(datei) and (_verweis(datei) or not stat.S_ISREG(os.lstat(datei).st_mode)):
+            return False
+        try:
+            alt = _vermerk_lesen(datei) if os.path.lexists(datei) else None
+        except (OSError, ValueError):
+            alt = None
+        paare = sorted((alt or frozenset()) | {(kennung, fassung)})
+        teil = _neben(datei, _TEIL)
+        teil.write_text(json.dumps([list(p) for p in paare]), encoding="utf-8")
+        os.replace(teil, datei)
+        return True
+    except Exception as e:  # noqa: BLE001 - ein Vermerk haelt den Arbeiter nie auf
+        LOG.info("Person nicht vermerkt (%s)", type(e).__name__)
+        return False
+
+
+def _vermerk_aufraeumen(datei: Path, grenze: float) -> None:
+    """Loescht den Vermerk eines Auftrags, wenn er eine echte Datei und aelter als ``grenze`` ist (dieselbe Frist wie
+    Ton und Ordner des Auftrags). Eine Verknuepfung oder eine Datei aus der Zukunft bleibt. Wirft nie."""
+    try:
+        if not os.path.lexists(datei) or _verweis(datei):
+            return
+        st = os.lstat(datei)
+        if stat.S_ISREG(st.st_mode) and st.st_mtime < grenze:
+            os.remove(datei)
+    except OSError as e:
+        LOG.warning("Alter Vermerk der Personen liess sich nicht entfernen (%s)", type(e).__name__)

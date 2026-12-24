@@ -223,6 +223,100 @@ def test_aufraeumen_ohne_basis(tmp_path):
     assert werkbank_ablage.aufraeumen(2_000_000_000.0) == 0
 
 
+# --- Vermerk der Personen eines Auftrags (Schlusswelle F19) ------------------------------------------------------
+
+KENNUNG_P = "sprecherin"
+FASSUNG_P = "d" * 64
+
+
+def test_person_vermerken_und_lesen(lokal):
+    assert werkbank_ablage.personen_vermerkt(AID) is None                           # noch kein Vermerk
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is True
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is True       # doppelt: einmal vermerkt
+    assert werkbank_ablage.person_vermerken(AID, "zweite", "e" * 64) is True
+    datei = lokal / "VibeMind" / "werkbank" / AID8 / werkbank_ablage.PERSONEN_DATEI
+    assert werkbank_ablage.personen_datei(AID) == datei
+    assert json.loads(datei.read_text(encoding="utf-8")) == [["sprecherin", FASSUNG_P], ["zweite", "e" * 64]]
+    assert werkbank_ablage.personen_vermerkt(AID) == frozenset({(KENNUNG_P, FASSUNG_P), ("zweite", "e" * 64)})
+    assert [p.name for p in datei.parent.iterdir()] == [werkbank_ablage.PERSONEN_DATEI]   # kein Rest daneben
+
+
+@pytest.mark.parametrize("kennung, fassung", [("", FASSUNG_P), ("A b", FASSUNG_P), ("../x", FASSUNG_P),
+                                              (KENNUNG_P, "x" * 64), (KENNUNG_P, "d" * 63), (None, FASSUNG_P),
+                                              (KENNUNG_P, None)])
+def test_person_vermerken_nur_kennung_und_fassung(lokal, kennung, fassung):
+    assert werkbank_ablage.person_vermerken(AID, kennung, fassung) is False
+    assert not werkbank_ablage.personen_datei(AID).exists()
+
+
+@pytest.mark.parametrize("inhalt", [b"", b"kaputt", b"{}", b"[[\"sprecherin\"]]", b"[[\"sprecherin\", 3]]",
+                                    b"[[\"Sprecherin x\", \"" + b"d" * 64 + b"\"]]", b"\xff\xfe"])
+def test_kaputter_vermerk_heisst_keiner(lokal, inhalt):
+    datei = werkbank_ablage.personen_datei(AID)
+    datei.parent.mkdir(parents=True)
+    datei.write_bytes(inhalt)
+    assert werkbank_ablage.personen_vermerkt(AID) is None
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is True        # ersetzt ihn, wirft nie
+    assert werkbank_ablage.personen_vermerkt(AID) == frozenset({(KENNUNG_P, FASSUNG_P)})
+
+
+def test_vermerk_hinter_verknuepfung_wird_nie_geschrieben_noch_gelesen(lokal, tmp_path):
+    fremd = tmp_path / "fremd"
+    fremd.mkdir()
+    (fremd / werkbank_ablage.PERSONEN_DATEI).write_text(json.dumps([[KENNUNG_P, FASSUNG_P]]), encoding="utf-8")
+    basis = werkbank_ablage.wurzel()
+    basis.mkdir(parents=True)
+    try:
+        os.symlink(fremd, basis / AID8, target_is_directory=True)
+    except OSError:
+        pytest.skip("Verknuepfungen sind hier nicht erlaubt")
+    assert werkbank_ablage.personen_vermerkt(AID) is None
+    assert werkbank_ablage.person_vermerken(AID, "zweite", "e" * 64) is False
+    assert json.loads((fremd / werkbank_ablage.PERSONEN_DATEI).read_text(encoding="utf-8")) == [[KENNUNG_P,
+                                                                                                FASSUNG_P]]
+
+
+def test_vermerk_ungueltige_kennung_des_auftrags():
+    assert werkbank_ablage.personen_vermerkt("../x") is None
+    assert werkbank_ablage.person_vermerken("../x", KENNUNG_P, FASSUNG_P) is False
+
+
+def test_aufraeumen_nimmt_den_vermerk_mit_dem_behaltenen_material():
+    """Der Vermerk geht im taeglichen Aufraeumen nach derselben Frist wie Ton und Ordner des Auftrags; ein junger
+    oder einer in der Zukunft bleibt. Nicht mitgezaehlt (die Zahl nennt Ordner)."""
+    jetzt = 2_000_000_000.0
+    basis = werkbank_ablage.wurzel()
+    alt = "aaaa1111-0000-0000-0000-000000000000"
+    jung = "bbbb2222-0000-0000-0000-000000000000"
+    zukunft = "cccc3333-0000-0000-0000-000000000000"
+    for aid in (alt, jung, zukunft):
+        assert werkbank_ablage.person_vermerken(aid, KENNUNG_P, FASSUNG_P) is True
+    (basis / "aaaa1111" / "ton" / "s01").mkdir(parents=True)
+    (basis / "aaaa1111" / "ton" / "s01" / "ton.json").write_text("{}", encoding="utf-8")
+    _alt_machen(basis / "aaaa1111", jetzt - 15 * TAG)
+    _alt_machen(basis / "bbbb2222", jetzt - 13 * TAG)
+    os.utime(werkbank_ablage.personen_datei(zukunft), (jetzt + TAG, jetzt + TAG))
+    assert werkbank_ablage.aufraeumen(jetzt) == 1                                   # nur der Ordner ton
+    assert not werkbank_ablage.personen_datei(alt).exists()
+    assert werkbank_ablage.personen_vermerkt(jung) is not None
+    assert werkbank_ablage.personen_vermerkt(zukunft) is not None
+
+
+def test_aufraeumen_laesst_vermerk_hinter_verknuepfung(tmp_path):
+    jetzt = 2_000_000_000.0
+    fremd = tmp_path / "fremd_vermerk"
+    fremd.write_text("[]", encoding="utf-8")
+    os.utime(fremd, (jetzt - 30 * TAG, jetzt - 30 * TAG))
+    ordner = werkbank_ablage.wurzel() / AID8
+    ordner.mkdir(parents=True)
+    try:
+        os.symlink(fremd, ordner / werkbank_ablage.PERSONEN_DATEI)
+    except OSError:
+        pytest.skip("Verknuepfungen sind hier nicht erlaubt")
+    werkbank_ablage.aufraeumen(jetzt)
+    assert fremd.is_file() and os.path.lexists(ordner / werkbank_ablage.PERSONEN_DATEI)
+
+
 def test_ton_benutzt_zaehlt_die_frist_ab_jetzt(tmp_path):
     jetzt = 2_000_000_000.0
     ziel = werkbank_ablage.ton_ordner(AID, 1)

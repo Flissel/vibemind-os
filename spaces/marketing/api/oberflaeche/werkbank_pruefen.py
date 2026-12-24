@@ -1145,8 +1145,19 @@ def zaehler_kaputt_heute(d: dict) -> bool:
 _NUR_LOKAL = re.compile(r"stimme_nur_lokal_(\d{4})_(\d{2})_(\d{2})")
 _SETUP_NICHT_LESBAR = re.compile(r"setup_nicht_lesbar_(\d{4})_(\d{2})_(\d{2})")
 _KONTO_STIMME = re.compile(r"stimme_konto_(\d{4})_(\d{2})_(\d{2})_[a-z0-9]{1,24}")
-_TAG_HINWEISE = (_NUR_LOKAL, _SETUP_NICHT_LESBAR, _KONTO_STIMME)     # gelten nur am Tag aus dem Schluessel
-_WARTEN_HINWEISE = (_SETUP_NICHT_LESBAR, _KONTO_STIMME)               # dazu nur, solange eine Szene wartet
+# Figur einer Person und Lippen-Bewegung (Plan 2026-12-24-avatar-lippen): das Video wartet ...
+_LIPPEN_WARTET = re.compile(r"lippen_wartet_(\d{4})_(\d{2})_(\d{2})")
+_PERSON_NICHT_BEREIT = re.compile(r"person_nicht_bereit_(\d{4})_(\d{2})_(\d{2})")
+# ... oder eine Szene entstand ohne Lippen-Bewegung oder ohne Figur
+_LIPPEN_AUSGEFALLEN = re.compile(r"lippen_ausgefallen_(\d{4})_(\d{2})_(\d{2})")
+_LIPPEN_GEKAPPT = re.compile(r"lippen_gekappt_(\d{4})_(\d{2})_(\d{2})")
+_FIGUR_NICHT_BEREIT = re.compile(r"figur_nicht_bereit_(\d{4})_(\d{2})_(\d{2})")
+_TAG_HINWEISE = (_NUR_LOKAL, _SETUP_NICHT_LESBAR, _KONTO_STIMME,     # gelten nur am Tag aus dem Schluessel
+                 _LIPPEN_WARTET, _PERSON_NICHT_BEREIT, _LIPPEN_AUSGEFALLEN, _LIPPEN_GEKAPPT, _FIGUR_NICHT_BEREIT)
+_WARTEN_HINWEISE = (_SETUP_NICHT_LESBAR, _KONTO_STIMME,               # dazu nur, solange eine Szene wartet
+                    _LIPPEN_WARTET, _PERSON_NICHT_BEREIT)
+# Das Video der Fassung n zeigt eine Person, deren Einwilligung widerrufen ist oder sich nicht pruefen liess
+_PERSON_IM_VIDEO = re.compile(r"person_(?:widerrufen|ungeprueft)_f([0-9]{1,9})")
 SZENE_WARTET = ("text_ok", "wird_erzeugt")      # Staende, aus denen der Arbeiter eine Szene zum Sprechen nimmt
 _MOTIV_HINWEIS = re.compile(r"motiv_(?:neu|fehlt)_([0-9a-f]{8})_f([0-9]{1,9})")
 KURZFORM_HINWEIS = "kurzform_"
@@ -1181,6 +1192,12 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
       Sprech-Rechner nicht, das Video wartet): nur am selben Tag und nur, solange eine Szene des Werks in text_ok
       oder wird_erzeugt steht (SZENE_WARTET). Sonst ist die Ursache weg (ein einzelner Fehlschlag, eine andere Stimme
       an der Marke) oder das Video hat nichts mehr zu sprechen.
+    - Figur einer Person und Lippen-Bewegung: lippen_wartet_<JJJJ_MM_TT> und person_nicht_bereit_<JJJJ_MM_TT> (das
+      Video wartet) wie setup_nicht_lesbar; lippen_ausgefallen_, lippen_gekappt_ und figur_nicht_bereit_<JJJJ_MM_TT>
+      (eine Szene ohne Lippen-Bewegung oder ohne Figur) wie stimme_nur_lokal, nur am selben Tag.
+    - person_widerrufen_f<n> und person_ungeprueft_f<n> (das Video zeigt eine Person, deren Einwilligung widerrufen
+      ist oder sich nicht pruefen liess): solange das Video des Werks die Fassung n ist (video_fassung), also ab der
+      Meldung dieses Videos bis zu einem neuen.
 
     Jeder Satz einmal, gekuerzt wie die API ihn annimmt, in der Reihenfolge der Ablage; escaped wird beim Einsetzen."""
     zaehler = d.get("werkbank") if isinstance(d.get("werkbank"), dict) else {}
@@ -1197,6 +1214,7 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
         if not satz or satz in saetze:
             continue
         motiv = _MOTIV_HINWEIS.fullmatch(key)
+        person = _PERSON_IM_VIDEO.fullmatch(key)
         if key == BILDER_FEHLEN_HINWEIS:
             gilt = fehlen_gilt
         elif key == DATENBANK_HINWEIS:
@@ -1207,6 +1225,8 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
             gilt = True
         elif motiv:
             gilt = _motiv_hinweis_gilt(karte, motiv[1], int(motiv[2]))
+        elif person:
+            gilt = _ganz(werk.get("video_fassung")) == int(person[1])
         else:
             tag = next((t for t in (m.fullmatch(key) for m in _TAG_HINWEISE) if t), None)
             gilt = bool(tag) and (int(tag[1]), int(tag[2]), int(tag[3])) == (heute.year, heute.month, heute.day)
@@ -1284,7 +1304,7 @@ def _hinweise(k: Kontext, d: dict, werk: dict, gesendet: bool, meldung_m: str) -
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "zaehler_kaputt"))}</p>')
     for name in stimmen_fehlen_heute(d):                 # Brief 9: gewaehlte Stimme am Sprech-Rechner nicht eingetragen
         teile.append(f'<p class="hinweis">{e(k.t(TEXTE, "stimme_fehlt", name=name))}</p>')
-    for satz in gespeicherte_hinweise(d):                # Reel-Weg, nur lokal, Stimme der Marke: Satz des Arbeiters
+    for satz in gespeicherte_hinweise(d):                # Reel-Weg, nur lokal, Stimme, Figur: Satz des Arbeiters
         teile.append(f'<p class="hinweis">{e(satz)}</p>')
     # Bild neu (120): solange ein Bild aussteht, geht das Reel nicht an Sales (fertig_erlaubt, pult_an_sales). Nur
     # solange das Video offen ist und die Gliederung steht; waehrend der ersten Gliederung gibt es kein Video.
