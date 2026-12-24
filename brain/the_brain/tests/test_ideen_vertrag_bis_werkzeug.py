@@ -485,6 +485,9 @@ def _hauptlauf() -> int:
         ("idea.root", abk.loese("Mach Druckerei Preise auch zur Wurzel", app)["argumente"]),
         ("idea.root", abk.loese("Preise Druckerei ist keine Wurzel mehr", app)["argumente"]),
         ("idea.root", abk.loese("Lösche die festgelegte Wurzel", app)["argumente"]),
+        # Einordnung (ideas.category) setzen und wieder wegnehmen; der leere Wert kommt durch jede Schicht.
+        ("idea.einordnen", abk.loese("Ordne diese Bubble als Marketing ein", app)["argumente"]),
+        ("idea.einordnen", abk.loese("Nimm die Einordnung dieser Bubble weg", app)["argumente"]),
         ("bubble.promote", abk.loese("Befördere diese Bubble",
                                      {**app, "bubble": {"id": "b0b1e004", "title": "Stadtfest"}})["argumente"]),
         # Dokument-Karte (core/ideen_dokument): das Gehirn schreibt sie am Ende eines White Papers.

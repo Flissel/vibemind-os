@@ -78,6 +78,7 @@ def _lauf(monkeypatch, hop, *, executor=None, validator=None):
     ("idea.rate_reason", "brain-ideas", "bewertung_begruenden"),
     ("idea.rate_reason_delete", "brain-ideas", "bewertung_entfernen"),
     ("idea.delete", "brain-ideas", "idea_delete"),
+    ("idea.einordnen", "brain-ideas", "bubble_einordnung"),
     ("bubble.rate", "brain-bubbles", "bubble_rate"),
     ("bubble.delete", "brain-bubbles", "bubble_delete"),
     ("bubble.promote", "brain-bubbles", "bubble_promote"),
@@ -108,6 +109,20 @@ def test_schreibender_schritt_schickt_nur_kennungen_und_wird_nachgeprueft(monkey
         "kind": "truth:supabase_ideen_fest", "on_fail": "block", "require_verified": True,
         "postcondition": {"check": "supabase_ideen_fest", "ereignis": "idea.rate"},
     }, argumente)]
+
+
+@pytest.mark.parametrize("einordnung", ["marketing", ""])
+def test_einordnung_kommt_auch_leer_beim_werkzeug_an(monkeypatch, einordnung) -> None:
+    validator = _Validator()
+    argumente = {"bubble_id": "bub1", "einordnung": einordnung}
+
+    result, built, executor = _lauf(monkeypatch, _hop("idea.einordnen", argumente), validator=validator,
+                                    executor=_Executor(_quittung(argumente)))
+
+    assert result.ok is True, result.error
+    assert built == ["mcp:brain-ideas:spaces-ideas:bubble_einordnung"]
+    assert executor.calls == [(argumente, None)]
+    assert validator.calls[0][1] == argumente
 
 
 def _befoerdern_bestaetigt(bubble_id: str) -> dict:
@@ -275,7 +290,8 @@ def test_plan_started_nennt_den_space_des_ersten_schritts() -> None:
 
 
 def test_ausfuehrer_haengt_die_plan_kennung_an_die_neuen_schreibenden_werkzeuge() -> None:
-    for werkzeug in ("idea_format", "idea_arrange", "idea_auto_link", "idea_rate", "bewertung_begruenden"):
+    for werkzeug in ("idea_format", "idea_arrange", "idea_auto_link", "idea_rate", "bewertung_begruenden",
+                     "bubble_einordnung"):
         executor = McpExecutor(f"mcp:brain-ideas:spaces-ideas:{werkzeug}")
         assert executor._mit_aenderung_id({"id": "n1"}, "plan_7")["aenderung_id"] == "plan_7"
     assert "aenderung_id" not in McpExecutor("mcp:brain-ideas:spaces-ideas:idea_list")._mit_aenderung_id({}, "plan_7")

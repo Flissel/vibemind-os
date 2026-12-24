@@ -34,6 +34,8 @@ GRUPPEN_MAX = 12          # wie GROUP_MAX im Ideen-Server
 GRUPPEN_NAME_ZEICHEN = 60
 WURZELN_MAX = 10          # wie ROOT_MAX im Ideen-Server
 WURZEL_ARTEN = ("setzen", "dazu", "weg")
+# Wie BUBBLE_CATEGORIES im Ideen-Server; "" nimmt die Einordnung weg.
+EINORDNUNGEN = ("", "marketing", "crowdfunding", "code_project", "research", "general")
 
 FESTE_EREIGNISSE: dict[str, dict[str, Any]] = {
     "idea.create": {
@@ -113,6 +115,13 @@ FESTE_EREIGNISSE: dict[str, dict[str, Any]] = {
         "pflicht": {"bubble_id": _K},
         "wahl": {"id": _K, "art": ("wahl", WURZEL_ARTEN)},
         "braucht_id": ("dazu", "weg"),
+    },
+    # "Ordne diese Bubble als Marketing ein" / "Nimm die Einordnung dieser Bubble weg": ideas.category
+    # der offenen Bubble. Beide Felder sind Pflicht; ein leerer Wert ist ein Auftrag, kein fehlender.
+    "idea.einordnen": {
+        "werkzeug": "bubble_einordnung",
+        "pflicht": {"bubble_id": _K, "einordnung": ("wahl", EINORDNUNGEN)},
+        "wahl": {},
     },
     # "Lösche die Karte X": nur nach Rückfrage und "Ja, löschen" (core/loesch_bestaetigung; der
     # Schlüssel wird im Plan-Ausführer eingelöst und abgelegt). Der Server nimmt die Verbindungen
@@ -472,6 +481,13 @@ def nachpruefung(event_id: str, argumente: Any, raw_result: Any) -> tuple[Option
         return None, ungueltig
     if event_id == "idea.root":
         return _wurzel_erwartung(argumente, inhalt)
+    if event_id == "idea.einordnen":
+        # Die Quittung nennt "" beim Wegnehmen; in der Spalte steht dann nichts (null).
+        if (inhalt.get("bubble_id") != argumente["bubble_id"]
+                or inhalt.get("einordnung") != argumente["einordnung"]):
+            return None, ungueltig
+        return {"art": "zeile", "tabelle": "ideas", "id": argumente["bubble_id"],
+                "felder": {"category": argumente["einordnung"] or None}}, ""
     if event_id == "idea.rate_reason":
         eintrag = inhalt.get("bewertung")
         if (inhalt.get("bubble_id") != argumente["bubble_id"] or not isinstance(eintrag, dict)

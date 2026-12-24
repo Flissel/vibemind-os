@@ -107,6 +107,7 @@ spaces:
         - bewertung_entfernen
         - idea_document
         - bubble_wurzel
+        - bubble_einordnung
         - idea_group
         - bubble_bewertung
         - bewertung_todo
@@ -220,6 +221,12 @@ spaces:
       idea.root:
         tool: bubble_wurzel
         required_params: [bubble_id]
+        required_provenance: [approval_ref, cost_ref]
+        execution: { kind: mcp, server: spaces-ideas }
+      # "Ordne diese Bubble als Marketing ein": Einordnung der offenen Bubble (ideas.category); "" nimmt sie weg.
+      idea.einordnen:
+        tool: bubble_einordnung
+        required_params: [bubble_id, einordnung]
         required_provenance: [approval_ref, cost_ref]
         execution: { kind: mcp, server: spaces-ideas }
       # Bewertungslauf (Stufe 1, 25.11.2026): "Bewerte diese Bubble" ist ein Lauf mit fuenf Sichten

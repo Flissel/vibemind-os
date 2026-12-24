@@ -25,7 +25,7 @@ from typing import Any, Mapping, Sequence
 
 
 SERVER_NAME = "spaces-ideas"
-SERVER_VERSION = "1.3.0"
+SERVER_VERSION = "1.4.0"
 PROTOCOL_VERSION = "2024-11-05"
 REQUEST_TIMEOUT_SECONDS = 15
 BUBBLE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$")
@@ -61,9 +61,14 @@ REASON_ENTRY_CAP = 50 # so viele Begruendungen haelt eine Bubble, die aeltesten 
 GROUP_MAX = 12  # so viele Gruppen nimmt idea_group
 ROOT_MAX = 10  # so viele festgelegte Wurzeln haelt eine Bubble (metadata.wurzeln, bubble_wurzel art "dazu")
 ROOT_ARTS = ("setzen", "dazu", "weg")
+# Erlaubte Werte von ideas.category (bubble_einordnung). Die Datenbank prueft sie nicht.
+BUBBLE_CATEGORIES = ("marketing", "crowdfunding", "code_project", "research", "general")
 GROUP_NAME_CHARS = 60
 GROUP_ROWS = 10  # so viele Karten untereinander; eine groessere Gruppe bekommt eine weitere Spalte
 GROUP_HEAD_KEY = "gruppen_kopf"  # metadata der Ueberschrift-Karten von idea_group
+# Verweis-Karten (idea_verweis): Art der Karte -> der eine Dienst, in dem das Ergebnis liegt.
+REFERENCE_KINDS = {"konzept": "rowboat", "video": "werkbank"}
+REFERENCE_STATES = ("laeuft", "wartet", "fertig", "abgebrochen", "fehler", "unbekannt")
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -104,6 +109,22 @@ TOOLS: list[dict[str, Any]] = [
                 "tags": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["id"],
+        },
+    },
+    {
+        "name": "bubble_einordnung",
+        "description": (
+            "Set the category of a top-level bubble by hand; an empty 'einordnung' removes it. The automatic "
+            "classifier leaves the bubble alone afterwards, and no outreach drafts are created from it. Undoable."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "bubble_id": {"type": "string", "pattern": _ID_SCHEMA_PATTERN},
+                "einordnung": {"type": "string", "enum": ["", *BUBBLE_CATEGORIES]},
+            },
+            "required": ["bubble_id", "einordnung"],
+            "additionalProperties": False,
         },
     },
     {
@@ -433,6 +454,31 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "idea_verweis",
+        "description": (
+            "Create or refresh the card of a bubble that points to a result in another service: a 'konzept' in "
+            "'rowboat' (kennung: the full path 'knowledge/….html') or a 'video' in 'werkbank' (kennung: the "
+            "order number, 8 characters 0-9a-f). Same bubble, art and kennung means the same card. Only a new "
+            "'stand' or 'fassung' is written; 'titel' only counts when the card is created. Use 'unbekannt' "
+            "when the service does not answer: the card keeps the time of the last known state. Prototype cards "
+            "are written by idea_prototyp only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "bubble_id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": _ID_SCHEMA_PATTERN},
+                "art": {"type": "string", "enum": list(REFERENCE_KINDS)},
+                "dienst": {"type": "string", "enum": list(REFERENCE_KINDS.values())},
+                "kennung": {"type": "string", "minLength": 1, "maxLength": 400},
+                "stand": {"type": "string", "enum": list(REFERENCE_STATES)},
+                "titel": {"type": "string", "minLength": 1, "maxLength": 200},
+                "fassung": {"type": "integer", "minimum": 1, "maximum": 9999},
+            },
+            "required": ["bubble_id", "art", "dienst", "kennung", "stand", "titel"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "bubble_wurzel",
         "description": (
             "Set the root cards of a bubble (metadata.wurzeln, up to 10, in the order they were set; "
@@ -560,7 +606,8 @@ CHANGE_WRITE_TOOLS = frozenset({
     "idea_create", "idea_update", "idea_delete", "idea_connect", "idea_disconnect",
     "idea_format", "idea_arrange", "idea_auto_link", "idea_rate", "bubble_rate",
     "bewertung_begruenden", "bewertung_entfernen", "idea_document", "bubble_wurzel", "idea_group",
-    "bubble_bewertung", "bewertung_todo", "idea_prototyp",
+    "bubble_bewertung", "bewertung_todo", "idea_prototyp", "bubble_einordnung",
+    "idea_verweis",
 })
 for _tool in TOOLS:
     if _tool["name"] in CHANGE_WRITE_TOOLS:
@@ -837,12 +884,19 @@ FORMAT_NAMES = {
     "swot": "SWOT-Analyse", "user_story": "Nutzergeschichten", "flowchart": "Ablauf",
     "comparison_table": "Vergleich", "research": "Recherche",
     "zusammenfassung": "Zusammenfassung", "white_paper": "White Paper",
-    "prototyp": "Prototyp",
+    "prototyp": "Prototyp", "konzept": "Konzept", "video": "Video", "dokument": "Dokument",
 }
 # Dokument-Karten (idea_document): node_type "dokument", die Art steht in metadata.art.
 DOCUMENT_KINDS = ("zusammenfassung", "white_paper")
 # Eigene Art, die idea_document nicht annimmt: keine Prototyp-Karte ohne Auftrag beim Entwurfsdienst.
 PROTOTYPE_KIND = "prototyp"
+# Karten, die auf ein Ergebnis in einem anderen Dienst zeigen; ihr Umfang ist der Stand dort.
+RESULT_KINDS = (PROTOTYPE_KIND, *REFERENCE_KINDS)
+# Stand fuer Menschen; "baut" ist das Wort des Entwurfsdienstes, das idea_prototyp so speichert.
+STATE_NAMES = {
+    "laeuft": "läuft", "baut": "läuft", "wartet": "wartet", "fertig": "fertig",
+    "abgebrochen": "abgebrochen", "fehler": "Fehler", "unbekannt": "unbekannt",
+}
 DOCUMENT_NODE_TYPE = "dokument"
 DOCUMENT_MAX_CHARS = 300_000
 DOCUMENT_MAX_SOURCES = 500
@@ -872,7 +926,10 @@ def _card_format(row: Mapping[str, Any]) -> str:
     """The idea's format name as stored: content_json.type, else the schema's const."""
     if row.get("node_type") == DOCUMENT_NODE_TYPE:
         metadata = row.get("metadata") if isinstance(row.get("metadata"), Mapping) else {}
-        return metadata.get("art") if metadata.get("art") in (*DOCUMENT_KINDS, PROTOTYPE_KIND) else "white_paper"
+        art = metadata.get("art")
+        if art in (*DOCUMENT_KINDS, *RESULT_KINDS):
+            return art
+        return "white_paper" if art is None else "dokument"
     structured = row.get("content_json")
     fmt = structured.get("type") if isinstance(structured, Mapping) else None
     if not isinstance(fmt, str) or not fmt:
@@ -887,6 +944,24 @@ def _card_format(row: Mapping[str, Any]) -> str:
         fmt = "research"
     fmt = FORMAT_ALIASES.get(fmt, fmt) if isinstance(fmt, str) else None
     return fmt or "note"
+
+
+def _zeigt_ergebnis(karte: Mapping[str, Any]) -> bool:
+    """Whether the card points to a result in another service (prototype, concept, video)."""
+    return karte.get("node_type") == DOCUMENT_NODE_TYPE and _card_format(karte) in RESULT_KINDS
+
+
+def _fassung(metadata: Mapping[str, Any]) -> int | None:
+    """The stored version from 1 on; 0 means there is none yet, other shapes do not count."""
+    wert = metadata.get("fassung")
+    return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert >= 1 else None
+
+
+def _stand_anzeige(karte: Mapping[str, Any]) -> str:
+    metadata = karte.get("metadata") if isinstance(karte.get("metadata"), Mapping) else {}
+    stand, fassung = metadata.get("stand"), _fassung(metadata)
+    name = STATE_NAMES.get(stand, "unbekannt") if isinstance(stand, str) else "unbekannt"
+    return name if fassung is None else f"{name} · Fassung {fassung}"
 
 
 def _plain(value: Any, limit: int | None = CARD_LINE_CHARS) -> str:
@@ -1085,6 +1160,8 @@ def _card_parts(row: Mapping[str, Any], limit: int | None) -> tuple[str, list[tu
     """(format, sections, count, is_text) for one card; sections hold only readable lines."""
     fmt = _card_format(row)
     title = row.get("title") if isinstance(row.get("title"), str) else ""
+    if _zeigt_ergebnis(row):
+        return fmt, _text_sections(_live_text(row), title, limit), _stand_anzeige(row), True
     structured = row.get("content_json") if isinstance(row.get("content_json"), Mapping) else {}
     sections, count = _structured_sections(fmt, structured, limit)
     sections = [(head, found) for head, found in sections if found]
@@ -1375,6 +1452,35 @@ def _bubble_wurzel(arguments: Mapping[str, Any]) -> dict[str, Any]:
     if updated is None:
         raise ToolError("bubble_wurzel_unverified")
     return {**receipt, "geaendert": True}
+
+
+def _bubble_einordnung(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Einordnung (``ideas.category``) von Hand setzen; "" nimmt sie weg.
+
+    ``classified_at`` geht immer mit, auch beim Wegnehmen: Der Klassifizierer nimmt jede Idee
+    ohne diesen Zeitpunkt und wuerde die Einordnung ueberschreiben. ``auto_classified`` false
+    haelt den Verteiler fern, der sonst Versand-Entwuerfe anlegt.
+    """
+    _only_arguments(arguments, {"bubble_id", "einordnung"})
+    bubble_id = _durable_id(arguments, "bubble_id")
+    category = arguments.get("einordnung")
+    if category not in ("", *BUBBLE_CATEGORIES):
+        raise ToolError(
+            f"invalid_arguments: 'einordnung' must be empty or one of {', '.join(BUBBLE_CATEGORIES)}")
+    updated = _first_row(_request(
+        "PATCH",
+        "ideas",
+        params={"id": f"eq.{bubble_id}", "parent_id": "is.null"},
+        body={
+            "category": category or None,
+            "auto_classified": False,
+            "classification_confidence": None,
+            "classified_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        },
+    ))
+    if updated is None:
+        raise ToolError("bubble_not_found")
+    return {"bubble_id": bubble_id, "einordnung": category}
 
 
 def _group(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -2368,7 +2474,8 @@ def call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
 
 
 def _document_write(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """Create or replace one document card; never touches a prototype, another kind of card or another bubble."""
+    """Create or replace one document card; never touches a prototype or reference card, another kind of card
+    or another bubble."""
     _only_arguments(arguments, {"id", "bubble_id", "title", "art", "content", "quellen"})
     node_id = _durable_id(arguments, "id")
     bubble_id = _durable_id(arguments, "bubble_id")
@@ -2392,7 +2499,7 @@ def _document_write(arguments: Mapping[str, Any]) -> dict[str, Any]:
     ))
     if existing is not None:
         if (existing.get("node_type") != DOCUMENT_NODE_TYPE or existing.get("linked_idea_id") != bubble_id
-                or _card_format(existing) == PROTOTYPE_KIND):
+                or _zeigt_ergebnis(existing)):
             raise ToolError("idea_document_conflict")
         updated = _first_row(_request(
             "PATCH", "canvas_nodes", params={"id": f"eq.{node_id}"},
@@ -2523,17 +2630,17 @@ def _auftrag_bestellen(bestellung: Mapping[str, Any]) -> tuple[str, str, bool]:
     return auftrag, stand, schon_bestellt
 
 
-def _auftrag_zeigen(auftrag: str) -> tuple[str, str, bool, int]:
-    """(stand, fehler, ohne_markenaussehen, number of notes); the notes contain foreign file names and stay here."""
+def _auftrag_zeigen(auftrag: str) -> tuple[str, str, bool, int, int]:
+    """(stand, fehler, ohne_markenaussehen, fassung, number of notes); notes hold foreign file names and stay here."""
     antwort = _entwurf("GET", f"/auftraege/{auftrag}")
-    stand, fehler, ohne_marke, vermerke = (
-        antwort.get(feld) for feld in ("stand", "fehler", "ohne_markenaussehen", "vermerke"))
+    stand, fehler, ohne_marke, fassung, vermerke = (
+        antwort.get(feld) for feld in ("stand", "fehler", "ohne_markenaussehen", "fassung", "vermerke"))
     if (antwort.get("auftrag") != auftrag or stand not in ENTWURF_STAENDE or not isinstance(fehler, str)
-            or not isinstance(ohne_marke, bool)
+            or not isinstance(ohne_marke, bool) or type(fassung) is not int or fassung < 0  # bool ist auch ein int
             or not isinstance(vermerke, list) or not all(isinstance(vermerk, str) for vermerk in vermerke)):
         raise ToolError("entwurfsdienst_invalid_response")
     fehler = _eine_zeile(fehler)[:PROTOTYP_FEHLER_ZEICHEN].rstrip()  # vor dem Ersetzen: das rechnet quadratisch
-    return stand, _ADRESSE_IM_TEXT.sub("…", fehler), ohne_marke, len(vermerke)
+    return stand, _ADRESSE_IM_TEXT.sub("…", fehler), ohne_marke, fassung, len(vermerke)
 
 
 def _eine_zeile(text: Any) -> str:
@@ -2551,7 +2658,7 @@ def _prototyp_beschreibung(titel: str, papier: Mapping[str, Any],
     text = f"# {titel}\n\n## White Paper\n\n{_ohne_surrogate(papier.get('content'))}"
     abschnitte = []
     for karte in karten:
-        if karte.get("id") == papier.get("id") or _ist_prototyp(karte) or regeln.ist_gruppenkopf(karte):
+        if karte.get("id") == papier.get("id") or _zeigt_ergebnis(karte) or regeln.ist_gruppenkopf(karte):
             continue
         ueberschrift = _eine_zeile(karte.get("title"))
         inhalt = _ohne_surrogate(regeln.kartentext(karte) if regeln.ist_notiz(karte) else karte.get("content"))
@@ -2588,12 +2695,20 @@ def _prototyp_metadata(karte: Mapping[str, Any] | None) -> Mapping[str, Any]:
 
 
 def _prototyp_inhalt(karte: Mapping[str, Any] | None, titel: str, auftrag: str, stand: str, fehler: str,
-                     ohne_marke: bool) -> dict[str, Any]:
-    """Text and metadata of the card; size and rating of an existing card stay."""
+                     ohne_marke: bool, fassung: int) -> dict[str, Any]:
+    """Text and metadata of the card; size and rating of an existing card stay.
+
+    `stand_am` stays too while order, state and version are the same, so looking again writes nothing.
+    """
+    bisher = _prototyp_metadata(karte)
+    neu = {"auftrag": auftrag, "stand": stand, "fassung": fassung}
+    stand_am = bisher.get("stand_am")
+    if not isinstance(stand_am, str) or any(bisher.get(feld) != wert for feld, wert in neu.items()):
+        stand_am = _jetzt_iso()
     return {
         "content": _prototyp_text(titel),
-        "metadata": {"width": 320.0, "height": 220.0, **_prototyp_metadata(karte), "art": PROTOTYPE_KIND,
-                     "auftrag": auftrag, "stand": stand, "ohne_markenaussehen": ohne_marke, "fehler": fehler},
+        "metadata": {"width": 320.0, "height": 220.0, **bisher, "art": PROTOTYPE_KIND, **neu, "stand_am": stand_am,
+                     "ohne_markenaussehen": ohne_marke, "fehler": fehler},
     }
 
 
@@ -2623,31 +2738,32 @@ def _idea_prototyp(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _prototyp_auffrischen(bubble_id: str, karte: Mapping[str, Any], titel: str) -> dict[str, Any]:
-    metadata = _prototyp_metadata(karte)
-    auftrag = metadata.get("auftrag")
-    try:
-        if not _ist_auftrag(auftrag):  # andere Werkzeuge koennen die Karte veraendert haben
-            auftrag = ""
-            raise ToolError(ENTWURF_UNBEKANNT)
-        stand, fehler, ohne_marke, hinweise = _auftrag_zeigen(auftrag)
-    except ToolError as exc:
-        if str(exc) != ENTWURF_UNBEKANNT:
-            raise
-        stand, fehler = "fehler", "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
-        ohne_marke, hinweise = metadata.get("ohne_markenaussehen") is True, 0
-    angaben = (titel, auftrag, stand, fehler, ohne_marke)
-    veraltet = False
-    if _weicht_ab(karte, _prototyp_inhalt(karte, *angaben)):
-        frisch = _prototyp_karte_lesen(bubble_id, karte["id"])
-        if _prototyp_metadata(frisch).get("auftrag") != metadata.get("auftrag"):
+    """Bring the card up to date. The card is read before the service is asked and only written unchanged:
+    whoever wrote in between may have had a newer answer, so the second try asks again."""
+    auf_der_karte = _prototyp_metadata(karte).get("auftrag")
+    for versuch in range(2):
+        if versuch:
+            karte = _prototyp_karte_lesen(bubble_id, karte["id"])
+        metadata = _prototyp_metadata(karte)
+        if metadata.get("auftrag") != auf_der_karte:
             raise ToolError(f"idea_prototyp_conflict: card {karte['id']} got another order meanwhile, nothing written")
-        inhalt = _prototyp_inhalt(frisch, *angaben)
-        if _weicht_ab(frisch, inhalt) and _first_row(_request(
-                "PATCH", "canvas_nodes", params={"id": f"eq.{karte['id']}"}, body=inhalt)) is None:
-            raise ToolError("idea_not_found")
-        veraltet = _neuer_text(frisch, inhalt)
-    return {"auftrag": auftrag, "stand": stand, "fehler": fehler, "ohne_markenaussehen": ohne_marke,
-            "neu_bestellt": False, "ausgelassene_karten": 0, "hinweise": hinweise, "bewertung_veraltet": veraltet}
+        auftrag = auf_der_karte
+        try:
+            if not _ist_auftrag(auftrag):  # andere Werkzeuge koennen die Karte veraendert haben
+                auftrag = ""
+                raise ToolError(ENTWURF_UNBEKANNT)
+            stand, fehler, ohne_marke, fassung, hinweise = _auftrag_zeigen(auftrag)
+        except ToolError as exc:
+            if str(exc) != ENTWURF_UNBEKANNT:
+                raise
+            stand, fehler = "fehler", "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
+            ohne_marke, fassung, hinweise = metadata.get("ohne_markenaussehen") is True, 0, 0
+        inhalt = _prototyp_inhalt(karte, titel, auftrag, stand, fehler, ohne_marke, fassung)
+        if not _weicht_ab(karte, inhalt) or _karte_schreiben(karte, inhalt):
+            return {"auftrag": auftrag, "stand": stand, "fehler": fehler, "ohne_markenaussehen": ohne_marke,
+                    "neu_bestellt": False, "ausgelassene_karten": 0, "hinweise": hinweise,
+                    "bewertung_veraltet": _neuer_text(karte, inhalt)}
+    raise ToolError(f"idea_prototyp_conflict: card {karte['id']} keeps changing, nothing written")
 
 
 def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequence[Mapping[str, Any]],
@@ -2666,21 +2782,27 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
         bestellung["marke"] = marke
     auftrag, stand, schon_bestellt = _auftrag_bestellen(bestellung)
 
-    angaben = (titel, auftrag, stand, "", False)
+    angaben = (titel, auftrag, stand, "", False, 0)  # ein offener Auftrag hat noch keine Fassung
     veraltet = karte is None
     try:
         if karte is None:
-            geschrieben = _request("POST", "canvas_nodes", body={
-                "id": karten_id, "node_type": DOCUMENT_NODE_TYPE,
-                "title": f"Prototyp: {titel}"[:PROTOTYP_TITEL_ZEICHEN].rstrip(), "x": 360, "y": -300,
-                "linked_idea_id": bubble_id, **_prototyp_inhalt(None, *angaben)})
+            if _first_row(_request("POST", "canvas_nodes", body={
+                    "id": karten_id, "node_type": DOCUMENT_NODE_TYPE,
+                    "title": f"Prototyp: {titel}"[:PROTOTYP_TITEL_ZEICHEN].rstrip(), "x": 360, "y": -300,
+                    "linked_idea_id": bubble_id, **_prototyp_inhalt(None, *angaben)})) is None:
+                raise ToolError("idea_prototyp_not_written")
         else:
-            frisch = _prototyp_karte_lesen(bubble_id, karten_id)
-            inhalt = _prototyp_inhalt(frisch, *angaben)
-            veraltet = _neuer_text(frisch, inhalt)
-            geschrieben = _request("PATCH", "canvas_nodes", params={"id": f"eq.{karten_id}"}, body=inhalt)
-        if _first_row(geschrieben) is None:
-            raise ToolError("idea_prototyp_not_written")
+            for _ in range(2):
+                frisch = _prototyp_karte_lesen(bubble_id, karten_id)
+                veraltet = False
+                if _anderer_hat_belegt(karte, frisch, auftrag):
+                    break
+                inhalt = _prototyp_inhalt(frisch, *angaben)
+                veraltet = _neuer_text(frisch, inhalt)
+                if _karte_schreiben(frisch, inhalt):
+                    break
+            else:
+                raise ToolError("idea_prototyp_not_written")
     except Exception as exc:  # noqa: BLE001 - kein Fehler darf einen Auftrag ohne Karte zuruecklassen
         if not _traegt_auftrag(karten_id, auftrag):
             if not schon_bestellt:
@@ -2691,9 +2813,33 @@ def _prototyp_bestellen(bubble_id: str, karten_id: str, titel: str, karten: Sequ
             "hinweise": 0, "bewertung_veraltet": veraltet}
 
 
+def _anderer_hat_belegt(vorher: Mapping[str, Any], frisch: Mapping[str, Any], auftrag: str) -> bool:
+    """Whether another call has put this order on the card since `vorher`; its state is as new or newer and stays.
+
+    A different new order there is a conflict: overwriting it would leave that one without a card.
+    """
+    alt, neu = _prototyp_metadata(vorher), _prototyp_metadata(frisch)
+    if _ist_auftrag(neu.get("auftrag")) and neu["auftrag"] not in (auftrag, alt.get("auftrag")):
+        raise ToolError(f"idea_prototyp_conflict: card {vorher['id']} got another order meanwhile, nothing written")
+    return neu.get("auftrag") == auftrag and any(neu.get(feld) != alt.get(feld) for feld in ("auftrag", "stand"))
+
+
+def _karte_schreiben(karte: Mapping[str, Any], felder: Mapping[str, Any]) -> bool:
+    """Write `felder` if the card is still as it was read; False if somebody changed or removed it since.
+
+    Jede Aenderung setzt `updated_at` neu (Ausloeser der Datenbank). Der Filter darauf bewahrt, was andere
+    inzwischen geschrieben haben.
+    """
+    gelesen = karte.get("updated_at")
+    return _first_row(_request(
+        "PATCH", "canvas_nodes",
+        params={"id": f"eq.{karte['id']}", "updated_at": "is.null" if gelesen is None else f"eq.{gelesen}"},
+        body=felder)) is not None
+
+
 def _karte_lesen(karten_id: str) -> dict[str, Any] | None:
     zeilen = _request("GET", "canvas_nodes", params={
-        "select": "id,node_type,linked_idea_id,content,metadata", "id": f"eq.{karten_id}", "limit": "1"})
+        "select": "id,node_type,linked_idea_id,content,metadata,updated_at", "id": f"eq.{karten_id}", "limit": "1"})
     if not isinstance(zeilen, list):
         raise ToolError("supabase_invalid_response")
     return _first_row(zeilen)
@@ -2732,6 +2878,124 @@ def _auftrag_zuruecknehmen(auftrag: str, grund: Exception) -> None:
             return
         fehler = grund if isinstance(grund, ToolError) else type(grund).__name__
         raise ToolError(f"{fehler}; compensation_failed: {exc}") from grund
+
+
+# ── Verweis-Karten (idea_verweis) ──
+# Eine Karte je Idee, Art und Kennung. Titel und Text stehen beim Anlegen fest; was sich aendert (Stand, Zeit,
+# Fassung), steht nur in metadata, damit ein Standwechsel die Bewertung der Idee nicht veralten laesst.
+VERWEIS_TEXTE = {
+    "konzept": "HTML-Konzept in Rowboat zu dieser Idee.",
+    "video": "Video-Auftrag der Werkbank zu dieser Idee.",
+}
+VERWEIS_X = {"konzept": 720, "video": 1080}
+VERWEIS_TITEL_ZEICHEN = 200
+VERWEIS_FASSUNG_MAX = 9999
+ROWBOAT_PFAD_ZEICHEN = 400
+_WERKBANK_AUFTRAG = re.compile(r"[0-9a-f]{8}")
+_ROWBOAT_PFAD_VERBOTEN = re.compile(
+    r"[\\:*?\"<>|%\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
+
+
+def _ist_rowboat_pfad(wert: Any) -> bool:
+    """Whether `wert` names an HTML file below knowledge/ and nothing else.
+
+    Die Oberflaeche (voice) prueft dieselbe Regel vor dem Oeffnen noch einmal; beide aendern sich zusammen:
+    - beginnt mit "knowledge/", endet auf ".html" (genau so geschrieben), hoechstens 400 Zeichen (Codepunkte);
+    - kein Teil zwischen "/" ist leer oder beginnt mit einem Punkt;
+    - keines der Zeichen \\ : * ? " < > | %
+    - keine Steuerzeichen (U+0000-001F, U+007F-009F), Zeilentrenner und Richtungszeichen (U+061C, U+200E,
+      U+200F, U+2028-202E, U+2066-2069), keine einzelnen Surrogate.
+    """
+    return (isinstance(wert, str) and len(wert) <= ROWBOAT_PFAD_ZEICHEN
+            and wert.startswith("knowledge/") and wert.endswith(".html")
+            and _ROWBOAT_PFAD_VERBOTEN.search(wert) is None
+            and all(teil and not teil.startswith(".") for teil in wert.split("/")))
+
+
+def _verweis_angaben(arguments: Mapping[str, Any]) -> tuple[str, str, str]:
+    """(titel, stand, karten_id) of checked arguments; an address in the title becomes "…"."""
+    _only_arguments(arguments, {"bubble_id", "art", "dienst", "kennung", "stand", "titel", "fassung"})
+    bubble_id = _durable_id(arguments, "bubble_id")
+    art, kennung, stand = arguments.get("art"), arguments.get("kennung"), arguments.get("stand")
+    if art not in tuple(REFERENCE_KINDS):
+        raise ToolError(f"invalid_arguments: 'art' must be one of {', '.join(REFERENCE_KINDS)}")
+    if arguments.get("dienst") != REFERENCE_KINDS[art]:
+        raise ToolError(f"invalid_arguments: 'dienst' of a '{art}' must be '{REFERENCE_KINDS[art]}'")
+    if art == "konzept" and not _ist_rowboat_pfad(kennung):
+        raise ToolError("invalid_arguments: 'kennung' must be a plain path 'knowledge/….html'")
+    if art == "video" and not (isinstance(kennung, str) and _WERKBANK_AUFTRAG.fullmatch(kennung)):
+        raise ToolError("invalid_arguments: 'kennung' must be an order number of 8 characters 0-9a-f")
+    if stand not in REFERENCE_STATES:
+        raise ToolError(f"invalid_arguments: 'stand' must be one of {', '.join(REFERENCE_STATES)}")
+    titel = _eine_zeile(arguments.get("titel"))
+    if not titel or len(titel) > VERWEIS_TITEL_ZEICHEN:
+        raise ToolError(f"invalid_arguments: 'titel' must be a string of 1 to {VERWEIS_TITEL_ZEICHEN} characters")
+    if "fassung" in arguments:
+        fassung = _fassung(arguments)
+        if fassung is None or fassung > VERWEIS_FASSUNG_MAX:
+            raise ToolError(f"invalid_arguments: 'fassung' must be an integer from 1 to {VERWEIS_FASSUNG_MAX}")
+    karten_id = uuid.uuid5(uuid.NAMESPACE_URL, f"vibemind:verweis:{bubble_id}:{art}:{kennung}").hex
+    return _ADRESSE_IM_TEXT.sub("…", titel), stand, karten_id
+
+
+def _idea_verweis(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Create the reference card, or bring its state up to date; writes only when something changed."""
+    titel, stand, karten_id = _verweis_angaben(arguments)
+    bubble_id, art = arguments["bubble_id"], arguments["art"]
+    neu = {feld: arguments[feld] for feld in ("art", "dienst", "kennung", "stand", "fassung") if feld in arguments}
+    karte = _karte_lesen(karten_id)
+    angelegt = False
+    if karte is None:
+        karte = _verweis_anlegen(bubble_id, karten_id, titel, neu)
+        angelegt = karte is None
+    geschrieben = angelegt or _verweis_auffrischen(bubble_id, karten_id, karte, neu)
+    return {"bubble_id": bubble_id, "karte": karten_id, "art": art, "stand": stand,
+            "angelegt": angelegt, "geschrieben": geschrieben}
+
+
+def _verweis_anlegen(bubble_id: str, karten_id: str, titel: str, neu: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Create the card; returns the card somebody else created meanwhile, else None."""
+    if _first_row(_request("GET", "ideas", params={
+            "select": "id", "id": f"eq.{bubble_id}", "parent_id": "is.null", "limit": "1"})) is None:
+        raise ToolError("bubble_not_found")
+    try:
+        angelegt = _first_row(_request("POST", "canvas_nodes", body={
+            "id": karten_id, "node_type": DOCUMENT_NODE_TYPE, "title": titel, "content": VERWEIS_TEXTE[neu["art"]],
+            "x": VERWEIS_X[neu["art"]], "y": -300, "linked_idea_id": bubble_id,
+            "metadata": _verweis_metadata({"width": 320.0, "height": 220.0}, neu)}))
+    except ToolError as exc:
+        if str(exc) != "supabase_http_error: status=409":
+            raise
+        vorhanden = _karte_lesen(karten_id)
+        if vorhanden is None:  # 409 meldet auch eine Idee, die inzwischen geloescht ist
+            raise
+        return vorhanden
+    if angelegt is None:
+        raise ToolError("idea_verweis_not_written")
+    return None
+
+
+def _verweis_metadata(bisher: Mapping[str, Any], neu: Mapping[str, Any]) -> dict[str, Any]:
+    """The stored fields with the new ones on top; "unbekannt" keeps the time of the last known state."""
+    stand_am = bisher.get("stand_am") if neu["stand"] == "unbekannt" else _jetzt_iso()
+    return {**bisher, **neu, "stand_am": stand_am}
+
+
+def _verweis_auffrischen(bubble_id: str, karten_id: str, karte: Mapping[str, Any] | None,
+                         neu: Mapping[str, Any]) -> bool:
+    """Write state and version if they differ; what others wrote meanwhile stays."""
+    for versuch in range(2):
+        if versuch:
+            karte = _karte_lesen(karten_id)
+        metadata = _prototyp_metadata(karte)
+        if (karte is None or karte.get("node_type") != DOCUMENT_NODE_TYPE
+                or karte.get("linked_idea_id") != bubble_id or metadata.get("art") != neu["art"]):
+            raise ToolError(f"idea_verweis_conflict: card {karten_id} is not this reference card, nothing written")
+        if metadata.get("stand") == neu["stand"] and neu.get("fassung") in (None, _fassung(metadata)):
+            return False
+        if _karte_schreiben(karte, {"metadata": _verweis_metadata(metadata, neu)}):
+            return True
+    raise ToolError(f"idea_verweis_conflict: card {karten_id} keeps changing, nothing written")
 
 
 def _call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
@@ -2790,6 +3054,8 @@ def _call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
                 string_list_fields={"tags"},
             ),
         )
+    if name == "bubble_einordnung":
+        return _bubble_einordnung(arguments)
     if name == "bubble_delete":
         bubble_id = _required_string(arguments, "id")
         mit_karten = arguments.get("mit_karten", False)
@@ -2984,6 +3250,8 @@ def _call_tool(name: str, arguments: Mapping[str, Any]) -> Any:
         return _document_write(arguments)
     if name == "idea_prototyp":
         return _idea_prototyp(arguments)
+    if name == "idea_verweis":
+        return _idea_verweis(arguments)
     if name == "idea_create":
         if "verbinden_mit" in arguments:
             ziele = _verbinden_ziele(arguments)

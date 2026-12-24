@@ -90,7 +90,7 @@ class DokumentSchreibenTests(unittest.TestCase):
         namen = [t["name"] for t in server.TOOLS]
         self.assertIn("idea_document", namen)
         self.assertIn("idea_document", server.CHANGE_WRITE_TOOLS)
-        self.assertEqual(server.SERVER_VERSION, "1.3.0")
+        self.assertEqual(server.SERVER_VERSION, "1.4.0")
 
 
 class DokumentAnsichtTests(unittest.TestCase):
@@ -107,7 +107,7 @@ class DokumentAnsichtTests(unittest.TestCase):
         self.assertEqual(server._card_short(white)["art"], "White Paper")
         self.assertEqual(server._card_short(white)["quelle"], "aus 1 Karte")
         unbekannt = {**zeile, "metadata": {"art": "projektdoku"}}
-        self.assertEqual(server._card_short(unbekannt)["art"], "White Paper")
+        self.assertEqual(server._card_short(unbekannt)["art"], "Dokument")
 
 
 if __name__ == "__main__":

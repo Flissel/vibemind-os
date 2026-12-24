@@ -5,6 +5,7 @@ ganzen Weg ueber den echten Dienst mit einem Platzhalter des Entwurfswerkzeugs, 
 """
 from __future__ import annotations
 
+import datetime
 import http.client
 import importlib.util
 import json
@@ -30,6 +31,7 @@ ALTER_TEXT = "Von Hand geändert"
 KENNT_NICHT = "Der Entwurfsdienst kennt diesen Auftrag nicht mehr"
 UNBEKANNT = "entwurfsdienst_unbekannter_auftrag"
 GRENZE = 300_000
+DAMALS = "2026-11-24T08:00:00+00:00"
 
 
 def _karte(kennung, titel, inhalt, *, node_type="note", metadata=None, am="2026-11-20T10:00:00+00:00", **mehr):
@@ -50,17 +52,36 @@ def notizen():
 def prototyp(stand="wartet", auftrag=EINS, **metadata):
     return _karte(KARTE, "Prototyp: Stadtfest", KARTENTEXT, node_type="dokument",
                   metadata={"width": 320.0, "height": 220.0, "art": "prototyp", "auftrag": auftrag, "stand": stand,
-                            "ohne_markenaussehen": False, "fehler": "", **metadata})
+                            "ohne_markenaussehen": False, "fehler": "", "stand_am": DAMALS, "fassung": 0, **metadata})
+
+
+def ist_jetzt(zeit):
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", zeit)  # UTC, auf die Sekunde
+    wann = datetime.datetime.fromisoformat(zeit)
+    return abs((datetime.datetime.now(datetime.timezone.utc) - wann).total_seconds()) < 60
 
 
 class Datenbank:
-    """Haelt Karten wie PostgREST: nur die Spalten aus `select`, Filter auf Kennung und Bubble."""
+    """Haelt Karten wie PostgREST: nur die Spalten aus `select`, Filter auf Kennung, Bubble und `updated_at`.
+
+    Jede Aenderung einer Karte, auch eine des Tests, setzt `updated_at` neu, wie der Ausloeser der Datenbank.
+    """
 
     def __init__(self, *karten, titel="Stadtfest"):
         self.bubble = {"id": BUBBLE, "title": titel, "metadata": {}}
         self.karten = {k["id"]: k for k in karten}
-        self.geschrieben = []
+        self.geschrieben = []  # was wirklich in der Datenbank ankam
         self.stoerung = None  # wird statt des Schreibens gerufen
+        self.zeit = 0
+        self.bekannt = {}
+        self.ausloeser()
+
+    def ausloeser(self):
+        for kennung, karte in self.karten.items():
+            inhalt = json.dumps({feld: wert for feld, wert in karte.items() if feld != "updated_at"})
+            if self.bekannt.setdefault(kennung, inhalt) != inhalt:
+                self.zeit += 1
+                karte["updated_at"], self.bekannt[kennung] = f"zeit-{self.zeit}", inhalt
 
     def __call__(self, method, path, *, params=None, body=None):
         params = params or {}
@@ -70,24 +91,28 @@ class Datenbank:
         assert path == "canvas_nodes"
         if method != "GET":
             json.dumps(body, ensure_ascii=False).encode("utf-8")  # so schickt es der Server
-            self.geschrieben.append((method, body))
             if self.stoerung is not None:
                 return self.stoerung(method, params, body)
         return self.ausfuehren(method, params, body)
 
     def ausfuehren(self, method, params, body):
+        self.ausloeser()
         if method == "POST":
+            self.geschrieben.append((method, body))
             self.karten[body["id"]] = {"summary": None, "content_json": None, "updated_at": "2026-12-01", **body}
             return [self.karten[body["id"]]]
         treffer = [k for k in self.karten.values()
                    if params.get("id") in (None, f"eq.{k['id']}")
-                   and params.get("linked_idea_id") in (None, f"eq.{k['linked_idea_id']}")]
+                   and params.get("linked_idea_id") in (None, f"eq.{k['linked_idea_id']}")
+                   and params.get("updated_at") in (None, f"eq.{k['updated_at']}")]
         if method == "PATCH":
+            self.geschrieben += [(method, body) for _ in treffer]
             for karte in treffer:
-                karte.update(body)
+                karte.update(json.loads(json.dumps(body)))
+            self.ausloeser()
             return treffer
         assert method == "GET"
-        return [{feld: k.get(feld) for feld in params["select"].split(",")} for k in treffer]
+        return [json.loads(json.dumps({feld: k.get(feld) for feld in params["select"].split(",")})) for k in treffer]
 
 
 class Entwurf:
@@ -170,11 +195,12 @@ def test_erste_bestellung(server, entwurf, mit):
                         "\n\n### Bühnenplan\n\nSamstag steht fest."}
     [(methode, karte)] = db.geschrieben
     assert methode == "POST"
+    assert ist_jetzt(karte["metadata"].pop("stand_am"))
     assert karte == {
         "id": KARTE, "node_type": "dokument", "title": "Prototyp: Stadtfest", "x": 360, "y": -300,
         "linked_idea_id": BUBBLE, "content": KARTENTEXT,
         "metadata": {"width": 320.0, "height": 220.0, "art": "prototyp", "auftrag": EINS, "stand": "wartet",
-                     "ohne_markenaussehen": False, "fehler": ""}}
+                     "ohne_markenaussehen": False, "fehler": "", "fassung": 0}}
     assert quittung == {"bubble_id": BUBBLE, "karte": KARTE, "auftrag": EINS, "stand": "wartet", "fehler": "",
                         "ohne_markenaussehen": False, "neu_bestellt": True, "ausgelassene_karten": 0,
                         "hinweise": 0, "bewertung_veraltet": True}
@@ -318,6 +344,51 @@ def test_nur_das_anlegen_der_karte_macht_eine_bewertung_veraltet(server, entwurf
     assert entwurf.wege == [BESTELLT, gezeigt(), gezeigt(), gezeigt()]
 
 
+@pytest.mark.parametrize("stand, fassung", [("fertig", 0), ("baut", 1), ("fertig", 1)])
+def test_neuer_stand_oder_neue_fassung_setzt_den_zeitpunkt(server, entwurf, mit, stand, fassung):
+    db = mit(prototyp("baut"))
+    entwurf.stand(stand, fassung=fassung)
+    assert rufen(server)["bewertung_veraltet"] is False
+    [(methode, _)] = db.geschrieben
+    metadata = db.karten[KARTE]["metadata"]
+    assert (methode, metadata["stand"], metadata["fassung"]) == ("PATCH", stand, fassung)
+    assert ist_jetzt(metadata["stand_am"])
+
+
+def test_nachsehen_ohne_aenderung_schreibt_auch_spaeter_nichts(server, entwurf, mit):
+    db = mit(prototyp("fertig", fassung=2))
+    entwurf.stand("fertig", fassung=2)
+    for _ in range(2):
+        assert rufen(server)["bewertung_veraltet"] is False
+    assert db.geschrieben == []
+    assert db.karten[KARTE]["metadata"]["stand_am"] == DAMALS
+
+
+@pytest.mark.parametrize("titel, antwort", [
+    ("Herbstfest", {}), ("Stadtfest", {"ohne_markenaussehen": True}), ("Stadtfest", {"fehler": "Tagesgrenze erreicht"}),
+], ids=["titel", "marke", "fehlertext"])
+def test_andere_aenderungen_lassen_den_zeitpunkt(server, entwurf, mit, titel, antwort):
+    db = mit(prototyp("baut", fassung=1), titel=titel)
+    entwurf.stand("baut", fassung=1, **antwort)
+    rufen(server)
+    assert len(db.geschrieben) == 1
+    assert db.karten[KARTE]["metadata"]["stand_am"] == DAMALS
+
+
+@pytest.mark.parametrize("fehlt", [("stand_am", "fassung"), ("stand_am",), ("fassung",)])
+def test_karte_von_frueher_bekommt_zeitpunkt_und_fassung(server, entwurf, mit, fehlt):
+    alt = prototyp("fertig", fassung=1)
+    for feld in fehlt:
+        del alt["metadata"][feld]
+    db = mit(alt)
+    entwurf.stand("fertig", fassung=1)
+    for _ in range(2):
+        assert rufen(server)["bewertung_veraltet"] is False
+    assert len(db.geschrieben) == 1
+    metadata = db.karten[KARTE]["metadata"]
+    assert metadata["fassung"] == 1 and ist_jetzt(metadata["stand_am"])
+
+
 @pytest.mark.parametrize("stand, fehler, ohne, satz", [
     ("fertig", "", True, ""),
     ("fehler", "Tagesgrenze erreicht", False, "Tagesgrenze erreicht"),
@@ -361,6 +432,14 @@ def test_verloren_gegangener_auftrag_hat_keine_hinweise(server, entwurf, mit):
     assert (quittung["hinweise"], quittung["bewertung_veraltet"]) == (0, False)
 
 
+def test_verloren_gegangener_auftrag_hat_keine_fassung(server, entwurf, mit):
+    db = mit(prototyp("fertig", fassung=2))
+    entwurf.gezeigt = server.ToolError(UNBEKANNT)
+    rufen(server)
+    metadata = db.karten[KARTE]["metadata"]
+    assert metadata["fassung"] == 0 and ist_jetzt(metadata["stand_am"])  # beim Dienst laesst sich nichts mehr oeffnen
+
+
 @pytest.mark.parametrize("inhalt, veraltet", [(ALTER_TEXT, True), (KARTENTEXT, False)])
 def test_neue_bestellung_auf_der_karte_macht_nur_mit_neuem_text_veraltet(server, entwurf, mit, inhalt, veraltet):
     db = mit(papier(), {**prototyp("fehler", ZWEI, fehler="Tagesgrenze erreicht"), "content": inhalt})
@@ -394,7 +473,7 @@ def test_auffrischen_braucht_kein_white_paper_und_laesst_fremde_angaben_stehen(s
 
 @pytest.mark.parametrize("stand", ["fehler", "abgebrochen"])
 def test_nach_fehlschlag_neue_bestellung_auf_derselben_karte(server, entwurf, mit, stand):
-    db = mit(papier(), prototyp(stand, ohne_markenaussehen=True))
+    db = mit(papier(), prototyp(stand, ohne_markenaussehen=True, fassung=2))
     entwurf.bestellt["auftrag"] = ZWEI
     quittung = rufen(server)
     assert entwurf.wege == [BESTELLT]
@@ -403,8 +482,17 @@ def test_nach_fehlschlag_neue_bestellung_auf_derselben_karte(server, entwurf, mi
     karte = db.karten[KARTE]
     assert (karte["metadata"]["auftrag"], karte["metadata"]["stand"]) == (ZWEI, "wartet")
     assert karte["metadata"]["ohne_markenaussehen"] is False
+    assert karte["metadata"]["fassung"] == 0 and ist_jetzt(karte["metadata"]["stand_am"])
     assert karte["content"] == KARTENTEXT
     assert "Prototyp" not in entwurf.rufe[0][2]["beschreibung"]
+
+
+def test_neuer_auftrag_allein_setzt_den_zeitpunkt(server, entwurf, mit):
+    db = mit(papier(), prototyp("fehler", ZWEI))
+    entwurf.waehrenddessen = lambda: db.karten.update({KARTE: prototyp("wartet", ZWEI)})
+    rufen(server)
+    metadata = db.karten[KARTE]["metadata"]
+    assert (metadata["auftrag"], metadata["stand"]) == (EINS, "wartet") and ist_jetzt(metadata["stand_am"])
 
 
 def test_offener_auftrag_wird_uebernommen(server, entwurf, mit):
@@ -453,6 +541,7 @@ def test_unbrauchbare_antwort_auf_die_bestellung(server, entwurf, mit, falsch):
 @pytest.mark.parametrize("falsch", [
     {"auftrag": ZWEI}, {"stand": "unterwegs"}, {"stand": {}}, {"fehler": None}, {"ohne_markenaussehen": "nein"},
     {"vermerke": None}, {"vermerke": "Losbude"}, {"vermerke": 2}, {"vermerke": ["Losbude", 7]},
+    *({"fassung": wert} for wert in (None, True, False, -1, 1.0, "1")),
 ])
 def test_unbrauchbare_antwort_auf_die_frage_nach_dem_stand(server, entwurf, mit, falsch):
     db = mit(papier(), prototyp("baut"))
@@ -598,6 +687,121 @@ def test_kein_schreiben_wenn_ein_anderer_schneller_war(server, entwurf, mit):
     quittung = rufen(server)
     assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", False)
     assert db.geschrieben == []
+    assert db.karten[KARTE]["metadata"]["stand_am"] == DAMALS
+
+
+# --- Gleichzeitiges Schreiben ---
+
+def dazwischen(db, aenderung, *, immer=False):
+    """`aenderung` trifft die Karte genau zwischen dem Lesen und dem Schreiben des Werkzeugs."""
+    offen = [aenderung]
+
+    def stoerung(*anfrage):
+        if offen:
+            (offen[0] if immer else offen.pop())(db.karten[KARTE])
+        return db.ausfuehren(*anfrage)
+
+    db.stoerung = stoerung
+
+
+def bewerten(karte):
+    wert = karte["metadata"].get("bewertung", {}).get("wert", 0)
+    karte["metadata"] = {**karte["metadata"], "bewertung": {"wert": wert + 1}}
+
+
+def test_aeltere_antwort_ueberschreibt_keine_neuere(server, entwurf, mit):
+    """Zwei Aufrufe: Dieser bekommt noch "wartet", der andere schon "fertig" und schreibt zuerst."""
+    db = mit(prototyp("baut"))
+    andere = prototyp("fertig", fassung=1)["metadata"]
+
+    def antworten():
+        if len(entwurf.rufe) == 1:
+            entwurf.stand("wartet")
+            db.karten[KARTE]["metadata"] = andere
+        else:
+            entwurf.stand("fertig", fassung=1)
+
+    entwurf.waehrenddessen = antworten
+    quittung = rufen(server)
+    assert db.karten[KARTE]["metadata"] == andere
+    assert (quittung["stand"], quittung["bewertung_veraltet"]) == ("fertig", False)
+    assert entwurf.wege == [gezeigt(), gezeigt()]  # neu gefragt statt das Alte noch einmal geschrieben
+    assert db.geschrieben == []
+
+
+@pytest.mark.parametrize("stand, wege", [("baut", [gezeigt(), gezeigt()]), ("fehler", [BESTELLT])])
+def test_bewertung_im_letzten_augenblick_bleibt(server, entwurf, mit, stand, wege):
+    db = mit(papier(), prototyp(stand, ZWEI if stand == "fehler" else EINS))
+    entwurf.stand("fertig", fassung=1)
+    dazwischen(db, bewerten)
+    quittung = rufen(server)
+    metadata = db.karten[KARTE]["metadata"]
+    assert metadata["bewertung"] == {"wert": 1}
+    assert (metadata["stand"], metadata["auftrag"]) == (quittung["stand"], EINS)
+    assert entwurf.wege == wege
+    assert len(db.geschrieben) == 1
+
+
+@pytest.mark.parametrize("stand, schon_bestellt, wege, fehler", [
+    ("baut", False, [gezeigt(), gezeigt()], "^idea_prototyp_conflict: "),
+    ("fehler", False, [BESTELLT, ABGEBROCHEN], "^idea_prototyp_not_written$"),
+    ("fehler", True, [BESTELLT], "^idea_prototyp_not_written$")])
+def test_staendige_aenderung_schreibt_nichts(server, entwurf, mit, stand, schon_bestellt, wege, fehler):
+    db = mit(papier(), prototyp(stand, ZWEI if stand == "fehler" else EINS))
+    entwurf.stand("fertig")
+    entwurf.bestellt["schon_bestellt"] = schon_bestellt
+    dazwischen(db, bewerten, immer=True)
+    with pytest.raises(server.ToolError, match=fehler):
+        rufen(server)
+    assert entwurf.wege == wege  # nie zweimal bestellt, ein neuer Auftrag ohne Karte wird abgebrochen
+    assert db.geschrieben == []
+    assert db.karten[KARTE]["metadata"]["bewertung"] == {"wert": 2}
+
+
+@pytest.mark.parametrize("wann", ["waehrend-der-bestellung", "vor-dem-schreiben"])
+@pytest.mark.parametrize("alter_auftrag", [ZWEI, EINS])
+def test_derselbe_auftrag_steht_schon_mit_neuerem_stand_auf_der_karte(server, entwurf, mit, wann, alter_auftrag):
+    db = mit(papier(), prototyp("fehler", alter_auftrag))
+    neuer = prototyp("baut", EINS, fassung=1)["metadata"]
+
+    def anderer_aufruf(*_):
+        db.karten[KARTE]["metadata"] = neuer
+
+    if wann == "vor-dem-schreiben":
+        dazwischen(db, anderer_aufruf)
+    else:
+        entwurf.waehrenddessen = anderer_aufruf
+    quittung = rufen(server)
+    assert db.karten[KARTE]["metadata"] == neuer
+    assert (quittung["auftrag"], quittung["bewertung_veraltet"]) == (EINS, False)
+    assert entwurf.wege == [BESTELLT]
+    assert db.geschrieben == []
+
+
+@pytest.mark.parametrize("wann", ["waehrend-der-bestellung", "vor-dem-schreiben"])
+def test_anderer_neuer_auftrag_auf_der_karte_verliert_sie_nicht(server, entwurf, mit, wann):
+    db = mit(papier(), prototyp("fehler", ZWEI))
+    anderer = prototyp("wartet", "drittes012345678")["metadata"]
+
+    def anderer_aufruf(*_):
+        db.karten[KARTE]["metadata"] = anderer
+
+    if wann == "vor-dem-schreiben":
+        dazwischen(db, anderer_aufruf)
+    else:
+        entwurf.waehrenddessen = anderer_aufruf
+    with pytest.raises(server.ToolError, match="^idea_prototyp_conflict: "):
+        rufen(server)
+    assert db.karten[KARTE]["metadata"] == anderer
+    assert entwurf.wege == [BESTELLT, ABGEBROCHEN]
+
+
+def test_verlorene_kennung_auf_der_karte_ist_kein_anderer_auftrag(server, entwurf, mit):
+    db = mit(papier(), prototyp("fehler", ZWEI))
+    entwurf.waehrenddessen = lambda: db.karten[KARTE]["metadata"].pop("auftrag", None)
+    assert rufen(server)["auftrag"] == EINS
+    assert db.karten[KARTE]["metadata"]["auftrag"] == EINS
+    assert entwurf.wege == [BESTELLT]
 
 
 # --- Werkzeugliste ---
@@ -848,6 +1052,7 @@ def test_ganzer_weg_mit_echtem_dienst(server, mit, umgebung, monkeypatch, tmp_pa
             karte = db.karten[KARTE]
             assert karte["content"] == KARTENTEXT
             assert (karte["metadata"]["stand"], karte["metadata"]["ohne_markenaussehen"]) == ("fertig", True)
+            assert karte["metadata"]["fassung"] == 1 and ist_jetzt(karte["metadata"]["stand_am"])
             assert [methode for methode, _ in db.geschrieben] == ["POST", "PATCH"]
 
             anfrage = urllib.request.Request(f"http://127.0.0.1:{dienst.ports[1]}/{karte['metadata']['auftrag']}/",

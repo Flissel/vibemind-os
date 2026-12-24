@@ -53,6 +53,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
                 "bubble_get",
                 "bubble_create",
                 "bubble_update",
+                "bubble_einordnung",
                 "bubble_delete",
                 "bubble_promote",
                 "idea_list",
@@ -72,6 +73,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
                 "bubble_rate",
                 "idea_document",
                 "idea_prototyp",
+                "idea_verweis",
                 "bubble_wurzel",
                 "bubble_bewertung",
                 "bewertung_todo",
@@ -84,7 +86,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
         self.assertEqual(create["inputSchema"]["required"], ["title"])
         self.assertNotIn("OPENAI_API_KEY", json.dumps(response))
 
-        promote = response["result"]["tools"][5]
+        promote = response["result"]["tools"][6]
         self.assertEqual(promote["inputSchema"], {
             "type": "object",
             "properties": {
@@ -100,7 +102,7 @@ class IdeasMcpServerContractTests(unittest.TestCase):
             "additionalProperties": False,
         })
 
-        connect = response["result"]["tools"][12]
+        connect = response["result"]["tools"][13]
         self.assertEqual(connect["inputSchema"], {
             "type": "object",
             "properties": {
@@ -1389,7 +1391,8 @@ class IdeasMcpServerContractTests(unittest.TestCase):
             "idea_create", "idea_update", "idea_delete", "idea_connect", "idea_disconnect",
             "idea_format", "idea_arrange", "idea_auto_link", "idea_rate", "bubble_rate",
             "bewertung_begruenden", "bewertung_entfernen", "idea_document", "bubble_wurzel", "idea_group",
-            "bubble_bewertung", "bewertung_todo", "idea_prototyp",
+            "bubble_bewertung", "bewertung_todo", "idea_prototyp", "bubble_einordnung",
+            "idea_verweis",
         })
 
     def test_stdio_process_serves_initialize_and_tools_list(self) -> None:
