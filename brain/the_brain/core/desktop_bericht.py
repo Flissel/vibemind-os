@@ -28,6 +28,7 @@ _TROCKEN_VORSATZ = re.compile(r"^Trockenlauf – nichts ausgeführt[.,]\s*")
 
 # Die Schleife ist der Regelfall und wird nicht genannt.
 _FREMD = {"zweiter": "zweiter Ausführer"}
+_NEUSTART = " Bleibt es dabei, hilft ein Neustart des Starters."
 
 _GRUND = {
     # Leitstelle und Start
@@ -90,14 +91,14 @@ _GRUND = {
     "zweiter_anderer_laeuft": "Es läuft schon ein anderes Freefall.",
     "zweiter_abgebrochen": "Der zweite Ausführer brach unerwartet ab.",
     "reagiert_nicht": "Der zweite Ausführer hat nicht angehalten; bis er endet, startet keine neue Desktop-Aufgabe.",
-    "maus_nicht_frei": "Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.",
+    # Trifft jeden weiteren Auftrag, auch einen für die Schleife. Darum steht der Ausweg hier für alle.
+    "maus_nicht_frei": f"Der zweite Ausführer hat noch nicht angehalten, die Maus ist nicht frei.{_NEUSTART}",
 }
 
 # Fährt ein fremdes Programm, genügt irgendein gesperrtes Fenster der App. Hält es nicht an, endet es mit dem Starter.
 _GRUND_FREMD = {
     "fenster_gesperrt": "Ein Fenster der App steht auf der Sperrliste.",
-    **{grund: f"{_GRUND[grund]} Bleibt es dabei, hilft ein Neustart des Starters."
-       for grund in ("reagiert_nicht", "maus_nicht_frei")},
+    "reagiert_nicht": _GRUND["reagiert_nicht"] + _NEUSTART,
 }
 
 

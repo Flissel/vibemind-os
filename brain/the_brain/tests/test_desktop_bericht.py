@@ -258,11 +258,20 @@ def test_beim_zweiten_genuegt_irgendein_gesperrtes_fenster_der_app():
     assert neu in einzelbericht(zweiter) and neu in sammelbericht([zweiter]) and alt not in einzelbericht(zweiter)
 
 
-@pytest.mark.parametrize("grund", ["reagiert_nicht", "maus_nicht_frei"])
-def test_haelt_der_zweite_nicht_an_sagt_der_satz_was_hilft(grund):
-    hilfe = " Bleibt es dabei, hilft ein Neustart des Starters."
-    assert grund_satz(grund, "zweiter") == grund_satz(grund) + hilfe
-    assert "Starter" not in grund_satz(grund) + grund_satz(grund, "schleife")
-    haengt = eintrag(zustand="fehlgeschlagen", grund=grund, ausfuehrer="zweiter")
-    assert hilfe.strip() in einzelbericht(haengt)
-    assert hilfe.strip() not in einzelbericht({**haengt, "ausfuehrer": None})
+HILFE = "Bleibt es dabei, hilft ein Neustart des Starters."
+
+
+def test_haelt_der_zweite_nicht_an_sagt_der_satz_was_hilft():
+    assert grund_satz("reagiert_nicht", "zweiter") == f"{grund_satz('reagiert_nicht')} {HILFE}"
+    assert "Starter" not in grund_satz("reagiert_nicht") + grund_satz("reagiert_nicht", "schleife")
+    haengt = eintrag(zustand="fehlgeschlagen", grund="reagiert_nicht", ausfuehrer="zweiter")
+    assert HILFE in einzelbericht(haengt)
+    assert HILFE not in einzelbericht({**haengt, "ausfuehrer": None})
+
+
+@pytest.mark.parametrize("ausfuehrer", [None, "schleife", "zweiter"])
+def test_ist_die_maus_nicht_frei_steht_der_ausweg_bei_jedem_auftrag(ausfuehrer):
+    """Aufgehalten hat ihn immer der zweite, auch einen Auftrag für die Schleife."""
+    assert grund_satz("maus_nicht_frei", ausfuehrer).endswith(f"die Maus ist nicht frei. {HILFE}")
+    abgelehnt = eintrag(zustand="abgelehnt", grund="maus_nicht_frei", ausfuehrer=ausfuehrer)
+    assert HILFE in einzelbericht(abgelehnt) and HILFE in sammelbericht([abgelehnt])

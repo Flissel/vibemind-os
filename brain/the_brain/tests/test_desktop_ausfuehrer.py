@@ -641,7 +641,8 @@ def test_ein_haengender_fremder_haelt_die_maus_und_sperrt_auch_die_schleife(echt
     for fahrer_ in (None, fremd_fahren(anderer)):          # Schleife und zweiter, im Hintergrund
         ok, ergebnis, _ = start(echt, fahrer_)
         assert (ok, ergebnis["grund"]) == (False, "maus_nicht_frei")
-        assert echt.buch(ergebnis["task_id"])["zustand"] == "abgebrochen"
+        buch = echt.buch(ergebnis["task_id"])              # auch der Schleife sagt das Buch, was hilft
+        assert (buch["zustand"], buch["ergebnis"]) == ("abgebrochen", grund_satz("maus_nicht_frei", ZWEITER))
     ok, ergebnis, _ = nach_aufgabenstart(                  # die Schleife ohne Hintergrund
         _start_umschlag(echt), herkunft="getippt", tagesrest=5,
         bindungen=lambda tagesrest: {"werkzeug": echt.werkzeug, "agent": echt.agent_mit(), "budget_rest": tagesrest})
@@ -849,7 +850,9 @@ def test_haengt_der_zweite_ist_kein_stopp_ok_und_nichts_neues_startet(brain, pe,
     naechster = bestellen(brain, {"text": AUFTRAG})[1]["id"]
     warte_bis(lambda: leitstelle().stand(naechster)["fertig"])
     assert leitstelle().stand(naechster)["zustand"] == "abgelehnt"
-    assert grund_satz("maus_nicht_frei") in leitstelle().stand(naechster)["bericht"]
+    # Der Auftrag ging an die Schleife. Aufgehalten hat ihn der zweite, und den Ausweg liest man auch hier.
+    bericht = leitstelle().stand(naechster)["bericht"]
+    assert grund_satz("maus_nicht_frei", ZWEITER) in bericht and "(zweiter Ausführer)" not in bericht
     assert openfang.nachrichten == [] and len(attrappe.auftraege) == 1
 
     attrappe.loslassen.set()
