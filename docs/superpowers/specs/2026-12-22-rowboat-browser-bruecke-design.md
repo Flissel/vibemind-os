@@ -1,7 +1,9 @@
 # Browser-Brücke: die Rowboat-Zentrale erreicht den Chrome des Betreibers am PC (Entwurf, 22.12.2026)
 
-Stand: vom Betreiber am 22.12.2026 freigegeben. Schritt 1 (alles ohne das Fremdprogramm) ist im Zweig gebaut,
-nichts davon ausgerollt. Der Nachtrag direkt unten nennt, was beim Bau anders wurde.
+Stand: vom Betreiber am 22.12.2026 freigegeben. Schritt 1 (alles ohne das Fremdprogramm) läuft seit dem
+23.12.2026. Schritt 2 (der Anschluss an das Fremdprogramm) ist seit dem 24.12.2026 im Zweig gebaut und nicht
+ausgerollt; das Programm selbst ist am PC geladen und nie gestartet worden. Die zwei Nachträge direkt unten nennen,
+was beim Bau anders wurde.
 
 ## Nachtrag nach dem Bau von Schritt 1 (22.12.2026)
 
@@ -56,6 +58,59 @@ angeschlossen, in Schritt 2 muss die Frist hinein.
 **Berichtigung zu Weg B.** Oben steht, der Schlüssel stünde „in einer Datei, die der Agent lesen kann“. Das stimmt
 nur zum Teil: Der Ordner mit der Einstellung ist für Läufe ohne Menschen geschützt; im Chat kann der Agent die
 Einträge über das Werkzeug zum Auflisten der Server sehen. Die übrigen Gründe gegen Weg B bleiben.
+
+## Nachtrag nach dem Bau von Schritt 2 (24.12.2026)
+
+Gebaut gegen den Quelltext des Programms in der festgelegten Version (`@browsermcp/mcp` 2.5.0), getestet gegen einen
+Platzhalter, der so antwortet, wie der Quelltext es beschreibt. Das Programm selbst lief dabei nie. Alles, was vom
+Programm abhängt, steht in `spaces/rowboat/pc_browser/pcb_werkzeug.py`. Die Punkte, die der erste Nachtrag für
+Schritt 2 offen ließ:
+
+**Befehlssprache.** Das Programm hat ein Werkzeug `browser` mit dem Argument `commands` (nicht `command`), eine
+Befehlszeile je Zeile. Jeder Befehl der Tabelle der Brücke existiert im Programm. Die Tabelle ist nicht gewachsen:
+Befehle des Programms, die sie nicht kennt (`back`, `forward`, `reload`, `hover`, `drag`, `scroll`, `select`,
+`check`, `uncheck`, `wait`, `request`, `cdp`, `help`), bleiben abgelehnt, und die Regel „keine Schalter an
+Lese-Befehlen“ bleibt, obwohl das Programm an `snapshot`, `find` und `get` harmlose Schalter kennt. Was davon
+dazukommt, entscheidet der Betreiber.
+
+**Antwort auf `tab new`.** `✓ tab new — tab <nummer>`. Die Brücke merkt sich die Nummer. Sieht die Antwort anders
+aus, läuft kein Befehl.
+
+**Adresse und Identität des Tabs.** Das Programm kann in einem Aufruf die Tab-Liste (mit einem Stern vor dem
+aktuellen Tab) und die Adresse dieses Tabs ausgeben. Die Brücke fragt das ab: vor der Bestätigung, wenn ihr Tab
+schon offen ist; nach der Bestätigung vor dem ersten Befehl; und nach jedem Befehl. Ist der aktuelle Tab nicht der
+eigene, geht kein Befehl hinaus, auch kein `goto`. Ein Ergebnis geht nur zurück, wenn der Tab danach auf einem
+Rechner steht, den der Aufruf dem Betreiber gezeigt hat. Damit sieht die Brücke jetzt Weiterleitungen: ein anderer
+Rechner beendet den Aufruf, sein Name geht an den Agenten und an die Erlaubnis-Stelle, und ein neuer Aufruf ohne
+`goto` zeigt ihn dem Betreiber. Das gilt streng je Rechnername, auch von `example.org` nach `www.example.org`.
+Eine Adresse im eigenen Netz wird nie gelesen. „Ort unbekannt“ nach jedem Klick entfällt; der Ort wird stattdessen
+abgefragt.
+
+Die Abfrage vor der Bestätigung ist die eine Abweichung vom Satz „vor der Bestätigung geht nichts ans
+Hilfsprogramm“: Sie liest nur, startet nie einen Prozess, und ihre Antwort (darin Titel und Adressen aller offenen
+Tabs) verlässt die Brücke nicht und steht in keinem Log.
+
+Grenze: Zwischen zwei Abfragen kann der Betreiber dem Programm einen seiner Tabs übergeben. Der nächste Befehl
+desselben Aufrufs liefe dann dort; sein Ergebnis bliebe zurück. Ganz schließen ließe sich das nur im Programm.
+
+**Zustand der Erweiterung.** Fehlt der Browser, wartet die Erweiterung auf die Freigabe oder ist sie pausiert,
+antwortet das Programm mit einem festen Satz. Die Brücke erkennt nur diese ganzen Antworten, nie Text mitten in
+einem Ergebnis, und gibt eigene deutsche Sätze zurück (bei der Freigabe mit dem sechsstelligen Code). Ein Fenster
+zur Bestätigung erscheint dafür nicht.
+
+**Startfrist.** Sie steckt jetzt in der Frist des Befehls, der den Start auslöst, und damit in den 50 Sekunden.
+
+**Enkelprozesse.** Das Programm startet beim ersten Werkzeugaufruf einen abgelösten Hintergrundprozess (einer je
+Benutzer, lauscht nur auf dem PC selbst, hält die Verbindung zur Erweiterung). Die Brücke beendet ihr Kind samt
+dessen Kindern; ob das den Hintergrundprozess immer trifft, ist erst am laufenden Programm zu sehen. Er endet sonst
+von selbst nach zehn Minuten ohne verbundenes Programm. Nutzt ein anderes Programm des Betreibers dieselbe
+Erweiterung, teilen sich beide diesen Prozess.
+
+**Feste Version.** `package.json` und `package-lock.json` (mit Prüfsummen) liegen unter
+`spaces/rowboat/pc_browser/werkzeug/`. Wo `node` und das Programm am PC liegen, steht in der Einstellungsdatei der
+Brücke am PC, nicht im Repo. Die Brücke startet das Programm nur, wenn dort genau die festgelegte Version liegt.
+
+**Priorität.** Das Aufgaben-Skript setzt normale Priorität; sie gilt ab dem nächsten Anlegen der Aufgabe.
 
 ## Oben zuerst: was der Betreiber umwerfen kann
 

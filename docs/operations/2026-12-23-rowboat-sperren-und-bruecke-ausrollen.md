@@ -1,7 +1,7 @@
 # Sperren für Läufe ohne Menschen und Browser-Brücke: Liste fürs Ausrollen
 
-Stand: 2026-12-23, 15:10. Schritt 0 bis 5 sind ausgerollt, V3 ist erledigt. Offen ist Schritt 6. Der Betreiber hat
-dazu laut Koordination Ja gesagt; begonnen ist nichts.
+Stand: 2026-12-24, 12:38. Schritt 0 bis 6 sind ausgerollt, V3 ist erledigt. Schritt 7 (Anschluss an das
+Browser-Werkzeug) ist gebaut und nicht ausgerollt; er wartet auf das Ja des Betreibers.
 
 Wer was getan hat: Die Schritte 0 bis 5 hat die Koordinations-Sitzung ausgeführt, je mit Ja des Betreibers. Die
 Angaben dazu unten (Uhrzeiten, Stände, Prüfergebnisse) stammen aus ihrer Meldung und sind hier nicht nachgeprüft.
@@ -17,7 +17,8 @@ gebaut und V3 lokal zusammengeführt. Das Zusammenführen dieses Zweigs in den H
 | 4 UI-Brücke | erledigt 14:18. `cc/rowboat-ui-bestaetigung` als Merge `6e281764` auf dem Arbeitszweig des äußeren Repos. Die App bestätigt die Anmeldung als Programm, ein Terminal-Aufruf als Programm wird abgelehnt. Probe 14:32: Programm-Chat bekommt keine Shell; Gegenprobe des Betreibers steht aus |
 | V3 dieser Zweig | lokal erledigt, siehe unten |
 | 5 Dienstschlüssel | erledigt 14:47. Der Werkzeug-Dienst der Zentrale verlangt den Dienstschlüssel, ein Probe-Chat mit der Liste der Repos ging durch, der Rowboat-Server wurde nicht neu gestartet |
-| 6 Browser-Brücke am PC | offen. Der Weg für den Schlüssel der Brücke ist seit 15:00 gebaut (`0ddd508c` hier, `cbaa2563` im äußeren Repo). Ablauf unter Schritt 6 |
+| 6 Browser-Brücke am PC | erledigt 15:16. Aufgabe „VibeMind PC-Browser“ läuft aus dem Betriebs-Checkout (`6fca82ae`), Port 8159; ohne Browser-Werkzeug meldet sie „nicht eingerichtet“ |
+| 7 Anschluss an das Browser-Werkzeug | gebaut am 24.12. in diesem Zweig, nicht ausgerollt. Das Programm ist am PC geladen und nie gestartet. Ablauf unter Schritt 7 |
 
 Entwurf: `docs/superpowers/specs/2026-12-22-rowboat-browser-bruecke-design.md`.
 Betrieb der Zentrale: `spaces/rowboat/deploy/headless/README.md`.
@@ -32,14 +33,14 @@ aktivem Claim auf Rowboat, der Zentrale oder der PC-App: nicht anfangen, den Bet
 
 ## Was ausgerollt wird
 
-Paket A und D laufen seit dem 23.12. (Schritt 1, 3 und 4). Paket B und C sind offen. Die Spalte „Wo es liegt“
-nennt die Zweige; der Fork-Zweig ist weiter nur lokal.
+Paket A, B und D und Schritt 1 von Paket C laufen seit dem 23.12. Offen ist Schritt 2 von Paket C. Die Spalte
+„Wo es liegt“ nennt die Zweige; der Fork-Zweig ist weiter nur lokal.
 
 | Paket | Inhalt | Wo es liegt | Wo es wirkt |
 |---|---|---|---|
 | A | Sperren im Rowboat-Fork: Browser, Shell und Coding-Agent nur in Läufen mit einem Menschen (Browser auch in der alten Laufzeit); Schlüssel beim Auflisten der MCP-Server verborgen; ob ein Lauf begleitet ist, setzt der Host nach der Herkunft des Aufrufs; die Einbettung bestätigt die Anmeldung als Programm; Terminal nur für einen Menschen, Terminal-Ausgabe nicht an angemeldete Programme | Fork-Zweig `cc/browser-sperre-ohne-menschen`, Kopf `af90c8c95`, nur lokal. Enthält den laufenden Stand `cc/orga-1c` (`ab527aef3`) als Vorfahr. Der Kopf vor dem Vereinen steht zusätzlich als Zweig `cc/browser-sperre-vor-orga-1c` (`ca9e4ed24`) | Server der Zentrale und PC-App |
-| B | Dienstschlüssel am Werkzeug-Dienst | dieser Zweig `cc/rowboat-browser-bruecke`, nur lokal | Zentrale |
-| C | Browser-Brücke, Schritt 1: Dienst am PC (Port 8159) und Weiterleitung im Werkzeug-Dienst. Noch ohne das Browser-Werkzeug selbst | derselbe Zweig | PC und Zentrale |
+| B | Dienstschlüssel am Werkzeug-Dienst | im Hauptzweig | Zentrale |
+| C | Browser-Brücke, Schritt 1: Dienst am PC (Port 8159) und Weiterleitung im Werkzeug-Dienst. Schritt 2 (Schritt 7 dieser Liste): der Anschluss an das Browser-Werkzeug | Schritt 1 im Hauptzweig, Schritt 2 im Zweig `cc/rowboat-browser-bruecke`, nur lokal | PC und Zentrale |
 | D | Die UI-Brücke meldet sich beim Verbinden als Programm an (D1) und sendet einen Chat nur, wenn Rowboat die Anmeldung bestätigt hat (D2) | äußeres Repo: D1 Commit `4096fb0f` auf dem Arbeitszweig, D2 Commit `9d768a52` im eigenen Zweig `cc/rowboat-ui-bestaetigung`, beides nur lokal | D1 wirkt erst zusammen mit A. D2 darf erst nach A auf den Arbeitszweig, sonst sendet die Brücke gar keinen Chat mehr |
 
 Paket A ist die Voraussetzung für B und C: Der Entwurf verlangt die Sperre „Browser nur mit Menschen“ und das
@@ -610,10 +611,144 @@ lautet sie „Die Browser-Brücke ist nicht eingerichtet.“ Im Log am PC steht 
   lautet die Meldung wieder „Die Browser-Brücke ist nicht eingerichtet.“
 - Der Wert im Tresor darf bleiben. Ein neuer Lauf von 6.2 überschreibt ihn.
 
+### Schritt 7. Anschluss an das Browser-Werkzeug (Paket C, Schritt 2)
+
+**Gebaut am 24.12., nicht ausgerollt.** Der Betreiber hat „Anschluss bauen“ getippt. Der Bau liegt im Zweig
+`cc/rowboat-browser-bruecke`. Das Browser-Programm selbst ist seit dem 23.12. am PC geladen (mit seinem Ja), aber
+noch nie gestartet worden; auch die Tests starten es nicht, sie laufen gegen einen Platzhalter, der so antwortet,
+wie es der Quelltext des Programms beschreibt. Starten, Ausrollen und die Probe brauchen ein eigenes Ja.
+
+Was der Anschluss tut:
+
+- Die Brücke startet das Programm erst beim ersten bestätigten Aufruf, und nur in der festgelegten Version
+  (`spaces/rowboat/pc_browser/werkzeug/package.json` und `package-lock.json`, mit Prüfsummen). Liegt am PC eine
+  andere Version, meldet sie weiter „nicht eingerichtet“. Zur Laufzeit lädt nichts aus dem Netz.
+- Sie arbeitet nur in dem Tab, den sie selbst geöffnet hat. Vor jedem Befehl, der nicht `goto` ist, und nach
+  jedem Befehl fragt sie das Programm, welcher Tab der aktuelle ist und auf welcher Adresse er steht. Ein
+  Ergebnis geht nur zurück, wenn es der eigene Tab ist und er auf einem Rechner steht, den der Aufruf dem Betreiber
+  gezeigt hat.
+- Leitet eine Seite auf einen anderen Rechner weiter (auch von `example.org` auf `www.example.org` oder auf eine
+  Anmeldeseite), endet der Aufruf dort. Der Agent bekommt den neuen Rechnernamen und kann mit einem neuen Aufruf
+  ohne `goto` dort lesen; der Betreiber sieht dann diesen Rechner am PC.
+- Steht der Tab auf einer Adresse im eigenen Netz oder auf einer Seite des Browsers selbst, wird nie gelesen.
+- Hat der Betreiber einen anderen Tab zum aktuellen gemacht oder den Arbeits-Tab geschlossen, läuft kein Befehl
+  dort; der nächste Aufruf öffnet einen neuen eigenen Tab.
+- Wartet die Erweiterung auf die Freigabe, ist sie pausiert oder fehlt Chrome, sagt die Meldung das in einem
+  festen Satz (bei der Freigabe mit dem sechsstelligen Code, den die Erweiterung zeigt). Am PC erscheint dafür kein
+  Fenster zur Bestätigung.
+- Die Startzeit des Programms zählt in die 50 Sekunden eines Aufrufs.
+- Die Aufgabe läuft mit normaler Priorität (bisher erbte der Dienst die niedrige der Aufgabenplanung).
+
+Was der Schritt anfasst:
+
+| Wo | Was |
+|---|---|
+| PC | zwei neue Angaben in der Einstellungsdatei der Brücke, neun Dateien im Betriebs-Checkout (vier geändert, fünf neu), die Aufgabe einmal neu angelegt und neu gestartet |
+| PC, beim ersten bestätigten Aufruf | das Browser-Programm startet und mit ihm ein eigener Hintergrundprozess, der nur auf dem PC selbst lauscht |
+| Chrome | die Erweiterung, die der Betreiber selbst hinzufügt und freigibt |
+| Zentrale | wahlweise eine Skill-Datei (neue Meldungen erklärt), sonst nichts |
+
+`<Werkzeug-Ordner>` steht unten für den Ordner am PC, in dem das Programm seit dem 23.12. liegt, `<node>` für den
+vollen Pfad von `node.exe`.
+
+#### 7.1 Prüfen, dass am PC die festgelegte Version liegt
+
+```powershell
+cd <Arbeitsbaum oder Checkout mit diesem Stand>
+git diff --no-index --ignore-cr-at-eol --stat spaces/rowboat/pc_browser/werkzeug/package-lock.json <Werkzeug-Ordner>/package-lock.json
+```
+
+Keine Ausgabe heißt: gleich (Zeilenenden zählen nicht). Auf einem neuen Rechner: die zwei Dateien aus `werkzeug/` in einen leeren Ordner
+außerhalb des Repos legen und dort `npm ci --ignore-scripts` ausführen. Das lädt aus dem Netz und braucht ein
+eigenes Ja.
+
+#### 7.2 Einstellungsdatei am PC
+
+Die Datei `%LOCALAPPDATA%\VibeMind\pc-browser\einstellungen.json` bekommt zwei Angaben. Der Schalter `handeln`
+bleibt, wie er ist (ohne ihn: aus).
+
+```json
+{"handeln": false, "node": "<node>", "werkzeug_ordner": "<Werkzeug-Ordner>"}
+```
+
+Aus einer gewöhnlichen PowerShell des Betreibers anlegen, nicht aus einer abgeschotteten Sitzung: ein Ordner, den
+eine solche Sitzung dort anlegt, kann für andere Programme unsichtbar bleiben. Die Brücke liest die beiden
+Angaben nur beim Start.
+
+#### 7.3 Den Anschluss in den Betriebs-Checkout bringen
+
+Wie 6.3, mit dem Stand, der den Anschluss enthält:
+
+```powershell
+cd <Betriebs-Checkout>
+git status --short
+git checkout <Stand> -- spaces/rowboat/pc_browser
+git diff --cached --stat        # pc_browser.py, pc_browser_aufgabe.ps1, pcb_befehle.py, pcb_kind.py geändert;
+                                # pcb_werkzeug.py, werkzeug/package.json, werkzeug/package-lock.json neu
+git commit -m "chore(rowboat): Anschluss des Browser-Werkzeugs in den Betriebsstand"
+```
+
+#### 7.4 Aufgabe neu anlegen und starten
+
+Neu anlegen, weil die Priorität in der Aufgabe selbst steht:
+
+```powershell
+pwsh -File <Betriebs-Checkout>\spaces\rowboat\pc_browser\pc_browser_aufgabe.ps1 -Stop
+(Get-ScheduledTask -TaskName 'VibeMind PC-Browser').State      # warten, bis hier Ready steht
+pwsh -File <Betriebs-Checkout>\spaces\rowboat\pc_browser\pc_browser_aufgabe.ps1 -Install
+Start-ScheduledTask -TaskName 'VibeMind PC-Browser'
+```
+
+Ein Start, während die Aufgabe noch läuft, wird still verworfen; deshalb erst auf `Ready` warten. Prüfen:
+
+```powershell
+Get-Content <äußeres Repo>\logs\rowboat\pc_browser.log -Tail 2
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" | Where-Object CommandLine -match 'pc_browser.py' | Select-Object ProcessId, Priority
+```
+
+Erwartet im Log: „… Browser MCP eingerichtet: ja“. Steht dort „nein (…)“, nennt die Klammer den Grund: `keine
+Angaben` (7.2 fehlt oder ist nicht lesbar), `node fehlt`, `Programm fehlt` oder `andere Version`. Erwartet bei der
+Priorität: 8 (normal). Das Browser-Programm läuft danach noch nicht; es startet mit dem ersten bestätigten Aufruf.
+
+#### 7.5 Erweiterung und Freigabe (nur der Betreiber)
+
+Der Betreiber fügt die Erweiterung „Browser MCP“ in seinem Chrome hinzu. Beim ersten Aufruf meldet die Brücke
+„Die Erweiterung im Chrome am PC wartet auf die Freigabe …“ und nennt den Code. Steht derselbe Code im Fenster der
+Erweiterung, klickt er dort auf „Allow“. Danach den Aufruf wiederholen.
+
+#### 7.6 Probe mit dem Betreiber am PC
+
+In einem eigenen Chat der Zentrale um eine harmlose Seite bitten, zum Beispiel: „Öffne example.org im Chrome am PC
+und lies mir die Überschrift vor.“ Das ist ein Agentenlauf. Erwartet: am PC erscheint das Fenster zur Bestätigung
+mit dem Rechnernamen; nach dem Ja öffnet sich im Chrome ein eigener Tab im Hintergrund, und der Agent nennt die
+Überschrift. Im Log am PC steht je Aufruf eine Zeile ohne Inhalte.
+
+Dabei gleich mitprüfen, was nur am echten Programm zu sehen ist (siehe „Was ungeprüft bleibt“): wie lange der
+erste Aufruf braucht, ob ein zweiter Aufruf ohne `goto` im selben Tab liest, und ob nach
+`pc_browser_aufgabe.ps1 -Stop` kein Prozess des Programms übrig bleibt
+(`Get-CimInstance Win32_Process -Filter "Name='node.exe'"`).
+
+#### 7.7 Skill an die Zentrale (wahlweise, eine Datei)
+
+Wie 6.6. Die neue Fassung erklärt dem Agenten die neuen Meldungen (anderer Rechner, Tab gewechselt, Freigabe,
+Pause). Ohne sie gibt er die Meldungen trotzdem wörtlich weiter; sie sind für sich verständlich.
+
+#### 7.8 Rückweg
+
+- Die beiden Angaben `node` und `werkzeug_ordner` aus der Einstellungsdatei nehmen, Aufgabe stoppen und starten:
+  die Brücke meldet wieder „Browser MCP ist am PC nicht eingerichtet.“ und startet kein Programm.
+- Oder den Betriebs-Checkout auf den Stand vor 7.3 zurückstellen (`git checkout 6fca82ae -- spaces/rowboat/pc_browser`
+  entfernt die neuen Dateien nicht, sie stören aber nicht) und die Aufgabe neu anlegen.
+- Der Hintergrundprozess des Programms endet mit der Aufgabe, wenn die Brücke ihn gestartet hat, sonst von selbst
+  nach zehn Minuten ohne verbundenes Programm. Die Erweiterung entfernt der Betreiber selbst.
+
 ## Nicht in dieser Liste
 
-- **Das Browser-Werkzeug selbst (Schritt 2 des Entwurfs).** Es kommt aus dem Netz. Laden und Starten braucht ein
-  eigenes Ja. Die Chrome-Erweiterung fügt der Betreiber selbst hinzu und gibt sie selbst frei.
+- **Lese-Schalter und weitere Befehle.** Die Tabelle der erlaubten Befehle ist beim Anschluss nicht gewachsen:
+  lesen `snapshot`, `find`, `get`; öffnen `goto`; handeln (abgeschaltet) `click`, `fill`, `type`, `press`,
+  `dialog`. Schalter an Lese-Befehlen bleiben abgelehnt, also auch `snapshot -i` und `get text --max all` des
+  Programms; ebenso `wait`, `scroll`, `back`, `forward`, `reload`, `hover`, `select`, `check`. Was davon dazukommt,
+  entscheidet der Betreiber.
 - **Zwei Reste beim Terminal.** Paket A sperrt Starten, Tippen und Lesen für alle, die kein Mensch sind
   (`dbdb3751f`, `c99af85ba`, `af90c8c95`). Offen bleibt: Die Kanäle `codeSession:delete` und `codeSession:setDone`
   beenden das Terminal einer Code-Sitzung ohne diese Prüfung. Und ein Programm mit dem Besitzer-Schlüssel, das
@@ -621,12 +756,10 @@ lautet sie „Die Browser-Brücke ist nicht eingerichtet.“ Im Log am PC steht 
 - **Marke bei Läufen aus Aufgaben und Spaces.** Sie tragen „begleitet oder nicht“ vom Host, aber keine Marke. Das
   hat der laufende Stand nie gebaut; es gehört zur Arbeit an Organisation und Marken.
 - **Zusammenführen der Fork-Zweige in den Hauptzweig des Forks** und das Hochladen. Der Fork ist öffentlich.
-- **Port 8159 in der Port-Liste des äußeren Repos** (`vibemind.config.json`). Der Plan der Brücke nennt den Eintrag;
-  er fehlt noch. Belegt ist der Port am PC nicht (gelesen am 23.12.).
-- **Priorität der Aufgabe.** Die Aufgabenplanung startet Aufgaben mit Priorität 7 (unter normal), und Kindprozesse
-  erben sie. Die Aufgabe der PC-Suche läuft so, das Skript der Brücke setzt ebenfalls nichts anderes. In Schritt 6
-  startet die Brücke noch kein Kind. Sobald das Browser-Werkzeug dazukommt, startet sie je Aufruf das Fenster zur
-  Bestätigung, das nur 30 Sekunden wartet; vorher die Priorität der Aufgabe auf normal setzen und messen.
+- **Port 8159 in der Port-Liste des äußeren Repos** (`vibemind.config.json`): seit dem 23.12. eingetragen
+  (äußeres Repo `ed323e45`).
+- **Priorität der Aufgabe der PC-Suche.** Sie läuft weiter mit Priorität 7 (unter normal). Das Skript der Brücke
+  setzt seit Schritt 7 normal; die PC-Suche ist nicht angefasst.
 
 ## Was ungeprüft bleibt, bis es einmal an der Zentrale gelaufen ist
 
@@ -660,6 +793,23 @@ lautet sie „Die Browser-Brücke ist nicht eingerichtet.“ Im Log am PC steht 
   60 s.
 - Zwei Tests des Servers sind unter Windows immer rot, weil sie Unix voraussetzen. Sie liefen nie unter Linux gegen
   diesen Stand.
+- Schritt 7 gegen das echte Browser-Programm. Es wurde nie gestartet. Aus dem Quelltext gelesen, aber nie am
+  laufenden Programm gesehen: die Form der Antworten (`tab new`, Tab-Liste, Adresse, Schlusszeile), die festen
+  Sätze bei fehlendem Browser, Freigabe und Pause, und dass `tab new` den Tab im Hintergrund öffnet.
+- Wie lange der erste Aufruf braucht. Das Programm startet dabei seinen Hintergrundprozess (laut Quelltext bis
+  15 Sekunden) und wartet bis 10 Sekunden auf den Browser; die Brücke gibt einem Befehl 20 Sekunden. Dauert der
+  Start länger, meldet der erste Aufruf „Chrome am PC ist nicht verbunden“, obwohl nur die Zeit fehlte.
+- Ob beim Stoppen der Aufgabe wirklich alle Prozesse des Programms enden. Die Brücke beendet ihr Kind samt dessen
+  Kindern; der Hintergrundprozess löst sich aber vom Kind ab. Hat ihn ein anderes Programm des Betreibers
+  gestartet, das dieselbe Erweiterung nutzt, bleibt er mit Absicht.
+- Ob sich die Brücke den Hintergrundprozess mit anderen Programmen am PC teilt, die dasselbe Browser-Werkzeug
+  nutzen, und was das für die Tabs bedeutet. Die Abfrage vor und nach jedem Befehl fängt einen fremden aktuellen
+  Tab ab; erprobt ist das nur am Platzhalter.
+- Die Priorität 4 in der Aufgabe (gemessen wird sie erst nach 7.4) und ob das Anlegen der Aufgabe sie ohne erhöhte
+  Rechte annimmt.
+- Die Antwort auf die Abfrage enthält am PC die Titel und Adressen aller offenen Tabs. Die Brücke wertet nur die
+  Zeile des eigenen Tabs aus, gibt nichts davon zurück und schreibt nichts davon ins Log (Test dafür: nur am
+  Platzhalter).
 
 ## Offene Entscheidungen des Betreibers
 
@@ -672,3 +822,10 @@ lautet sie „Die Browser-Brücke ist nicht eingerichtet.“ Im Log am PC steht 
 5. Zusammenführen und Hochladen der Fork-Zweige. Der Fork ist öffentlich.
 6. Den Abgleich der gepinnten Kopie (`cc/rowboat-sperren-abgleich`) in den Hauptzweig bringen. Erst danach fällt
    die Sperre „kein volles `bauen.ps1`“ (V4).
+7. Schritt 7 scharf schalten: das Browser-Programm erstmals starten lassen (7.2 bis 7.4), die Erweiterung
+   hinzufügen (7.5) und die Probe (7.6). Empfohlen: ja, zusammen in einer Sitzung am PC, weil 7.5 und 7.6 ihn
+   brauchen. Dazu gehört das Zusammenführen des Anschlusses in den Hauptzweig.
+8. Lese-Schalter und weitere Befehle freigeben (siehe „Nicht in dieser Liste“). Empfohlen: nach der Probe
+   entscheiden; ohne `snapshot -i` und `get text` mit Schalter liest der Agent mit `snapshot`, `find` und `get`.
+9. Weiterleitungen streng lassen (jeder andere Rechnername endet den Aufruf, auch `www.`). Empfohlen: ja. Der
+   Preis ist eine zweite Bestätigung bei Seiten, die weiterleiten.
