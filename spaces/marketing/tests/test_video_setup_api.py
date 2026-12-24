@@ -72,6 +72,8 @@ ARBEITER_ROUTEN = [
     ("post", f"{ARB}/marke/vibemind/skill"),
     ("post", f"{ARB}/figur-vorschlag"),
     ("get", f"{ARB}/figuren/eule/zu"),
+    ("get", f"{ARB}/figuren/eule/clip"),
+    ("get", f"{ARB}/personen"),
 ]
 
 
@@ -122,6 +124,8 @@ def test_pult_mit_schluessel_ohne_api_key(db, c, monkeypatch):
     ("POST", f"{ARB}/marke/vibemind/skill"),
     ("GET", "/api/pult/video-setup/vibemind"), ("POST", "/api/pult/video-setup/vibemind"),
     ("GET", f"{ARB}/figuren/eule/zu"),
+    ("GET", f"{ARB}/figuren/eule/clip"),
+    ("GET", f"{ARB}/personen"),
 ])
 def test_jeder_weg_trifft_dieses_modul(methode, pfad):
     # eingehaengt ueber die Router von marke.py (dort /{aid}/...-Muster): der erste volle Treffer in der echten App
@@ -151,6 +155,7 @@ def test_marke_und_video_setup_verdecken_einander_nicht():
     assert geprueft > 40
     assert server.app.url_path_for("figur_bild", kennung="eule", bild="zu") == f"{ARB}/figuren/eule/zu"
     assert server.app.url_path_for("setup_ohne_werk", mandant="vibemind") == f"{ARB}/marke/vibemind"
+    assert server.app.url_path_for("personen") == f"{ARB}/personen"
 
 
 # --- Melden -----------------------------------------------------------------------------------------------
@@ -982,6 +987,251 @@ def test_figur_bild_route_ohne_schluessel_401(db, c, ablage):
     for kopf in ({}, P, {"X-Bild-Key": "falsch"}):
         assert c.get(f"{ARB}/figuren/eule/zu", headers=kopf).status_code == 401
     assert not db.sql
+
+
+# --- Personen (Plan 2026-12-24-avatar-lippen, Aufgabe 2) --------------------------------------------------------------
+
+MP4 = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
+PERSON = "sprecherin"
+
+
+def _person_sql(sql: str) -> list[str]:
+    treffer = re.search(r"marketing\.video_figur_person_anlegen\((.*)\) AS k", sql)
+    assert treffer, sql
+    return [t.strip() for t in treffer.group(1).split(", ")]
+
+
+def _nichts_gespeichert(ablage) -> bool:
+    figuren = ablage / "_figuren"
+    return not figuren.exists() or not any(figuren.iterdir())
+
+
+def test_person_werte():
+    assert video_setup.PERSON_BYTES_MAX == 48 * 1024 * 1024 and video_setup.PERSON_DATEI == "clip.mp4"
+    assert video_setup.PERSON_ARTEN == ("eigene", "schriftlich")
+    assert video_setup.AUSSCHNITTE == ("anfang", "mitte", "ende")
+
+
+def test_person_anlegen_legt_clip_und_zeile_an(db, ablage):
+    db.antworten = [[], [{"k": PERSON}]]
+    aus = video_setup.person_anlegen("vibemind", "Sprecherin", MP4, "Person A", "eigene", True, "mitte", "pult")
+    assert aus == {"kennung": PERSON, "name": "Sprecherin", "fassung": hashlib.sha256(MP4).hexdigest(),
+                   "art": "person"}
+    ordner = ablage / "_figuren" / aus["kennung"]
+    assert (ordner / "clip.mp4").read_bytes() == MP4
+    assert [p.name for p in ordner.iterdir()] == ["clip.mp4"]           # kein Bild, keine halbe Datei
+    assert "video_figur_person_anlegen" in db.sql[-1]
+    assert _person_sql(db.sql[-1]) == [f"'{PERSON}'", "'Sprecherin'", "'vibemind'", f"'{aus['fassung']}'",
+                                       "'Person A'", "'eigene'", "'mitte'", "'pult'"]
+    # die Belegung der Kennung wurde vorher gelesen, wie bei einer Bildfigur
+    assert "marketing.video_figuren" in db.sql[0] and f"'{PERSON}'" in db.sql[0]
+
+
+def test_person_anlegen_mov_schriftlich_ende(db, ablage):
+    mov = b"\x00\x00\x00\x14ftypqt  " + b"\x00" * 64
+    db.antworten = [[], [{"k": PERSON}]]
+    aus = video_setup.person_anlegen("vibemind", " Sprecherin ", mov, " Person A ", "schriftlich", True, "ende", "pult")
+    assert aus["name"] == "Sprecherin" and (ablage / "_figuren" / PERSON / "clip.mp4").read_bytes() == mov
+    assert _person_sql(db.sql[-1])[4:7] == ["'Person A'", "'schriftlich'", "'ende'"]
+
+
+@pytest.mark.parametrize("clip,person,art,bestaetigt,ausschnitt,satz", [
+    (b"", "Person A", "eigene", True, "mitte", video_setup.PERSON_LEER),
+    (None, "Person A", "eigene", True, "mitte", video_setup.PERSON_LEER),
+    (b"\x89PNG\r\n\x1a\n" + b"\x00" * 64, "Person A", "eigene", True, "mitte", video_setup.PERSON_KEIN_VIDEO),
+    (b"ftyp" + b"\x00" * 64, "Person A", "eigene", True, "mitte", video_setup.PERSON_KEIN_VIDEO),
+    (MP4, "", "eigene", True, "mitte", video_setup.PERSON_NAME),
+    (MP4, "   ", "eigene", True, "mitte", video_setup.PERSON_NAME),
+    (MP4, "x" * 81, "eigene", True, "mitte", video_setup.PERSON_NAME),
+    (MP4, None, "eigene", True, "mitte", video_setup.PERSON_NAME),
+    (MP4, "Person A", "eigene", False, "mitte", video_setup.PERSON_EINWILLIGUNG),
+    (MP4, "Person A", "eigene", "ja", "mitte", video_setup.PERSON_EINWILLIGUNG),
+    (MP4, "Person A", "eigene", 1, "mitte", video_setup.PERSON_EINWILLIGUNG),
+    (MP4, "Person A", "muendlich", True, "mitte", video_setup.PERSON_EINWILLIGUNG),
+    (MP4, "Person A", None, True, "mitte", video_setup.PERSON_EINWILLIGUNG),
+    (MP4, "Person A", "eigene", True, "oben", video_setup.PERSON_AUSSCHNITT),
+    (MP4, "Person A", "eigene", True, None, video_setup.PERSON_AUSSCHNITT),
+])
+def test_person_anlegen_lehnt_ab_und_speichert_nichts(ablage, db, clip, person, art, bestaetigt, ausschnitt, satz):
+    with pytest.raises(HTTPException) as f:
+        video_setup.person_anlegen("vibemind", "Sprecherin", clip, person, art, bestaetigt, ausschnitt, "pult")
+    assert f.value.status_code == 422 and f.value.detail == satz
+    assert _nichts_gespeichert(ablage)
+    assert not db.sql
+
+
+def test_person_anlegen_name_der_figur_wie_bildfigur(db, ablage):
+    for name in ("", "  ", "x" * 61, None):
+        with pytest.raises(HTTPException) as f:
+            video_setup.person_anlegen("vibemind", name, MP4, "Person A", "eigene", True, "mitte", "pult")
+        assert f.value.status_code == 422 and f.value.detail == video_setup.FIGUR_NAME
+    assert _nichts_gespeichert(ablage) and not db.sql
+
+
+@pytest.mark.parametrize("clip, name, person, art, bestaetigt, ausschnitt, satz", [
+    # ab der genannten Stufe ist alles falsch, davor alles richtig: es gilt der erste Grund in der Reihenfolge
+    (b"", "", "", "muendlich", False, "oben", video_setup.PERSON_LEER),
+    (b"\x89PNG\r\n\x1a\n" + b"\x00" * 64, "", "", "muendlich", False, "oben", video_setup.PERSON_KEIN_VIDEO),
+    (MP4, "", "", "muendlich", False, "oben", video_setup.FIGUR_NAME),
+    (MP4, "Sprecherin", "", "muendlich", False, "oben", video_setup.PERSON_NAME),
+    (MP4, "Sprecherin", "Person A", "muendlich", False, "oben", video_setup.PERSON_EINWILLIGUNG),
+    (MP4, "Sprecherin", "Person A", "eigene", True, "oben", video_setup.PERSON_AUSSCHNITT),
+])
+def test_person_anlegen_reihenfolge_der_pruefungen(db, ablage, clip, name, person, art, bestaetigt, ausschnitt, satz):
+    with pytest.raises(HTTPException) as f:
+        video_setup.person_anlegen("vibemind", name, clip, person, art, bestaetigt, ausschnitt, "pult")
+    assert f.value.status_code == 422 and f.value.detail == satz
+    assert _nichts_gespeichert(ablage) and not db.sql
+
+
+def test_person_zu_gross(db, ablage):
+    gross = MP4 + b"\x00" * (video_setup.PERSON_BYTES_MAX + 1 - len(MP4))
+    assert len(gross) == video_setup.PERSON_BYTES_MAX + 1
+    # zu gross kommt vor jedem spaeteren Grund (kein Video, Name, Person, Einwilligung, Ausschnitt)
+    for clip, name, person in ((gross, "Sprecherin", "Person A"), (b"\x00" * len(gross), "", "")):
+        with pytest.raises(HTTPException) as f:
+            video_setup.person_anlegen("vibemind", name, clip, person, "eigene", True, "mitte", "pult")
+        assert f.value.status_code == 422 and f.value.detail == video_setup.PERSON_ZU_GROSS
+    assert _nichts_gespeichert(ablage) and not db.sql
+    # genau an der Grenze geht es
+    db.antworten = [[], [{"k": PERSON}]]
+    grenze = gross[:-1]
+    assert video_setup.person_anlegen("vibemind", "Sprecherin", grenze, "Person A", "eigene", True, "mitte",
+                                      "pult")["kennung"] == PERSON
+    assert (ablage / "_figuren" / PERSON / "clip.mp4").stat().st_size == video_setup.PERSON_BYTES_MAX
+
+
+@pytest.mark.parametrize("fehler, status, satz", [
+    (RuntimeError("psql failed: connection refused"), 503, None),
+    (RuntimeError("psql failed: ERROR:  Figuren: Höchstens 20 eigene Figuren je Marke."), 422,
+     "Figuren: Höchstens 20 eigene Figuren je Marke."),
+    (RuntimeError("psql failed: ERROR:  Unbekannte oder inaktive Marke"), 422, "Unbekannte oder inaktive Marke"),
+    (RuntimeError("psql failed: ERROR:  relation marketing.video_figuren does not exist"), 503, None),
+])
+def test_person_db_scheitert_raeumt_datei(db, ablage, fehler, status, satz):
+    db.fehler = [None, fehler]
+    with pytest.raises(HTTPException) as f:
+        video_setup.person_anlegen("vibemind", "Sprecherin", MP4, "Person A", "eigene", True, "mitte", "pult")
+    assert f.value.status_code == status
+    if satz is not None:
+        assert f.value.detail == satz
+    assert "video_figur_person_anlegen" in db.sql[-1]
+    assert not (ablage / "_figuren" / PERSON).exists() and list((ablage / "_figuren").iterdir()) == []
+
+
+def test_person_db_mehrdeutig_logzeile_ohne_inhalte(db, ablage, caplog):
+    db.fehler = [None, RuntimeError("psql failed: connection reset")]
+    with caplog.at_level(logging.INFO), pytest.raises(HTTPException):
+        video_setup.person_anlegen("vibemind", "Sprecherin", MP4, "Person A", "eigene", True, "mitte", "pult")
+    assert "ohne Clip" in caplog.text
+    for geheim in ("vibemind", PERSON, "Person A", str(ablage)):
+        assert geheim.lower() not in caplog.text.lower()
+
+
+def test_person_falsche_antwort_raeumt_datei(db, ablage):
+    db.antworten = [[], [{"k": "andere"}]]
+    with pytest.raises(HTTPException) as f:
+        video_setup.person_anlegen("vibemind", "Sprecherin", MP4, "Person A", "eigene", True, "mitte", "pult")
+    assert f.value.status_code == 503 and list((ablage / "_figuren").iterdir()) == []
+
+
+def test_person_ohne_ablage_503(db, monkeypatch):
+    monkeypatch.delenv(medienablage.ENV, raising=False)
+    with pytest.raises(HTTPException) as f:
+        video_setup.person_anlegen("vibemind", "Sprecherin", MP4, "Person A", "eigene", True, "mitte", "pult")
+    assert f.value.status_code == 503 and not db.sql
+
+
+def _person_ordner(ablage, kennung: str = PERSON, clip: bytes = MP4):
+    ordner = ablage / "_figuren" / kennung
+    ordner.mkdir(parents=True)
+    (ordner / "clip.mp4").write_bytes(clip)
+    return ordner
+
+
+def test_clip_route(db, c, ablage):
+    _person_ordner(ablage)
+    db.antworten = [[{"quelle": "ablage", "art": "person"}]]
+    r = c.get(f"{ARB}/figuren/{PERSON}/clip", headers=B)
+    assert r.status_code == 200 and r.headers["content-type"] == "video/mp4" and r.content == MP4
+    assert "marketing.video_figuren" in db.sql[0] and f"'{PERSON}'" in db.sql[0]
+    # ohne Schluessel wie figur_bild heute: 401 ohne Abfrage
+    gefragt = len(db.sql)
+    for kopf in ({}, P, {"X-Bild-Key": "falsch"}):
+        assert c.get(f"{ARB}/figuren/{PERSON}/clip", headers=kopf).status_code == 401
+    assert len(db.sql) == gefragt
+    # unbekannte Kennung, Bildfigur der Ablage (auch mit einer Datei clip.mp4), Figur des Hauses: 404
+    eule = ablage / "_figuren" / "eule"
+    eule.mkdir()
+    (eule / "clip.mp4").write_bytes(MP4)
+    db.antworten = [[], [{"quelle": "ablage", "art": "mundbilder"}], [{"quelle": "haus", "art": "mundbilder"}]]
+    assert c.get(f"{ARB}/figuren/gibtsnicht/clip", headers=B).status_code == 404
+    assert c.get(f"{ARB}/figuren/eule/clip", headers=B).status_code == 404
+    assert c.get(f"{ARB}/figuren/tux/clip", headers=B).status_code == 404
+    # Person ohne Datei: 404
+    db.antworten = [[{"quelle": "ablage", "art": "person"}]]
+    (ablage / "_figuren" / PERSON / "clip.mp4").unlink()
+    assert c.get(f"{ARB}/figuren/{PERSON}/clip", headers=B).status_code == 404
+    # ungueltige Kennung oder Name: 404 ohne Abfrage
+    gefragt = len(db.sql)
+    for pfad in (f"{PERSON}/clip.mp4", f"{PERSON}/CLIP", "Sprecherin/clip", "..%2Fx/clip"):
+        assert c.get(f"{ARB}/figuren/{pfad}", headers=B).status_code == 404, pfad
+    assert len(db.sql) == gefragt
+
+
+def test_clip_route_datenbank_weg_503(db, c, ablage):
+    _person_ordner(ablage)
+    db.fehler = [RuntimeError("psql failed: connection refused")]
+    assert c.get(f"{ARB}/figuren/{PERSON}/clip", headers=B).status_code == 503
+
+
+def test_bild_route_person(db, c, ablage):
+    ordner = _person_ordner(ablage)
+    (ordner / "zu.png").write_bytes(_png(640))
+    for bild in ("zu", "halb", "offen"):
+        db.antworten = [[{"quelle": "ablage", "art": "person"}]]
+        assert c.get(f"{ARB}/figuren/{PERSON}/{bild}", headers=B).status_code == 404, bild
+    # eine Bildfigur bekommt ihr Bild weiter
+    db.antworten = [[{"quelle": "ablage", "art": "mundbilder"}]]
+    r = c.get(f"{ARB}/figuren/{PERSON}/zu", headers=B)
+    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+
+
+def test_personen_route(db, c):
+    liste = [{"kennung": "person_b", "fassung": "a" * 64}, {"kennung": PERSON, "fassung": "0f" * 32}]
+    db.antworten = [[{"personen": liste}]]
+    r = c.get(f"{ARB}/personen", headers=B)
+    assert r.status_code == 200 and r.json() == {"personen": liste}
+    assert "marketing.video_figuren_personen()" in db.sql[0]
+    db.antworten = [[{"personen": []}]]
+    assert c.get(f"{ARB}/personen", headers=B).json() == {"personen": []}
+    # Datenbank nicht erreichbar: 503, nie eine leere Liste (der Arbeiter raeumte sonst seinen Zwischenspeicher)
+    db.fehler = [RuntimeError("psql failed: connection refused")]
+    assert c.get(f"{ARB}/personen", headers=B).status_code == 503
+
+
+@pytest.mark.parametrize("antwort", [
+    [], [{"personen": None}], [{"personen": "[]"}], [{"personen": {"kennung": PERSON}}],
+    [{"personen": [{"kennung": PERSON}]}], [{"personen": [{"kennung": "../x", "fassung": "a" * 64}]}],
+    [{"personen": [{"kennung": PERSON, "fassung": "A" * 64}]}], [{"personen": ["sprecherin"]}],
+])
+def test_personen_route_kaputte_antwort_503(db, c, antwort):
+    db.antworten = [antwort]
+    assert c.get(f"{ARB}/personen", headers=B).status_code == 503
+
+
+def test_personen_route_ohne_schluessel_401(db, c):
+    for kopf in ({}, P, {"X-Bild-Key": "falsch"}):
+        assert c.get(f"{ARB}/personen", headers=kopf).status_code == 401
+    assert not db.sql
+
+
+def test_figur_loeschen_entfernt_clip(db, ablage):
+    ordner = _person_ordner(ablage)
+    db.antworten = [[{"n": 0}]]
+    assert video_setup.figur_loeschen("vibemind", PERSON, "Betreiber") == 0
+    assert f"marketing.video_figur_loeschen('{PERSON}', 'vibemind', 'Betreiber') AS n" in db.sql[0]
+    assert not (ordner / "clip.mp4").exists() and not ordner.exists() and (ablage / "_figuren").is_dir()
 
 
 # --- Hoerprobe ----------------------------------------------------------------------------------------------------
