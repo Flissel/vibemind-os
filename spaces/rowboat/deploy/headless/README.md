@@ -85,6 +85,19 @@ das Abo auf. Er bindet nur Loopback, ist also weder im LAN noch im Tailnet errei
   `Vibemind_V1/config/agent_budget.yaml`.
 - Das Konto der VM liegt in `~/rowboat-headless/budget/` (0700, legt `bauen.ps1` an) und ist
   **getrennt** vom Konto am PC. Not-Aus: `touch ~/rowboat-headless/budget/STOP`.
+- Anhaenge: Der Shim selbst behaelt von einer Nachricht nur die Text-Teile. Die Huelle reicht darum Bilder
+  (PNG, JPEG, GIF, WebP, je hoechstens 5 MB, hoechstens 20 je Anfrage) als Bild-Bloecke an die CLI; dafuer
+  laeuft die CLI in diesem einen Fall mit `--input-format stream-json --output-format stream-json`. Reine
+  Textaufrufe gehen unveraendert durch. Was sie nicht weiterreichen kann (PDF und andere Dateien, Ton, ein
+  Bild als Netzadresse, eine andere Bildart), beantwortet sie mit einem Fehler statt mit einer Antwort ohne
+  Anhang - vor dem Budget, also ungebucht. Die geteilte Shim-Datei bleibt dabei unveraendert.
+- Probe ohne Abo-Aufruf, ob die CLI-Fassung im Container ein Bild annimmt (lokaler Platzhalter statt des
+  Modells, die echte Anmeldung wird dem Kind entzogen):
+  `docker compose cp shim/bildprobe.py rowboat-shim:/tmp/ && docker compose exec rowboat-shim python3 /tmp/bildprobe.py`
+  (in `~/rowboat-headless`). Erwartet: `BILD KOMMT AN (CLI <Fassung>)`. Kommt
+  `BILD KOMMT NICHT AN`, die Huelle nicht ausrollen und die CLI-Fassung im `shim/Dockerfile` anheben.
+- Grenzen: Ein Bild in einem Werkzeugergebnis ueber etwa 15 kB wird vom Shim gekuerzt und endet als Fehler
+  (nichts geht still verloren). Bilder in System-Nachrichten werden abgelehnt.
 - Shim, Werkzeugmodul, `claude_budget.py` und `agent_budget.yaml` liegen nicht im Repo. `bauen.ps1`
   kopiert sie bei jedem Uebertragen frisch nach `~/rowboat-headless/shim/`. Wer die Grenze aendert,
   uebertraegt neu und baut neu (`docker compose up -d --build rowboat-shim`).
