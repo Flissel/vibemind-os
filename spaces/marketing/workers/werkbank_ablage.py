@@ -359,23 +359,72 @@ def _vermerk_lesen(datei: Path) -> frozenset | None:
     return frozenset(paare)
 
 
+VERMERK_FEHLT = "fehlt"              # kein Vermerk: keine Szene mit Person wurde vermerkt
+VERMERK_DA = "da"                    # lesbar, mit den vermerkten Personen
+VERMERK_UNLESBAR = "unlesbar"        # es gibt ihn, aber er laesst sich nicht lesen: niemand weiss, wer im Video ist
+
+
+def vermerk_lesen(aid: str) -> tuple[str, frozenset]:
+    """Stand des Vermerks und die vermerkten Personen ``{(kennung, fassung), ...}`` (leer ausser bei VERMERK_DA).
+    VERMERK_FEHLT, wenn es keinen gibt (auch bei einer ungueltigen Kennung des Auftrags: dann kann es keinen geben).
+    VERMERK_UNLESBAR, wenn es ihn gibt, er aber kaputt ist (kein JSON, kein gueltiges Paar), zu gross, keine Datei
+    (etwa ein Ordner) oder er, der Ordner des Auftrags oder die Ablage eine Verknuepfung ist. Wirft nie."""
+    try:
+        datei = personen_datei(aid)
+    except Exception:  # noqa: BLE001
+        return VERMERK_FEHLT, frozenset()
+    try:
+        for ordner in (datei.parent.parent, datei.parent):
+            if os.path.lexists(ordner) and _verweis(ordner):
+                LOG.warning("Vermerk der Personen nicht lesbar (Verknuepfung)")
+                return VERMERK_UNLESBAR, frozenset()
+        if not os.path.lexists(datei):
+            return VERMERK_FEHLT, frozenset()
+        paare = _vermerk_lesen(datei)
+    except Exception as e:  # noqa: BLE001 - ein kaputter Vermerk haelt den Arbeiter nie auf
+        LOG.warning("Vermerk der Personen nicht lesbar (%s)", type(e).__name__)
+        return VERMERK_UNLESBAR, frozenset()
+    if paare is None:
+        LOG.warning("Vermerk der Personen nicht lesbar")
+        return VERMERK_UNLESBAR, frozenset()
+    return VERMERK_DA, paare
+
+
 def personen_vermerkt(aid: str) -> frozenset | None:
-    """Die vermerkten Personen ``{(kennung, fassung), ...}``. None, wenn es keinen Vermerk gibt, er kaputt ist (kein
-    JSON, kein gueltiges Paar) oder er oder ein Ordner darueber eine Verknuepfung ist. Wirft nie."""
+    """Die vermerkten Personen, wenn der Vermerk lesbar ist; sonst None (keiner oder nicht lesbar, siehe
+    vermerk_lesen, das beides unterscheidet). Wirft nie."""
+    stand, paare = vermerk_lesen(aid)
+    return paare if stand == VERMERK_DA else None
+
+
+def personen_benutzt(aid: str, jetzt: float | None = None) -> bool:
+    """Vermerkt, dass der Auftrag noch bearbeitet wird: setzt die Aenderungszeit seines Vermerks der Personen auf
+    ``jetzt`` (ohne Angabe: die Uhr), damit ``aufraeumen`` ihn nicht loescht, solange der Arbeiter den Auftrag hat.
+    Liest und schreibt keinen Inhalt und legt nie etwas an: ohne Vermerk, bei einer Verknuepfung (Vermerk, Ordner des
+    Auftrags, Ablage), einem Vermerk, der keine Datei ist, einer ungueltigen Kennung oder keiner endlichen Zeit False.
+    Wirft nie."""
     try:
         datei = personen_datei(aid)
         if not os.path.lexists(datei):
-            return None
-        return _vermerk_lesen(datei)
-    except Exception as e:  # noqa: BLE001 - ein kaputter Vermerk haelt den Arbeiter nie auf
-        LOG.info("Vermerk der Personen nicht lesbar (%s)", type(e).__name__)
-        return None
+            return False
+        if _verweis(datei.parent.parent) or _verweis(datei.parent) or _verweis(datei) \
+                or not stat.S_ISREG(os.lstat(datei).st_mode):
+            return False
+        t = time.time() if jetzt is None else float(jetzt)
+        if not math.isfinite(t):
+            return False
+        os.utime(datei, (t, t))
+        return True
+    except Exception as e:  # noqa: BLE001 - ein Vermerk haelt den Arbeiter nie auf
+        LOG.info("Vermerk der Personen nicht als benutzt vermerkt (%s)", type(e).__name__)
+        return False
 
 
 def person_vermerken(aid: str, kennung: str, fassung: str) -> bool:
-    """Nimmt die Person (Kennung und Fassung) in den Vermerk des Auftrags auf; ein kaputter Vermerk wird ersetzt.
-    Geschrieben wird daneben (``.teil``) und dann getauscht. Nichts geschieht bei einer ungueltigen Kennung oder
-    Fassung, oder wenn der Ordner des Auftrags, die Ablage oder der Vermerk eine Verknuepfung ist (False). Wirft nie."""
+    """Nimmt die Person (Kennung und Fassung) in den Vermerk des Auftrags auf. Geschrieben wird daneben (``.teil``)
+    und dann getauscht. Nichts geschieht (False) bei einer ungueltigen Kennung oder Fassung, wenn der Ordner des
+    Auftrags, die Ablage oder der Vermerk eine Verknuepfung ist, oder wenn ein Vermerk da ist, der sich nicht lesen
+    laesst: er bleibt, wie er ist (ersetzt wuerde er die Personen vergessen, die er nannte). Wirft nie."""
     try:
         if not _paar_ok(kennung, fassung):
             return False
@@ -385,13 +434,10 @@ def person_vermerken(aid: str, kennung: str, fassung: str) -> bool:
         datei.parent.mkdir(parents=True, exist_ok=True)
         if _verweis(datei.parent.parent) or _verweis(datei.parent):
             return False
-        if os.path.lexists(datei) and (_verweis(datei) or not stat.S_ISREG(os.lstat(datei).st_mode)):
+        stand, alt = vermerk_lesen(aid)
+        if stand == VERMERK_UNLESBAR:
             return False
-        try:
-            alt = _vermerk_lesen(datei) if os.path.lexists(datei) else None
-        except (OSError, ValueError):
-            alt = None
-        paare = sorted((alt or frozenset()) | {(kennung, fassung)})
+        paare = sorted(alt | {(kennung, fassung)})
         teil = _neben(datei, _TEIL)
         teil.write_text(json.dumps([list(p) for p in paare]), encoding="utf-8")
         os.replace(teil, datei)

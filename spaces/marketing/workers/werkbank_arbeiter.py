@@ -386,8 +386,9 @@ def _gedaechtnis(api) -> dict:
     und der naechste Zeitpunkt zum Melden; letzte Fehler und die letzten Zahlen des Filters nach Art fuers Log) und
     der naechste Zeitpunkt, die Personen aufzuraeumen (personen_naechst, None = beim naechsten Durchlauf), Personen,
     deren Clip nicht bereit war, mit dem Zeitpunkt des naechsten Versuchs (person_nicht_bereit, Schluessel Kennung,
-    Fassung, Ausschnitt) und das Ende der Pause nach einem Zeitlimit der Lippen-Laufzeit (lippen_pause_bis, None =
-    keine). Alle Zeitpunkte ueber c.jetzt."""
+    Fassung, Ausschnitt), das Ende der Pause nach einem Zeitlimit der Lippen-Laufzeit (lippen_pause_bis, None =
+    keine) und die Auftraege, deren Vermerk der Personen eine Person fehlen kann, weil das Vermerken scheiterte
+    (vermerk_unvollstaendig; geht mit einem Neustart verloren). Alle Zeitpunkte ueber c.jetzt."""
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
@@ -397,7 +398,8 @@ def _gedaechtnis(api) -> dict:
              "konto_offen": None, "konto_melden_naechst": None, "konto_arten_zahlen": None,
              "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
              "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set(),
-             "personen_naechst": None, "person_nicht_bereit": {}, "lippen_pause_bis": None}
+             "personen_naechst": None, "person_nicht_bereit": {}, "lippen_pause_bis": None,
+             "vermerk_unvollstaendig": set()}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -2548,9 +2550,9 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
             c.api.hochladen(aid, name, ziel)
             phase = "melden"
             engine = "chatterbox" if gesprochen.rueckfall else str(gesprochen.engine)
+            if person:      # VOR der Meldung: geht die Antwort verloren, steht die Person doch im Vermerk (wirft nie)
+                _person_vermerken(c, aid, figur)
             c.api.szene_clip(sid, variante, name, round(float(dauer), 2), stimme, engine)
-            if person:                        # erst nach der Meldung: diese Person ist jetzt im Video (wirft nie)
-                _person_vermerken(aid, figur)
             c.selbst(aid)                     # Selbstlauf (112): der Clip-Vorschlag wird sofort entschieden
         except ApiFehler as e:
             if phase == "melden" and e.code == 409 and STALE_CLIP in e.grund:
@@ -2601,40 +2603,79 @@ def _schritt(werk: dict, schritt, c: _Lauf) -> str | None:
         return "fehler"
 
 
-def _person_vermerken(aid: str, figur: object) -> None:
-    """Die Person einer gemeldeten Szene im Vermerk des Auftrags (werkbank_ablage.person_vermerken): nur Kennung und
-    Fassung. Wirft nie; ein fehlender Vermerk heisst nur, dass _personen_pruefen nichts zu pruefen hat."""
+def _person_vermerken(c: _Lauf, aid: str, figur: object) -> None:
+    """Die Person einer Szene im Vermerk des Auftrags (werkbank_ablage.person_vermerken), VOR der Meldung des Clips:
+    nur Kennung und Fassung. Scheitert das, wird die Szene trotzdem gemeldet (ihr Ton ist bezahlt), und das
+    Gedaechtnis merkt den Auftrag als unvollstaendig vermerkt (vermerk_unvollstaendig): _personen_pruefen gibt dann
+    person_ungeprueft. Das Gedaechtnis geht mit einem Neustart verloren. Wirft nie."""
     try:
-        if isinstance(figur, dict) and not werkbank_ablage.person_vermerken(aid, figur.get("figur"),
-                                                                             figur.get("figur_fassung")):
-            LOG.warning("Person der Szene nicht vermerkt")
+        if isinstance(figur, dict) and werkbank_ablage.person_vermerken(aid, figur.get("figur"),
+                                                                         figur.get("figur_fassung")):
+            return
+        LOG.warning("Person der Szene nicht vermerkt")
     except Exception as e:  # noqa: BLE001
         LOG.warning("Person der Szene nicht vermerkt (%s)", type(e).__name__)
+    try:
+        c.gedaechtnis["vermerk_unvollstaendig"].add(aid)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Unvollstaendigen Vermerk nicht gemerkt (%s)", type(e).__name__)
+
+
+def _vermerke_auffrischen(werke: list) -> None:
+    """Je Auftrag dieses Durchlaufs (arbeit()) die Zeit seines Vermerks der Personen auffrischen
+    (werkbank_ablage.personen_benutzt): solange der Arbeiter den Auftrag hat, loescht ihn das taegliche Aufraeumen
+    nicht. Legt nie etwas an. Wirft nie."""
+    for werk in werke if isinstance(werke, list) else []:
+        try:
+            werkbank_ablage.personen_benutzt(str(werk["auftrag"]))
+        except Exception as e:  # noqa: BLE001
+            LOG.info("Vermerk nicht aufgefrischt (%s)", type(e).__name__)
+
+
+def _hinweis_nachholbar(c: _Lauf, aid: str, key: str, satz: str) -> None:
+    """Ein Hinweis, der nicht verloren gehen darf: scheitert er (Netz, Zeitlimit, 5xx), kommt er in die Meldungen zum
+    Nachholen (meldungen_offen, N1) und wird in jedem weiteren Durchlauf neu geschickt, bis der Server antwortet. Eine
+    Ablehnung (4xx) aendert sich durch Wiederholen nicht und steht nur im Log. Wirft nie."""
+    melden = lambda: c.api.hinweis(aid, key, satz)   # noqa: E731
+    try:
+        melden()
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("Hinweis am Video scheiterte: %s", type(e).__name__)
+        if not _endgueltig(e):
+            c.gedaechtnis["meldungen_offen"][("hinweis", aid, key)] = melden
 
 
 def _personen_pruefen(c: _Lauf, werk: dict) -> None:
     """Vor dem Zusammenfuegen (Schlusswelle F19): sind die vermerkten Personen des Auftrags noch gueltig? Dieselbe
     Regel wie _personen_aufraeumen: c.personen_quelle() als frozenset ist lesbar; None, jede andere Antwort und jede
-    Ausnahme heissen nicht lesbar. Eine nicht mehr gueltige Person (auch eine andere Fassung) gibt den Hinweis
-    person_widerrufen_f<n>, eine nicht lesbare Liste person_ungeprueft_f<n>, n = die Fassung des Videos, das gleich
-    entsteht (die Pruefseite zeigt ihn, solange das Video diese Fassung ist). Ohne Vermerk wird nichts gefragt. Nur ein
-    Hinweis: das Video wird trotzdem zusammengefuegt und gemeldet. Wirft nie."""
+    Ausnahme heissen nicht lesbar. n = die Fassung des Videos, das gleich entsteht (die Pruefseite zeigt den Hinweis,
+    solange das Video diese Fassung ist).
+    - Eine vermerkte Person, die nicht mehr gueltig ist (auch eine andere Fassung): person_widerrufen_f<n>.
+    - Sonst person_ungeprueft_f<n>, wenn die Liste nicht lesbar ist, der Vermerk da, aber nicht lesbar ist
+      (werkbank_ablage.VERMERK_UNLESBAR; nie "widerrufen", denn niemand weiss, wer darin stand) oder das Vermerken
+      einer Szene scheiterte (vermerk_unvollstaendig).
+    Ohne Vermerk und ohne gescheitertes Vermerken wird nichts gefragt. Die Hinweise gehen ueber _hinweis_nachholbar.
+    Nur ein Hinweis: das Video wird trotzdem zusammengefuegt und gemeldet. Wirft nie."""
     try:
         aid = str(werk["auftrag"])
-        vermerkt = werkbank_ablage.personen_vermerkt(aid)
-        if not vermerkt:
+        stand, vermerkt = werkbank_ablage.vermerk_lesen(aid)
+        unsicher = stand == werkbank_ablage.VERMERK_UNLESBAR or aid in c.gedaechtnis["vermerk_unvollstaendig"]
+        if not vermerkt and not unsicher:
             return
         n = int(werk.get("video_fassung") or 0) + 1
-        try:
-            gueltig = c.personen_quelle()
-        except Exception as e:  # noqa: BLE001 - auch RecursionError: nicht lesbar
-            LOG.warning("Liste der Personen vor dem Video nicht lesbar (%s)", type(e).__name__)
-            gueltig = None
-        if not isinstance(gueltig, frozenset):
-            c.hinweis(aid, f"person_ungeprueft_f{n}", SATZ_PERSON_UNGEPRUEFT)
-        elif vermerkt - gueltig:
+        gueltig = None
+        if vermerkt:
+            try:
+                gueltig = c.personen_quelle()
+            except Exception as e:  # noqa: BLE001 - auch RecursionError: nicht lesbar
+                LOG.warning("Liste der Personen vor dem Video nicht lesbar (%s)", type(e).__name__)
+        lesbar = isinstance(gueltig, frozenset)
+        if lesbar and vermerkt - gueltig:
             LOG.warning("Video zeigt eine Person, die nicht mehr gueltig ist")
-            c.hinweis(aid, f"person_widerrufen_f{n}", SATZ_PERSON_WIDERRUFEN)
+            _hinweis_nachholbar(c, aid, f"person_widerrufen_f{n}", SATZ_PERSON_WIDERRUFEN)
+        elif unsicher or not lesbar:
+            LOG.warning("Personen im Video nicht pruefbar")
+            _hinweis_nachholbar(c, aid, f"person_ungeprueft_f{n}", SATZ_PERSON_UNGEPRUEFT)
     except Exception as e:  # noqa: BLE001 - die Pruefung haelt das Video nie auf
         LOG.warning("Personen vor dem Video nicht geprueft (%s)", type(e).__name__)
 
@@ -2699,6 +2740,7 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     # Selbstlauf (112): Vorschlaege, die ein Absturz offen liess, vor dem ersten Modellaufruf entscheiden
     if sum(c.selbst(str(werk["auftrag"])) for werk in werke) > 0:
         werke = api.arbeit()
+    _vermerke_auffrischen(werke)     # B1: der Vermerk der Personen geht nicht, solange der Auftrag in Arbeit ist
     for werk in werke:       # erst alle Leases, dann naechster: ein abgelaufener Auftrag wuerde sonst neu vergeben
         if (werk.get("gliederung_stand") == "geplant" and not werk.get("gliederung")
                 and not _gliederung_geparkt(c, werk)):                                  # in_arbeit = vor der ersten Gliederung
@@ -2749,8 +2791,8 @@ _AUFGERAEUMT: dict = {"tag": None}
 
 
 def _taeglich_aufraeumen(heute: date, jetzt: float) -> None:
-    """Einmal am Tag je Prozess alte Ordner `ton` und `auftrag` der Ablage und den alten Vermerk der Personen
-    loeschen (werkbank_ablage.aufraeumen).
+    """Einmal am Tag je Prozess alte Ordner `ton` und `auftrag` der Ablage und den Vermerk der Personen, den seit der
+    Frist kein Durchlauf aufgefrischt hat (_vermerke_auffrischen), loeschen (werkbank_ablage.aufraeumen).
     Nur zwischen zwei Durchlaeufen gerufen, also nie mitten im Schritt eines Auftrags. Ein Fehler steht nur im Log;
     versucht wird es erst am naechsten Tag wieder."""
     if _AUFGERAEUMT["tag"] == heute:

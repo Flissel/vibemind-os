@@ -1357,19 +1357,38 @@ def _person_szene_fertig(F, tmp_path, api=None, **mehr):
     return api, ein_durchlauf(api, **kw)
 
 
-def test_vermerk_erst_nach_gemeldeter_personen_szene(F, tmp_path):
-    api, ergebnis = _person_szene_fertig(F, tmp_path)
+class VermerkBeimMelden(SzenenApi):
+    """Merkt beim Melden des Clips, was der Vermerk der Personen da schon sagt."""
+
+    vermerk_beim_melden = "nie gemeldet"
+
+    def szene_clip(self, sid, variante, datei, dauer_s, stimme, engine):
+        self.vermerk_beim_melden = werkbank_ablage.personen_vermerkt(AID_A)
+        return super().szene_clip(sid, variante, datei, dauer_s, stimme, engine)
+
+
+def _vermerk_api() -> VermerkBeimMelden:
+    vorlage = _api(SETUP_PERSON)
+    return VermerkBeimMelden(vorlage.werke, nehmen=vorlage.nehmen)
+
+
+def test_vermerk_vor_der_meldung_des_clips(F, tmp_path):
+    """Schluss-Fix B3: der Vermerk steht, bevor der Clip gemeldet wird."""
+    api, ergebnis = _person_szene_fertig(F, tmp_path, api=_vermerk_api())
     assert ergebnis == "clip" and api.zaehlt("szene_clip") == 1
-    assert werkbank_ablage.personen_vermerkt(AID_A) == frozenset({(KENNUNG, FASSUNG)})
+    assert api.vermerk_beim_melden == frozenset({(KENNUNG, FASSUNG)})
     inhalt = werkbank_ablage.personen_datei(AID_A).read_text(encoding="utf-8")
     assert NAME not in inhalt and "/" not in inhalt and "\\" not in inhalt     # nur Kennung und Fassung, kein Pfad
 
 
-def test_kein_vermerk_wenn_die_meldung_scheitert(F, tmp_path):
-    api = _api(SETUP_PERSON)
+def test_vermerk_auch_wenn_die_antwort_verloren_geht(F, tmp_path):
+    """Der Server nahm den Clip, die Antwort ging verloren: die Person steht trotzdem im Vermerk."""
+    api = _vermerk_api()
     api.clip_fehler = ApiFehler(500, "kaputt")
     _person_szene_fertig(F, tmp_path, api=api)
-    assert api.zaehlt("szene_clip") == 1 and werkbank_ablage.personen_vermerkt(AID_A) is None
+    assert api.zaehlt("szene_clip") == 1
+    assert werkbank_ablage.personen_vermerkt(AID_A) == frozenset({(KENNUNG, FASSUNG)})
+    assert len(sprechen_fake.gerufen) == 1                                 # nichts neu gesprochen
 
 
 @pytest.mark.parametrize("setup", ["fehlt", SETUP_ABLAGE])
@@ -1382,12 +1401,32 @@ def test_kein_vermerk_ohne_person(F, tmp_path, setup):
     assert werkbank_ablage.personen_vermerkt(AID_A) is None
 
 
-def test_vermerk_scheitert_still(F, tmp_path, monkeypatch):
-    def wirft_(*a, **k):
-        raise OSError("voll")
-    monkeypatch.setattr(wa.werkbank_ablage, "person_vermerken", wirft_)
+@pytest.mark.parametrize("scheitert", ["wirft", "false"])
+def test_vermerk_scheitert_szene_kommt_und_video_bekommt_ungeprueft(F, tmp_path, monkeypatch, scheitert):
+    """Schluss-Fix B3: laesst sich die Person nicht vermerken, wird die Szene trotzdem gemeldet (Ton bezahlt, nichts
+    neu gesprochen), und das Gedaechtnis merkt den Auftrag; beim Zusammenfuegen kommt person_ungeprueft."""
+    def vermerken(*a, **k):
+        if scheitert == "wirft":
+            raise OSError("voll")
+        return False
+    monkeypatch.setattr(wa.werkbank_ablage, "person_vermerken", vermerken)
     api, ergebnis = _person_szene_fertig(F, tmp_path)
-    assert ergebnis == "clip" and api.zaehlt("szene_clip") == 1
+    assert ergebnis == "clip" and api.zaehlt("szene_clip") == 1 and len(sprechen_fake.gerufen) == 1
+    assert AID_A in wa._gedaechtnis(api)["vermerk_unvollstaendig"]
+    assert werkbank_ablage.personen_vermerkt(AID_A) is None
+    api.werke = [_fertiges_werk()]                                       # dieselbe API: dasselbe Gedaechtnis
+    api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset({(KENNUNG, FASSUNG)}), api=api)
+    erwartet = [("person_ungeprueft_f1", wa.SATZ_PERSON_UNGEPRUEFT)]
+    assert r == "video" and zusammen.hinweise_vorher == erwartet and _hinweise(api) == erwartet
+
+
+def test_unvollstaendig_mit_widerrufener_person_sagt_widerrufen(F, monkeypatch):
+    """Steht im lesbaren Vermerk eine widerrufene Person, kommt dieser Hinweis, auch wenn eine fehlen kann."""
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+    api = FakeApi([_fertiges_werk()])
+    wa._gedaechtnis(api)["vermerk_unvollstaendig"].add(AID_A)
+    api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset(), api=api)
+    assert r == "video" and [k for k, _ in _hinweise(api)] == ["person_widerrufen_f1"]
 
 
 class Zusammen:
@@ -1452,15 +1491,26 @@ def test_nicht_lesbare_liste_anderer_hinweis(F, monkeypatch, antwort):
     assert r == "video" and zusammen.hinweise_vorher == erwartet and _hinweise(api) == erwartet
 
 
-@pytest.mark.parametrize("inhalt", [None, b"", b"kaputt", b"[[1, 2]]"])
-def test_fehlender_oder_kaputter_vermerk_ohne_hinweis(F, monkeypatch, inhalt):
-    if inhalt is not None:
-        datei = werkbank_ablage.personen_datei(AID_A)
-        datei.parent.mkdir(parents=True, exist_ok=True)
-        datei.write_bytes(inhalt)
+def test_ohne_vermerk_kein_hinweis(F, monkeypatch):
     gefragt = []
     api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: gefragt.append(1) or frozenset())
     assert r == "video" and _hinweise(api) == [] and len(gefragt) == 1   # nur das stuendliche Aufraeumen fragte
+
+
+@pytest.mark.parametrize("art", ["leer", "kaputt", "falsches_paar", "zu_gross", "ordner"])
+def test_unlesbarer_vermerk_gibt_ungeprueft(F, monkeypatch, art):
+    """Schluss-Fix B2: einen Vermerk gibt es, er laesst sich aber nicht lesen - das ist nicht "keiner". Hinweis
+    person_ungeprueft, nie person_widerrufen (niemand weiss, wer darin stand); das Video kommt."""
+    datei = werkbank_ablage.personen_datei(AID_A)
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    if art == "ordner":
+        datei.mkdir()
+    else:
+        datei.write_bytes({"leer": b"", "kaputt": b"kaputt", "falsches_paar": b"[[1, 2]]",
+                           "zu_gross": b"[" + b" " * (64 * 1024) + b"]"}[art])
+    api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset())
+    erwartet = [("person_ungeprueft_f1", wa.SATZ_PERSON_UNGEPRUEFT)]
+    assert r == "video" and zusammen.hinweise_vorher == erwartet and _hinweise(api) == erwartet
 
 
 def test_pruefung_wirft_nie(F, monkeypatch):
@@ -1468,7 +1518,7 @@ def test_pruefung_wirft_nie(F, monkeypatch):
 
     def wirft_(*a, **k):
         raise OSError("weg")
-    monkeypatch.setattr(wa.werkbank_ablage, "personen_vermerkt", wirft_)
+    monkeypatch.setattr(wa.werkbank_ablage, "vermerk_lesen", wirft_)
     api, zusammen, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset())
     assert r == "video" and _hinweise(api) == []
 
@@ -1482,6 +1532,70 @@ def test_hinweis_scheitert_video_kommt_trotzdem(F, monkeypatch):
     api.hinweis = hinweis
     _, _, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset(), api=api)
     assert r == "video"
+
+
+@pytest.mark.parametrize("fehler", [ApiFehler(503, "weg"), ApiFehler(500, "kaputt"), TimeoutError()])
+def test_gescheiterter_hinweis_wird_nachgeholt(F, monkeypatch, fehler):
+    """Schluss-Fix B4: ein Hinweis am Video, der nicht ankam, geht in die Meldungen zum Nachholen (N1) und wird in
+    den naechsten Durchlaeufen neu geschickt, bis der Server ihn nimmt. Das Video kommt trotzdem."""
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+    api = FakeApi([_fertiges_werk()])
+    versuche = []
+
+    def hinweis(aid, key, satz):
+        versuche.append(key)
+        if len(versuche) <= 2:
+            raise fehler
+        return FakeApi.hinweis(api, aid, key, satz)
+    api.hinweis = hinweis
+    _, _, r = _zusammen_lauf(F, monkeypatch, lambda: frozenset(), api=api)
+    assert r == "video" and versuche == ["person_widerrufen_f1"] and _hinweise(api) == []
+    assert ("hinweis", AID_A, "person_widerrufen_f1") in wa._gedaechtnis(api)["meldungen_offen"]
+    api.werke[0]["video_fassung"] = 1                                     # das Video ist gemeldet
+    ein_durchlauf(api, personen=lambda: frozenset(), **F)                # zweiter Versuch scheitert auch
+    assert len(versuche) == 2 and _hinweise(api) == []
+    ein_durchlauf(api, personen=lambda: frozenset(), **F)
+    assert _hinweise(api) == [("person_widerrufen_f1", wa.SATZ_PERSON_WIDERRUFEN)]
+    assert wa._gedaechtnis(api)["meldungen_offen"] == {}
+    ein_durchlauf(api, personen=lambda: frozenset(), **F)
+    assert len(versuche) == 3                                             # angekommen: nicht noch einmal
+
+
+def test_abgelehnter_hinweis_wird_nicht_nachgeholt(F, monkeypatch):
+    """Eine Ablehnung (4xx) aendert sich durch Wiederholen nicht: nur im Log, nicht in den Meldungen zum Nachholen."""
+    assert werkbank_ablage.person_vermerken(AID_A, KENNUNG, FASSUNG) is True
+    api = FakeApi([_fertiges_werk()])
+
+    def hinweis(aid, key, satz):
+        raise ApiFehler(404, "weg")
+    api.hinweis = hinweis
+    _, _, r = _zusammen_lauf(F, monkeypatch, lambda: None, api=api)
+    assert r == "video" and wa._gedaechtnis(api)["meldungen_offen"] == {}
+
+
+def test_vermerk_bleibt_solange_der_auftrag_in_arbeit_ist(F, monkeypatch):
+    """Schluss-Fix B1: jeder Durchlauf frischt den Vermerk der Auftraege auf, die er bearbeitet (arbeit()). Ein offener
+    Auftrag, gestern bearbeitet, behaelt seinen Vermerk, auch wenn er vor mehr als 15 Tagen entstand; einer, den 15
+    Tage niemand bearbeitet hat, verliert ihn im taeglichen Aufraeumen (eingespritzte Uhr: jetzt)."""
+    jetzt = time.time()
+    for aid in (AID_A, AID_B):
+        assert werkbank_ablage.person_vermerken(aid, KENNUNG, FASSUNG) is True
+        os.utime(werkbank_ablage.personen_datei(aid), (jetzt - 20 * 86400, jetzt - 20 * 86400))
+    os.utime(werkbank_ablage.personen_datei(AID_B), (jetzt - 15 * 86400, jetzt - 15 * 86400))
+    inhalt = werkbank_ablage.personen_datei(AID_A).read_bytes()
+    api = FakeApi([werk(AID_A, "text_ok")])                               # nur A ist in Arbeit
+    ein_durchlauf(api, personen=lambda: None, **F)                       # "gestern" bearbeitet
+    monkeypatch.setitem(wa._AUFGERAEUMT, "tag", None)
+    wa._taeglich_aufraeumen(date.today(), jetzt + 86400)                 # heute aufgeraeumt
+    assert werkbank_ablage.personen_vermerkt(AID_A) == frozenset({(KENNUNG, FASSUNG)})
+    assert werkbank_ablage.personen_datei(AID_A).read_bytes() == inhalt
+    assert not werkbank_ablage.personen_datei(AID_B).exists()
+
+
+def test_auffrischen_legt_keinen_vermerk_an(F):
+    api = FakeApi([werk(AID_A, "text_ok")])
+    ein_durchlauf(api, personen=lambda: None, **F)
+    assert not werkbank_ablage.personen_datei(AID_A).exists()
 
 
 def test_hinweis_am_video_erscheint_auf_der_pruefseite(F, monkeypatch):

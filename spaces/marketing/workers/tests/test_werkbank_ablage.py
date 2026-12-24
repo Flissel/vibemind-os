@@ -249,15 +249,36 @@ def test_person_vermerken_nur_kennung_und_fassung(lokal, kennung, fassung):
     assert not werkbank_ablage.personen_datei(AID).exists()
 
 
+def test_kein_vermerk_heisst_fehlt(lokal):
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_FEHLT, frozenset())
+    werkbank_ablage.personen_datei(AID).parent.mkdir(parents=True)                # Ordner da, Vermerk nicht
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_FEHLT, frozenset())
+    datei = werkbank_ablage.personen_datei(AID)
+    datei.write_text("[]", encoding="utf-8")
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_DA, frozenset())
+
+
 @pytest.mark.parametrize("inhalt", [b"", b"kaputt", b"{}", b"[[\"sprecherin\"]]", b"[[\"sprecherin\", 3]]",
-                                    b"[[\"Sprecherin x\", \"" + b"d" * 64 + b"\"]]", b"\xff\xfe"])
-def test_kaputter_vermerk_heisst_keiner(lokal, inhalt):
+                                    b"[[\"Sprecherin x\", \"" + b"d" * 64 + b"\"]]", b"\xff\xfe",
+                                    pytest.param(b"[" + b" " * (64 * 1024) + b"]", id="zu_gross")])
+def test_kaputter_vermerk_heisst_unlesbar_und_bleibt(lokal, inhalt):
+    """Schluss-Fix B2: ein Vermerk, den es gibt, der sich aber nicht lesen laesst, ist nicht "keiner". Er wird auch
+    nicht ersetzt: sonst waeren die Personen vergessen, die er nannte."""
     datei = werkbank_ablage.personen_datei(AID)
     datei.parent.mkdir(parents=True)
     datei.write_bytes(inhalt)
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_UNLESBAR, frozenset())
     assert werkbank_ablage.personen_vermerkt(AID) is None
-    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is True        # ersetzt ihn, wirft nie
-    assert werkbank_ablage.personen_vermerkt(AID) == frozenset({(KENNUNG_P, FASSUNG_P)})
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is False
+    assert datei.read_bytes() == inhalt
+
+
+def test_ordner_an_stelle_des_vermerks_heisst_unlesbar(lokal):
+    ordner = werkbank_ablage.personen_datei(AID)
+    ordner.mkdir(parents=True)
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_UNLESBAR, frozenset())
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is False
+    assert werkbank_ablage.personen_benutzt(AID) is False and ordner.is_dir()
 
 
 def test_vermerk_hinter_verknuepfung_wird_nie_geschrieben_noch_gelesen(lokal, tmp_path):
@@ -271,14 +292,30 @@ def test_vermerk_hinter_verknuepfung_wird_nie_geschrieben_noch_gelesen(lokal, tm
     except OSError:
         pytest.skip("Verknuepfungen sind hier nicht erlaubt")
     assert werkbank_ablage.personen_vermerkt(AID) is None
+    assert werkbank_ablage.vermerk_lesen(AID) == (werkbank_ablage.VERMERK_UNLESBAR, frozenset())
     assert werkbank_ablage.person_vermerken(AID, "zweite", "e" * 64) is False
+    assert werkbank_ablage.personen_benutzt(AID, 1_000.0) is False
     assert json.loads((fremd / werkbank_ablage.PERSONEN_DATEI).read_text(encoding="utf-8")) == [[KENNUNG_P,
                                                                                                 FASSUNG_P]]
+    assert os.stat(fremd / werkbank_ablage.PERSONEN_DATEI).st_mtime != 1_000.0
 
 
 def test_vermerk_ungueltige_kennung_des_auftrags():
     assert werkbank_ablage.personen_vermerkt("../x") is None
+    assert werkbank_ablage.vermerk_lesen("../x") == (werkbank_ablage.VERMERK_FEHLT, frozenset())
     assert werkbank_ablage.person_vermerken("../x", KENNUNG_P, FASSUNG_P) is False
+    assert werkbank_ablage.personen_benutzt("../x") is False
+
+
+def test_personen_benutzt_legt_nichts_an_und_setzt_nur_die_zeit(lokal):
+    assert werkbank_ablage.personen_benutzt(AID, 1_000.0) is False
+    assert not (werkbank_ablage.wurzel() / AID8).exists()
+    assert werkbank_ablage.person_vermerken(AID, KENNUNG_P, FASSUNG_P) is True
+    datei = werkbank_ablage.personen_datei(AID)
+    inhalt = datei.read_bytes()
+    assert werkbank_ablage.personen_benutzt(AID, 1_000.0) is True
+    assert datei.stat().st_mtime == 1_000.0 and datei.read_bytes() == inhalt
+    assert werkbank_ablage.personen_benutzt(AID, float("nan")) is False
 
 
 def test_aufraeumen_nimmt_den_vermerk_mit_dem_behaltenen_material():
