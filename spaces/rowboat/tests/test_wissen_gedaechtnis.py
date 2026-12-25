@@ -175,7 +175,7 @@ def test_hindsight_stoerung_wird_gemeldet():
     assert HindsightGedaechtnis("http://127.0.0.1:1", oeffnen=Oeffner([_Antwort({"status": "healthy"})])).gesund()
 
 
-@pytest.mark.parametrize("url", ["http://100.84.1.2:8888", "https://gedaechtnis.example.org", "ftp://127.0.0.1", ""])
+@pytest.mark.parametrize("url", ["http://203.0.113.7:8888", "https://gedaechtnis.example.org", "ftp://127.0.0.1", ""])
 def test_hindsight_nur_auf_dem_eigenen_rechner(url):
     with pytest.raises(ValueError):
         HindsightGedaechtnis(url)
@@ -264,9 +264,9 @@ def test_aufnahme_neuer_name_auf_der_sperrliste_entfernt_die_notiz(wurzel, buch)
 
 
 def test_aufnahme_name_von_der_sperrliste_genommen_holt_die_notiz_nach(wurzel, buch):
-    schreiben(wurzel, "Doku/Projekt.md", "# Projekt\n\nDas Projekt Laura schneidet Videos." + FUELL + "\n")
+    schreiben(wurzel, "Doku/Projekt.md", "# Projekt\n\nDas Projekt Paula schneidet Videos." + FUELL + "\n")
     g = FakeGedaechtnis()
-    aufnahme_runde(wurzel, DOKU, buch, g, frozenset({"laura"}))
+    aufnahme_runde(wurzel, DOKU, buch, g, frozenset({"paula"}))
     assert "Doku/Projekt.md" not in g.dokumente
     aufnahme_runde(wurzel, DOKU, buch, g, KEINE)
     assert "Doku/Projekt.md" in g.dokumente
