@@ -303,7 +303,8 @@ def test_wissen_dockerfile():
 def test_kein_modell_im_image():
     # Betreiber 25.12.2026: die zwei kleinen Hilfsmodelle (Einbetter, Nachsortierer) duerfen auf dem Mini-PC
     # rechnen. Ins Image kommt dafuer nur die Laufzeit onnxruntime; Modell-Dateien und Sprachmodelle nie.
-    verboten = re.compile(r"torch|sentence-transformers|transformers|llama|ollama/ollama|vllm|\.onnx|huggingface",
+    verboten = re.compile(r"torch|sentence-transformers|transformers|llama|ollama/ollama|vllm|\.onnx|huggingface"
+                          r"|fastembed|ctranslate2|\.gguf|COPY\s+modell",
                           re.IGNORECASE)
     for datei in ("requirements.txt", "Dockerfile"):
         text = (WISSEN / datei).read_text(encoding="utf-8")

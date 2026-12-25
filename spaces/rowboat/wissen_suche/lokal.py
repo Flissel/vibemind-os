@@ -5,8 +5,9 @@ Damit rechnet der Mini-PC selbst, auch wenn der PC aus ist. Beide Modelle sind k
 ``tokenizers`` werden erst beim Laden eingebunden, damit der Dienst ohne sie startet, solange er
 Ollama am PC benutzt.
 
-Der Einbetter haelt sich an den Vertrag aus ``einbetten.py``: jede Stoerung wird zu
-``PcNichtErreichbar``, dann antwortet die Suche per Stichwort.
+Der Einbetter haelt sich an den Vertrag aus ``einbetten.py``: eine falsche Dimension wird zu
+``PcNichtErreichbar`` (die Suche antwortet per Stichwort), ein Text, an dem das Modell scheitert, zu
+``EingabeAbgelehnt`` (der Indexer merkt die Notiz als fehlerhaft vor und macht mit der naechsten weiter).
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from typing import Any, Callable, Protocol
 
 import numpy as np
 
-from .einbetten import PcNichtErreichbar
+from .einbetten import EingabeAbgelehnt, PcNichtErreichbar
 
 log = logging.getLogger(__name__)
 
@@ -74,7 +75,12 @@ def _eingabe(sitzung: Any, kodiert: list[Any], auffuellen: int, max_tokens: int)
         maske[i, :len(r)] = 1
     feed = {"input_ids": ids, "attention_mask": maske}
     if "token_type_ids" in {e.name for e in sitzung.get_inputs()}:
-        feed["token_type_ids"] = np.zeros_like(ids)
+        # Bei Paaren kennzeichnet der Tokenizer den zweiten Teil; BERT-artige Kreuz-Modelle brauchen das.
+        typen = np.zeros_like(ids)
+        for i, k in enumerate(kodiert):
+            eigene = list(getattr(k, "type_ids", None) or [])[:max_tokens]
+            typen[i, :len(eigene)] = eigene
+        feed["token_type_ids"] = typen
     return feed
 
 
@@ -99,23 +105,38 @@ class OnnxEinbetter:
     def frage(self, text: str) -> list[float]:
         return self._einbetten([VORSATZ_FRAGE + text])[0]
 
+    def _stapel_rechnen(self, texte: list[str]) -> list[list[float]]:
+        feed = _eingabe(self._sitzung, self._tokenizer.encode_batch(texte), self._auffuellen, self.max_tokens)
+        h = np.asarray(self._sitzung.run(None, feed)[0], dtype=np.float32)
+        if h.ndim != 3 or h.shape[2] != self.dim:
+            raise PcNichtErreichbar(f"falsche Dimension {h.shape[-1]} statt {self.dim} ({self.modell})")
+        maske = feed["attention_mask"][..., None].astype(np.float32)
+        v = (h * maske).sum(axis=1) / np.clip(maske.sum(axis=1), 1e-9, None)
+        v = v / np.clip(np.linalg.norm(v, axis=1, keepdims=True), 1e-12, None)
+        if not np.isfinite(v).all():
+            raise ValueError("Vektor enthaelt keine Zahlen")
+        return v.astype(float).tolist()
+
     def _einbetten(self, texte: list[str]) -> list[list[float]]:
         ergebnis: list[list[float]] = []
-        try:
-            for i in range(0, len(texte), self.stapel):
-                feed = _eingabe(self._sitzung, self._tokenizer.encode_batch(texte[i:i + self.stapel]),
-                                self._auffuellen, self.max_tokens)
-                h = np.asarray(self._sitzung.run(None, feed)[0], dtype=np.float32)
-                if h.ndim != 3 or h.shape[2] != self.dim:
-                    raise PcNichtErreichbar(f"falsche Dimension {h.shape[-1]} statt {self.dim} ({self.modell})")
-                maske = feed["attention_mask"][..., None].astype(np.float32)
-                v = (h * maske).sum(axis=1) / np.clip(maske.sum(axis=1), 1e-9, None)
-                v = v / np.clip(np.linalg.norm(v, axis=1, keepdims=True), 1e-12, None)
-                ergebnis += v.astype(float).tolist()
-        except PcNichtErreichbar:
-            raise
-        except Exception as exc:  # noqa: BLE001 - jede Stoerung des Modells heisst: Stichwortsuche
-            raise PcNichtErreichbar(f"lokales Einbett-Modell gestoert: {type(exc).__name__}") from None
+        for i in range(0, len(texte), self.stapel):
+            teil = texte[i:i + self.stapel]
+            try:
+                ergebnis += self._stapel_rechnen(teil)
+                continue
+            except PcNichtErreichbar:
+                raise
+            except Exception as exc:  # noqa: BLE001 - unten einzeln nachrechnen
+                log.warning("Einbetten eines Stapels gestoert (%s), Texte einzeln", type(exc).__name__)
+            # Einzeln nachrechnen: die guten Texte gelingen, am schlechten scheitert nur seine Notiz.
+            for text in teil:
+                try:
+                    ergebnis += self._stapel_rechnen([text])
+                except PcNichtErreichbar:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    raise EingabeAbgelehnt(
+                        f"lokales Einbett-Modell scheitert an einem Text ({type(exc).__name__}, {self.modell})") from None
         return ergebnis
 
 
@@ -138,7 +159,9 @@ class OnnxNachsortierer:
             paare = [(frage, t) for t in texte[i:i + self.stapel]]
             feed = _eingabe(self._sitzung, self._tokenizer.encode_batch(paare), self._auffuellen, self.max_tokens)
             roh = np.asarray(self._sitzung.run(None, feed)[0], dtype=np.float64).reshape(len(paare), -1)[:, 0]
-            ergebnis += [1.0 / (1.0 + math.exp(-max(-60.0, min(60.0, float(x))))) for x in roh]
+            # Ein unbrauchbarer Wert (NaN, unendlich) zaehlt als schlechtester, nicht als bester.
+            ergebnis += [1.0 / (1.0 + math.exp(-max(-60.0, min(60.0, float(x))))) if math.isfinite(float(x)) else 0.0
+                         for x in roh]
         return ergebnis
 
 
@@ -158,18 +181,23 @@ def nachsortieren(sortierer: Nachsortierer, frage: str, texte: list[str], frist:
                   stapel: int = 4, uhr: Callable[[], float] = time.monotonic) -> tuple[list[int], bool]:
     """Neue Reihenfolge der ``texte`` (als Stellen) und ob alle bewertet wurden.
 
-    ``frist`` ist ein Zeitpunkt auf ``uhr``. Ist er vor einem Stapel ueberschritten, bleibt der Rest
-    unbewertet hinter den bewerteten Texten, in seiner alten Reihenfolge. Faellt der Nachsortierer
-    aus, bleibt die alte Reihenfolge ganz erhalten.
+    ``frist`` ist ein Zeitpunkt auf ``uhr``. Ein Stapel beginnt nur, wenn er voraussichtlich vor der
+    Frist endet (Massstab: die Dauer des vorigen Stapels). Der Rest bleibt unbewertet hinter den
+    bewerteten Texten, in seiner alten Reihenfolge. Faellt der Nachsortierer aus, bleibt die alte
+    Reihenfolge ganz erhalten.
     """
     werte: dict[int, float] = {}
+    letzte = 0.0
     try:
         for i in range(0, len(texte), max(1, stapel)):
-            if frist is not None and uhr() > frist:
-                log.warning("Nachsortieren nach Frist abgebrochen (%d von %d bewertet)", len(werte), len(texte))
+            beginn = uhr() if frist is not None else 0.0
+            if frist is not None and beginn + letzte > frist:
+                log.warning("Nachsortieren vor der Frist beendet (%d von %d bewertet)", len(werte), len(texte))
                 break
             for j, wert in enumerate(sortierer.werte(frage, texte[i:i + stapel])):
                 werte[i + j] = wert
+            if frist is not None:
+                letzte = uhr() - beginn
     except Exception as exc:  # noqa: BLE001 - ohne Nachsortierer gilt die Reihenfolge der Suche
         log.warning("Nachsortieren gestoert (%s), Reihenfolge der Suche bleibt", type(exc).__name__)
         return list(range(len(texte))), False

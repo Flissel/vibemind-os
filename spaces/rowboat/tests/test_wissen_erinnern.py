@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from wissen_suche.einbetten import FakeEinbetter  # noqa: E402
 from wissen_suche.erinnern import (  # noqa: E402
+    BEREICH_UNGUELTIG,
+    HINWEIS_NUR_STICHWORT,
     HINWEIS_UNSORTIERT,
     KEIN_ORDNER,
     erinnern,
@@ -20,8 +22,8 @@ from wissen_suche.erinnern import (  # noqa: E402
 from wissen_suche.index import WissensIndex  # noqa: E402
 from wissen_suche.indexer import abgleichen, einbetten_runde  # noqa: E402
 from wissen_suche.lokal import FakeNachsortierer, ModellFehlt  # noqa: E402
-from wissen_suche.server import baue_server, einstellungen_laden, _bauteile  # noqa: E402
-from wissen_suche.suche import HINWEIS_OFFEN, HINWEIS_STICHWORT, wissen_stand, wissen_suchen  # noqa: E402
+from wissen_suche.server import baue_nachsortierer, baue_server, einstellungen_laden, _bauteile  # noqa: E402
+from wissen_suche.suche import HINWEIS_OFFEN, wissen_stand, wissen_suchen  # noqa: E402
 
 FUELL = " Dazu gehoert eine laengere Erlaeuterung, damit der Abschnitt gross genug ist und allein stehen bleibt." * 3
 QDRANT = "Doku/Dienste/Qdrant.md"
@@ -87,7 +89,7 @@ def test_abschnitt_mit_text_und_quelle(idx, wurzel):
     assert a["pfad"] == "knowledge/" + QDRANT and a["titel"] == "Qdrant" and a["quelle"] == "bedeutung"
     assert "Port 6333" in a["text"] and len(a["text"]) <= 120
     assert not a["text"].startswith("Qdrant / Doku")          # die Kopfzeile des Index steht nicht im Text
-    assert erg["stand"] == {"fertig": 5, "offen": 0, "fehler": 0}
+    assert erg["stand"] == {"fertig": 3, "offen": 0, "fehler": 0}      # nur die freigegebenen Notizen zaehlen
 
 
 def test_mehrere_abschnitte_derselben_notiz(idx, wurzel):
@@ -119,7 +121,8 @@ def test_kaputter_nachsortierer_liefert_trotzdem_mit_hinweis(idx, wurzel):
 
 def test_einbetter_aus_stichwort_nur_freigegeben(idx, wurzel):
     erg = erinnern("Kundenvertrag Qdrant", 5, idx, wurzel, FakeEinbetter(erreichbar=False), FakeNachsortierer(), DOKU)
-    assert erg["modus"] == "stichwort" and erg["hinweis"] == HINWEIS_STICHWORT
+    assert erg["modus"] == "stichwort" and erg["hinweis"] == HINWEIS_NUR_STICHWORT
+    assert "PC" not in HINWEIS_NUR_STICHWORT and "Ollama" not in HINWEIS_NUR_STICHWORT
     assert pfade(erg) == ["knowledge/" + QDRANT]
     assert erg["abschnitte"][0]["quelle"] == "stichwort"
 
@@ -130,6 +133,57 @@ def test_bereich_grenzt_ein(idx, wurzel):
     assert pfade(erg) == ["knowledge/" + SPACE]
     ausserhalb = erinnern("Kundenvertrag", 5, idx, wurzel, FakeEinbetter(), None, DOKU, bereich="companys")
     assert ausserhalb["abschnitte"] == []
+
+
+@pytest.mark.parametrize("bereich", ["..", "Doku/../companys", "/", ".", "knowledge/"])
+def test_unbrauchbarer_bereich_ist_ein_fehler(idx, wurzel, bereich):
+    assert erinnern("Kundenvertrag Qdrant", 5, idx, wurzel, FakeEinbetter(), None, DOKU, bereich=bereich) == {
+        "fehler": BEREICH_UNGUELTIG}
+
+
+def test_ordner_mit_gleichem_anfang_ist_nicht_freigegeben(tmp_path, wurzel):
+    schreiben(wurzel, "Dokumente/Vertrag.md", "# Vertrag\n\nQdrant speichert Vektoren im Vertrag." + FUELL + "\n")
+    i = WissensIndex(tmp_path / "index3" / "w.sqlite", FakeEinbetter.modell, FakeEinbetter.dim)
+    abgleichen(i, wurzel)
+    einbetten_runde(i, wurzel, FakeEinbetter())
+    try:
+        for einbetter in (FakeEinbetter(), FakeEinbetter(erreichbar=False)):
+            erg = erinnern("Qdrant Vektoren Vertrag", 10, i, wurzel, einbetter, None, DOKU)
+            assert pfade(erg) and not any("Dokumente" in p for p in pfade(erg))
+    finally:
+        i.close()
+
+
+def test_verweis_auf_eine_kundennotiz_wird_nicht_geliefert(tmp_path, wurzel):
+    verweis = wurzel / "Doku" / "Verweis.md"
+    try:
+        verweis.symlink_to(wurzel / KUNDE)
+    except OSError:
+        pytest.skip("hier lassen sich keine Verweise anlegen")
+    i = WissensIndex(tmp_path / "index4" / "w.sqlite", FakeEinbetter.modell, FakeEinbetter.dim)
+    abgleichen(i, wurzel)
+    try:
+        offen = erinnern("Kundenvertrag Kundin", 10, i, wurzel, FakeEinbetter(), None, DOKU)        # noch nicht eingebettet
+        einbetten_runde(i, wurzel, FakeEinbetter())
+        fertig = erinnern("Kundenvertrag Kundin", 10, i, wurzel, FakeEinbetter(), None, DOKU)
+        aus = erinnern("Kundenvertrag Kundin", 10, i, wurzel, FakeEinbetter(erreichbar=False), None, DOKU)
+    finally:
+        i.close()
+    for erg in (offen, fertig, aus):
+        assert not any("Verweis" in a["pfad"] or "Kundenvertrag" in a["text"] for a in erg["abschnitte"])
+
+
+def test_nachsortierer_sieht_titel_und_ordner(idx, wurzel):
+    class Merker:
+        texte: list[str] = []
+
+        def werte(self, frage, texte):
+            self.texte += texte
+            return [0.0] * len(texte)
+
+    merker = Merker()
+    erinnern("Qdrant speichert Vektoren", 3, idx, wurzel, FakeEinbetter(), merker, DOKU)
+    assert merker.texte and all(" / Doku/" in t.split("\n", 1)[0] for t in merker.texte)
 
 
 def test_neue_notiz_kommt_per_stichwort_nur_wenn_freigegeben(idx, wurzel):
@@ -228,6 +282,22 @@ def test_fehlende_modelldatei_beendet_den_start(tmp_path, wurzel):
                                  ONNX_EMBED_TOKENIZER=str(tmp_path / "t.json")))
     with pytest.raises(ModellFehlt):
         _bauteile(e, None)
+
+
+def test_einbetter_art_ohne_gross_klein(tmp_path, wurzel):
+    e = einstellungen_laden(_env(tmp_path, wurzel, EINBETTER_ART="ONNX", ONNX_EMBED_MODELL=str(tmp_path / "x.onnx"),
+                                 ONNX_EMBED_TOKENIZER=str(tmp_path / "t.json")))
+    with pytest.raises(ModellFehlt):                 # also als onnx erkannt, nicht als unbekannte Art
+        _bauteile(e, None)
+
+
+def test_halbe_angabe_zum_nachsortierer_beendet_den_start(tmp_path, wurzel):
+    assert baue_nachsortierer(einstellungen_laden(_env(tmp_path, wurzel))) is None
+    with pytest.raises(ValueError):
+        baue_nachsortierer(einstellungen_laden(_env(tmp_path, wurzel, SORTIER_MODELL="/m/s.onnx")))
+    with pytest.raises(ModellFehlt):
+        baue_nachsortierer(einstellungen_laden(_env(tmp_path, wurzel, SORTIER_MODELL=str(tmp_path / "s.onnx"),
+                                                    SORTIER_TOKENIZER=str(tmp_path / "t.json"))))
 
 
 def test_unbekannte_einbetter_art(tmp_path, wurzel):

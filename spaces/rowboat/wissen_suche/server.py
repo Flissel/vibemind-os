@@ -82,6 +82,8 @@ def einstellungen_laden(env: Mapping[str, str]) -> Einstellungen:
         if not roh:
             continue
         werte[feld] = int(roh) if isinstance(getattr(vorgabe, feld), int) else roh
+    if "einbetter_art" in werte:
+        werte["einbetter_art"] = str(werte["einbetter_art"]).lower()
     return Einstellungen(**{**vorgabe.__dict__, **werte})
 
 
@@ -102,8 +104,10 @@ def _bauteile(e: Einstellungen, einbetter: Einbetter | None) -> tuple[WissensInd
 
 
 def baue_nachsortierer(e: Einstellungen) -> Nachsortierer | None:
-    if not (e.sortier_modell and e.sortier_tokenizer):
+    if not e.sortier_modell and not e.sortier_tokenizer:
         return None
+    if not (e.sortier_modell and e.sortier_tokenizer):
+        raise ValueError("SORTIER_MODELL und SORTIER_TOKENIZER gehoeren zusammen; nur eines ist gesetzt")
     return OnnxNachsortierer(e.sortier_modell, e.sortier_tokenizer, faeden=e.faeden)
 
 
@@ -131,6 +135,9 @@ def baue_server(e: Einstellungen, einbetter: Einbetter | None = None,
         return json.dumps(ergebnis, ensure_ascii=False)
 
     freigegeben = ordner_liste(e.erinnern_ordner)
+    for ordner in freigegeben:
+        if not (wurzel / ordner).is_dir():
+            log.warning("erinnern: freigegebener Ordner %s fehlt unter %s (Schreibweise?)", ordner, wurzel)
     if freigegeben:
         @mcp.tool(name="erinnern", description=ERINNERN_BESCHREIBUNG)
         async def _erinnern(frage: str, anzahl: int = 3, bereich: str = "") -> str:
@@ -151,8 +158,10 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     e = einstellungen_laden(os.environ)
-    index, einbetter = _bauteile(e, None)
+    # Erst alle Modelle laden: scheitert eines, endet der Start, bevor der Index angefasst wird
+    # (ein geaendertes Einbett-Modell leert ihn).
     nachsortierer = baue_nachsortierer(e)
+    index, einbetter = _bauteile(e, None)
     log.info("rowboat-wissen: Wissen %s, Index %s, Einbetter %s (%s, %d Dim.), Nachsortierer %s, erinnern %s, %s:%d/mcp",
              e.wissen_ordner, e.index_datei, e.ollama_url if e.einbetter_art == "ollama" else "lokal",
              e.modell, e.dim, "an" if nachsortierer else "aus",

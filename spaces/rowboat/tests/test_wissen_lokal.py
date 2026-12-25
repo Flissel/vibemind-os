@@ -15,7 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from wissen_suche.einbetten import PcNichtErreichbar  # noqa: E402
+from wissen_suche.einbetten import EingabeAbgelehnt, PcNichtErreichbar  # noqa: E402
 from wissen_suche.lokal import (  # noqa: E402
     FakeNachsortierer,
     ModellFehlt,
@@ -156,13 +156,68 @@ def test_falsche_dimension_wird_zur_stoerung():
         e.frage("hund")
 
 
-def test_rechenfehler_wird_zur_stoerung():
-    class Kaputt(AttrappeEinbettSitzung):
-        def run(self, _, feed):
-            raise RuntimeError("kaputt")
+class GiftSitzung(AttrappeEinbettSitzung):
+    """Scheitert an jedem Stapel, der das Wort ``gift`` enthaelt."""
 
-    with pytest.raises(PcNichtErreichbar):
-        einbetter(sitzung=Kaputt()).frage("hund")
+    GIFT = AttrappeTokenizer._ids("gift")[0]
+
+    def run(self, _, feed):
+        if (feed["input_ids"] == self.GIFT).any():
+            raise RuntimeError("kaputt")
+        return super().run(_, feed)
+
+
+def test_text_an_dem_das_modell_scheitert_wird_abgelehnt():
+    # EingabeAbgelehnt statt PcNichtErreichbar: sonst bliebe der Indexer fuer immer an dieser Notiz haengen.
+    with pytest.raises(EingabeAbgelehnt):
+        einbetter(sitzung=GiftSitzung()).dokumente(["hund", "gift", "katze"])
+    with pytest.raises(EingabeAbgelehnt):
+        einbetter(sitzung=GiftSitzung()).frage("gift")
+
+
+def test_gute_texte_gelingen_neben_dem_gescheiterten_stapel():
+    sitzung = GiftSitzung()
+    e = einbetter(sitzung=sitzung, stapel=2)
+    assert len(e.dokumente(["hund", "katze", "maus"])) == 3
+    with pytest.raises(EingabeAbgelehnt):
+        e.dokumente(["hund", "katze", "gift"])
+
+
+def test_token_typen_des_tokenizers_werden_durchgereicht():
+    class PaarKodiert:
+        def __init__(self, ids, typen):
+            self.ids, self.type_ids = ids, typen
+
+    class PaarTokenizer(AttrappeTokenizer):
+        def encode_batch(self, eingaben):
+            aus = []
+            for frage, text in eingaben:
+                a, b = self._ids(frage), self._ids(text)
+                aus.append(PaarKodiert(a + [2] + b, [0] * (len(a) + 1) + [1] * len(b)))
+            return aus
+
+    class MitTypen(AttrappeSortierSitzung):
+        def __init__(self):
+            self.feeds = []
+
+        def get_inputs(self):
+            return [_Eingabe("input_ids"), _Eingabe("attention_mask"), _Eingabe("token_type_ids")]
+
+        def run(self, _, feed):
+            self.feeds.append(feed)
+            return super().run(_, feed)
+
+    sitzung = MitTypen()
+    OnnxNachsortierer("", "", sitzung=sitzung, tokenizer=PaarTokenizer()).werte("rente planen", ["hund", "rente heute"])
+    assert sitzung.feeds[0]["token_type_ids"].tolist() == [[0, 0, 0, 1, 0], [0, 0, 0, 1, 1]]
+
+
+def test_unbrauchbarer_wert_wird_null():
+    class Nan(AttrappeSortierSitzung):
+        def run(self, _, feed):
+            return [np.asarray([[float("nan")]] * len(feed["input_ids"]), dtype=np.float32)]
+
+    assert OnnxNachsortierer("", "", sitzung=Nan(), tokenizer=AttrappeTokenizer()).werte("a", ["b", "c"]) == [0.0, 0.0]
 
 
 def test_fehlende_modelldatei_meldet_modell_fehlt(tmp_path):
@@ -199,6 +254,14 @@ def test_nachsortieren_haelt_die_frist_und_behaelt_den_rest_in_alter_folge():
                                         uhr=lambda: next(uhr))
     # Nur der erste Stapel (hund, rente planen) wurde bewertet; der Rest bleibt in seiner Reihenfolge.
     assert folge == [1, 0, 2, 3, 4] and not vollstaendig
+
+
+def test_nachsortieren_beginnt_keinen_stapel_der_nicht_mehr_in_die_frist_passt():
+    # Der erste Stapel dauerte 0,6 s; ein zweiter wuerde bei 1,2 s enden und die Frist 1,0 reissen.
+    uhr = iter([0.0, 0.6, 0.6, 9.0])
+    folge, vollstaendig = nachsortieren(sortierer(), "rente planen", ["hund", "rente planen", "katze", "rente"],
+                                        frist=1.0, stapel=2, uhr=lambda: next(uhr))
+    assert folge == [1, 0, 2, 3] and not vollstaendig
 
 
 def test_nachsortieren_bei_fehler_bleibt_die_alte_folge():
