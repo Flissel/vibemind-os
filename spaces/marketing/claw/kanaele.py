@@ -28,7 +28,7 @@ AUSLASSUNG = "…"
 SCHLAGWORTE_MAX = 10
 BILD_VERHAELTNISSE = ("1:1", "4:5")
 
-_MARKE = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
+_MARKE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")       # deckt die Firmen-ID (db/050) ab
 _LINK = re.compile(r"^https://[^\s\"'<>]{1,300}$")
 _VORLAGE = re.compile(r"^[a-z][a-z0-9-]{1,40}$")        # wie api/pult._VORLAGE
 _SCHLAGWORT = re.compile(r"^#?[^\W_][\w-]{0,39}$")
@@ -100,7 +100,7 @@ def _schlagworte(roh: Iterable) -> list[str]:
     """Gueltige Schlagworte mit #, hoechstens SCHLAGWORTE_MAX; alles andere faellt weg."""
     ergebnis: list[str] = []
     for s in list(roh or ())[:SCHLAGWORTE_MAX]:
-        if isinstance(s, str) and _SCHLAGWORT.match(s.strip()):
+        if isinstance(s, str) and _SCHLAGWORT.fullmatch(s.strip()):
             s = s.strip()
             ergebnis.append(s if s.startswith("#") else "#" + s)
     return ergebnis
@@ -112,12 +112,12 @@ def _marke(eintrag: dict) -> Marke:
         if isinstance(k, str) and k in KANAELE and k not in kanaele:
             kanaele.append(k)
     link = eintrag.get("link")
-    link = link.strip() if isinstance(link, str) and _LINK.match(link.strip()) else ""
+    link = link.strip() if isinstance(link, str) and _LINK.fullmatch(link.strip()) else ""
     schlagworte = _schlagworte(_liste(eintrag.get("schlagworte")))
     bild = eintrag.get("bild")
     bild = bild if isinstance(bild, str) and bild in BILD_VERHAELTNISSE else ""
     vorlage = eintrag.get("newsletter_vorlage")
-    vorlage = vorlage if isinstance(vorlage, str) and _VORLAGE.match(vorlage) else ""
+    vorlage = vorlage if isinstance(vorlage, str) and _VORLAGE.fullmatch(vorlage) else ""
     return Marke(tuple(kanaele), link, tuple(schlagworte), bild, vorlage)
 
 
@@ -134,7 +134,7 @@ def marken_lesen(roh: str | None) -> dict[str, Marke]:
         return {}
     marken: dict[str, Marke] = {}
     for name, eintrag in daten.items():
-        if isinstance(name, str) and _MARKE.match(name) and isinstance(eintrag, dict):
+        if isinstance(name, str) and _MARKE.fullmatch(name) and isinstance(eintrag, dict):
             marken[name] = _marke(eintrag)
     return marken
 

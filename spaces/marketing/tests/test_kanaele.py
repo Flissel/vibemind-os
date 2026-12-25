@@ -65,10 +65,15 @@ def test_marken_lesen_link_mit_leerzeichen_oder_anfuehrung_faellt_weg():
     assert m["marke-a"].link == ""
 
 
-@pytest.mark.parametrize("name", ["Marke-A", "-marke", "", "marke a", "m" * 64, "marke_a"])
+@pytest.mark.parametrize("name", ["Marke-A", "-marke", "", "marke a", "m" * 64, "marke-a\n", "_marke"])
 def test_marken_lesen_ungueltiger_markenname_faellt_weg(name):
     assert marken_lesen(json.dumps({name: {"kanaele": ["bluesky_post"]}, "marke-b": {"kanaele": []}})) == {
         "marke-b": kanaele.Marke(kanaele=())}
+
+
+def test_marken_lesen_nimmt_firmen_id_mit_unterstrich():
+    """Die Marke ist die Firmen-ID (marketing.mandanten.id, ^[a-z][a-z0-9_]{1,30}$, db/050)."""
+    assert set(marken_lesen(json.dumps({"marke_a": {"kanaele": ["bluesky_post"]}}))) == {"marke_a"}
 
 
 def test_marken_lesen_eintrag_kein_objekt_faellt_weg():
