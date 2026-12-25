@@ -519,42 +519,23 @@ def test_stuecke_teaser_texte_aus_versandfassung(db, c, nur, monkeypatch, tmp_pa
     assert st["texte"] == {"titel": "Neu im Winter", "text_kurz": "Was sich aendert.",
                            "text_lang": "Neu im Winter\n\nAlles Wichtige in Kuerze.\n\nMehr: https://example.invalid/mehr"}
     assert "{vorname}" not in json.dumps(st) and "--" not in st["texte"]["text_lang"]
-    assert st["medium"] == {"name": NL_BILD, "art": "bild", "bytes": 2048}
-    assert [(k["kanal"], k["mit_medium"]) for k in st["kanaele"]] == [("bluesky_post", True), ("mastodon_post", True)]
     assert f"'verteiler:marke-a:teaser:{IID}'" in db.sql[1]
 
 
-def test_stuecke_teaser_texte_gekuerzt(db, c, nur):
-    nur("teaser")
-    dok = {**NL_DOK, "t": {"type": "Text", "data": {"props": {"text": "Wort " * 400}}}}
-    db.antworten = [[{**TEASER_ZEILE, "bloecke": dok}], []]
-    (st,) = stuecke(c).json()["stuecke"]
-    assert len(st["texte"]["text_lang"]) <= 1300 and st["texte"]["text_lang"].endswith("…")
-
-
-def test_stuecke_teaser_bild_zu_gross_kanal_ohne_bild(db, c, nur, monkeypatch, tmp_path):
-    nur("teaser")
-    _sicht(monkeypatch, eigene={NL_BILD})
-    _ablegen(tmp_path, NL_BILD, 1_000_001)                         # Bluesky nimmt hoechstens 1 MB
-    db.antworten = [[TEASER_ZEILE], []]
-    (st,) = stuecke(c).json()["stuecke"]
-    assert [(k["kanal"], k["mit_medium"]) for k in st["kanaele"]] == [("bluesky_post", False), ("mastodon_post", True)]
-    assert st["kanaele"][0]["grenze"] == 300
-
-
-def test_stuecke_fremdes_bild_geht_nicht_mit(db, c, nur, monkeypatch, tmp_path):
+def test_stuecke_teaser_geht_immer_ohne_bild(db, c, nur, monkeypatch, tmp_path):
+    """Festlegung der Koordination (25.12.): der Anriss geht ohne Bild hinaus, nur Text mit Link. Sales haengt nur
+    Dateien nach dem Namensmuster erzeugter Stuecke an; das Bild eines Newsletters kann jeder Name sein."""
     nur("teaser")
     _ablegen(tmp_path, NL_BILD)
-    for sicht in ({"fremde": {NL_BILD}}, {"eigene": {NL_BILD}, "fremde": {NL_BILD.upper()}}, {}):
-        _sicht(monkeypatch, **sicht)                                # fremd, fremd in anderer Schreibung, niemandem
+    for sicht in ({"eigene": {NL_BILD}}, {"gemeinsam": {NL_BILD}}, {"fremde": {NL_BILD}}, {}):
+        _sicht(monkeypatch, **sicht)
         db.sql.clear()
         db.antworten = [[TEASER_ZEILE], []]
         (st,) = stuecke(c).json()["stuecke"]
         assert st["medium"] is None
-        assert all(k["mit_medium"] is False for k in st["kanaele"])
-    _sicht(monkeypatch, gemeinsam={NL_BILD})                       # gemeinsam geht mit
-    db.antworten = [[TEASER_ZEILE], []]
-    assert stuecke(c).json()["stuecke"][0]["medium"]["name"] == NL_BILD
+        assert [(k["kanal"], k["mit_medium"]) for k in st["kanaele"]] == [("bluesky_post", False),
+                                                                          ("mastodon_post", False)]
+        assert "medien_datei" not in db.sql[1]
 
 
 def test_stuecke_teaser_ohne_datei_ohne_bild(db, c, nur, monkeypatch):

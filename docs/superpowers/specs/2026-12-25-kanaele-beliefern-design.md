@@ -232,6 +232,13 @@ Ein Kanal kommt für ein Stück nur in Frage, wenn er **in der Tabelle für die 
 eingerichtet ist** (7.6) und das Medium passt. Passt das Medium nicht (zu groß, zu lang, nicht hochkant), fällt der
 Kanal bei Bild und Video weg; beim Newsletter-Anriss geht er ohne Bild.
 
+**Festlegung der Koordination (25.12.):** Der Newsletter-Anriss (`teaser`) geht **immer ohne Bild** hinaus, nur
+Text mit Link. Grund: Die Sales-Seite hängt nur Dateien an, deren Name dem festen Muster erzeugter Stücke folgt;
+das Bild eines Newsletters kann jeder Bildname sein (auch ein hochgeladenes, oft das Logo). Bildbeiträge behalten
+ihr Bild (`nl-<8 hex>-bild.jpg` bzw. `nl-<8 hex>-bild-frei.png`). Damit sie bei Sales ankommen, muss die Sales-Seite
+dieses Namensmuster kennen und die Datei in ihrem Ordner der erzeugten Medien sehen; heute ist das nicht so, dort
+werden Bildbeiträge abgesagt (Ausroll-Liste, Abschnitt 5).
+
 ### 7.3 Die Stücke und wann sie fertig sind
 
 | Art | Quelle | Fertig heißt | Medium | Texte, aus denen gekürzt wird |
@@ -240,7 +247,7 @@ Kanal bei Bild und Video weg; beim Newsletter-Anriss geht er ohne Bild.
 | `bildbeitrag` | Inhalt `art = 'post'`, den die Kalender-Ausführung anlegt (Migration 122, 7.7) | sein Bildauftrag ist `fertig` (Bildprüfung durch, Bild eingesetzt) | das eingesetzte Bild | Titel und Text des Eintrags |
 | `reel` | `marketing.video_auftraege` ohne Schlüssel `auftrag` im Briefing, nicht archiviert | `status = 'fertig'` | `datei` mit `bytes`, `dauer_s` | Titel, Thema, Sprechertext, Hook |
 | `auftrag` | `auftrag.auftraege` mit `von = an = 'marketing'`, `art = 'reel'` | `stand = 'erzeugt'` | `ergebnis.datei` (Größe und Dauer aus dem Reel) | `ergebnis.titel`, `text_lang`, `text_kurz` |
-| `teaser` | `marketing.inhalte` mit `art = 'newsletter'` | `status = 'freigegeben'` (die Schönheitsprüfung lief beim Einreichen) | erstes Bild der Versandfassung, wenn für die Marke sichtbar | Betreff, Vorschautext, Textfassung |
+| `teaser` | `marketing.inhalte` mit `art = 'newsletter'` | `status = 'freigegeben'` (die Schönheitsprüfung lief beim Einreichen) | keins (Festlegung der Koordination, 7.2) | Betreff, Vorschautext, Textfassung |
 
 Nie ein Stück sind: Reels mit Auftrag von Sales, Werkbank-Videos (Weg „An Sales"), Entwürfe, abgelehnte oder
 abgebrochene Stücke, Podcast-Folgen. Nur Stücke, die **nach dem Stichtag** fertig wurden (7.6), kommen in Frage:
@@ -387,7 +394,7 @@ Einträge (bei drei Videos ≤ 18 Aufrufe `marketing-chat` und 6 `marketing-vide
 | Arbeiter stirbt zwischen Modellaufruf und Übergabe | nächster Takt fragt neu (höchstens ein Stück je Takt; das Budget der Tür deckelt) |
 | Reel-Auftrag scheitert (`fehler`, `abgelaufen`) | kein Stück, nichts geht hinaus; der Eintrag ist `erledigt` mit Vermerk, der Betreiber sieht den Auftrag in der Liste |
 | Kalender-Eintrag würde doppelt ausgeführt (Stand nicht gesetzt) | Sicherung je Art (7.5) findet den ersten Lauf und setzt nur noch `erledigt` |
-| Medium zu groß oder zu lang für einen Kanal | Kanal fällt weg (Bild, Video) oder geht ohne Bild (Anriss) |
+| Medium zu groß oder zu lang für einen Kanal | Kanal fällt weg (Bild, Video); der Anriss hat nie ein Bild |
 
 ## 8. Was manuell bleibt
 
@@ -440,7 +447,8 @@ davon nichts ausgeführt.
    dafür gibt es nicht. Reels mit Auftrag laufen über ihren Auftrag (eigene) oder gar nicht (die von Sales).
    Umsetzung: Ein Bild oder Video geht nur mit, wenn `medien_mandant` es der Marke zuordnet oder es gemeinsam ist.
    Eine niemandem zugeordnete Datei bleibt zu Hause. Der Newsletter-Anriss nimmt nur die Absätze vor dem
-   Pflicht-Fuß und lässt Absätze mit `{vorname}` oder `{abmeldelink}` weg. Eine Collage geht ohne Bild.
+   Pflicht-Fuß und lässt Absätze mit `{vorname}` oder `{abmeldelink}` weg. Er geht ohne Bild (Festlegung der
+   Koordination, 7.2).
 3. Kalender-Videos als Reel hinter dem Kosten-Schalter – oder soll der Kalender auch ohne `MARKETING_BESTELLEN=an`
    Reels über das Auftragsbuch anlegen dürfen?
    **Entschieden (Koordination, 25.12.):** Hinter dem Kosten-Schalter, wie geplant. `POST /kalender/{id}/video`

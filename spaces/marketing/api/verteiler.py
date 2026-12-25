@@ -432,20 +432,19 @@ def _json(wert):
 
 
 def _teaser(z: dict) -> dict | None:
+    """Festlegung der Koordination (25.12.): der Anriss geht OHNE Bild hinaus, nur Text mit Link. Sales haengt nur
+    Dateien an, deren Name dem Muster erzeugter Stuecke folgt; das Bild eines Newsletters kann jeder Name sein (auch
+    ein hochgeladenes, oft das Logo)."""
     marke = str(z.get("mandant") or "")
     felder = _json(z.get("felder"))
     felder = felder if isinstance(felder, dict) else {}
     betreff = str(felder.get("betreff") or "").strip()
     vorschau = str(felder.get("vorschautext") or "").strip()
-    medium = None
     try:
         if z.get("format") == "bloecke" and isinstance(dok := _json(z.get("bloecke")), dict):
             text = bloecke_mjml.text_fassung(dok, {})
-            bilder = bloecke_mjml.versand_medien(dok)
-            if bilder:                                  # nur das ERSTE Bild, und nur, wenn die Marke es sehen darf
-                medium = _bildmedium(str(bilder[0].get("name") or ""), marke)
         elif z.get("format") == "seite" and isinstance(s := _json(z.get("seite")), dict):
-            text = seite_mail.text_fassung(s, {})       # Collagen gehen ohne Bild: ihre Stuecke sind Ausschnitte
+            text = seite_mail.text_fassung(s, {})
         else:
             return None
     except (seite.SeiteFehler, bloecke_mjml.RenderFehler, KeyError, TypeError, ValueError):
@@ -458,7 +457,7 @@ def _teaser(z: dict) -> dict | None:
     return {"art": "teaser", "kennung": str(z.get("id")), "marke": marke, "titel": titel, "kampagne": "",
             "texte": {"titel": titel, "text_kurz": kanaele.kuerzen(kurz, TEXT_KURZ_MAX),
                       "text_lang": kanaele.kuerzen(lang, TEXT_LANG_MAX)},
-            "medium": medium, "zeigt_person": False}
+            "medium": None, "zeigt_person": False}
 
 
 def _teaser_liste(limit: int, kennung: str | None = None) -> list[dict]:

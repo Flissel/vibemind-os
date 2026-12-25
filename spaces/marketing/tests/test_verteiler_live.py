@@ -116,10 +116,13 @@ def test_live_newsletter_anriss(pg, api, monkeypatch):
     (st,) = [s for s in _stuecke(api, "teaser") if s["kennung"] == iid]
     assert st["texte"] == {"titel": "Neu im Winter", "text_kurz": "Was sich aendert.",
                            "text_lang": "Winterbrief\n\nAlles neu im Winter."}
-    assert st["medium"] == {"name": NL_BILD, "art": "bild", "bytes": 4096}
+    assert st["medium"] is None                                   # der Anriss geht immer ohne Bild
+    assert all(k["mit_medium"] is False for k in st["kanaele"])
     r = api.post("/api/verteiler/arbeiter/abgeben", json={"art": "teaser", "kennung": iid, "kanal": "bluesky_post",
                                                          "nachricht": "Neu im Winter", "betreff": "Neu im Winter"})
     assert r.json()["ok"] is True
+    assert pg.roh(f"SELECT coalesce(medien_datei, '') FROM marketing.versandauftraege "
+                  f"WHERE quelle = 'verteiler:marke_a:teaser:{iid}';").strip() == ""
 
 
 # ---------------------------------------------------------------- Task 6 gegen die echte Kette

@@ -130,7 +130,8 @@ Eigenes Wort, und dazu das Wort des Betreibers zu Marke, Kanälen, Link und Stic
 `<api-arbeiter>`. An der anderen API bleiben die Schalter aus, denn nur der Arbeiter ruft diese Routen.
 
 **a) Was der Verteiler dann verteilt** (Entscheidung 2): fertige Reels ohne Auftrag, eigene Reel-Aufträge von
-Marketing an Marketing und den Anriss freigegebener Newsletter. Es geht nur, was nach `<stichtag>` fertig oder
+Marketing an Marketing und den Anriss freigegebener Newsletter (immer ohne Bild, nur Text mit Link; Festlegung
+der Koordination). Es geht nur, was nach `<stichtag>` fertig oder
 freigegeben wurde, höchstens `MARKETING_VERTEILER_TAG_JE_MARKE` (Vorgabe 3) Stücke je Marke und Tag. Je Kanal
 entsteht ein Versandauftrag, also ein Entwurf auf der Freigabeseite von Sales. Ein Mensch gibt jeden einzeln frei.
 
@@ -249,7 +250,12 @@ zurückziehen. Danach reicht der Kalender ihn nie wieder ein.
 
 ## 5. Migration 122 und `bild` für die Marke
 
-Je Schritt ein eigenes Wort. Erst danach darf `bild` der Marke `1:1` oder `4:5` sein. Ohne 122 meldet
+Je Schritt ein eigenes Wort. Erst danach darf `bild` der Marke `1:1` oder `4:5` sein.
+
+**Voraussetzung zusätzlich zu 122:** Die Sales-Seite muss das Namensmuster der Bilder von Bildbeiträgen kennen
+(`nl-<8 hex>-bild.jpg`, `nl-<8 hex>-bild-frei.png`) und die Datei in ihrem Ordner der erzeugten Medien sehen. Heute
+ist das nicht der Fall: Sales sagt Bildbeiträge ab. Solange das so ist, `bild` der Marke leer lassen; 122 einspielen
+schadet nicht, bringt aber nichts hinaus. Ohne 122 meldet
 `kalender/{id}/bild` „nicht eingerichtet“, und ein Eintrag `post` einer Marke mit Bild bleibt mit dem Vermerk
 „Bildbeitrag noch nicht eingerichtet (Migration 122).“ stehen.
 
