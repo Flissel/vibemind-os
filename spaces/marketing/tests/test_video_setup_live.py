@@ -125,6 +125,11 @@ def test_fuer_arbeit_marke_ohne_zuteilung_leere_ordner(live):
     assert isinstance(s, dict) and "nicht_lesbar" not in s
     assert s["bild_ordner"] == [] and s["code_ordner"] == [] and s["hinweise"] == [] and s["figuren_gesperrt"] == []
     assert vs.setup_ohne_werk("markeb", x_bild_key=BK) == {"setup": s}
+    # Video-Setup-Anschluss, Teil 2: nie zugeteilt; leer zugeteilt ist eine Zuteilung (bewusst keine)
+    assert s["ordner_zugeteilt"] is False
+    _zuteilen("markeb", [], [])
+    s = vs.fuer_arbeit("markeb")
+    assert s["ordner_zugeteilt"] is True and s["bild_ordner"] == [] and s["code_ordner"] == []
 
 
 def test_fuer_arbeit_lesefehler_nicht_lesbar(live):
@@ -202,8 +207,9 @@ def test_speichern_gueltig(live):
                      "Betreiber")
     assert s["foliensatz"] == "erklaer_kurz" and s["figur"]["kennung"] == "tux"
     assert s["stimme"] == f"konto:{STIMME_EINS}" and s["bild_ordner"] == ["bilder_a", "bilder_b"]
-    assert vs.lesen("vibemind")["setup"] == s and vs.fuer_arbeit("vibemind") == s
-    assert vs.setup_ohne_werk("vibemind", x_bild_key=BK) == {"setup": s}
+    # fuer_arbeit sagt dazu, ob Ordner zugeteilt sind (Video-Setup-Anschluss, Teil 2); die Markenseite nicht
+    assert vs.lesen("vibemind")["setup"] == s and vs.fuer_arbeit("vibemind") == {**s, "ordner_zugeteilt": True}
+    assert vs.setup_ohne_werk("vibemind", x_bild_key=BK) == {"setup": {**s, "ordner_zugeteilt": True}}
     # "" heisst Vorgabe, ohne_figur ohne Figur; die zugeteilten Ordner bleiben
     s = vs.speichern("vibemind", {"foliensatz": "", "figur": None, "ohne_figur": True, "stimme": "standard"},
                      "Betreiber")

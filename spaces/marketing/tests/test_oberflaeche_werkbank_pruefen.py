@@ -2127,6 +2127,47 @@ def test_hinweis_konto_stimme_bleibt_solange_eine_szene_wartet(c, a, monkeypatch
     assert _hinweis_zeile(satz) in _seite(c)
 
 
+# Video-Setup-Anschluss, Teil 2: ordner_nicht_zugeteilt_<JJJJ_MM_TT> (mit Schalter und nie zugeteilten Ordnern wartet
+# das Werk vor Texten und Sprechen): am selben Tag, solange das Werk noch Texte oder Ton braucht (eine Szene in
+# geplant, text_ok oder wird_erzeugt, oder noch keine Szene, wie ein Reel vor der Kurzform).
+ORDNER_SATZ = "Der Marke sind noch keine Ordner <b>zugeteilt</b>. Das Video wartet."
+
+
+def test_hinweis_ordner_nicht_zugeteilt_am_selben_tag_gezeigt(c, a, monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    _vier(a)
+    d = _mit_hinweisen(("ordner_nicht_zugeteilt_2026_12_15", ORDNER_SATZ))
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == [ORDNER_SATZ]
+    a.zaehler = d["werkbank"]
+    t = _seite(c)
+    assert _hinweis_zeile(ORDNER_SATZ) in t and ORDNER_SATZ not in t             # escaped, nie roh
+
+
+@pytest.mark.parametrize("staende", [("fertig", "text_ok"), ("geplant",), ("clip_wartet", "wird_erzeugt"), ()])
+def test_hinweis_ordner_gilt_solange_texte_oder_ton_fehlen(monkeypatch, staende):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    d = _mit_hinweisen(("ordner_nicht_zugeteilt_2026_12_15", ORDNER_SATZ), staende=staende)
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == [ORDNER_SATZ]
+
+
+@pytest.mark.parametrize("staende", [("clip_wartet", "fertig"), ("fertig",), ("text_wartet",)])
+def test_hinweis_ordner_weg_wenn_nichts_mehr_zu_schreiben_oder_sprechen(monkeypatch, staende):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    d = _mit_hinweisen(("ordner_nicht_zugeteilt_2026_12_15", ORDNER_SATZ), staende=staende)
+    assert werkbank_pruefen.gespeicherte_hinweise(d) == []
+
+
+def test_hinweis_ordner_von_gestern_nicht_gezeigt(monkeypatch):
+    from datetime import date
+    monkeypatch.setattr(werkbank_pruefen, "_heute", lambda: date(2026, 12, 15))
+    for key in ("ordner_nicht_zugeteilt_2026_12_14", "ordner_nicht_zugeteilt_2026_12_15x", "ordner_nicht_zugeteilt",
+                "ordner_nicht_zugeteilt_2026_12", "ordner_2026_12_15"):
+        assert werkbank_pruefen.gespeicherte_hinweise(_mit_hinweisen((key, ORDNER_SATZ))) == [], key
+
+
 def test_hinweis_nur_lokal_gilt_auch_ohne_wartende_szene(monkeypatch):
     """stimme_nur_lokal behaelt sein Verhalten: nur am selben Tag, gleich in welchem Stand die Szenen sind."""
     from datetime import date
@@ -2147,7 +2188,7 @@ LIPPEN_SATZ = "Die Lippen-Bewegung läuft gerade nicht <i>jetzt</i>. Das Video w
 FIGUR_SATZ = "Die Figur ließ sich nicht holen & so."
 WIDERRUF_SATZ = "Dieses Video zeigt eine Person, deren Einwilligung widerrufen ist <b>!</b>."
 
-WARTEN_KEYS = ("lippen_wartet_2026_12_15", "person_nicht_bereit_2026_12_15")
+WARTEN_KEYS = ("lippen_wartet_2026_12_15", "person_nicht_bereit_2026_12_15", "figur_fehlt_2026_12_15")   # figur_fehlt: Teil 4
 SZENEN_KEYS = ("lippen_ausgefallen_2026_12_15", "lippen_gekappt_2026_12_15", "figur_nicht_bereit_2026_12_15")
 SZENE_WARTET_STAENDE = ("text_ok", "wird_erzeugt")
 

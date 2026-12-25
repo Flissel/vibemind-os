@@ -988,3 +988,22 @@ def test_englisch(c, v):
     r = _hochladen(c, [("zu", "zu.png", PNG)], {"name": "Eule"})
     assert r.status_code == 422 and "Figures: The images must be square." in r.text
     assert video_setup.FIGUR_NICHT_QUADRATISCH not in r.text
+
+
+def test_stilregel_fuer_figuren():
+    """Video-Setup-Anschluss, Teil 6: li.figur hat eigene Regeln im Stylesheet, passend zur Stimmenliste (Zeile mit
+    Abstand 12px, Kaestchen und Text nebeneinander in normaler Schrift, der Satz zu den Videos einer Person auf eigener
+    Zeile). Die Figur steht in ul.unterlagen-liste."""
+    html = marke_video._eigene_figur(_k_probe(), "", {"kennung": "eule", "name": "Eule", "quelle": "ablage"})
+    assert html.startswith('<li class="figur">')
+    stil = huelle.STIL
+    assert "ul.unterlagen-liste li.figur .marke-aktionen { gap: 12px; }" in stil
+    assert ("ul.unterlagen-liste li.figur .anlegen label { display: flex; align-items: center; gap: 6px; "
+            "font-weight: 400; }") in stil
+    assert "ul.unterlagen-liste li.figur .marke-aktionen p.meta { flex-basis: 100%; margin: 0; }" in stil
+
+
+def _k_probe():
+    from starlette.requests import Request
+    anfrage = Request({"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""})
+    return huelle.Kontext(request=anfrage, sprache="de", firma="vibemind")

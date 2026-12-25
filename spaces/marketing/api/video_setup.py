@@ -185,12 +185,21 @@ def fuer_arbeit(mandant: str) -> dict | None:
     wie heute ohne Setup. Jeder andere Fehler (Datenbank, kaputte Antwort, ungueltige Kennung, auch eine gescheiterte
     Probe) wird {"nicht_lesbar": True}: ein nicht lesbares Setup ist kein leeres, das Werk wartet (claw/video_setup,
     Hinweis setup_nicht_lesbar). Logzeile ohne Inhalte der Marke. Wirft nie: arbeit() in werkbank.py ruft es fuer
-    jedes Werk."""
+    jedes Werk.
+
+    Im selben Lesen (Video-Setup-Anschluss): ordner_zugeteilt, ob der Marke je Ordner zugeteilt wurden (ordner_am in
+    video_setup gesetzt, auch leer zugeteilt; ohne Zeile False). Direkt aus der Tabelle, ohne Migration; die API
+    verbindet sich als Eigentuemer wie bei den anderen Lesern dieses Moduls. Kommt kein Wahrheitswert, fehlt das
+    Feld (der Arbeiter liest das wie nie zugeteilt)."""
     try:
         m = _marke_kennung(mandant)
-        s = (_lesen_einer(lambda: f"SELECT marketing.video_setup_lesen({lit(m)}) AS s") or {}).get("s")
+        zeile = _lesen_einer(lambda: f"SELECT marketing.video_setup_lesen({lit(m)}) AS s, EXISTS (SELECT 1 FROM "
+                                     f"marketing.video_setup WHERE mandant = {lit(m)} AND ordner_am IS NOT NULL) "
+                                     f"AS zugeteilt") or {}
+        s = zeile.get("s")
         if isinstance(s, dict):
-            return s
+            zugeteilt = zeile.get("zugeteilt")
+            return {**s, "ordner_zugeteilt": zugeteilt} if isinstance(zugeteilt, bool) else s
         log.warning("Video-Setup: keine lesbare Antwort fuer ein Werk")
     except Exception as e:
         log.warning("Video-Setup fuer ein Werk nicht lesbar (%s %s)", type(e).__name__,
@@ -372,6 +381,29 @@ def ordner_melden(payload: dict = Body(...), x_bild_key: str | None = Header(Non
         f"SELECT marketing.video_gemeldet_setzen('bild_ordner', {_jsonb(bild)}) AS bild, "
         f"marketing.video_gemeldet_setzen('code_ordner', {_jsonb(code)}) AS code")
     return {"ok": True, "bild": _anzahl(zeile, "bild"), "code": _anzahl(zeile, "code")}
+
+
+@arbeiter_router.post("/clip-figur")
+def clip_figur(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """{szene: uuid, variante: int >= 0, figur: Kennung oder null}: mit welcher Figur der Clip gebaut wurde, direkt
+    nach der Meldung des Clips (video_clip_figur_setzen; die Funktion setzt nur an einer Szene dieser Variante mit
+    Clip). Alle drei Schluessel Pflicht; eine falsche Form 422 ohne SQL. -> {ok}"""
+    _bild_schluessel(x_bild_key)
+    szene, variante, figur = payload.get("szene"), payload.get("variante"), payload.get("figur", ...)
+    try:
+        szene = str(uuid.UUID(szene)) if isinstance(szene, str) else None
+    except ValueError:
+        szene = None
+    if (szene is None or isinstance(variante, bool) or not isinstance(variante, int) or variante < 0
+            or (figur is not None and (not isinstance(figur, str) or not FIGUR_MUSTER.fullmatch(figur)))):
+        raise HTTPException(422, MELDUNG_UNGUELTIG)
+    zeile = _schreiben_117(lambda:
+        f"SELECT marketing.video_clip_figur_setzen({lit(szene)}::uuid, {variante}, "
+        f"{'NULL' if figur is None else lit(figur)}) AS ok")
+    ok = zeile.get("ok")
+    if not isinstance(ok, bool):
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    return {"ok": ok}
 
 
 def _foliensatz(e) -> dict:

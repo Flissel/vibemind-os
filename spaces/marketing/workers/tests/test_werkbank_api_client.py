@@ -233,6 +233,24 @@ def test_konto_stimmen_meldet_ueber_video_setup():
     assert api.konto_stimmen(stimmen, oeffnen=netz(fehler=OSError("weg"))) is False
 
 
+def test_ordner_meldet_ueber_video_setup(monkeypatch):
+    """Video-Setup-Anschluss, Teil 1: die Namen der Bild- und Code-Ordner gehen ueber video_setup.ordner_melden, mit
+    Adresse und Schluessel dieses Zugangs und dem eingespritzten oeffnen; die Antwort kommt unveraendert zurueck."""
+    from spaces.marketing.claw import video_setup
+
+    gerufen, oeffnen = [], object()
+
+    def melden(api, schluessel, bild, code, oeffnen=None):
+        gerufen.append((api, schluessel, bild, code, oeffnen))
+        return True
+    monkeypatch.setattr(video_setup, "ordner_melden", melden)
+    api = wa.WerkbankApi("https://vm/", "k-arbeiter")
+    assert api.ordner(("bilder_a",), ["code_a"], oeffnen=oeffnen) is True
+    assert gerufen == [("https://vm", "k-arbeiter", ["bilder_a"], ["code_a"], oeffnen)]
+    monkeypatch.setattr(video_setup, "ordner_melden", lambda a, s, b, c, oeffnen=None: False)
+    assert api.ordner([], []) is False
+
+
 def test_api_client_reicht_weiter(monkeypatch):
     """Avatar mit Lippen-Bewegung: figur_bild, figur_clip und personen reichen an video_setup weiter, mit Adresse
     und Schluessel dieses Zugangs und dem eingespritzten oeffnen; die Rueckgabe kommt unveraendert zurueck."""
@@ -379,3 +397,18 @@ def test_motiv_holen_fehler_hinterlaesst_nichts(tmp_path):
     with pytest.raises(ConnectionResetError):
         api.motiv_holen(AID_A, "m01-0-1-1.jpg", tmp_path / "m01-0-1-1.jpg")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_clip_figur_ueber_video_setup(monkeypatch):
+    """Video-Setup-Anschluss, Teil 5: die Figur am Clip geht ueber video_setup.clip_figur_melden."""
+    from spaces.marketing.claw import video_setup
+
+    gerufen, oeffnen = [], object()
+
+    def melden(api, schluessel, szene, variante, figur, oeffnen=None):
+        gerufen.append((api, schluessel, szene, variante, figur, oeffnen))
+        return True
+    monkeypatch.setattr(video_setup, "clip_figur_melden", melden)
+    api = wa.WerkbankApi("https://vm/", "k-arbeiter")
+    assert api.clip_figur("sid-1", 2, "eule", oeffnen=oeffnen) is True
+    assert gerufen == [("https://vm", "k-arbeiter", "sid-1", 2, "eule", oeffnen)]

@@ -304,18 +304,18 @@ def _satztrenner_fehler(abschnitte: list[dict]) -> str | None:
     return None
 
 
-def _datei_fehler(abschnitte: list[dict]) -> str | None:
+def _datei_fehler(abschnitte: list[dict], bild_ordner: frozenset[str] | None = None) -> str | None:
     """Pruefung 3: jede ``datei`` in Abschnittsreihenfolge (erstes Bild, dann ``weitere``) in einem freigegebenen
-    Ordner, wie ``szene_rendern`` ohne ``bild_ordner`` (``erlaubt=None``)."""
+    Ordner, wie ``szene_rendern`` mit demselben ``bild_ordner`` (None = alle, wie ohne ``bild_ordner``)."""
     for nr, a in enumerate(abschnitte, start=1):
         for b in (a, *a.get("weitere", [])):
             datei = b.get("datei")
             if datei is None:
                 continue
             if datei.lower().endswith(_CLIP_ENDUNG) and "bewegung" not in b:
-                if video_bild.finden_clip(datei, erlaubt=None) is None:
+                if video_bild.finden_clip(datei, erlaubt=bild_ordner) is None:
                     return SATZ_CLIP.format(nr=nr, datei=datei)
-            elif video_bild.finden(datei, erlaubt=None) is None:
+            elif video_bild.finden(datei, erlaubt=bild_ordner) is None:
                 return SATZ_BILD.format(nr=nr, datei=datei)
     return None
 
@@ -349,14 +349,16 @@ def _hoch_fehler(szene: dict, satz: str) -> str:
     return SATZ_HOCH.format(nr=nr, grund=grund.rstrip().removesuffix("."))   # endet sauber auf ")." statt ".)."
 
 
-def kurzform(auftrag: str, kurzvideo: dict, figur_gross: Callable[[int, int], bool]) -> Kurzform:
+def kurzform(auftrag: str, kurzvideo: dict, figur_gross: Callable[[int, int], bool],
+             bild_ordner: frozenset[str] | None = None) -> Kurzform:
     """Prueft das Konzept in fester Reihenfolge (siehe Modultext) und baut erst danach; der erste Fund wirft
-    ``KurzformFehler``. Vor ``bauen`` entsteht nichts; ``bauen`` laeuft nur fuer ein Konzept ohne Fund in 1 bis 3."""
+    ``KurzformFehler``. Vor ``bauen`` entsteht nichts; ``bauen`` laeuft nur fuer ein Konzept ohne Fund in 1 bis 3.
+    ``bild_ordner``: die Bildordner, mit denen spaeter gerendert wird (None = alle wie bisher)."""
     fehler = kurzvideo_lesen.pruefen(kurzvideo)
     if fehler:
         raise KurzformFehler(fehler[0])
     abschnitte = kurzvideo["abschnitte"]
-    satz = _satztrenner_fehler(abschnitte) or _datei_fehler(abschnitte)
+    satz = _satztrenner_fehler(abschnitte) or _datei_fehler(abschnitte, bild_ordner)
     if satz:
         raise KurzformFehler(satz)
     k = bauen(auftrag, kurzvideo)
