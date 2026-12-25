@@ -115,3 +115,80 @@ def beitrag_lesen(text: str) -> dict | None:
     if not titel or not lang or not kurz:
         return None
     return {"titel": titel, "text_lang": lang, "text_kurz": kurz}
+
+
+# ---------------------------------------------------------------- Kanaltexte des Verteilers (Kanaele beliefern 7.4)
+
+KI_ZEILE = "KI-generiert"           # wie claw/kanaele.KI_ZEILE (hier ohne Import: dieses Modul bleibt ohne Abhaengigkeit)
+
+
+def _reserve(stueck: dict) -> int:
+    """Platz, den der Arbeiter danach fuer Link und KI-Zeile anhaengt (je eine eigene Zeile)."""
+    link = str(stueck.get("link") or "").strip()
+    return (len(link) + 1 if link else 0) + (len(KI_ZEILE) + 1 if stueck.get("zeigt_person") is True else 0)
+
+
+def kanaltexte_prompt(stueck: dict, marke: str) -> tuple[str, str]:
+    """(system, nachricht): EIN Aufruf fuer die Texte aller offenen Kanaele des Stuecks. Je Kanal Grenze (abzueglich
+    Link und KI-Zeile, die der Arbeiter selbst anhaengt), Titel ja/nein, Markdown ja/nein. Antwort als JSON
+    {kanal: {nachricht, betreff}}."""
+    reserve = _reserve(stueck)
+    zeilen = []
+    for k in stueck.get("kanaele") or []:
+        if not isinstance(k, dict) or not isinstance(k.get("kanal"), str):
+            continue
+        teile = [f"- {k['kanal']}: Text höchstens {max(1, int(k.get('grenze') or 0) - reserve)} Zeichen"]
+        if int(k.get("titel_max") or 0):
+            teile.append(f"Titel höchstens {int(k['titel_max'])} Zeichen (Pflicht, ins Feld betreff)")
+        else:
+            teile.append("kein Titel (betreff leer lassen)")
+        teile.append("Markdown erlaubt" if k.get("markdown") else "reiner Text ohne Markdown")
+        if k.get("mit_medium"):
+            teile.append("der Beitrag zeigt das Bild bzw. Video des Stücks")
+        zeilen.append(", ".join(teile))
+    system = (
+        "Du schreibst Beiträge für die eigenen Social-Media-Kanäle einer Marke auf Deutsch. Ein Stück (Beitrag, Bild, "
+        "Video oder Newsletter-Anriss) soll auf jedem genannten Kanal mit einem eigenen, passenden Text erscheinen. "
+        "Antworte ausschließlich mit einem JSON-Objekt, ohne Text davor oder danach: je Kanal ein Schlüssel mit "
+        '{"nachricht": "...", "betreff": "..."}. Kanäle und Grenzen:\n' + "\n".join(zeilen) + "\n"
+        "Halte jede Grenze ein. Schreibe keine Links, keine Hashtags und keine Zeile „KI-generiert“ - das hängt "
+        "das System selbst an. Keine langen Gedankenstriche. Nenne nur, was in den Ausgangstexten oder im "
+        "Markenwissen steht, und erfinde keine Zahlen." + _marke_abschnitt(marke))
+    texte = stueck.get("texte") if isinstance(stueck.get("texte"), dict) else {}
+    teile = [f"Art des Stücks: {stueck.get('art') or ''}", f"Titel: {str(stueck.get('titel') or '').strip()}"]
+    if str(stueck.get("kampagne") or "").strip():
+        teile.append(f"Kampagne: {str(stueck['kampagne']).strip()}")
+    for schluessel, name in (("text_kurz", "Kurzfassung"), ("text_lang", "Langfassung")):
+        wert = texte.get(schluessel)
+        if isinstance(wert, str) and wert.strip():
+            teile.append(f"{name}:\n{wert.strip()}")
+    return system, "\n\n".join(teile)
+
+
+def kanaltexte_lesen(antwort: str, kanaele: list[dict]) -> dict[str, dict]:
+    """{kanal: {nachricht, betreff}} nur fuer bekannte Kanaele der Liste, nur mit nicht leerer Nachricht in der
+    Grenze und - wo der Kanal einen Titel hat - einem Titel in seiner Grenze. Wirft nie."""
+    daten = _json(antwort) if isinstance(antwort, str) else None
+    if daten is None or not isinstance(kanaele, list):
+        return {}
+    ergebnis: dict[str, dict] = {}
+    for k in kanaele:
+        if not isinstance(k, dict) or not isinstance(k.get("kanal"), str):
+            continue
+        eintrag = daten.get(k["kanal"])
+        if not isinstance(eintrag, dict):
+            continue
+        try:
+            grenze, titel_max = int(k.get("grenze") or 0), int(k.get("titel_max") or 0)
+        except (TypeError, ValueError):
+            continue
+        nachricht = _feld(eintrag, "nachricht", grenze)
+        if not nachricht:
+            continue
+        betreff = ""
+        if titel_max:
+            betreff = _feld(eintrag, "betreff", titel_max) or ""
+            if not betreff:
+                continue
+        ergebnis[k["kanal"]] = {"nachricht": nachricht, "betreff": betreff}
+    return ergebnis

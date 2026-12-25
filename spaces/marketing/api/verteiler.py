@@ -18,22 +18,40 @@ import re
 from datetime import datetime
 from typing import Callable
 
-from fastapi import APIRouter, Body, Header, HTTPException
+from fastapi import APIRouter, Body, Header, HTTPException, Query
 
 from spaces.marketing.api.bilder import _bild_schluessel
-from spaces.marketing.api.pult import _schreiben, lit
+from spaces.marketing.api.pult import _lesen, _lesen_einer, _schreiben, lit
 from spaces.marketing.claw import kanaele
 
 router = APIRouter(prefix="/api/verteiler/arbeiter")
 
 QUELLE = "verteiler"
 ZONE = "Europe/Berlin"
+HEUTE = f"(now() AT TIME ZONE '{ZONE}')::date"
 _KENNUNG = re.compile(r"^[0-9a-f-]{1,64}$")
+NOTIZ_MAX = 1000                     # wie kampagnen_plan.notiz (db/071)
+TEXT_KURZ_MAX = 280                  # wie api/auftrag.TEXT_KURZ_MAX
+TEXT_LANG_MAX = 1300                 # wie api/auftrag.TEXT_LANG_MAX
+KANDIDATEN_MAX = 10                  # so viele Stuecke je Art liest /stuecke hoechstens, um eins mit offenem Kanal
+                                     # zu finden
+VERMERK_AUSGEFUEHRT = "Automatisch ausgefuehrt am {datum}"
+# Feste Saetze der Kalender-Ausfuehrung (7.5); nur diese landen in der Notiz eines Eintrags.
+VERMERKE: dict[str, str] = {
+    "kostenschalter": "Wartet auf den Kosten-Schalter (MARKETING_BESTELLEN).",
+    "nicht_automatisch": "Wird nicht automatisch ausgefuehrt.",
+    "keine_vorlage": "Keine Newsletter-Vorlage fuer die Marke eingerichtet.",
+    "bild_nicht_eingerichtet": "Bildbeitrag noch nicht eingerichtet (Migration 122).",
+}
 
 # Art -> Leser: Kennung -> Stueck aus der Datenbank oder None. Ein Stueck ist ein dict mit
 # art, kennung, marke, titel, texte {titel, text_lang, text_kurz}, medium ({name, art, bytes, dauer_s, hochkant}
 # oder None), zeigt_person, kampagne (Name oder ""). Die Leser fuellen die Tasks 3 bis 5.
 LESER: dict[str, Callable[[str], dict | None]] = {}
+# Art -> Liste: hoechstens n Kandidaten (Stuecke wie oben), aelteste zuerst.
+LISTEN: dict[str, Callable[[int], list[dict]]] = {}
+# Arten in der Folge, in der /stuecke sie anbietet (7.4, Task 5).
+REIHENFOLGE: tuple[str, ...] = ("auftrag", "reel", "teaser", "bildbeitrag", "textbeitrag")
 
 
 def _schalter(name: str) -> bool:
@@ -163,6 +181,210 @@ def _kennung(wert) -> str:
     if not isinstance(wert, str) or not _KENNUNG.match(wert):
         raise HTTPException(404, "Unbekanntes Stueck")
     return wert
+
+
+def notiz_mit(notiz: str, satz: str) -> str | None:
+    """Notiz mit angehaengtem Satz; None, wenn der Satz schon drinsteht oder die Notiz zu lang wuerde."""
+    notiz = notiz or ""
+    if satz in notiz:
+        return None
+    neu = f"{notiz}\n{satz}" if notiz else satz
+    return neu if len(neu) <= NOTIZ_MAX else None
+
+
+def _ohne_vermerke(notiz: str) -> str:
+    """Notiz ohne die eigenen Vermerke - die gehen nie als Beitragstext hinaus."""
+    feste = set(VERMERKE.values())
+    vorsatz = VERMERK_AUSGEFUEHRT.split("{", 1)[0]
+    zeilen = [z for z in (notiz or "").splitlines() if z.strip() not in feste and not z.strip().startswith(vorsatz)]
+    return "\n".join(zeilen).strip()
+
+
+def _marken_liste(namen) -> str:
+    namen = sorted(namen)
+    return "(" + ", ".join(lit(n) for n in namen) + ")" if namen else ""
+
+
+def _plan_sql(arten, limit: int, marken_namen, pid: str | None = None, mit_grenze: bool = True,
+              ausser_post_von=()) -> str:
+    """Faellige Eintraege: Stand geplant/verschoben, Datum heute bis zwei Tage zurueck (Europe/Berlin), Kampagne
+    bestaetigt (geplant/laeuft), Marke eingerichtet; mit Tagesgrenze: die Marke hat heute weniger als
+    tag_je_marke() Eintraege erledigt. Aelteste zuerst. Eintraege ohne Kampagne fallen durch den JOIN weg."""
+    bedingungen = [
+        "p.status IN ('geplant', 'verschoben')",
+        f"p.datum BETWEEN {HEUTE} - 2 AND {HEUTE}",
+        "k.status IN ('geplant', 'laeuft')",
+        "p.art IN (" + ", ".join(lit(a) for a in arten) + ")" if arten else "FALSE",
+    ]
+    liste = _marken_liste(marken_namen)
+    bedingungen.append(f"p.mandant IN {liste}" if liste else "FALSE")
+    ausser = _marken_liste(ausser_post_von)
+    if ausser:
+        bedingungen.append(f"NOT (p.art = 'post' AND p.mandant IN {ausser})")
+    if pid is not None:
+        bedingungen.append(f"p.id = {lit(pid)}::uuid")
+    if mit_grenze:
+        bedingungen.append(
+            "(SELECT count(*) FROM marketing.kampagnen_plan e WHERE e.mandant = p.mandant AND e.status = 'erledigt' "
+            f"AND (e.geaendert_am AT TIME ZONE '{ZONE}')::date = {HEUTE}) < {int(tag_je_marke())}")
+    return ("SELECT p.id::text AS id, p.mandant, p.datum::text AS datum, p.art, p.titel, p.notiz, "
+            "p.inhalt::text AS inhalt, k.name AS kampagne, k.kernbotschaft "
+            "FROM marketing.kampagnen_plan p JOIN marketing.kampagnen k ON k.id = p.kampagne "
+            "WHERE " + " AND ".join(bedingungen) + f" ORDER BY p.datum, p.erstellt_am LIMIT {int(limit)}")
+
+
+def _faellig_sql(arten, limit: int) -> str:
+    return _plan_sql(arten, limit, list(marken()))
+
+
+def _textbeitrag(z: dict) -> dict:
+    titel = str(z.get("titel") or "").strip()
+    notiz = _ohne_vermerke(str(z.get("notiz") or ""))
+    kern = str(z.get("kernbotschaft") or "").strip()
+    lang = "\n\n".join(t for t in (notiz, kern) if t) or titel
+    kurz = f"{titel}: {kern}" if kern else titel
+    return {"art": "textbeitrag", "kennung": str(z.get("id")), "marke": str(z.get("mandant") or ""),
+            "titel": titel, "kampagne": str(z.get("kampagne") or ""), "notiz": str(z.get("notiz") or ""),
+            "texte": {"titel": titel, "text_lang": kanaele.kuerzen(lang, TEXT_LANG_MAX),
+                      "text_kurz": kanaele.kuerzen(kurz, TEXT_KURZ_MAX)},
+            "medium": None, "zeigt_person": False}
+
+
+def _marken_ohne_bild() -> list[str]:
+    return [n for n, m in marken().items() if not m.bild]
+
+
+def _textbeitraege(limit: int, pid: str | None = None) -> list[dict]:
+    namen = _marken_ohne_bild()
+    if not namen:
+        return []
+    zeilen = _lesen(lambda: _plan_sql(["post"], limit, namen, pid=pid, mit_grenze=pid is None))
+    return [_textbeitrag(z) for z in zeilen if isinstance(z, dict) and z.get("id")]
+
+
+def _textbeitrag_lesen(kennung: str) -> dict | None:
+    gefunden = _textbeitraege(1, pid=kennung)
+    return gefunden[0] if gefunden else None
+
+
+LESER["textbeitrag"] = _textbeitrag_lesen
+LISTEN["textbeitrag"] = _textbeitraege
+
+
+def _belegte_kanaele(st: dict, kanaele_mit: dict[str, bool]) -> set[str]:
+    """Kanaele, auf denen das Stueck schon liegt: ein Versandauftrag mit seiner quelle (gleich welcher Stand), oder
+    - wenn der Kanal das Medium mitnimmt - irgendein Auftrag mit derselben Datei (auch vom Teilen von Hand)."""
+    q = quelle(str(st["marke"]), str(st["art"]), str(st["kennung"]))
+    medium = _medium(st)
+    datei = medium.name if medium is not None else ""
+    bedingung = f"quelle = {lit(q)}" + (f" OR medien_datei = {lit(datei)}" if datei else "")
+    datei_sql = f"bool_or(medien_datei = {lit(datei)})" if datei else "false"
+    zeilen = _lesen(lambda:
+        f"SELECT kanal, bool_or(quelle = {lit(q)}) AS eigen, {datei_sql} AS datei "
+        f"FROM marketing.versandauftraege WHERE {bedingung} GROUP BY kanal")
+    belegt = set()
+    for z in zeilen:
+        if not isinstance(z, dict):
+            continue
+        k = z.get("kanal")
+        if z.get("eigen") or (z.get("datei") and kanaele_mit.get(k)):
+            belegt.add(k)
+    return belegt
+
+
+def _antwort(st: dict, offen: list[tuple[str, bool]]) -> dict:
+    m = marken()[st["marke"]]
+    return {"art": st["art"], "kennung": st["kennung"], "marke": st["marke"], "titel": st.get("titel") or "",
+            "texte": st.get("texte") or {}, "medium": st.get("medium"), "zeigt_person": st.get("zeigt_person") is True,
+            "link": m.link, "schlagworte": list(m.schlagworte), "kampagne": st.get("kampagne") or "",
+            "kanaele": [{"kanal": k, "mit_medium": mit, "grenze": kanaele.grenze(k, mit),
+                         "titel_max": kanaele.KANAELE[k].titel_max, "markdown": kanaele.KANAELE[k].markdown}
+                        for k, mit in offen]}
+
+
+def _offen(st: dict) -> list[tuple[str, bool]]:
+    passend = offene_kanaele(st)
+    if not passend:
+        return []
+    belegt = _belegte_kanaele(st, dict(passend))
+    return [(k, mit) for k, mit in passend if k not in belegt]
+
+
+@router.get("/stuecke")
+def stuecke(limit: int = Query(1, ge=1, le=10), x_bild_key: str | None = Header(None)):
+    """Hoechstens `limit` fertige Stuecke mit allem, was der Arbeiter braucht, und der Liste der NOCH OFFENEN
+    Kanaele. Leer, wenn der Schalter aus ist, der Stichtag fehlt oder keine Marke eingerichtet ist;
+    Textbeitraege nur, wenn auch die Kalender-Ausfuehrung an ist."""
+    _bild_schluessel(x_bild_key)
+    if not verteiler_an() or stichtag() is None or not marken():
+        return {"stuecke": []}
+    gefunden: list[dict] = []
+    for art in REIHENFOLGE:
+        if art == "textbeitrag" and not kalender_an():
+            continue
+        liste = LISTEN.get(art)
+        if liste is None:
+            continue
+        for roh in liste(KANDIDATEN_MAX):
+            st = {**roh, "art": art}
+            if not st.get("marke") or st["marke"] not in marken():
+                continue
+            offen = _offen(st)
+            if offen:
+                gefunden.append(_antwort(st, offen))
+                if len(gefunden) >= limit:
+                    return {"stuecke": gefunden}
+    return {"stuecke": gefunden}
+
+
+def _abschluss_textbeitrag(st: dict, kanal_namen: list[str]) -> dict:
+    """plan_aendern(... 'erledigt' ...) in EINER Anweisung, nur wenn fuer jeden passenden Kanal ein Versandauftrag mit
+    der quelle existiert, der Eintrag noch geplant/verschoben ist und seine Notiz seit dem Lesen gleich blieb."""
+    q = quelle(st["marke"], st["art"], st["kennung"])
+    alt = str(st.get("notiz") or "")
+    neu = notiz_mit(alt, VERMERK_AUSGEFUEHRT.format(datum=_datum_heute()))
+    feld = lit(neu) if neu is not None else "NULL"
+    liste = "ARRAY[" + ", ".join(lit(k) for k in kanal_namen) + "]::text[]"
+    zeile = _schreiben(lambda:
+        "SELECT CASE WHEN p.status IN ('geplant', 'verschoben') "
+        f"AND p.notiz = {lit(alt)} "
+        f"AND NOT EXISTS (SELECT 1 FROM unnest({liste}) AS w(kanal) WHERE NOT EXISTS ("
+        f"SELECT 1 FROM marketing.versandauftraege v WHERE v.quelle = {lit(q)} AND v.kanal = w.kanal)) "
+        f"THEN marketing.plan_aendern(p.id, 'erledigt', NULL, NULL, {feld}, NULL) END AS s "
+        f"FROM marketing.kampagnen_plan p WHERE p.id = {lit(st['kennung'])}::uuid")
+    if zeile.get("s"):
+        return {"ok": True, "stand": str(zeile["s"])}
+    return _nein("offen")
+
+
+def _datum_heute() -> str:
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo(ZONE)).date().isoformat()
+
+
+ABSCHLUSS: dict[str, Callable[[dict, list[str]], dict]] = {"textbeitrag": _abschluss_textbeitrag}
+
+
+@router.post("/abgeschlossen")
+def abgeschlossen(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """Rumpf {art, kennung}: der Arbeiter hat alle offenen Kanaele abgegeben. Textbeitrag -> Eintrag erledigt,
+    eigener Reel-Auftrag -> wartet_freigabe (Task 5). Andere Arten brauchen keinen Abschluss (ok, Stand leer)."""
+    _bild_schluessel(x_bild_key)
+    if not verteiler_an():
+        return _nein("aus")
+    art = payload.get("art")
+    if not isinstance(art, str) or art not in kanaele.ARTEN or art not in LESER:
+        return _nein("unbekannt")
+    st = _stueck(art, _kennung(payload.get("kennung")))
+    if st is None:
+        raise HTTPException(404, "Unbekanntes Stueck")
+    schritt = ABSCHLUSS.get(art)
+    if schritt is None:
+        return {"ok": True, "stand": ""}
+    kanal_namen = [k for k, _ in offene_kanaele(st)]
+    if not kanal_namen:
+        return _nein("kanal_nicht_erlaubt")
+    return schritt(st, kanal_namen)
 
 
 @router.post("/abgeben")

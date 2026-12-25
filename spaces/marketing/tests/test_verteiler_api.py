@@ -250,3 +250,193 @@ def test_stichtag(monkeypatch, roh, erwartet):
     else:
         monkeypatch.setenv("MARKETING_VERTEILER_AB", roh)
     assert verteiler.stichtag() == erwartet
+
+
+# ---------------------------------------------------------------- Task 3: Textbeitrag aus dem Kalender
+
+PLAN_ZEILE = {"id": PID, "mandant": "marke-a", "datum": "2026-12-25", "art": "post", "titel": "Neues Angebot",
+              "notiz": "Kurz vorstellen, was neu ist.", "inhalt": None, "kampagne": "Winter",
+              "kernbotschaft": "Einfach anfangen."}
+
+
+@pytest.fixture
+def nur_text(monkeypatch):
+    monkeypatch.setattr(verteiler, "REIHENFOLGE", ("textbeitrag",))
+
+
+def stuecke(c, limit=1):
+    return c.get(f"/api/verteiler/arbeiter/stuecke?limit={limit}", headers=B)
+
+
+def test_stuecke_ohne_bild_key_401(db, c):
+    assert c.get("/api/verteiler/arbeiter/stuecke").status_code == 401
+    assert c.post("/api/verteiler/arbeiter/abgeschlossen", json={"art": "textbeitrag", "kennung": PID}).status_code == 401
+    assert db.sql == []
+
+
+@pytest.mark.parametrize("wert", [None, "aus", "AN"])
+def test_stuecke_schalter_aus_leer_ohne_sql(db, c, monkeypatch, wert):
+    if wert is None:
+        monkeypatch.delenv("MARKETING_VERTEILER", raising=False)
+    else:
+        monkeypatch.setenv("MARKETING_VERTEILER", wert)
+    r = stuecke(c)
+    assert r.status_code == 200 and r.json() == {"stuecke": []} and db.sql == []
+
+
+def test_stuecke_ohne_stichtag_leer_ohne_sql(db, c, monkeypatch):
+    monkeypatch.setenv("MARKETING_VERTEILER_AB", "irgendwann")
+    assert stuecke(c).json() == {"stuecke": []} and db.sql == []
+
+
+def test_stuecke_ohne_marke_leer_ohne_sql(db, c, monkeypatch, nur_text):
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", "{kaputt")
+    assert stuecke(c).json() == {"stuecke": []} and db.sql == []
+
+
+def test_stuecke_textbeitrag_nur_mit_kalender_an(db, c, monkeypatch, nur_text):
+    monkeypatch.setenv("MARKETING_KALENDER", "aus")
+    assert stuecke(c).json() == {"stuecke": []}
+    assert not any("kampagnen_plan" in s for s in db.sql)
+
+
+def test_stuecke_textbeitrag_liefert_stueck(db, c, nur_text):
+    db.antworten = [[PLAN_ZEILE], []]
+    r = stuecke(c)
+    assert r.status_code == 200
+    (st,) = r.json()["stuecke"]
+    assert st["art"] == "textbeitrag" and st["kennung"] == PID and st["marke"] == "marke-a"
+    assert st["titel"] == "Neues Angebot" and st["kampagne"] == "Winter"
+    assert st["texte"]["titel"] == "Neues Angebot"
+    assert "Kurz vorstellen" in st["texte"]["text_lang"] and "Einfach anfangen." in st["texte"]["text_lang"]
+    assert st["texte"]["text_kurz"].startswith("Neues Angebot") and len(st["texte"]["text_kurz"]) <= 280
+    assert st["medium"] is None and st["zeigt_person"] is False
+    assert st["link"] == "https://example.invalid/a" and st["schlagworte"] == []
+    assert st["kanaele"] == [
+        {"kanal": "bluesky_post", "mit_medium": False, "grenze": 300, "titel_max": 0, "markdown": False},
+        {"kanal": "mastodon_post", "mit_medium": False, "grenze": 500, "titel_max": 0, "markdown": False}]
+    assert "kampagnen_plan" in db.sql[0] and "'marke-a'" in db.sql[0]
+    assert f"'verteiler:marke-a:textbeitrag:{PID}'" in db.sql[1]
+
+
+def test_stuecke_textbeitrag_vermerke_gehen_nicht_hinaus(db, c, nur_text):
+    notiz = "Erst das.\n" + verteiler.VERMERKE["nicht_automatisch"] + "\nAutomatisch ausgefuehrt am 2026-12-24"
+    db.antworten = [[{**PLAN_ZEILE, "notiz": notiz}], []]
+    texte = stuecke(c).json()["stuecke"][0]["texte"]
+    assert "Erst das." in texte["text_lang"]
+    assert verteiler.VERMERKE["nicht_automatisch"] not in texte["text_lang"]
+    assert "Automatisch" not in texte["text_lang"]
+
+
+def test_faellig_sql_nur_bestaetigte_kampagnen(monkeypatch):
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(MARKEN))
+    sql = verteiler._faellig_sql(["post"], 1)
+    assert "k.status IN ('geplant', 'laeuft')" in sql
+    assert "p.status IN ('geplant', 'verschoben')" in sql
+    assert "JOIN marketing.kampagnen k ON k.id = p.kampagne" in sql and "LEFT JOIN marketing.kampagnen" not in sql
+    assert "vorschlag" not in sql
+    assert "p.art IN ('post')" in sql and "p.mandant IN ('marke-a')" in sql and "LIMIT 1" in sql
+
+
+def test_faellig_sql_hoechstens_zwei_tage_zurueck(monkeypatch):
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(MARKEN))
+    sql = verteiler._faellig_sql(["post"], 1)
+    assert "p.datum BETWEEN (now() AT TIME ZONE 'Europe/Berlin')::date - 2 AND (now() AT TIME ZONE 'Europe/Berlin')::date" in sql
+    assert "ORDER BY p.datum, p.erstellt_am" in sql
+
+
+def test_faellig_sql_zaehlt_erledigte_heute(monkeypatch):
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(MARKEN))
+    monkeypatch.setenv("MARKETING_VERTEILER_TAG_JE_MARKE", "2")
+    sql = verteiler._faellig_sql(["post"], 1)
+    assert "e.mandant = p.mandant AND e.status = 'erledigt'" in sql
+    assert "(e.geaendert_am AT TIME ZONE 'Europe/Berlin')::date = (now() AT TIME ZONE 'Europe/Berlin')::date) < 2" in sql
+
+
+def test_faellig_sql_ohne_marke_findet_nichts(monkeypatch):
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", "{}")
+    assert "AND FALSE" in verteiler._faellig_sql(["post"], 1)
+
+
+def test_stuecke_textbeitrag_ohne_marke_mit_bild(db, c, monkeypatch, nur_text):
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(
+        {"marke-a": {"kanaele": ["bluesky_post"], "bild": "1:1"}, "marke-b": {"kanaele": ["bluesky_post"]}}))
+    db.antworten = [[]]
+    assert stuecke(c).json() == {"stuecke": []}
+    assert "p.mandant IN ('marke-b')" in db.sql[0] and "marke-a" not in db.sql[0]
+
+
+def test_stuecke_nennt_nur_offene_kanaele(db, c, nur_text):
+    db.antworten = [[PLAN_ZEILE], [{"kanal": "bluesky_post", "eigen": True, "datei": False}]]
+    (st,) = stuecke(c).json()["stuecke"]
+    assert [k["kanal"] for k in st["kanaele"]] == ["mastodon_post"]
+
+
+def test_stuecke_ohne_offene_kanaele_faellt_weg(db, c, nur_text):
+    zweite = {**PLAN_ZEILE, "id": "0123abcd-6666-6666-6666-777777777777"}
+    db.antworten = [[PLAN_ZEILE, zweite], [{"kanal": "bluesky_post", "eigen": True, "datei": False},
+                                           {"kanal": "mastodon_post", "eigen": True, "datei": False}], []]
+    (st,) = stuecke(c).json()["stuecke"]
+    assert st["kennung"] == zweite["id"]
+
+
+def test_stuecke_limit_begrenzt(db, c, nur_text):
+    zweite = {**PLAN_ZEILE, "id": "0123abcd-6666-6666-6666-777777777777"}
+    db.antworten = [[PLAN_ZEILE, zweite], [], []]
+    assert len(stuecke(c, limit=1).json()["stuecke"]) == 1
+    assert c.get("/api/verteiler/arbeiter/stuecke?limit=11", headers=B).status_code == 422
+
+
+def test_leser_textbeitrag_liest_nur_faelligen_post(db, monkeypatch):
+    db.antworten = [[PLAN_ZEILE]]
+    st = verteiler.LESER["textbeitrag"](PID)
+    assert st["marke"] == "marke-a"
+    sql = db.sql[0]
+    assert f"p.id = '{PID}'::uuid" in sql and "p.art IN ('post')" in sql and "k.status IN ('geplant', 'laeuft')" in sql
+    db.antworten = [[]]
+    assert verteiler.LESER["textbeitrag"](PID) is None
+
+
+def test_abgeschlossen_textbeitrag_setzt_erledigt_ueber_plan_aendern(db, c):
+    db.antworten = [[PLAN_ZEILE], [{"s": "erledigt"}]]
+    r = c.post("/api/verteiler/arbeiter/abgeschlossen", json={"art": "textbeitrag", "kennung": PID}, headers=B)
+    assert r.status_code == 200 and r.json() == {"ok": True, "stand": "erledigt"}
+    sql = db.sql[1]
+    assert f"marketing.plan_aendern(p.id, 'erledigt', NULL, NULL, " in sql
+    assert "Automatisch ausgefuehrt am" in sql
+    assert "p.status IN ('geplant', 'verschoben')" in sql
+    assert "p.notiz = 'Kurz vorstellen, was neu ist.'" in sql      # nur, wenn niemand die Notiz inzwischen aenderte
+    assert sql.count("SELECT") >= 2 and "UPDATE" not in sql and "INSERT" not in sql
+
+
+def test_abgeschlossen_wartet_auf_alle_kanaele(db, c):
+    db.antworten = [[PLAN_ZEILE], [{"s": None}]]
+    r = c.post("/api/verteiler/arbeiter/abgeschlossen", json={"art": "textbeitrag", "kennung": PID}, headers=B)
+    assert r.json() == {"ok": False, "grund": "offen"}
+    sql = db.sql[1]
+    assert "unnest(ARRAY['bluesky_post', 'mastodon_post']::text[])" in sql
+    assert f"v.quelle = 'verteiler:marke-a:textbeitrag:{PID}' AND v.kanal = w.kanal" in sql
+
+
+def test_abgeschlossen_schalter_aus_und_unbekannt(db, c, monkeypatch):
+    monkeypatch.setenv("MARKETING_VERTEILER", "aus")
+    r = c.post("/api/verteiler/arbeiter/abgeschlossen", json={"art": "textbeitrag", "kennung": PID}, headers=B)
+    assert r.json() == {"ok": False, "grund": "aus"} and db.sql == []
+    monkeypatch.setenv("MARKETING_VERTEILER", "an")
+    r = c.post("/api/verteiler/arbeiter/abgeschlossen", json={"art": "werkbank", "kennung": PID}, headers=B)
+    assert r.json() == {"ok": False, "grund": "unbekannt"} and db.sql == []
+    db.antworten = [[]]
+    r = c.post("/api/verteiler/arbeiter/abgeschlossen", json={"art": "textbeitrag", "kennung": PID}, headers=B)
+    assert r.status_code == 404
+
+
+def test_notiz_mit_satz_nur_einmal():
+    satz = "Automatisch ausgefuehrt am 2026-12-25"
+    assert verteiler.notiz_mit("", satz) == satz
+    assert verteiler.notiz_mit("Alt.", satz) == "Alt.\n" + satz
+    assert verteiler.notiz_mit("Alt.\n" + satz, satz) is None
+
+
+def test_notiz_mit_ueber_1000_gibt_none():
+    assert verteiler.notiz_mit("x" * 990, "Ein langer Satz.") is None
+    assert verteiler.notiz_mit("x" * 980, "Kurz.") == "x" * 980 + "\nKurz."

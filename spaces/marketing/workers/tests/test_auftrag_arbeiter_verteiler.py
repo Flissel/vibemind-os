@@ -1,0 +1,265 @@
+"""Verteiler und Kalender im Auftrags-Arbeiter (Kanaele beliefern, Stufe A) ohne Netz: Fake-API und Fake-Claude."""
+import json
+import logging
+
+import pytest
+
+from spaces.marketing.workers import auftrag_arbeiter as aa
+from spaces.marketing.workers.bild_worker import ApiFehler
+
+PID = "0123abcd-6666-6666-6666-666666666666"
+LINK = "https://example.invalid/a"
+KANAELE = [{"kanal": "bluesky_post", "mit_medium": False, "grenze": 300, "titel_max": 0, "markdown": False},
+           {"kanal": "devto_post", "mit_medium": False, "grenze": 5000, "titel_max": 128, "markdown": True}]
+STUECK = {"art": "textbeitrag", "kennung": PID, "marke": "marke-a", "titel": "Neues Angebot",
+          "texte": {"titel": "Neues Angebot", "text_lang": "Ein langer Ausgangstext. " * 20,
+                    "text_kurz": "Kurzer Ausgangstext."},
+          "medium": None, "zeigt_person": False, "link": LINK, "schlagworte": ["#neu"], "kampagne": "Winter",
+          "kanaele": KANAELE}
+MODELL = json.dumps({"bluesky_post": {"nachricht": "Geheimer Modelltext Bluesky", "betreff": ""},
+                     "devto_post": {"nachricht": "Geheimer Modelltext devto", "betreff": "Ein Titel"}})
+
+
+@pytest.fixture(autouse=True)
+def _frisches_gedaechtnis():
+    aa.GEMERKT.clear()
+    yield
+    aa.GEMERKT.clear()
+
+
+class Vapi:
+    def __init__(self, stuecke=(), antworten=None, fehler=None, eintraege=(), kalender=None):
+        self._stuecke = [dict(s) for s in stuecke]
+        self.antworten = dict(antworten or {})       # kanal -> Antwort von abgeben
+        self.fehler = fehler
+        self._eintraege = list(eintraege)
+        self.kalender = dict(kalender or {})          # Methode -> Antwort
+        self.aufrufe = []
+
+    def stuecke(self, limit=5):
+        if self.fehler:
+            raise self.fehler
+        self.aufrufe.append(("stuecke", limit))
+        return self._stuecke
+
+    def abgeben(self, art, kennung, kanal, nachricht, betreff):
+        self.aufrufe.append(("abgeben", kanal, nachricht, betreff))
+        antwort = self.antworten.get(kanal, {"ok": True, "id": "x", "wiederholung": False})
+        if isinstance(antwort, Exception):
+            raise antwort
+        return antwort
+
+    def abgeschlossen(self, art, kennung):
+        self.aufrufe.append(("abgeschlossen", art, kennung))
+        return {"ok": True, "stand": "erledigt"}
+
+    def faellig(self, limit=1):
+        if self.fehler:
+            raise self.fehler
+        self.aufrufe.append(("faellig",))
+        return self._eintraege
+
+    def _kal(self, name, *args):
+        self.aufrufe.append((name, *args))
+        antwort = self.kalender.get(name, {"ok": True})
+        if isinstance(antwort, Exception):
+            raise antwort
+        return antwort
+
+    def bild(self, pid):
+        return self._kal("bild", pid)
+
+    def video(self, pid):
+        return self._kal("video", pid)
+
+    def newsletter(self, pid):
+        return self._kal("newsletter", pid)
+
+    def vermerk(self, pid, satz):
+        return self._kal("vermerk", pid, satz)
+
+    def namen(self):
+        return [a[0] for a in self.aufrufe]
+
+    def abgaben(self):
+        return {a[1]: (a[2], a[3]) for a in self.aufrufe if a[0] == "abgeben"}
+
+
+class Claude:
+    def __init__(self, *antworten):
+        self.antworten, self.fragen = list(antworten), []
+
+    def __call__(self, system, nachricht):
+        self.fragen.append((system, nachricht))
+        antwort = self.antworten.pop(0)
+        if isinstance(antwort, Exception):
+            raise antwort
+        return antwort
+
+
+def runde(vapi, claude, pausen=None):
+    return aa.verteiler_runde(vapi, claude, marke=lambda m, t: "Marke: Testmarke",
+                              warte=(pausen if pausen is not None else []).append)
+
+
+def test_verteiler_runde_leer():
+    vapi, claude = Vapi(), Claude()
+    assert runde(vapi, claude) == "leer"
+    assert claude.fragen == [] and vapi.namen() == ["stuecke"]
+
+
+def test_verteiler_runde_ein_modellaufruf_fuer_alle_kanaele():
+    vapi, claude = Vapi([STUECK]), Claude(MODELL)
+    assert runde(vapi, claude) == "verteilt"
+    assert len(claude.fragen) == 1
+    assert "bluesky_post" in claude.fragen[0][0] and "devto_post" in claude.fragen[0][0]
+    abgaben = vapi.abgaben()
+    assert abgaben["bluesky_post"][0].startswith("Geheimer Modelltext Bluesky")
+    assert abgaben["bluesky_post"][1] == "Neues Angebot"          # Kanal ohne Titel: Thema = Titel des Stuecks
+    assert abgaben["devto_post"][1] == "Ein Titel"
+
+
+def test_verteiler_runde_unbrauchbar_fragt_einmal_neu():
+    vapi, claude, pausen = Vapi([STUECK]), Claude("Muell", MODELL), []
+    assert runde(vapi, claude, pausen) == "verteilt"
+    assert len(claude.fragen) == 2 and pausen == [aa.NOCH_EINMAL_PAUSE_S]
+    assert vapi.abgaben()["devto_post"][0].startswith("Geheimer Modelltext devto")
+
+
+def test_verteiler_runde_zweimal_unbrauchbar_nimmt_ersatz():
+    vapi, claude = Vapi([STUECK]), Claude("Muell", "noch mehr Muell")
+    assert runde(vapi, claude) == "verteilt"
+    assert len(claude.fragen) == 2
+    assert vapi.abgaben()["bluesky_post"][0].startswith("Kurzer Ausgangstext.")
+
+
+@pytest.mark.parametrize("fehler", [TimeoutError("weg"), OSError("Tuer zu"), RuntimeError("Budget")])
+def test_verteiler_runde_ohne_modell_nimmt_ersatz(fehler):
+    vapi, claude = Vapi([STUECK]), Claude(fehler)
+    assert runde(vapi, claude) == "verteilt"
+    abgaben = vapi.abgaben()
+    assert set(abgaben) == {"bluesky_post", "devto_post"}
+    assert abgaben["bluesky_post"][0].startswith("Kurzer Ausgangstext.")
+    assert abgaben["devto_post"] == (abgaben["devto_post"][0], "Neues Angebot")
+    assert abgaben["devto_post"][0].startswith("Ein langer Ausgangstext.")
+    assert "abgeschlossen" in vapi.namen()
+
+
+def test_verteiler_runde_teilweise_ersatz_nur_fuer_fehlende():
+    teil = json.dumps({"devto_post": {"nachricht": "Geheimer Modelltext devto", "betreff": "Ein Titel"}})
+    vapi = Vapi([STUECK])
+    assert runde(vapi, Claude(teil)) == "verteilt"
+    abgaben = vapi.abgaben()
+    assert abgaben["devto_post"][0].startswith("Geheimer Modelltext devto")
+    assert abgaben["bluesky_post"][0].startswith("Kurzer Ausgangstext.")
+
+
+def test_verteiler_runde_haengt_link_und_ki_zeile_an():
+    st = {**STUECK, "zeigt_person": True}
+    vapi = Vapi([st])
+    assert runde(vapi, Claude(TimeoutError())) == "verteilt"
+    for kanal, (nachricht, _) in vapi.abgaben().items():
+        assert nachricht.endswith(f"\n{LINK}\nKI-generiert"), kanal
+        assert "#neu" in nachricht
+        assert len(nachricht) <= {"bluesky_post": 300, "devto_post": 5000}[kanal]
+
+
+def test_verteiler_runde_hausstil_auch_fuer_modelltext():
+    antwort = json.dumps({"bluesky_post": {"nachricht": "Erst das \u2014 dann jenes."},
+                          "devto_post": {"nachricht": "Text", "betreff": "Titel"}})
+    vapi = Vapi([STUECK])
+    runde(vapi, Claude(antwort))
+    assert vapi.abgaben()["bluesky_post"][0].startswith("Erst das - dann jenes.")
+
+
+def test_verteiler_runde_meldet_abgeschlossen_nach_allen_kanaelen():
+    vapi = Vapi([STUECK])
+    runde(vapi, Claude(MODELL))
+    assert vapi.namen() == ["stuecke", "abgeben", "abgeben", "abgeschlossen"]
+    assert vapi.aufrufe[-1] == ("abgeschlossen", "textbeitrag", PID)
+
+
+def test_verteiler_runde_kanal_ohne_ausgangstext_wird_uebersprungen():
+    st = {**STUECK, "texte": {"titel": "Neues Angebot", "text_lang": "Lang."}}      # kein text_kurz fuer Bluesky
+    vapi = Vapi([st])
+    assert runde(vapi, Claude(TimeoutError())) == "verteilt"
+    assert set(vapi.abgaben()) == {"devto_post"}
+
+
+def test_verteiler_runde_absage_der_db_wird_fuer_heute_gemerkt():
+    vapi = Vapi([STUECK], antworten={"bluesky_post": {"ok": False, "grund": "Die Nachricht ist leer."}})
+    assert runde(vapi, Claude(MODELL)) == "verteilt"
+    zweite = Vapi([STUECK])
+    assert runde(zweite, Claude(MODELL)) == "verteilt"
+    assert set(zweite.abgaben()) == {"devto_post"}                # Bluesky wird nicht erneut versucht
+
+
+def test_verteiler_runde_alle_kanaele_gemerkt_stueck_wird_uebersprungen():
+    vapi = Vapi([STUECK], antworten={k["kanal"]: {"ok": False, "grund": "Die Nachricht ist leer."}
+                                     for k in KANAELE})
+    runde(vapi, Claude(MODELL))
+    anderes = {**STUECK, "kennung": "0123abcd-6666-6666-6666-777777777777"}
+    zweite = Vapi([STUECK, anderes])
+    assert runde(zweite, Claude(MODELL)) == "verteilt"
+    assert ("abgeschlossen", "textbeitrag", anderes["kennung"]) in zweite.aufrufe
+
+
+def test_verteiler_runde_tagesgrenze_hoert_auf():
+    vapi = Vapi([STUECK], antworten={"bluesky_post": {"ok": False, "grund": "tagesgrenze"}})
+    assert runde(vapi, Claude(MODELL)) == "leer"
+    assert vapi.namen() == ["stuecke", "abgeben"]
+    assert aa.GEMERKT == set()                                     # morgen wieder
+
+
+def test_verteiler_runde_schon_da_ist_kein_fehler():
+    vapi = Vapi([STUECK], antworten={"bluesky_post": {"ok": False, "grund": "schon_da"}})
+    assert runde(vapi, Claude(MODELL)) == "verteilt"
+    assert "abgeschlossen" in vapi.namen()
+
+
+def test_verteiler_runde_422_eines_kanals_haelt_die_anderen_nicht_auf():
+    vapi = Vapi([STUECK], antworten={"bluesky_post": ApiFehler(422, "nachricht: 1 bis 300 Zeichen")})
+    assert runde(vapi, Claude(MODELL)) == "verteilt"
+    assert "devto_post" in vapi.abgaben()
+
+
+@pytest.mark.parametrize("fehler", [ApiFehler(503, "weg"), OSError("Netz"), ApiFehler(401, "Schluessel")])
+def test_verteiler_runde_api_fehler_gibt_fehler(fehler):
+    assert runde(Vapi(fehler=fehler), Claude()) == "fehler"
+    vapi = Vapi([STUECK], antworten={"bluesky_post": ApiFehler(503, "weg")})
+    assert runde(vapi, Claude(MODELL)) == "fehler"
+    assert "abgeschlossen" not in vapi.namen()
+
+
+def test_verteiler_runde_loggt_keine_texte(caplog):
+    caplog.set_level(logging.DEBUG)
+    vapi = Vapi([STUECK], antworten={"bluesky_post": {"ok": False, "grund": "Grund mit Geheimer Modelltext"}})
+    runde(vapi, Claude(MODELL))
+    runde(Vapi([STUECK]), Claude(TimeoutError("Geheimer Prompt")))
+    protokoll = caplog.text
+    assert "Geheimer" not in protokoll and "Ausgangstext" not in protokoll and "Neues Angebot" not in protokoll
+    assert PID in protokoll and "bluesky_post" in protokoll
+
+
+def test_takt_fehler_im_verteiler_laesst_auftrag_laufen(monkeypatch):
+    class Api:
+        def laufend(self):
+            return []
+
+        def naechster(self):
+            return None
+
+    def kaputt(*a, **kw):
+        raise RuntimeError("weg")
+    monkeypatch.setattr(aa, "verteiler_runde", kaputt)
+    ergebnis = aa.takt(Api(), Vapi(), Claude())
+    assert ergebnis["auftrag"] == "leer" and ergebnis["verteiler"] == "fehler: RuntimeError"
+
+
+def test_takt_fehler_im_auftrag_laesst_verteiler_laufen():
+    class Api:
+        def laufend(self):
+            raise ValueError("kaputt")
+    vapi = Vapi([STUECK])
+    ergebnis = aa.takt(Api(), vapi, Claude(MODELL), marke=lambda m, t: "", warte=lambda s: None)
+    assert ergebnis["auftrag"] == "fehler: ValueError" and ergebnis["verteiler"] == "verteilt"
