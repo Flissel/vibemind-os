@@ -19,14 +19,23 @@ def test_fester_port_und_takt() -> None:
     assert vorbild_arbeiter.TAKT_S == 300
 
 
-def test_schalter_aus_tut_nichts(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_schalter_aus_tut_nichts_ausser_aufraeumen(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Pruefung der Vorbild-Uebernahme, Fund 3: die 28-Tage-Frist laeuft auch bei Schalter aus; kein Durchgang."""
     monkeypatch.delenv(ablauf.SCHALTER, raising=False)
+    einstellungen = ablauf.Einstellungen(wissen=tmp_path, ablage=tmp_path, tuer="http://127.0.0.1:8160",
+                                         laura_python=None)
+    monkeypatch.setattr(vorbild_arbeiter, "einstellungen_aus_umgebung", lambda: einstellungen)
+    aufrufe: list[str] = []
+    monkeypatch.setattr(vorbild_arbeiter, "aufraeumen", lambda e, jetzt: aufrufe.append("aufraeumen") or 0)
 
     def nie(*_: object, **__: object) -> str:
-        pytest.fail("bei ausgeschaltetem Schalter wird nichts gerufen")
+        pytest.fail("bei ausgeschaltetem Schalter kein Durchgang")
 
-    monkeypatch.setattr(vorbild_arbeiter, "einstellungen_aus_umgebung", nie)
+    monkeypatch.setattr(vorbild_arbeiter, "durchgang", nie)
+    monkeypatch.setattr(vorbild_arbeiter, "_AUFGERAEUMT", {"tag": None})
     assert vorbild_arbeiter.ein_takt(datetime(2026, 12, 25, 9, 0)) == "aus"
+    assert vorbild_arbeiter.ein_takt(datetime(2026, 12, 25, 9, 5)) == "aus"
+    assert aufrufe == ["aufraeumen"]
 
 
 def test_ohne_ablage(monkeypatch: pytest.MonkeyPatch) -> None:

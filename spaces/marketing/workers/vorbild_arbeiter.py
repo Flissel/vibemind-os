@@ -57,18 +57,20 @@ def telegram(text: str) -> None:
 
 
 def ein_takt(jetzt: datetime) -> str:
-    """Ein Takt: einmal am Tag aufraeumen, dann ein Durchgang. Rueckgabe: kurzer Satz fuer Stand und Log."""
-    if not schalter_an():
-        return "aus"
+    """Ein Takt: einmal am Tag aufraeumen (auch bei Schalter aus, Pruefung Fund 3), dann bei an ein Durchgang.
+    Rueckgabe: kurzer Satz fuer Stand und Log."""
+    an = schalter_an()
     einstellungen = einstellungen_aus_umgebung()
     if einstellungen is None:
-        return "wartet: VIDEO_SKILL_ABLAGE fehlt oder zeigt auf keinen Ordner"
+        return "wartet: VIDEO_SKILL_ABLAGE fehlt oder zeigt auf keinen Ordner" if an else "aus"
     try:
         if _AUFGERAEUMT["tag"] != jetzt.date():
             _AUFGERAEUMT["tag"] = jetzt.date()
             anzahl = aufraeumen(einstellungen, jetzt.astimezone())
             if anzahl:
                 LOG.info("%s Uebernahmen nach der Frist aufgeraeumt", anzahl)
+        if not an:
+            return "aus"
         return durchgang(einstellungen, werkzeuge_aus_umgebung(telegram))
     except Exception as fehler:  # noqa: BLE001 - nichts darf die Schleife toeten
         LOG.warning("Durchgang gescheitert (%s)", type(fehler).__name__)

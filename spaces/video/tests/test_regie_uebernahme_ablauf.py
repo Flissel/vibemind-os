@@ -1101,3 +1101,120 @@ def test_notiz_zeigt_zurueckgenommen_nie_in_der_reihe(welt: Welt, monkeypatch: p
     welt.lauf(monkeypatch)
     assert "muster Nummer 2: zurückgenommen." in welt.notiz()
     assert "In der Reihe" not in welt.notiz() and welt.schritte == []
+
+
+# --- Pruefung, Fund 3: jeder Ausgang hat einen Zeitpunkt, Zuruecknahme loescht sofort ----------
+
+
+def _katalog_eintrag(welt: Welt) -> Path:
+    (ordner,) = [p for p in katalog_ordner(welt.ablage).iterdir() if p.name.startswith("reel-")]
+    return ordner
+
+
+def _fassungen(welt: Welt) -> list[Path]:
+    basis = uebernahme_ordner(welt.ablage) / "muster-2"
+    return list(basis.iterdir()) if basis.exists() else []
+
+
+def test_zuruecknahme_nach_dem_messen_loescht_sofort(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    datei = welt.waehlen()
+    welt.nach_messen = datei.unlink
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "zurückgenommen" and datetime.fromisoformat(z["abgeschlossen"]) == ZEIT
+    eintrag = _katalog_eintrag(welt)
+    assert not (eintrag / "transkript.json").exists() and list((eintrag / "bilder").iterdir()) == []
+    assert (eintrag / "messung.json").exists() and _fassungen(welt) == []
+    assert welt.meldungen == []                                        # Fund 12d: keine Meldung
+
+
+def test_zuruecknahme_vor_dem_messen_loescht_den_eintrag(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    datei = welt.waehlen()
+    welt.nach_holen = lambda: None
+    echt = welt.holer
+
+    def holer(**kw: Any) -> Any:
+        h = echt(**kw)
+        alt = h.holen
+
+        def holen(adresse: str, ziel: Path) -> Path:
+            ergebnis = alt(adresse, ziel)
+            datei.unlink()
+            return ergebnis
+
+        h.holen = holen
+        return h
+
+    welt.holer = holer  # type: ignore[method-assign]
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "zurückgenommen" and "abgeschlossen" in z
+    assert [p for p in katalog_ordner(welt.ablage).iterdir() if p.name.startswith("reel-")] == []
+
+
+def test_zuruecknahme_nach_dem_ansehen_loescht_die_fassung(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    datei = welt.waehlen()
+    welt.nach_fragen = datei.unlink
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "zurückgenommen"
+    assert _fassungen(welt) == [] and not (_katalog_eintrag(welt) / "transkript.json").exists()
+    assert not welt.anleitung().exists()
+
+
+def test_wartet_und_datei_weg_bekommt_einen_zeitpunkt(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    datei = welt.waehlen()
+
+    def danach() -> None:
+        welt.werkzeug_satz = "Server gefunden."
+
+    welt.nach_messen = danach
+    welt.lauf(monkeypatch)                                 # gemessen, wartet vor dem Ansehen
+    assert welt.zustand()["stand"] == "wartet" and (_katalog_eintrag(welt) / "transkript.json").exists()
+    datei.unlink()
+    welt.jetzt = ZEIT + timedelta(hours=1)
+    welt.lauf(monkeypatch)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "zurückgenommen" and datetime.fromisoformat(z["abgeschlossen"]) == welt.jetzt
+    assert not (_katalog_eintrag(welt) / "transkript.json").exists()
+
+
+def test_aufraeumen_auch_ohne_abschluss_nach_28_tagen(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+
+    def danach() -> None:
+        welt.werkzeug_satz = "Server gefunden."
+
+    welt.nach_messen = danach
+    welt.lauf(monkeypatch)
+    eintrag = _katalog_eintrag(welt)
+    zustand = Zustand.laden(uebernahme_ordner(welt.ablage))
+    schluessel = "muster-2@2026-12-25T08:00:00Z"
+    roh = json.loads((uebernahme_ordner(welt.ablage) / "zustand.json").read_text(encoding="utf-8"))
+    roh["auswahlen"][schluessel]["aktualisiert"] = "2026-11-20T08:00:00Z"
+    (uebernahme_ordner(welt.ablage) / "zustand.json").write_text(json.dumps(roh), encoding="utf-8")
+    monkeypatch.delenv(ablauf.SCHALTER, raising=False)               # auch bei Schalter aus
+    assert aufraeumen(welt.einstellungen, ZEIT) == 1
+    z = Zustand.laden(uebernahme_ordner(welt.ablage)).eintrag(schluessel)
+    assert z["stand"] == "gescheitert" and z["satz"] == ablauf.SATZ_ALT and "abgeschlossen" in z
+    assert not (eintrag / "transkript.json").exists()
+    del zustand
+
+
+def test_alter_stand_zurueckgenommen_ohne_zeitpunkt_wird_aufgeraeumt(welt: Welt,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    datei = welt.waehlen()
+
+    def danach() -> None:
+        welt.werkzeug_satz = "Server gefunden."
+
+    welt.nach_messen = danach
+    welt.lauf(monkeypatch)
+    schluessel = "muster-2@2026-12-25T08:00:00Z"
+    pfad = uebernahme_ordner(welt.ablage) / "zustand.json"
+    roh = json.loads(pfad.read_text(encoding="utf-8"))
+    roh["auswahlen"][schluessel].update(stand="zurückgenommen", aktualisiert="2026-11-20T08:00:00Z")
+    pfad.write_text(json.dumps(roh), encoding="utf-8")
+    datei.unlink()
+    assert aufraeumen(welt.einstellungen, ZEIT) == 1
+    assert not (_katalog_eintrag(welt) / "transkript.json").exists()

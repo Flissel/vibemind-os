@@ -116,6 +116,7 @@ SATZ_BOGEN = "Aus den Standbildern ließ sich kein Kontaktbogen bauen."
 SATZ_MODELL_WARTET = "Die Modell-Tür antwortet gerade nicht brauchbar; die Übernahme wartet."
 SATZ_MODELL = "Die Modell-Tür hat keine brauchbare Antwort geliefert."
 SATZ_UNERWARTET = "Ein unerwarteter Fehler ist aufgetreten; der Grund steht im Protokoll."
+SATZ_ALT = f"Nach {AUFBEWAHRUNG_TAGE} Tagen ohne Abschluss aufgeräumt."
 SATZ_UNKLAR = "Die Auswahl-Datei ist gerade nicht lesbar; die Übernahme wartet."
 SATZ_ZURUECK = "Die Auswahl ist nicht mehr da; die Übernahme ist beendet."
 SATZ_ANFRAGEN = f"Die Grenze von {ANFRAGEN_MAX} Modell-Anfragen für diese Auswahl ist erreicht."
@@ -305,6 +306,54 @@ def _eigene_eintraege(eintrag: Mapping[str, object]) -> list[str]:
     return [n for n in namen if KUERZEL.fullmatch(n)]
 
 
+def _material_weg(einstellungen: Einstellungen, schluessel: str, eintrag: Mapping[str, object], *,
+                  fassungen_ganz: bool) -> None:
+    """Fremdes Material einer Auswahl loeschen (Pruefung, Fund 3): in jedem eigenen Katalog-Eintrag Transkript,
+    Standbilder und Videodateien (ein nicht fertig gemessener Eintrag verschwindet ganz); Messung und
+    ``quelle.json`` bleiben. Die Fassungen ganz (Zuruecknahme) oder bis auf ``messwerte.json`` (nach der Frist)."""
+    for kuerzel in _eigene_eintraege(eintrag):
+        katalog = _eintrag_ordner(einstellungen, kuerzel)
+        if katalog is None or not katalog.is_dir() or not _von_der_uebernahme(katalog):
+            continue
+        if not _gemessen(katalog):
+            shutil.rmtree(katalog, ignore_errors=True)
+            continue
+        (katalog / TRANSKRIPT).unlink(missing_ok=True)
+        bilder = katalog / "bilder"
+        if bilder.is_dir() and not umweg(bilder):
+            for bild in bilder.iterdir():
+                if bild.is_file() and not umweg(bild):
+                    bild.unlink(missing_ok=True)
+        _videos_weg(katalog)
+    basis = uebernahme_ordner(einstellungen.ablage) / _fassungs_name(schluessel)
+    namen = eintrag.get("fassungen")
+    for name in namen if isinstance(namen, list) else []:
+        if not isinstance(name, str) or "/" in name or "\\" in name or name.startswith(".") or not name:
+            continue
+        fassung = basis / name
+        if not fassung.is_dir() or umweg(fassung):
+            continue
+        if fassungen_ganz:
+            shutil.rmtree(fassung, ignore_errors=True)
+            continue
+        for datei in fassung.iterdir():
+            if datei.name != "messwerte.json" and datei.is_file() and not umweg(datei):
+                datei.unlink(missing_ok=True)
+
+
+def _zuruecknehmen(einstellungen: Einstellungen, zustand: Zustand, schluessel: str, jetzt: datetime) -> None:
+    """Ausgang „zurückgenommen“ mit Zeitpunkt; Transkript, Standbilder und Fassungen sofort weg (Fund 3). Keine
+    Meldung: der Betreiber hat selbst zurueckgenommen (Entscheidung im Plan, Fund 12d)."""
+    zustand.setzen(schluessel, stand=ZURUECK, satz="", abgeschlossen=jetzt.isoformat())
+    zustand.entfernen(schluessel, "fehlt", "bestanden")
+    try:
+        _material_weg(einstellungen, schluessel, zustand.eintrag(schluessel), fassungen_ganz=True)
+        zustand.setzen(schluessel, aufgeraeumt=True)
+    except OSError as fehler:
+        LOG.warning("Material nach der Zuruecknahme nicht ganz geloescht (%s); die Frist raeumt es",
+                    type(fehler).__name__)
+
+
 def _gemessen(ordner: Path | None) -> bool:
     if ordner is None:
         return False
@@ -388,8 +437,9 @@ class _Lauf:
         return self._wartet(f"{satz} {SATZ_ZWEITER}")
 
     def _zurueck(self) -> str:
-        self.zustand.setzen(self.s, stand=ZURUECK, satz="")
-        self._ergebnis(ZURUECK)
+        _zuruecknehmen(self.e, self.zustand, self.s, self.w.jetzt())
+        self.fassung = None                              # die Fassung ist geloescht
+        self._speichern()
         LOG.info("%s zurueckgenommen", self.a.anzeige)
         return ZURUECK
 
@@ -686,7 +736,8 @@ def _zeilen(gut: list[Auswahl], liegen: list[Liegen], zustand: Zustand) -> list[
     return zeilen
 
 
-def _verschwundene_zaehlen(einstellungen: Einstellungen, zustand: Zustand, gut: list[Auswahl]) -> None:
+def _verschwundene_zaehlen(einstellungen: Einstellungen, zustand: Zustand, gut: list[Auswahl],
+                           jetzt: datetime) -> None:
     """Pruefung, Fund 4: Eine angefangene Auswahl, deren Datei fehlt, gilt erst als zurueckgenommen, wenn sie in
     ``FEHLT_DURCHGAENGE`` Durchgaengen in Folge fehlt; liegt an ihrer Stelle eine neue Auswahl (anderes
     ``gewaehlt_am``), sofort. Eine unlesbare Datei aendert nichts."""
@@ -700,12 +751,11 @@ def _verschwundene_zaehlen(einstellungen: Einstellungen, zustand: Zustand, gut: 
             continue
         art, gelesen = eine_lesen(_auswahl_ordner(einstellungen), _fassungs_name(schluessel))
         if art == GUT and gelesen is not None and gelesen.schluessel != schluessel:
-            zustand.setzen(schluessel, stand=ZURUECK, satz="")
+            _zuruecknehmen(einstellungen, zustand, schluessel, jetzt)
         elif art == FEHLT:
             fehlt = _zahl(eintrag.get("fehlt")) + 1
             if fehlt >= FEHLT_DURCHGAENGE:
-                zustand.setzen(schluessel, stand=ZURUECK, satz="")
-                zustand.entfernen(schluessel, "fehlt")
+                _zuruecknehmen(einstellungen, zustand, schluessel, jetzt)
             else:
                 zustand.setzen(schluessel, fehlt=fehlt)
 
@@ -743,7 +793,7 @@ def _durchgang(einstellungen: Einstellungen, werkzeuge: Werkzeuge, ordner: Path)
         except (OSError, ValueError, WissenUnsicher) as fehler:
             LOG.warning("Stand-Notiz nicht geschrieben (%s)", type(fehler).__name__)
 
-    _verschwundene_zaehlen(einstellungen, zustand, gut)
+    _verschwundene_zaehlen(einstellungen, zustand, gut, werkzeuge.jetzt())
     for auswahl in gut:                  # Schritt 7 nachziehen, falls die Zentrale die Datei zurueckgesetzt hat
         if auswahl.stand == OFFEN and zustand.eintrag(auswahl.schluessel).get("stand") == FERTIG:
             stand_setzen(auswahl, UEBERNOMMEN)
@@ -822,45 +872,44 @@ def nach_neustart(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> None:
         LOG.warning("Nach dem Neustart haelt noch ein anderer Prozess die Sperre")
 
 
+def _zeitpunkt(wert: object) -> datetime | None:
+    if not isinstance(wert, str):
+        return None
+    try:
+        zeit = datetime.fromisoformat(wert)
+    except ValueError:
+        return None
+    return zeit if zeit.tzinfo is not None else None
+
+
 def aufraeumen(einstellungen: Einstellungen, jetzt: datetime) -> int:
-    """28 Tage nach dem Abschluss: Transkript und Standbilder im Katalog und alles in den Fassungen ausser
+    """28 Tage nach dem Ausgang: Transkript und Standbilder im Katalog und alles in den Fassungen ausser
     ``messwerte.json`` loeschen. Messung, ``quelle.json`` und die Bauanleitung bleiben. Rueckgabe: Zahl der
-    aufgeraeumten Uebernahmen."""
-    if not schalter_an():
-        return 0
+    aufgeraeumten Uebernahmen.
+
+    Pruefung, Fund 3: Jeder Ausgang zaehlt ab ``abgeschlossen``; ein alter Stand ohne Zeitpunkt ab ``aktualisiert``.
+    Eine Auswahl, die seit 28 Tagen nicht weiterkam, wird mit festem Satz beendet und ebenso aufgeraeumt. Laeuft wie
+    ``nach_neustart`` unabhaengig vom Schalter, nur mit eigenem ``zustand.json``."""
     ordner = uebernahme_ordner(einstellungen.ablage)
-    if not (ordner / "zustand.json").exists():
+    if not (ordner / "zustand.json").is_file():
         return 0
+    frist = timedelta(days=AUFBEWAHRUNG_TAGE)
     try:
         with Sperre(ordner):
             zustand = Zustand.laden(ordner)
             anzahl = 0
             for schluessel, eintrag in zustand.eintraege().items():
-                if eintrag.get("aufgeraeumt") or not isinstance(eintrag.get("abgeschlossen"), str):
+                if eintrag.get("aufgeraeumt"):
                     continue
-                try:
-                    ende = datetime.fromisoformat(eintrag["abgeschlossen"])
-                    if jetzt - ende < timedelta(days=AUFBEWAHRUNG_TAGE):
-                        continue
-                except (ValueError, TypeError):
+                stand = eintrag.get("stand")
+                ende = _zeitpunkt(eintrag.get("abgeschlossen")) or _zeitpunkt(eintrag.get("aktualisiert"))
+                if ende is None or jetzt - ende < frist:
                     continue
-                katalog = _eintrag_ordner(einstellungen, eintrag.get("eintrag"))
-                if katalog is not None and katalog.is_dir():
-                    (katalog / TRANSKRIPT).unlink(missing_ok=True)
-                    bilder = katalog / "bilder"
-                    if bilder.is_dir() and not bilder.is_symlink():
-                        for bild in bilder.iterdir():
-                            bild.unlink(missing_ok=True)
-                    _videos_weg(katalog)
-                basis = ordner / _fassungs_name(schluessel)
-                for name in eintrag.get("fassungen") or []:
-                    fassung = basis / name if isinstance(name, str) and "/" not in name and "\\" not in name \
-                        and not name.startswith(".") else None
-                    if fassung is None or not fassung.is_dir() or fassung.is_symlink():
-                        continue
-                    for datei in fassung.iterdir():
-                        if datei.name != "messwerte.json" and datei.is_file():
-                            datei.unlink(missing_ok=True)
+                if stand not in (FERTIG, GESCHEITERT, ZURUECK):
+                    zustand.setzen(schluessel, stand=GESCHEITERT, satz=SATZ_ALT, abgeschlossen=jetzt.isoformat())
+                elif not isinstance(eintrag.get("abgeschlossen"), str):
+                    zustand.setzen(schluessel, abgeschlossen=ende.isoformat())
+                _material_weg(einstellungen, schluessel, zustand.eintrag(schluessel), fassungen_ganz=False)
                 zustand.setzen(schluessel, aufgeraeumt=True)
                 anzahl += 1
             zustand.speichern()
@@ -873,7 +922,7 @@ EIGENE_SAETZE = frozenset({*HOLEN_SAETZE.values(), SATZ_LADEPROGRAMM, SATZ_LADEN
                            SATZ_LAURA_START, SATZ_OHNE_SPRACHE, SATZ_OHNE_SZENEN, SATZ_MESSEN, SATZ_MESSUNG_LESEN,
                            SATZ_BOGEN, SATZ_MODELL_WARTET, SATZ_MODELL, SATZ_UNERWARTET, SATZ_LIEGT_SCHON,
                            SATZ_ZWEIMAL, SATZ_VERSUCHE, SATZ_TAG, SATZ_SPEICHER, SATZ_NEUSTART, SATZ_ANFRAGEN,
-                           SATZ_UNKLAR,
+                           SATZ_UNKLAR, SATZ_ALT,
                            *modell.EIGENE_SAETZE})
 
 __all__ = ["Einstellungen", "Werkzeuge", "aufraeumen", "durchgang", "einstellungen_aus_umgebung", "nach_neustart",
