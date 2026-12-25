@@ -8,6 +8,7 @@ das Werk vor Texten und Sprechen mit einem Hinweis. Zugeteilt, aber leer, heisst
 Schalter und ohne Setup alles wie bisher."""
 from __future__ import annotations
 
+import copy
 from datetime import date
 
 import pytest
@@ -306,7 +307,8 @@ def test_behaltener_ton_nie_zugeteilt_wartet(bild_neu, tmp_path, monkeypatch, bi
 # Eine Szene, die vor der Zuteilung (oder vor dem Einschalten) geschrieben wurde, kann ein Bild oder Code aus einem
 # Ordner nennen, der der Marke nicht zugeteilt ist. Mit Schalter scheitert sie vor dem Sprechen mit klarem Satz (wie
 # andere Fehler vor dem Sprechen: szene_fehler, "Nochmal versuchen" auf der Pruefseite); nichts wird gesprochen,
-# gebucht oder gerendert. Ohne Schalter rendert sie wie bisher.
+# gebucht oder gerendert. Ohne Schalter rendert sie wie bisher. Gerendert wird mit Schalter genau der gepruefte Inhalt:
+# die Code-Schritte frisch aus den Ordnern der Marke gelesen, nie die gespeicherten Zeilen.
 
 def _code_ordner(tmp_path, monkeypatch):
     for name in ("code_a", "code_b"):
@@ -356,7 +358,54 @@ def test_gespeicherte_szene_aus_zugeteiltem_ordner_rendert(F, tmp_path, monkeypa
     _zwei_bildordner(tmp_path, monkeypatch)
     _code_ordner(tmp_path, monkeypatch)
     monkeypatch.setenv(SCHALTER, "1")
+    vorher = copy.deepcopy(bild)
     api, render = _gespeicherte_szene_api(ZUGETEILT_A_CODE_A, bild), Render()
     assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **{**F, "rendern": render}) == "clip"
     assert not api.rufe("szene_fehler") and render.aufrufe[0].szene["bild_ordner"] == ["bilder_a"]
-    assert render.aufrufe[0].szene["bild"] == bild                # die Pruefung aendert die Szene nicht
+    schritt = render.aufrufe[0].szene["bild"]["schritte"][0]
+    if bild is CODE_A:                                            # frisch gelesen, nicht die gespeicherte Zeile
+        assert schritt["zeilen"] == [f"zeile_{i} = {i}" for i in range(1, 5)]
+    else:
+        assert render.aufrufe[0].szene["bild"] == bild
+    assert bild == vorher                                         # die gespeicherte Szene bleibt unveraendert
+
+
+def _gleicher_pfad_in_zwei_ordnern(tmp_path, monkeypatch):
+    """x.py liegt in code_a und code_b, mit verschiedenem Inhalt."""
+    for name in ("code_a", "code_b"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "x.py").write_text("".join(f"{name}_{i} = {i}\n" for i in range(1, 9)), encoding="utf-8")
+    monkeypatch.setenv("WERKBANK_CODE_WURZELN", f"code_b={tmp_path / 'code_b'};code_a={tmp_path / 'code_a'}")
+
+
+AUS_B = [f"code_b_{i} = {i}" for i in range(1, 5)]
+AUS_A = [f"code_a_{i} = {i}" for i in range(1, 5)]
+
+
+@pytest.mark.parametrize("verschachtelt", [False, True])
+def test_gleicher_pfad_in_zwei_code_ordnern_rendert_nur_den_zugeteilten(F, tmp_path, monkeypatch, verschachtelt):
+    """Die gespeicherte Szene traegt den Inhalt aus code_b (ohne Ordnernamen in der Quelle, vor dem Einschalten aus
+    allen Ordnern gelesen); zugeteilt ist nur code_a. Gerendert wird der Inhalt aus code_a, wie geprueft."""
+    _gleicher_pfad_in_zwei_ordnern(tmp_path, monkeypatch)
+    schritt = {"vorlage": "code", "ab_satz": 0, "quelle": {"datei": "x.py", "von": 1, "bis": 4}}
+    if verschachtelt:
+        schritt["felder"] = {"zeilen": AUS_B, "ab_zeile": 1, "datei": "x.py:1-4"}
+    else:
+        schritt.update(zeilen=AUS_B, ab_zeile=1, datei="x.py:1-4")
+    bild = {"schritte": [schritt]}
+    monkeypatch.setenv(SCHALTER, "1")
+    api, render = _gespeicherte_szene_api({**ZUGETEILT_A, "code_ordner": ["code_a"]}, bild), Render()
+    assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **{**F, "rendern": render}) == "clip"
+    gerendert = render.aufrufe[0].szene["bild"]["schritte"][0]
+    assert gerendert["zeilen"] == AUS_A and "zeilen" not in (gerendert.get("felder") or {})
+    assert "code_b" not in str(render.aufrufe[0].szene["bild"])
+
+
+def test_gleicher_pfad_ohne_schalter_rendert_wie_gespeichert(F, tmp_path, monkeypatch):
+    """Oberste Regel: ohne Schalter die gespeicherten Zeilen, wie bisher."""
+    _gleicher_pfad_in_zwei_ordnern(tmp_path, monkeypatch)
+    bild = {"schritte": [{"vorlage": "code", "ab_satz": 0, "quelle": {"datei": "x.py", "von": 1, "bis": 4},
+                          "zeilen": AUS_B, "ab_zeile": 1, "datei": "x.py:1-4"}]}
+    api, render = _gespeicherte_szene_api({**ZUGETEILT_A, "code_ordner": ["code_a"]}, bild), Render()
+    assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **{**F, "rendern": render}) == "clip"
+    assert render.aufrufe[0].szene["bild"] == bild

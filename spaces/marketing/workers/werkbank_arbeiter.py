@@ -1731,18 +1731,24 @@ class OrdnerPasstNicht(Exception):
     """Eine gespeicherte Szene nennt ein Bild oder Code ausserhalb der Ordner der Marke (_szene_ordner_pruefen)."""
 
 
-def _szene_ordner_pruefen(werk: dict, zeile: dict, auftrag_ordner: Path | None) -> None:
+def _szene_ordner_pruefen(werk: dict, zeile: dict, auftrag_ordner: Path | None) -> dict | None:
     """Mit Schalter, vor dem Sprechen und Rendern einer genommenen Szene: Bild und Code der gespeicherten Szene
     muessen in denselben Ordnern liegen, die jetzt fuer die Marke gelten (_ordner_der_marke). Eine Szene, die vor der
     Zuteilung oder vor dem Einschalten geschrieben wurde, kann das verfehlen; dann OrdnerPasstNicht (die Szene
-    scheitert mit SATZ_SZENE_ORDNER wie andere Fehler vor dem Sprechen). Die Szene selbst bleibt unveraendert (Code
-    wird an einer Kopie geprueft). Ohne Schalter oder ohne Setup nichts (None = alle wie bisher)."""
+    scheitert mit SATZ_SZENE_ORDNER wie andere Fehler vor dem Sprechen).
+
+    Gibt die gepruefte Kopie zurueck: ihre Code-Schritte sind frisch aus den Ordnern der Marke gelesen
+    (video_code.aufloesen, auch die verschachtelten Felder). Genau sie wird gerendert, nie die gespeicherten Zeilen;
+    so laufen Pruefung und gerenderter Inhalt nicht auseinander (derselbe Pfad in zwei Ordnern, eine geaenderte Datei).
+    Die gespeicherte Szene bleibt unveraendert. Ohne Schalter oder ohne Setup None: gerendert wird wie bisher."""
     bild_ordner, code_ordner = _ordner_der_marke(werk)
     if bild_ordner is None and code_ordner is None:
-        return
-    if (video_code.aufloesen(copy.deepcopy(zeile), code_ordner)
-            or video_bild.aufloesen(zeile, bild_ordner, auftrag_ordner)):
+        return None
+    geprueft = copy.deepcopy(zeile)
+    if (video_code.aufloesen(geprueft, code_ordner)
+            or video_bild.aufloesen(geprueft, bild_ordner, auftrag_ordner)):
         raise OrdnerPasstNicht()
+    return geprueft
 
 
 def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
@@ -2640,7 +2646,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         return None
     try:
         # mit Schalter: passt die gespeicherte Szene nicht mehr zu den Ordnern der Marke, endet sie hier, ohne Sprechen
-        _szene_ordner_pruefen(werk, zeile, werkbank_ablage.auftrag_ordner(aid) if motiv_reel else None)
+        geprueft = _szene_ordner_pruefen(werk, zeile, werkbank_ablage.auftrag_ordner(aid) if motiv_reel else None)
         # eine Person: die Marke liegt, bevor irgendetwas bezahlt oder gebucht wird. Laesst sie sich nicht schreiben,
         # endet die Szene hier, ohne Sprechen (wie andere Fehler vor dem Sprechen)
         figur = _figur(c, werk)
@@ -2674,7 +2680,8 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
             ziel = ordner / name
             figur = _figur(c, werk)       # dieselbe wie vor dem Sprechen (am Lauf gemerkt)
             rahmen = erklaer_rahmen(werk, zeile, figur)
-            szene = {**zeile, "variante": _layout_variante(zeile, variante)}     # nur fuers Layout (115)
+            # mit Schalter genau der gepruefte Inhalt (_szene_ordner_pruefen), sonst die gespeicherte Szene wie bisher
+            szene = {**(geprueft or zeile), "variante": _layout_variante(zeile, variante)}     # nur fuers Layout (115)
             if rahmen is not None:
                 szene["erklaer"] = rahmen
             bild_ordner = _ordner_der_marke(werk)[0]
