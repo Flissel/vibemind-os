@@ -1216,3 +1216,34 @@ def test_alter_stand_zurueckgenommen_ohne_zeitpunkt_wird_aufgeraeumt(welt: Welt,
     datei.unlink()
     assert aufraeumen(welt.einstellungen, ZEIT) == 1
     assert not (_katalog_eintrag(welt) / "transkript.json").exists()
+
+
+# --- Nachpruefung K: ein Fehler beim Loeschen bricht das Aufraeumen nicht fuer alle ab ------------
+
+
+def test_aufraeumen_faengt_fehler_je_eintrag(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                             caplog: pytest.LogCaptureFixture) -> None:
+    welt.waehlen(2)
+    welt.lauf(monkeypatch)
+    s2, s3 = "muster-2@2026-12-25T08:00:00Z", "muster-3@2026-12-25T08:00:00Z"
+    pfad = uebernahme_ordner(welt.ablage) / "zustand.json"
+    roh = json.loads(pfad.read_text(encoding="utf-8"))
+    roh["auswahlen"][s3] = dict(roh["auswahlen"][s2])          # eine zweite fertige Uebernahme
+    pfad.write_text(json.dumps(roh), encoding="utf-8")
+    assert welt.zustand(2)["stand"] == welt.zustand(3)["stand"] == "fertig"
+    echt = ablauf._material_weg
+
+    def material_weg(einstellungen: Any, schluessel: str, eintrag: dict, **mehr: Any) -> None:
+        if schluessel == s2:
+            raise PermissionError(13, "verweigert")
+        echt(einstellungen, schluessel, eintrag, **mehr)
+
+    monkeypatch.setattr(ablauf, "_material_weg", material_weg)
+    caplog.set_level("WARNING")
+    assert aufraeumen(welt.einstellungen, ZEIT + timedelta(days=29)) == 1
+    zustand = Zustand.laden(uebernahme_ordner(welt.ablage))
+    assert zustand.eintrag(s3).get("aufgeraeumt") is True
+    assert not zustand.eintrag(s2).get("aufgeraeumt")          # beim naechsten Mal wieder versucht
+    assert ablauf.SATZ_AUFRAEUMEN_FEHLER in caplog.text and "verweigert" not in caplog.text
+    monkeypatch.setattr(ablauf, "_material_weg", echt)
+    assert aufraeumen(welt.einstellungen, ZEIT + timedelta(days=30)) == 1

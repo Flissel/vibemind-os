@@ -93,6 +93,7 @@ _OHNE_SPRACHE, _OHNE_SZENEN = "Laura hat kein Transkript geliefert", "Laura hat 
 SATZ_IN_DER_REIHE = "In der Reihe."
 SATZ_TAG = f"Heute sind schon {TAG_MAX} Vorbilder geladen worden; es geht morgen weiter."
 SATZ_SPEICHER = f"Zu wenig freier Speicher (mindestens {SPEICHER_MIN_GB:g} GB); die Übernahme wartet."
+SATZ_AUFRAEUMEN_FEHLER = "Ein Eintrag ließ sich nicht aufräumen; das nächste Aufräumen versucht es wieder."
 SATZ_ZWEITER = "Ein zweiter Versuch folgt beim nächsten Durchgang."
 SATZ_ZWEIMAL = "Die Antwort hat die Prüfung zweimal nicht bestanden; die Antworten liegen in den Fassungen."
 SATZ_NEUSTART = "Der Arbeiter wurde neu gestartet; der Schritt wird wiederholt."
@@ -909,7 +910,11 @@ def aufraeumen(einstellungen: Einstellungen, jetzt: datetime) -> int:
                     zustand.setzen(schluessel, stand=GESCHEITERT, satz=SATZ_ALT, abgeschlossen=jetzt.isoformat())
                 elif not isinstance(eintrag.get("abgeschlossen"), str):
                     zustand.setzen(schluessel, abgeschlossen=ende.isoformat())
-                _material_weg(einstellungen, schluessel, zustand.eintrag(schluessel), fassungen_ganz=False)
+                try:                                 # Nachpruefung K: ein Fehler gilt nur fuer diesen Eintrag
+                    _material_weg(einstellungen, schluessel, zustand.eintrag(schluessel), fassungen_ganz=False)
+                except OSError:
+                    LOG.warning(SATZ_AUFRAEUMEN_FEHLER)
+                    continue
                 zustand.setzen(schluessel, aufgeraeumt=True)
                 anzahl += 1
             zustand.speichern()
