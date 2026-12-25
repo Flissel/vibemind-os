@@ -111,3 +111,21 @@ def test_kanaltexte_lesen_unbrauchbar_gibt_leer():
                     json.dumps({"bluesky_post": {"nachricht": 7}})):
         assert t.kanaltexte_lesen(antwort, KANAELE) == {}
     assert t.kanaltexte_lesen(json.dumps({"bluesky_post": {"nachricht": "ok"}}), "kaputt") == {}
+
+
+def test_kanaltexte_lesen_verwirft_fremde_links_und_erwaehnungen():
+    """Behebungsrunde 5: eine Antwort mit einer URL, die nicht der Link der Marke ist, oder einer @-Erwaehnung ist
+    fuer diesen Kanal unbrauchbar (dann nimmt der Arbeiter den festen Ersatz)."""
+    link = "https://example.invalid/a"
+    antwort = json.dumps({
+        "bluesky_post": {"nachricht": "Jetzt ansehen: https://boese.example/x", "betreff": ""},
+        "mastodon_post": {"nachricht": "Danke @fremder@inst.example fuer den Tipp", "betreff": ""},
+        "telegram_kanal_post": {"nachricht": "Mehr unter https://example.invalid/a.", "betreff": ""},
+        "discord_post": {"nachricht": "Schreib an info@example.invalid, www.boese.example hilft", "betreff": ""},
+        "linkedin_post": {"nachricht": "Ganz normaler Text.", "betreff": ""}})
+    kan = [{"kanal": k, "grenze": 500, "titel_max": 0} for k in
+           ("bluesky_post", "mastodon_post", "telegram_kanal_post", "discord_post", "linkedin_post")]
+    texte = t.kanaltexte_lesen(antwort, kan, link=link)
+    assert set(texte) == {"telegram_kanal_post", "linkedin_post"}
+    # ohne Link der Marke ist jede URL fremd
+    assert "telegram_kanal_post" not in t.kanaltexte_lesen(antwort, kan)

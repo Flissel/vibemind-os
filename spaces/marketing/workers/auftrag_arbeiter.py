@@ -284,7 +284,8 @@ def kanaltexte_fragen(stueck: dict, fragen=shim_fragen, marke=marke_laden, warte
         for versuch in range(2):
             if versuch:
                 warte(NOCH_EINMAL_PAUSE_S)
-            texte = auftrag_texte.kanaltexte_lesen(fragen(system, nachricht), stueck.get("kanaele") or [])
+            texte = auftrag_texte.kanaltexte_lesen(fragen(system, nachricht), stueck.get("kanaele") or [],
+                                                   link=str(stueck.get("link") or ""))
             if texte:
                 return texte
     except Exception as e:  # noqa: BLE001 - Typname genuegt; nie blockieren

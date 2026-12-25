@@ -11,6 +11,8 @@ TITEL_MAX, THEMA_MAX, SPRECHERTEXT_MAX, HOOK_MAX = 120, 300, 900, 120
 BEITRAG_TITEL_MAX, TEXT_LANG_MAX, TEXT_KURZ_MAX = 90, 1300, 280
 DAUER_MIN, DAUER_MAX, DAUER_VORGABE = 15, 60, 30
 WOERTER_JE_SEKUNDE = 2.5
+_URL = re.compile(r"(?:https?://|www\.)[^\s<>\"']+", re.IGNORECASE)
+_ERWAEHNUNG = re.compile(r"\B@[A-Za-z0-9_]")     # @name, nicht die Mitte einer Mail-Adresse
 _BLOCK = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
@@ -165,9 +167,18 @@ def kanaltexte_prompt(stueck: dict, marke: str) -> tuple[str, str]:
     return system, "\n\n".join(teile)
 
 
-def kanaltexte_lesen(antwort: str, kanaele: list[dict]) -> dict[str, dict]:
+def _fremd(text: str, link: str) -> bool:
+    """Eine URL, die nicht der Link der Marke ist, oder eine @-Erwaehnung: so etwas schleust das Modell nie ein."""
+    if _ERWAEHNUNG.search(text):
+        return True
+    return any(u.rstrip(".,;:!?)]}") != link for u in _URL.findall(text))
+
+
+def kanaltexte_lesen(antwort: str, kanaele: list[dict], link: str = "") -> dict[str, dict]:
     """{kanal: {nachricht, betreff}} nur fuer bekannte Kanaele der Liste, nur mit nicht leerer Nachricht in der
-    Grenze und - wo der Kanal einen Titel hat - einem Titel in seiner Grenze. Wirft nie."""
+    Grenze und - wo der Kanal einen Titel hat - einem Titel in seiner Grenze. Ein Kanal, dessen Nachricht oder
+    Titel eine fremde URL (nicht `link`) oder eine @-Erwaehnung enthaelt, faellt weg (der Arbeiter nimmt dann den
+    festen Ersatz). Wirft nie."""
     daten = _json(antwort) if isinstance(antwort, str) else None
     if daten is None or not isinstance(kanaele, list):
         return {}
@@ -190,5 +201,7 @@ def kanaltexte_lesen(antwort: str, kanaele: list[dict]) -> dict[str, dict]:
             betreff = _feld(eintrag, "betreff", titel_max) or ""
             if not betreff:
                 continue
+        if _fremd(nachricht, link) or _fremd(betreff, link):
+            continue
         ergebnis[k["kanal"]] = {"nachricht": nachricht, "betreff": betreff}
     return ergebnis

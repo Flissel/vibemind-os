@@ -472,3 +472,15 @@ def test_kalender_runde_api_fehler_beim_vermerk_gibt_fehler():
     (ApiFehler(503, "weg"), "fehler")])
 def test_einreichen_runde(antwort, erwartet):
     assert aa.einreichen_runde(Vapi(kalender={"einreichen": antwort})) == erwartet
+
+
+def test_verteiler_runde_fremder_link_im_modelltext_nimmt_ersatz():
+    """Behebungsrunde 5: eine Modellantwort mit fremder URL oder @-Erwaehnung geht fuer diesen Kanal nie hinaus."""
+    antwort = json.dumps({"bluesky_post": {"nachricht": "Hier: https://boese.example/x", "betreff": ""},
+                          "devto_post": {"nachricht": "Frag @jemand", "betreff": "Titel"}})
+    vapi = Vapi([STUECK])
+    assert runde(vapi, Claude(antwort, antwort)) == "verteilt"
+    abgaben = vapi.abgaben()
+    assert abgaben["bluesky_post"][0].startswith("Kurzer Ausgangstext.")
+    assert abgaben["devto_post"][0].startswith("Ein langer Ausgangstext.")
+    assert not any("boese.example" in n or "@jemand" in n for n, _ in abgaben.values())
