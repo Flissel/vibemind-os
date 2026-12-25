@@ -8,6 +8,10 @@ Uebergeordnete Organisation: Gibt es schon eine, prueft die Probe nur, dass kein
 Gibt es keine, legt sie kurz eine Probe-Organisation mit art 'ueber' an (ohne Mitglieder und Regeln)
 und loescht sie gleich wieder.
 
+Teams, Kanaele und Codes (db/003): Nummer und Telegram-Kennung sind je Lauf frisch erfunden (Nummer
++490000 und sechs Zufallsziffern, Telegram-Kennung 9 und fuenfzehn Zufallsziffern) und fallen mit der
+Probe-Organisation wieder weg.
+
 Aufruf (im Abbild des Dienstes, liest ZUGANG_DSN_FILE; legt kurz Zeilen im Schema `zugang` an):
     python -m spaces.zugang.deploy.speicher_probe
 
@@ -24,7 +28,7 @@ from typing import Callable
 
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.regeln import Regel
-from spaces.zugang.speicher import GibtEsSchon, KontoIstAdmin, Speicher
+from spaces.zugang.speicher import GibtEsSchon, Kanal, KontoIstAdmin, Speicher
 
 
 def _doppelt(tun: Callable[[], object]) -> bool:
@@ -43,6 +47,10 @@ def _ist_admin(tun: Callable[[], object]) -> bool:
     return False
 
 
+def _ziffern(anzahl: int) -> str:
+    return "".join(secrets.choice("0123456789") for _ in range(anzahl))
+
+
 def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tuple[str, bool]]:
     """Liefert je Schritt (Name, ok). Bricht beim ersten Fehler ab und raeumt auf."""
     ergebnis: list[tuple[str, bool]] = []
@@ -50,6 +58,12 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
     ueber_kurz = "probe-ueber-" + secrets.token_hex(6)
     k1, k2 = str(uuid.uuid4()), str(uuid.uuid4())
     hashes = [schluessel_form.hash_von(secrets.token_urlsafe(32)) for _ in range(8)]
+    code_hashes = [schluessel_form.hash_von(secrets.token_urlsafe(32)) for _ in range(3)]
+    team_hash = schluessel_form.hash_von(secrets.token_urlsafe(32))
+    nummer, nummer2 = "+490000" + _ziffern(6), "+490000" + _ziffern(6)
+    while nummer2 == nummer:
+        nummer2 = "+490000" + _ziffern(6)
+    telegram = "9" + _ziffern(15)
     jetzt = float(int(uhr()))
     org_id: str | None = None
     ueber_ids: list[str] = []       # Probe-Organisationen mit art 'ueber', die noch weg muessen
@@ -134,6 +148,59 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         speicher.regel_setzen(org.id, "member", k1, None, None, "")
         schritt("regel ohne eigene bereiche", speicher.regel(org.id, "member", k1).bereiche is None)
 
+        t1 = speicher.team_anlegen(org.id, "probe-team", "Probe")
+        schritt("team anlegen und lesen", speicher.team(org.id, "probe-team") == t1 and t1.name == "Probe")
+        speicher.team_anlegen(org.id, "probe-zwei", "Probe 2")
+        schritt("team in der liste", [t.kurzname for t in speicher.teams(org.id)] == ["probe-team", "probe-zwei"])
+        schritt("team nur einmal", _doppelt(lambda: speicher.team_anlegen(org.id, "probe-team", "x")))
+        speicher.team_umbenennen(org.id, "probe-team", "Probe neu")
+        schritt("team umbenennen", speicher.team(org.id, "probe-team").name == "Probe neu")  # type: ignore[union-attr]
+        speicher.team_mitglied_setzen(org.id, "probe-team", k1)
+        speicher.team_mitglied_setzen(org.id, "probe-team", k1)
+        speicher.team_mitglied_setzen(org.id, "probe-team", k2)
+        schritt("team-mitglied setzen und doppelt", speicher.team_mitglieder(org.id, "probe-team") == sorted([k1, k2]))
+        speicher.team_mitglied_entfernen(org.id, "probe-team", k2)
+        schritt("team-mitglied entfernen", speicher.team_mitglieder(org.id, "probe-team") == [k1])
+
+        speicher.kanal_setzen(org.id, k1, "whatsapp", nummer, jetzt)
+        schritt("kanal setzen und lesen", speicher.kanaele(org.id) == [Kanal(org.id, k1, "whatsapp", nummer, jetzt)])
+        speicher.kanal_setzen(org.id, k1, "whatsapp", nummer2, jetzt + 1)
+        schritt("kanal ersetzen", speicher.kanaele(org.id) == [Kanal(org.id, k1, "whatsapp", nummer2, jetzt + 1)])
+        schritt("kennung nur einmal", _doppelt(lambda: speicher.kanal_setzen(org.id, k2, "whatsapp", nummer2, jetzt))
+                and [k.konto_kennung for k in speicher.kanaele(org.id)] == [k1])
+        speicher.kanal_entfernen(org.id, k1, "whatsapp")
+        schritt("kanal entfernen", speicher.kanaele(org.id) == [])
+        speicher.kanal_setzen(org.id, k1, "whatsapp", nummer, jetzt)
+
+        speicher.kanal_code_anlegen(org.id, k1, code_hashes[0], jetzt + 100, jetzt)
+        c1 = speicher.kanal_code_nach_hash(org.id, code_hashes[0])
+        schritt("code anlegen und lesen", c1 is not None and not c1.verbraucht and c1.konto_kennung == k1
+                and abs(c1.gueltig_bis - (jetzt + 100)) < 1
+                and speicher.kanal_code_nach_hash(str(uuid.uuid4()), code_hashes[0]) is None)
+        speicher.kanal_code_anlegen(org.id, k1, code_hashes[1], jetzt + 100, jetzt)
+        c2 = speicher.kanal_code_nach_hash(org.id, code_hashes[1])
+        schritt("neuer code entwertet den alten", speicher.kanal_code_nach_hash(org.id, code_hashes[0]).verbraucht  # type: ignore[union-attr]
+                and c2 is not None and not c2.verbraucht)
+        schritt("telegram verknuepfen nur einmal",
+                speicher.telegram_verknuepfen(org.id, c2.id, k1, telegram, jetzt)  # type: ignore[union-attr]
+                and not speicher.telegram_verknuepfen(org.id, c2.id, k1, telegram, jetzt)  # type: ignore[union-attr]
+                and Kanal(org.id, k1, "telegram", telegram, jetzt) in speicher.kanaele(org.id))
+        speicher.kanal_code_anlegen(org.id, k2, code_hashes[2], jetzt + 100, jetzt)
+        c3 = speicher.kanal_code_nach_hash(org.id, code_hashes[2])
+        schritt("vergebene kennung laesst code offen",
+                _doppelt(lambda: speicher.telegram_verknuepfen(org.id, c3.id, k2, telegram, jetzt))  # type: ignore[union-attr]
+                and not speicher.kanal_code_nach_hash(org.id, code_hashes[2]).verbraucht)  # type: ignore[union-attr]
+
+        s_team = speicher.schluessel_anlegen(org.id, "probe-team", team_hash, None, "probe-zwei")
+        speicher.regel_setzen(org.id, "key", s_team.id, None, [], "")
+        schritt("team-schluessel anlegen", s_team.team_auskunft == "probe-zwei" and s_team.konto_kennung is None
+                and speicher.schluessel_nach_hash(team_hash) == s_team)
+        speicher.team_loeschen(org.id, "probe-zwei")
+        schritt("team loeschen nimmt team-schluessel mit", speicher.team(org.id, "probe-zwei") is None
+                and speicher.schluessel_nach_hash(team_hash) is None
+                and speicher.regel(org.id, "key", s_team.id) == Regel("key")
+                and [t.kurzname for t in speicher.teams(org.id)] == ["probe-team"])
+
         s_org = speicher.schluessel_anlegen(org.id, "probe-org", hashes[0], None)
         s_m = speicher.schluessel_anlegen(org.id, "probe-mitglied", hashes[1], k1)
         schritt("schluessel anlegen", s_org.konto_kennung is None and s_m.konto_kennung == k1)
@@ -187,6 +254,9 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
                 and speicher.regel(org.id, "key", s_m.id) == Regel("key")
                 and speicher.regel(org.id, "member", k1) == Regel("member")
                 and speicher.einladung_nach_hash(hashes[3]) is None
+                and speicher.kanaele(org.id) == []
+                and speicher.team_mitglieder(org.id, "probe-team") == []
+                and speicher.kanal_code_nach_hash(org.id, code_hashes[1]) is None
                 and speicher.mitglied(org.id, k2) is not None)
 
         speicher.organisation_loeschen(org.id)

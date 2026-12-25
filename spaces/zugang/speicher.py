@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, Protocol, Sequence
 
+from spaces.zugang.kanaele import KANAELE, NUMMER, TELEGRAM_KENNUNG
 from spaces.zugang.regeln import Ebene, Regel
 
 # Spalten je Tabelle; ein Test haelt diese Liste und db/001_zugang.sql samt db/002_ueber_marke.sql
@@ -56,6 +57,23 @@ def kurzname_pruefen(kurzname: str, art: str) -> None:
         raise KurznameUngueltig("Ungueltiger Kurzname")
 
 
+def team_kurzname_pruefen(kurzname: str) -> None:
+    """Wirft KurznameUngueltig, wo die Datenbank den Kurznamen eines Teams ablehnen wuerde."""
+    if not TEAM_KURZNAME.fullmatch(kurzname or ""):
+        raise KurznameUngueltig("Ungueltiger Kurzname")
+
+
+def kanal_pruefen(kanal: str, kennung: str) -> None:
+    """Wirft ValueError, wo die Pruefung mitglied_kanal_form der Datenbank ablehnen wuerde.
+
+    Vorher in Python, damit die Datenbank die Zeile nie ablehnt: Ihre Meldung nennt die ganze Zeile,
+    also die Nummer. Diese Meldung nennt weder Kanal noch Kennung.
+    """
+    muster = dict(zip(KANAELE, (NUMMER, TELEGRAM_KENNUNG))).get(kanal)
+    if muster is None or not isinstance(kennung, str) or not muster.fullmatch(kennung):
+        raise ValueError("Ungueltige Kennung")
+
+
 class GibtEsSchon(Exception):
     """Kurzname, Mitglied oder Hash ist schon vergeben."""
 
@@ -88,6 +106,32 @@ class Schluessel:
     org_id: str
     name: str
     konto_kennung: str | None
+    team_auskunft: str | None = None    # Team-Schluessel: Kurzname genau eines Teams, sonst None
+
+
+@dataclass(frozen=True)
+class Team:
+    org_id: str
+    kurzname: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Kanal:
+    org_id: str
+    konto_kennung: str
+    kanal: str              # 'whatsapp' oder 'telegram'
+    kennung: str            # Nummer +49... oder Telegram-Kennung: persoenliche Daten, nie ins Log
+    bestaetigt_am: float    # Sekunden seit 1970
+
+
+@dataclass(frozen=True)
+class KanalCode:
+    id: str
+    org_id: str
+    konto_kennung: str
+    gueltig_bis: float      # Sekunden seit 1970
+    verbraucht: bool
 
 
 @dataclass(frozen=True)
@@ -117,7 +161,8 @@ class Speicher(Protocol):
     def schluessel_nach_hash(self, sha256: str) -> Schluessel | None: ...
     def schluessel_nach_id(self, org_id: str, schluessel_id: str) -> Schluessel | None: ...
     def schluessel_liste(self, org_id: str) -> list[Schluessel]: ...
-    def schluessel_anlegen(self, org_id: str, name: str, sha256: str, konto_kennung: str | None) -> Schluessel: ...
+    def schluessel_anlegen(self, org_id: str, name: str, sha256: str, konto_kennung: str | None,
+                           team_auskunft: str | None = None) -> Schluessel: ...
     def schluessel_widerrufen(self, org_id: str, schluessel_id: str) -> None: ...
     def regel(self, org_id: str, ebene: Ebene, betrifft: str) -> Regel: ...
     def regel_setzen(self, org_id: str, ebene: Ebene, betrifft: str, gesperrt: bool | None,
@@ -129,6 +174,22 @@ class Speicher(Protocol):
                           jetzt: float, nur_ohne_admin: bool = False) -> None: ...
     def einladung_verbrauchen(self, einladung_id: str, jetzt: float) -> bool: ...
     def einladung_freigeben(self, einladung_id: str, admin_vorher: bool) -> bool: ...
+    def team(self, org_id: str, kurzname: str) -> Team | None: ...
+    def teams(self, org_id: str) -> list[Team]: ...
+    def team_anlegen(self, org_id: str, kurzname: str, name: str) -> Team: ...
+    def team_umbenennen(self, org_id: str, kurzname: str, name: str) -> None: ...
+    def team_loeschen(self, org_id: str, kurzname: str) -> None: ...
+    def team_mitglieder(self, org_id: str, kurzname: str) -> list[str]: ...
+    def team_mitglied_setzen(self, org_id: str, kurzname: str, konto_kennung: str) -> None: ...
+    def team_mitglied_entfernen(self, org_id: str, kurzname: str, konto_kennung: str) -> None: ...
+    def kanaele(self, org_id: str) -> list[Kanal]: ...
+    def kanal_setzen(self, org_id: str, konto_kennung: str, kanal: str, kennung: str, jetzt: float) -> None: ...
+    def kanal_entfernen(self, org_id: str, konto_kennung: str, kanal: str) -> None: ...
+    def kanal_code_anlegen(self, org_id: str, konto_kennung: str, sha256: str, gueltig_bis: float,
+                           jetzt: float) -> None: ...
+    def kanal_code_nach_hash(self, org_id: str, sha256: str) -> KanalCode | None: ...
+    def telegram_verknuepfen(self, org_id: str, code_id: str, konto_kennung: str, kennung: str,
+                             jetzt: float) -> bool: ...
 
 
 def kette_von(speicher: Speicher, org_id: str, konto_kennung: str | None,
@@ -292,7 +353,8 @@ class PgSpeicher:
                 self._einladungen_entwerten(conn, konto_kennung)
 
     def mitglied_loeschen(self, org_id: str, konto_kennung: str) -> None:
-        # Schluessel und Einladungen des Mitglieds fallen ueber den Fremdschluessel mit weg.
+        # Schluessel, Einladungen, Team-Zuordnungen, Kanaele und Codes des Mitglieds fallen ueber den
+        # Fremdschluessel mit weg.
         with self._pool.connection() as conn:
             conn.execute(
                 "delete from zugang.regel where org_id = %s::uuid and ebene = 'key' and betrifft in"
@@ -308,29 +370,33 @@ class PgSpeicher:
     # --- Schluessel -----------------------------------------------------------------------
     @staticmethod
     def _schluessel(z: tuple | None) -> Schluessel | None:
-        return Schluessel(str(z[0]), str(z[1]), z[2], str(z[3]) if z[3] is not None else None) if z else None
+        """Zeile (id, org_id, name, konto_kennung, team_auskunft) als Schluessel."""
+        if not z:
+            return None
+        return Schluessel(str(z[0]), str(z[1]), z[2], str(z[3]) if z[3] is not None else None, z[4])
 
     def schluessel_nach_hash(self, sha256: str) -> Schluessel | None:
         return self._schluessel(self._eine(
-            "select id, org_id, name, konto_kennung from zugang.schluessel"
+            "select id, org_id, name, konto_kennung, team_auskunft from zugang.schluessel"
             " where sha256 = %s and widerrufen_am is null", (sha256,)))
 
     def schluessel_nach_id(self, org_id: str, schluessel_id: str) -> Schluessel | None:
         return self._schluessel(self._eine(
-            "select id, org_id, name, konto_kennung from zugang.schluessel"
+            "select id, org_id, name, konto_kennung, team_auskunft from zugang.schluessel"
             " where org_id = %s::uuid and id = %s::uuid and widerrufen_am is null", (org_id, schluessel_id)))
 
     def schluessel_liste(self, org_id: str) -> list[Schluessel]:
         zeilen = self._alle(
-            "select id, org_id, name, konto_kennung from zugang.schluessel"
+            "select id, org_id, name, konto_kennung, team_auskunft from zugang.schluessel"
             " where org_id = %s::uuid and widerrufen_am is null order by angelegt_am", (org_id,))
         return [self._schluessel(z) for z in zeilen]  # type: ignore[misc]
 
-    def schluessel_anlegen(self, org_id: str, name: str, sha256: str, konto_kennung: str | None) -> Schluessel:
+    def schluessel_anlegen(self, org_id: str, name: str, sha256: str, konto_kennung: str | None,
+                           team_auskunft: str | None = None) -> Schluessel:
         z = self._einmalig(lambda: self._eine(
-            "insert into zugang.schluessel (org_id, name, sha256, konto_kennung)"
-            " values (%s::uuid, %s, %s, %s::uuid) returning id, org_id, name, konto_kennung",
-            (org_id, name, sha256, konto_kennung)))
+            "insert into zugang.schluessel (org_id, name, sha256, konto_kennung, team_auskunft)"
+            " values (%s::uuid, %s, %s, %s::uuid, %s) returning id, org_id, name, konto_kennung, team_auskunft",
+            (org_id, name, sha256, konto_kennung, team_auskunft)))
         return self._schluessel(z)  # type: ignore[return-value]
 
     def schluessel_widerrufen(self, org_id: str, schluessel_id: str) -> None:
@@ -421,3 +487,110 @@ class PgSpeicher:
                 return False
             conn.execute("update zugang.einladung set verbraucht_am = null where id = %s::uuid", (einladung_id,))
             return True
+
+    # --- Team -----------------------------------------------------------------------------
+    def team(self, org_id: str, kurzname: str) -> Team | None:
+        z = self._eine("select org_id, kurzname, name from zugang.team where org_id = %s::uuid and kurzname = %s",
+                       (org_id, kurzname))
+        return Team(str(z[0]), z[1], z[2]) if z else None
+
+    def teams(self, org_id: str) -> list[Team]:
+        zeilen = self._alle("select org_id, kurzname, name from zugang.team where org_id = %s::uuid"
+                            " order by kurzname", (org_id,))
+        return [Team(str(z[0]), z[1], z[2]) for z in zeilen]
+
+    def team_anlegen(self, org_id: str, kurzname: str, name: str) -> Team:
+        team_kurzname_pruefen(kurzname)
+        self._einmalig(lambda: self._tun(
+            "insert into zugang.team (org_id, kurzname, name) values (%s::uuid, %s, %s)", (org_id, kurzname, name)))
+        return Team(org_id, kurzname, name)
+
+    def team_umbenennen(self, org_id: str, kurzname: str, name: str) -> None:
+        self._tun("update zugang.team set name = %s where org_id = %s::uuid and kurzname = %s",
+                  (name, org_id, kurzname))
+
+    def team_loeschen(self, org_id: str, kurzname: str) -> None:
+        # Zuerst die Regeln der Team-Schluessel, dann das Team; Zuordnungen und Team-Schluessel per Kaskade.
+        with self._pool.connection() as conn:
+            conn.execute(
+                "delete from zugang.regel where org_id = %s::uuid and ebene = 'key' and betrifft in"
+                " (select id::text from zugang.schluessel where org_id = %s::uuid and team_auskunft = %s)",
+                (org_id, org_id, kurzname))
+            conn.execute("delete from zugang.team where org_id = %s::uuid and kurzname = %s", (org_id, kurzname))
+
+    def team_mitglieder(self, org_id: str, kurzname: str) -> list[str]:
+        zeilen = self._alle("select konto_kennung from zugang.team_mitglied where org_id = %s::uuid and team = %s"
+                            " order by konto_kennung", (org_id, kurzname))
+        return [str(z[0]) for z in zeilen]
+
+    def team_mitglied_setzen(self, org_id: str, kurzname: str, konto_kennung: str) -> None:
+        self._tun("insert into zugang.team_mitglied (org_id, team, konto_kennung) values (%s::uuid, %s, %s::uuid)"
+                  " on conflict do nothing", (org_id, kurzname, konto_kennung))
+
+    def team_mitglied_entfernen(self, org_id: str, kurzname: str, konto_kennung: str) -> None:
+        self._tun("delete from zugang.team_mitglied where org_id = %s::uuid and team = %s"
+                  " and konto_kennung = %s::uuid", (org_id, kurzname, konto_kennung))
+
+    # --- Kanal ----------------------------------------------------------------------------
+    def kanaele(self, org_id: str) -> list[Kanal]:
+        zeilen = self._alle(
+            "select org_id, konto_kennung, kanal, kennung, extract(epoch from bestaetigt_am)"
+            " from zugang.mitglied_kanal where org_id = %s::uuid order by konto_kennung, kanal", (org_id,))
+        return [Kanal(str(z[0]), str(z[1]), z[2], z[3], float(z[4])) for z in zeilen]
+
+    def kanal_setzen(self, org_id: str, konto_kennung: str, kanal: str, kennung: str, jetzt: float) -> None:
+        # Ersetzt je Mitglied und Kanal. Gehoert die Kennung schon einem anderen Konto (auch in einer anderen
+        # Organisation), scheitert der Satz an UNIQUE (kanal, kennung): GibtEsSchon, ohne die Meldung der
+        # Datenbank, denn die nennt die Kennung.
+        kanal_pruefen(kanal, kennung)
+        self._einmalig(lambda: self._tun(
+            "insert into zugang.mitglied_kanal (org_id, konto_kennung, kanal, kennung, bestaetigt_am)"
+            " values (%s::uuid, %s::uuid, %s, %s, to_timestamp(%s))"
+            " on conflict (org_id, konto_kennung, kanal) do update set kennung = excluded.kennung,"
+            " bestaetigt_am = excluded.bestaetigt_am", (org_id, konto_kennung, kanal, kennung, jetzt)))
+
+    def kanal_entfernen(self, org_id: str, konto_kennung: str, kanal: str) -> None:
+        self._tun("delete from zugang.mitglied_kanal where org_id = %s::uuid and konto_kennung = %s::uuid"
+                  " and kanal = %s", (org_id, konto_kennung, kanal))
+
+    # --- Verknuepfungs-Code ---------------------------------------------------------------
+    def kanal_code_anlegen(self, org_id: str, konto_kennung: str, sha256: str, gueltig_bis: float,
+                           jetzt: float) -> None:
+        # Ein neuer Code macht jeden offenen desselben Mitglieds ungueltig.
+        with self._pool.connection() as conn:
+            conn.execute(
+                "update zugang.kanal_code set verbraucht_am = to_timestamp(%s)"
+                " where org_id = %s::uuid and konto_kennung = %s::uuid and verbraucht_am is null",
+                (jetzt, org_id, konto_kennung))
+            conn.execute(
+                "insert into zugang.kanal_code (org_id, konto_kennung, sha256, gueltig_bis)"
+                " values (%s::uuid, %s::uuid, %s, to_timestamp(%s))", (org_id, konto_kennung, sha256, gueltig_bis))
+
+    def kanal_code_nach_hash(self, org_id: str, sha256: str) -> KanalCode | None:
+        z = self._eine(
+            "select id, org_id, konto_kennung, extract(epoch from gueltig_bis), verbraucht_am is not null"
+            " from zugang.kanal_code where org_id = %s::uuid and sha256 = %s", (org_id, sha256))
+        return KanalCode(str(z[0]), str(z[1]), str(z[2]), float(z[3]), bool(z[4])) if z else None
+
+    def telegram_verknuepfen(self, org_id: str, code_id: str, konto_kennung: str, kennung: str,
+                             jetzt: float) -> bool:
+        # Beide Saetze in einer Verbindung und damit einer Transaktion: Scheitert der insert an einer schon
+        # vergebenen Kennung, rollt das update mit zurueck und der Code bleibt offen (GibtEsSchon).
+        kanal_pruefen("telegram", kennung)
+
+        def tun() -> bool:
+            with self._pool.connection() as conn:
+                verbraucht = conn.execute(
+                    "update zugang.kanal_code set verbraucht_am = to_timestamp(%s) where org_id = %s::uuid"
+                    " and id = %s::uuid and konto_kennung = %s::uuid and verbraucht_am is null"
+                    " and gueltig_bis > to_timestamp(%s) returning id",
+                    (jetzt, org_id, code_id, konto_kennung, jetzt))
+                if verbraucht.fetchone() is None:
+                    return False
+                conn.execute(
+                    "insert into zugang.mitglied_kanal (org_id, konto_kennung, kanal, kennung, bestaetigt_am)"
+                    " values (%s::uuid, %s::uuid, 'telegram', %s, to_timestamp(%s))"
+                    " on conflict (org_id, konto_kennung, kanal) do update set kennung = excluded.kennung,"
+                    " bestaetigt_am = excluded.bestaetigt_am", (org_id, konto_kennung, kennung, jetzt))
+                return True
+        return self._einmalig(tun)

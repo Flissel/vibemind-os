@@ -61,7 +61,7 @@ _SQL_WORTE = {
     "set", "delete", "join", "on", "is", "not", "null", "in", "conflict", "do", "excluded", "now",
     "to_timestamp", "extract", "epoch", "text", "uuid", "zugang", "s", "o", "m",
     "case", "when", "then", "end", "for", "no", "key", "else", "any", "array_append", "array_remove",
-    "array", "coalesce",
+    "array", "coalesce", "nothing",
 }
 
 
@@ -221,3 +221,35 @@ def test_ernennung_und_einladung_laufen_unter_derselben_kontosperre():
         rumpf = inspect.getsource(getattr(speicher.PgSpeicher, methode))
         assert "self._konto_sperren(conn, " in rumpf, methode
     assert quelle.count("self._konto_sperren(conn, ") == 4
+
+
+def test_telegram_verknuepfen_in_einer_transaktion():
+    # Code verbrauchen und Kanal setzen in einer Verbindung; eine UniqueViolation im insert rollt das update mit zurueck.
+    verbrauchen = ("update zugang.kanal_code set verbraucht_am = to_timestamp(%s) where org_id = %s::uuid and id = %s::uuid"
+                   " and konto_kennung = %s::uuid and verbraucht_am is null and gueltig_bis > to_timestamp(%s) returning id")
+    setzen = ("insert into zugang.mitglied_kanal (org_id, konto_kennung, kanal, kennung, bestaetigt_am)"
+              " values (%s::uuid, %s::uuid, 'telegram', %s, to_timestamp(%s))"
+              " on conflict (org_id, konto_kennung, kanal) do update set kennung = excluded.kennung,"
+              " bestaetigt_am = excluded.bestaetigt_am")
+    assert _saetze_von("telegram_verknuepfen") == [verbrauchen, setzen]
+    assert "self._einmalig(" in inspect.getsource(speicher.PgSpeicher.telegram_verknuepfen)
+
+
+def test_kanal_fehler_nennen_die_kennung_nie():
+    assert "self._einmalig(" in inspect.getsource(speicher.PgSpeicher.kanal_setzen)
+    assert "raise GibtEsSchon() from None" in inspect.getsource(speicher.PgSpeicher._einmalig)
+
+
+def test_team_loeschen_raeumt_die_regeln_der_schluessel():
+    assert _saetze_von("team_loeschen") == [
+        "delete from zugang.regel where org_id = %s::uuid and ebene = 'key' and betrifft in"
+        " (select id::text from zugang.schluessel where org_id = %s::uuid and team_auskunft = %s)",
+        "delete from zugang.team where org_id = %s::uuid and kurzname = %s"]
+
+
+def test_jede_abfrage_der_schluessel_liest_die_team_auskunft():
+    lesen = [s for s in sql_saetze() if re.match(r"select .* from zugang\.schluessel", s) or
+             s.startswith("insert into zugang.schluessel")]
+    assert len(lesen) == 4
+    for satz in lesen:
+        assert re.search(r"(select|returning) id, org_id, name, konto_kennung, team_auskunft\b", satz), satz
