@@ -330,3 +330,30 @@ def test_live_elftes_reel_kommt_dran(pg, api, monkeypatch):
         assert r.json()["ok"] is True, r.json()
     angeboten = [s["kennung"] for s in api.get("/api/verteiler/arbeiter/stuecke?limit=10").json()["stuecke"]]
     assert ids[10] in angeboten and not set(ids[:10]) & set(angeboten)
+
+
+# ---------------------------------------------------------------- Behebungsrunde 2
+
+def test_live_tagesgrenze_schon_beim_anbieten(pg, api, monkeypatch):
+    """Grenze erreicht: nach dem Reel, das sie voll macht, bietet /stuecke der Marke heute kein neues an; mit einer
+    um eins hoeheren Grenze schon."""
+    _nur(monkeypatch, "reel")
+    ids = [f"{0xc0000000 + n:08x}-7777-7777-7777-777777777777" for n in range(2)]
+    # Reels anderer Tests (ihre Dateien liegen in deren Ordnern) aus dem Weg; die Grenze relativ zu heute
+    pg.roh("UPDATE marketing.video_auftraege SET archiviert = true WHERE id::text NOT IN "
+           f"('{ids[0]}', '{ids[1]}');")
+    heute = int(pg.roh("SELECT count(DISTINCT quelle) FROM marketing.versandauftraege WHERE "
+                       "left(quelle, 18) = 'verteiler:marke_a:' AND (created_at AT TIME ZONE 'Europe/Berlin')::date "
+                       "= (now() AT TIME ZONE 'Europe/Berlin')::date;").strip())
+    monkeypatch.setenv("MARKETING_VERTEILER_TAG_JE_MARKE", str(heute + 1))
+    for vid in ids:
+        datei = f"vid-{vid[:8]}-live.mp4"
+        pg.roh(_video_sql(vid, datei, BRIEFING, "Reel"))
+        _ablegen(api.ordner, datei)
+        medien_mandant.zuordnen([datei], "marke_a")
+    r = api.post("/api/verteiler/arbeiter/abgeben", json={"art": "reel", "kennung": ids[0], "kanal": "mastodon_post",
+                                                         "nachricht": "Text eins", "betreff": "Reel"})
+    assert r.json()["ok"] is True, r.json()
+    assert api.get("/api/verteiler/arbeiter/stuecke?limit=10").json() == {"stuecke": []}
+    monkeypatch.setenv("MARKETING_VERTEILER_TAG_JE_MARKE", str(heute + 2))
+    assert [s["kennung"] for s in api.get("/api/verteiler/arbeiter/stuecke?limit=10").json()["stuecke"]] == [ids[1]]

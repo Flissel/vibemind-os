@@ -247,10 +247,29 @@ FESTE_GRUENDE = ("aus", "unbekannt", "kanal_nicht_erlaubt", "zu_lang", "schon_da
 # (Tag, Art, Kennung, Kanal): Absagen der API fuer heute gemerkt (7.9) - kein neuer Versuch bis morgen oder bis
 # zum Neustart des Arbeiters. Nur der eine Arbeiter schreibt hier, ein Durchlauf zur Zeit.
 GEMERKT: set[tuple[str, str, str, str]] = set()
+# (Tag, Marke): die API hat heute "tagesgrenze" gesagt - bis zum Tageswechsel kein Modellaufruf mehr fuer die Marke
+GRENZE_ERREICHT: set[tuple[str, str]] = set()
+ZONE = "Europe/Berlin"          # wie die Tagesgrenze der API (api/verteiler.ZONE)
 
 
 def _heute() -> str:
-    return _dt.date.today().isoformat()
+    """Der Tag in Europe/Berlin - derselbe Tag, an dem die API ihre Tagesgrenze zaehlt."""
+    try:
+        from zoneinfo import ZoneInfo
+        return _dt.datetime.now(ZoneInfo(ZONE)).date().isoformat()
+    except Exception:  # noqa: BLE001 - ohne Zeitzonendaten der lokale Tag
+        return _dt.date.today().isoformat()
+
+
+def _grenze_merken(marke: str) -> None:
+    heute = _heute()
+    for alt in [g for g in GRENZE_ERREICHT if g[0] != heute]:
+        GRENZE_ERREICHT.discard(alt)
+    GRENZE_ERREICHT.add((heute, marke))
+
+
+def _an_der_grenze(marke: str) -> bool:
+    return (_heute(), marke) in GRENZE_ERREICHT
 
 
 def _gemerkt(art: str, kennung: str, kanal: str) -> bool:
@@ -317,7 +336,8 @@ def verteiler_runde(vapi, fragen=shim_fragen, marke=marke_laden, warte=time.slee
     """Hoechstens ein Stueck: Texte fuer alle offenen Kanaele (ein Modellaufruf, sonst Ersatz), je Kanal abgeben,
     danach abgeschlossen melden. Rueckgabe leer | verteilt | fehler. Protokolliert nie Texte."""
     try:
-        st = next((s for s in vapi.stuecke(STUECKE_JE_RUNDE) if isinstance(s, dict) and _offene(s)), None)
+        st = next((s for s in vapi.stuecke(STUECKE_JE_RUNDE) if isinstance(s, dict) and _offene(s)
+                   and not _an_der_grenze(str(s.get("marke") or ""))), None)
         if st is None:
             return "leer"
         art, kennung = str(st.get("art")), str(st.get("kennung"))
@@ -352,6 +372,8 @@ def verteiler_runde(vapi, fragen=shim_fragen, marke=marke_laden, warte=time.slee
             LOG.warning("Abgabe ohne Auftrag (%s): art=%s kennung=%s kanal=%s", _grund_fuer_log(grund), art,
                         kennung, kanal)
             if grund in ("aus", "tagesgrenze"):
+                if grund == "tagesgrenze":
+                    _grenze_merken(str(st.get("marke") or ""))
                 aufhoeren = True
                 break
             if grund == "schon_da":

@@ -280,6 +280,12 @@ abgebrochene Stücke, Podcast-Folgen. Nur Stücke, die **nach dem Stichtag** fer
    und Doppelung und ruft in **einer** Abfrage
    `CASE WHEN <schon da> THEN … WHEN <Grenze> THEN … ELSE marketing.versandauftrag_anlegen(…) END`.
    `quelle = verteiler:<marke>:<art>:<kennung>`, `kampagne` = Name der Kampagne, wenn es eine gibt.
+   **Behebungsrunde:** Die Tagesgrenze greift schon vor dem Modellaufruf. `GET /stuecke` bietet einer Marke, die
+   heute ihre Grenze erreicht hat, nur noch angefangene Stücke an (dieselbe Zählung wie hier). Sagt `abgeben`
+   trotzdem `tagesgrenze`, merkt sich der Arbeiter die Marke bis zum Tageswechsel (Europe/Berlin) und fragt für sie
+   das Modell nicht mehr. Ein Treffer der 24-Stunden-Wiederholung legt keinen Auftrag mit der `quelle` an; der
+   Arbeiter merkt sich diesen Kanal des Stücks bis zum Tageswechsel als erledigt (ohne neue Spalte geht es nicht
+   anders, nach einem Neustart des Arbeiters fragt er einmal neu).
 5. Bei `auftrag` setzt `POST /api/verteiler/arbeiter/abgeschlossen` danach `erzeugt → wartet_freigabe`
    (`auftrag.stand_setzen`, `096:182-204`). Sobald keiner seiner Versandaufträge mehr `offen` ist, setzt die API beim
    nächsten Lesen `wartet_freigabe → fertig`.

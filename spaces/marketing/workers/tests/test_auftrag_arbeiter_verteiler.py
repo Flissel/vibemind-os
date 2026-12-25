@@ -23,8 +23,10 @@ MODELL = json.dumps({"bluesky_post": {"nachricht": "Geheimer Modelltext Bluesky"
 @pytest.fixture(autouse=True)
 def _frisches_gedaechtnis():
     aa.GEMERKT.clear()
+    aa.GRENZE_ERREICHT.clear()
     yield
     aa.GEMERKT.clear()
+    aa.GRENZE_ERREICHT.clear()
 
 
 class Vapi:
@@ -210,11 +212,46 @@ def test_verteiler_runde_alle_kanaele_gemerkt_stueck_wird_uebersprungen():
     assert ("abgeschlossen", "textbeitrag", anderes["kennung"]) in zweite.aufrufe
 
 
-def test_verteiler_runde_tagesgrenze_hoert_auf():
+def test_verteiler_runde_tagesgrenze_hoert_auf(monkeypatch):
+    """Behebungsrunde 2: nach der Absage tagesgrenze merkt sich der Arbeiter die Marke bis zum Tageswechsel
+    (Europe/Berlin) und fragt fuer sie das Modell nicht mehr; die Kanaele selbst merkt er nicht (morgen wieder)."""
+    monkeypatch.setattr(aa, "_heute", lambda: "2026-12-25")
     vapi = Vapi([STUECK], antworten={"bluesky_post": {"ok": False, "grund": "tagesgrenze"}})
-    assert runde(vapi, Claude(MODELL)) == "leer"
+    claude = Claude(MODELL, MODELL)
+    assert runde(vapi, claude) == "leer"
     assert vapi.namen() == ["stuecke", "abgeben"]
-    assert aa.GEMERKT == set()                                     # morgen wieder
+    assert aa.GEMERKT == set() and aa.GRENZE_ERREICHT == {("2026-12-25", "marke-a")}
+    monkeypatch.setattr(aa, "_heute", lambda: "2026-12-26")
+    vapi.aufrufe.clear()
+    runde(vapi, claude)
+    assert len(claude.fragen) == 2 and "abgeben" in vapi.namen()  # neuer Tag: wieder versucht
+
+
+def test_verteiler_runde_an_der_tagesgrenze_fuenf_takte_ohne_modellaufruf(monkeypatch):
+    monkeypatch.setattr(aa, "_heute", lambda: "2026-12-25")
+    vapi = Vapi([STUECK], antworten={"bluesky_post": {"ok": False, "grund": "tagesgrenze"}})
+    claude = Claude(*([MODELL] * 10))
+    runde(vapi, claude)                                             # die erste Absage kostet den einen Aufruf
+    vor = len(claude.fragen)
+    vapi.aufrufe.clear()
+    for _ in range(5):
+        assert runde(vapi, claude) == "leer"
+    assert len(claude.fragen) == vor and "abgeben" not in vapi.namen()
+    andere = {**STUECK, "marke": "marke-b", "kennung": "0123abcd-5555-5555-5555-555555555555"}
+    vapi._stuecke = [STUECK, andere]                                # eine andere Marke ist nicht betroffen
+    vapi.antworten.clear()
+    assert runde(vapi, claude) == "verteilt" and len(claude.fragen) == vor + 1
+
+
+def test_heute_ist_der_tag_in_berlin(monkeypatch):
+    import datetime as dt
+
+    class Uhr(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt.datetime(2026, 12, 25, 23, 30, tzinfo=dt.timezone.utc).astimezone(tz)
+    monkeypatch.setattr(aa._dt, "datetime", Uhr)
+    assert aa._heute() == "2026-12-26"                              # 23:30 UTC ist in Berlin schon der 26.
 
 
 def test_verteiler_runde_schon_da_ist_kein_fehler():

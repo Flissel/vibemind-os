@@ -221,7 +221,10 @@ def _verteilt(art: str, kopf: str, datei: str | None = None, dauer: str | None =
     Datei, und auf den das Medium nicht nachweislich unpassend ist (in SQL sicher pruefbar ist nur die Dauer; die
     Groesse liegt auf der Platte). So belegen schon verteilte Stuecke nie die KANDIDATEN_MAX Plaetze.
     Sortierschluessel: Stuecke ohne jeden eigenen Versandauftrag zuerst - Stuecke, die die Bedingung nur wegen einer
-    Groessengrenze nicht verlassen, verdraengen kein unberuehrtes."""
+    Groessengrenze nicht verlassen, verdraengen kein unberuehrtes.
+    Tagesgrenze (Behebungsrunde 2): hat die Marke heute schon tag_je_marke() verschiedene quellen abgegeben, kommt
+    nur ein angefangenes Stueck (eigener Auftrag vorhanden) - dieselbe Zaehlung wie in _abgeben_sql, damit der
+    Arbeiter nie fuer ein Stueck das Modell fragt, das abgeben danach mit tagesgrenze absagt."""
     q = f"'{QUELLE}:' || {kopf}.mandant || ':{art}:' || {kopf}.id::text"
     faelle = " ".join(
         f"WHEN {lit(n)} THEN ARRAY[" + ", ".join(lit(k) for k in kanaele.ARTEN.get(art, ()) if k in m.kanaele)
@@ -240,7 +243,11 @@ def _verteilt(art: str, kopf: str, datei: str | None = None, dauer: str | None =
                  "AND NOT EXISTS (SELECT 1 FROM marketing.versandauftraege x WHERE x.kanal = w.kanal "
                  f"AND (x.quelle = {q}{mit_datei})))")
     schluessel = f"EXISTS (SELECT 1 FROM marketing.versandauftraege x WHERE x.quelle = {q})"
-    return bedingung, schluessel
+    vorsatz = f"'{QUELLE}:' || {kopf}.mandant || ':'"
+    grenze = (f"({schluessel} OR (SELECT count(DISTINCT x.quelle) FROM marketing.versandauftraege x WHERE "
+              f"left(x.quelle, length({vorsatz})) = {vorsatz} AND {_heute_sql('x.created_at')}) "
+              f"< {int(tag_je_marke())})")
+    return f"{bedingung} AND {grenze}", schluessel
 
 
 def _plan_sql(arten, limit: int, marken_namen, pid: str | None = None, mit_grenze: bool = True,
@@ -686,7 +693,7 @@ def stuecke(limit: int = Query(1, ge=1, le=10), x_bild_key: str | None = Header(
     Kanaele. Leer, wenn der Schalter aus ist, der Stichtag fehlt oder keine Marke eingerichtet ist;
     Textbeitraege nur, wenn auch die Kalender-Ausfuehrung an ist."""
     _bild_schluessel(x_bild_key)
-    if not verteiler_an() or stichtag() is None or not marken():
+    if not verteiler_an() or stichtag() is None or not marken() or tag_je_marke() <= 0:
         return {"stuecke": []}
     gefunden: list[dict] = []
     for art in REIHENFOLGE:

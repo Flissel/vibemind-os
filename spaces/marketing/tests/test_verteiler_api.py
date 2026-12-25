@@ -718,3 +718,29 @@ def test_stuecke_reel_youtube_zu_lang_zaehlt_nicht_als_offen(db, c, nur, monkeyp
     stuecke(c)
     assert "CASE w.kanal WHEN 'youtube_post' THEN (v.dauer_s IS NULL OR NOT (v.dauer_s > 0 AND v.dauer_s <= 180))" \
         in db.sql[0]
+
+
+# ---------------------------------------------------------------- Behebungsrunde 2: Tagesgrenze vor dem Modell
+
+def test_stuecke_marke_an_der_tagesgrenze_nur_angefangene(db, c, nur, monkeypatch):
+    """Eine Marke, die heute schon tag_je_marke() verschiedene Stuecke abgegeben hat, bekommt kein neues angeboten
+    (der Arbeiter wuerde sonst das Modell fragen und dann tagesgrenze hoeren); ein angefangenes geht weiter."""
+    nur("reel")
+    monkeypatch.setenv("MARKETING_VERTEILER_TAG_JE_MARKE", "2")
+    db.antworten = [[]]
+    stuecke(c)
+    sql = db.sql[0]
+    q = "'verteiler:' || v.mandant || ':reel:' || v.id::text"
+    vorsatz = "'verteiler:' || v.mandant || ':'"
+    assert (f"(EXISTS (SELECT 1 FROM marketing.versandauftraege x WHERE x.quelle = {q}) OR "
+            f"(SELECT count(DISTINCT x.quelle) FROM marketing.versandauftraege x WHERE "
+            f"left(x.quelle, length({vorsatz})) = {vorsatz} AND (x.created_at AT TIME ZONE 'Europe/Berlin')::date = "
+            "(now() AT TIME ZONE 'Europe/Berlin')::date) < 2)") in sql
+
+
+def test_stuecke_tagesgrenze_null_nichts(db, c, nur, monkeypatch):
+    nur("reel")
+    monkeypatch.setenv("MARKETING_VERTEILER_TAG_JE_MARKE", "0")
+    db.antworten = [[]]
+    assert stuecke(c).json() == {"stuecke": []}
+    assert db.sql == [] or " AND FALSE" in db.sql[0]
