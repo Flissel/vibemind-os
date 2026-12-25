@@ -159,8 +159,9 @@ wartet die Auswahl bis zum nächsten Tag und scheitert nach 7 solchen Abweisunge
 gescheitert, zurückgenommen; eine Auswahl, die 28 Tage nach ihrem Beginn nicht abgeschlossen ist, wird mit Satz beendet) löscht der Arbeiter
 Transkript, Standbilder und Fassungen außer `messwerte.json`; Messung, `quelle.json` und Bauanleitung bleiben. Bei
 einer Zurücknahme geschieht das sofort, die Fassungen gehen ganz; eine Meldung aufs Handy gibt es dafür nicht.
-Zurückgenommen ist eine Auswahl erst, wenn ihre Datei beim Wiederlesen nach einer kurzen Pause oder zwei Durchgänge
-in Folge fehlt; eine unlesbare oder halbe Datei heißt „wartet“.
+Zurückgenommen ist eine Auswahl erst, wenn ihre Datei in zwei Durchgängen in Folge fehlt; fehlt sie mitten im Schritt,
+wartet die Übernahme, ohne etwas zu löschen. Eine unlesbare oder halbe Datei heißt „wartet“. Die Stand-Notiz zeigt
+eine zurückgenommene Auswahl 7 Tage lang.
 
 ## Rückweg
 

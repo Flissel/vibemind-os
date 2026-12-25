@@ -1010,12 +1010,68 @@ def test_kurz_fehlende_datei_ist_nicht_zurueckgenommen(welt: Welt, monkeypatch: 
     assert welt.pausen == [ablauf.WIEDERLESEN_S]
 
 
-def test_fehlt_auch_beim_wiederlesen_ist_zurueckgenommen(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_fehlt_mitten_im_schritt_wartet_ohne_loeschen(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                      tmp_path: Path) -> None:
+    """Nachpruefung F: mitten im Schritt ist eine fehlende Datei „wartet“; zurueckgenommen erst, wenn sie auch im
+    naechsten Durchgang fehlt (zwei Durchgaenge in Folge)."""
     datei = welt.waehlen()
-    welt.nach_holen = datei.unlink
+    beiseite = tmp_path / "beiseite.json"
+    welt.nach_holen = lambda: datei.replace(beiseite)
     welt.lauf(monkeypatch)
-    assert welt.zustand()["stand"] == "zurückgenommen" and welt.pausen == [ablauf.WIEDERLESEN_S]
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["satz"] == ablauf.SATZ_FEHLT_GERADE
     assert "fragen" not in welt.schritte
+    eintrag = _katalog_eintrag(welt)
+    assert (eintrag / "transkript.json").exists()            # nichts geloescht
+    welt.nach_holen = None
+    welt.lauf(monkeypatch)                                    # fehlt auch jetzt: zweiter Durchgang in Folge
+    assert welt.zustand()["stand"] == "zurückgenommen"
+    assert not (eintrag / "transkript.json").exists()
+
+
+def test_fehlt_mitten_im_schritt_und_kommt_wieder(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                  tmp_path: Path) -> None:
+    datei = welt.waehlen()
+    beiseite = tmp_path / "beiseite.json"
+    welt.nach_holen = lambda: datei.replace(beiseite)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"
+    welt.nach_holen = None
+    beiseite.replace(datei)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and welt.anleitung().exists()
+    assert welt.schritte.count("laden") == 1
+
+
+@pytest.mark.parametrize("stelle", ["nach_messen", "nach_fragen"])
+def test_fehlt_spaeter_im_schritt_wartet_ebenso(welt: Welt, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                                                stelle: str) -> None:
+    datei = welt.waehlen()
+    beiseite = tmp_path / "beiseite.json"
+    setattr(welt, stelle, lambda: datei.replace(beiseite) if datei.exists() else None)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet" and welt.zustand()["satz"] == ablauf.SATZ_FEHLT_GERADE
+    setattr(welt, stelle, None)
+    beiseite.replace(datei)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig"
+    assert welt.schritte.count("laden") == 1 and welt.schritte.count("fragen") <= 1
+
+
+def test_notiz_zeigt_zurueckgenommen_sieben_tage_auch_ohne_datei(welt: Welt,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    datei = _wartend(welt, monkeypatch)
+    datei.unlink()
+    welt.lauf(monkeypatch)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "zurückgenommen"
+    assert "muster Nummer 2: zurückgenommen." in welt.notiz()
+    welt.jetzt = ZEIT + timedelta(days=6)
+    welt.lauf(monkeypatch)
+    assert "muster Nummer 2: zurückgenommen." in welt.notiz()
+    welt.jetzt = ZEIT + timedelta(days=8)
+    welt.lauf(monkeypatch)
+    assert "muster Nummer 2" not in welt.notiz()
 
 
 @pytest.mark.parametrize("inhalt", [b'{"fassung": 1, "marke": "mus', b"", b"\xff\xfe kaputt"],
@@ -1119,6 +1175,8 @@ def test_zuruecknahme_nach_dem_messen_loescht_sofort(welt: Welt, monkeypatch: py
     datei = welt.waehlen()
     welt.nach_messen = datei.unlink
     welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"                        # Nachpruefung F: erst im zweiten Durchgang
+    welt.lauf(monkeypatch)
     z = welt.zustand()
     assert z["stand"] == "zurückgenommen" and datetime.fromisoformat(z["abgeschlossen"]) == ZEIT
     eintrag = _katalog_eintrag(welt)
@@ -1146,14 +1204,18 @@ def test_zuruecknahme_vor_dem_messen_loescht_den_eintrag(welt: Welt, monkeypatch
 
     welt.holer = holer  # type: ignore[method-assign]
     welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"                        # Nachpruefung F: erst im zweiten Durchgang
+    welt.lauf(monkeypatch)
     z = welt.zustand()
     assert z["stand"] == "zurückgenommen" and "abgeschlossen" in z
-    assert [p for p in katalog_ordner(welt.ablage).iterdir() if p.name.startswith("reel-")] == []
+    assert welt.videos() == [] and not (_katalog_eintrag(welt) / "transkript.json").exists()
 
 
 def test_zuruecknahme_nach_dem_ansehen_loescht_die_fassung(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
     datei = welt.waehlen()
     welt.nach_fragen = datei.unlink
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"                        # Nachpruefung F: erst im zweiten Durchgang
     welt.lauf(monkeypatch)
     assert welt.zustand()["stand"] == "zurückgenommen"
     assert _fassungen(welt) == [] and not (_katalog_eintrag(welt) / "transkript.json").exists()

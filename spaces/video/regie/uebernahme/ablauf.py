@@ -123,6 +123,8 @@ SATZ_UNERWARTET = "Ein unerwarteter Fehler ist aufgetreten; der Grund steht im P
 SATZ_ALT = f"Nach {AUFBEWAHRUNG_TAGE} Tagen ohne Abschluss aufgeräumt."
 SATZ_UNKLAR = "Die Auswahl-Datei ist gerade nicht lesbar; die Übernahme wartet."
 SATZ_ZURUECK = "Die Auswahl ist nicht mehr da; die Übernahme ist beendet."
+SATZ_FEHLT_GERADE = "Die Auswahl-Datei fehlt gerade; die Übernahme wartet."
+ZURUECK_ZEIGEN_TAGE = 7                  # so lange zeigt die Stand-Notiz eine zurueckgenommene Auswahl
 SATZ_ANFRAGEN = f"Die Grenze von {ANFRAGEN_MAX} Modell-Anfragen für diese Auswahl ist erreicht."
 SATZ_ABWEISUNGEN = f"Die Tür hat {ABWEISUNGEN_MAX}-mal wegen der Tagesgrenze abgewiesen."
 
@@ -406,15 +408,16 @@ def _gemessen(ordner: Path | None) -> bool:
         return False
 
 
-GILT, WEG, UNLESBAR = "gilt", "weg", "unlesbar"
+GILT, WEG, FEHLT_GERADE, UNLESBAR = "gilt", "weg", "fehlt", "unlesbar"
 
 
 def _gilt_noch(einstellungen: Einstellungen, auswahl: Auswahl) -> str:
-    """``GILT``; ``WEG`` (Datei fehlt, oder an ihrer Stelle liegt eine neue Auswahl mit anderem ``gewaehlt_am``);
-    ``UNLESBAR`` (da, aber nicht lesbar oder halb: kein Zuruecknehmen, Pruefung Fund 4)."""
+    """``GILT``; ``WEG`` (an ihrer Stelle liegt eine neue Auswahl mit anderem ``gewaehlt_am``); ``FEHLT_GERADE``
+    (die Datei fehlt: mitten im Schritt nur „wartet“, Nachpruefung F); ``UNLESBAR`` (da, aber nicht lesbar oder
+    halb: kein Zuruecknehmen, Pruefung Fund 4)."""
     art, gelesen = eine_lesen(_auswahl_ordner(einstellungen), _fassungs_name(auswahl.schluessel))
     if art == FEHLT:
-        return WEG
+        return FEHLT_GERADE
     if art != GUT or gelesen is None:
         return UNLESBAR
     return GILT if gelesen.schluessel == auswahl.schluessel else WEG
@@ -491,10 +494,17 @@ class _Lauf:
     def _noch_gueltig(self) -> str:
         """Gilt die Auswahl noch? Fehlt die Datei, nach ``WIEDERLESEN_S`` noch einmal lesen (Fund 4)."""
         stand = _gilt_noch(self.e, self.a)
-        if stand == WEG:
+        if stand == FEHLT_GERADE:
             self.w.schlafen(WIEDERLESEN_S)
             stand = _gilt_noch(self.e, self.a)
         return stand
+
+    def _fehlt_gerade(self) -> str:
+        """Nachpruefung F: mitten im Schritt fehlt die Datei. Nichts wird geloescht; dieser Durchgang zaehlt als
+        erster, in dem sie fehlt. Fehlt sie auch zu Beginn des naechsten, ist sie zurueckgenommen
+        (``_verschwundene_zaehlen``, dieselbe Regel wie zwischen den Durchgaengen)."""
+        self.zustand.setzen(self.s, fehlt=max(1, _zahl(self.zustand.eintrag(self.s).get("fehlt"))))
+        return self._wartet(SATZ_FEHLT_GERADE)
 
     def _bereit(self) -> str | None:
         """Pruefung der Werkzeuge vor jedem Modell-Lauf; findet sie etwas, wartet die Auswahl und es geht eine
@@ -567,7 +577,7 @@ class _Lauf:
         try:                                             # Nachpruefung C: die Kopie geht, was auch fliegt
             self.zustand.setzen(self.s, schritt="messen")
             self._speichern()
-            if self._noch_gueltig() == WEG:              # unlesbar: weiter, vor dem Ansehen wird erneut geprueft
+            if self._noch_gueltig() == WEG:              # fehlt oder unlesbar: weiter messen, danach erneut geprueft
                 return self._zurueck()
 
             arbeitsordner = uebernahme_ordner(self.e.ablage) / f".laura-{self.w.jetzt().strftime('%Y%m%dT%H%M%S')}"
@@ -605,7 +615,9 @@ class _Lauf:
         stand = self._noch_gueltig()
         if stand == WEG:
             return self._zurueck()
-        if stand == UNLESBAR:                            # gemessen bleibt: der naechste Durchgang sieht nur noch an
+        if stand == FEHLT_GERADE:                        # gemessen bleibt: der naechste Durchgang sieht nur noch an
+            return self._fehlt_gerade()
+        if stand == UNLESBAR:
             return self._wartet(SATZ_UNKLAR)
         return ordner
 
@@ -747,6 +759,9 @@ class _Lauf:
         stand = self._noch_gueltig()
         if stand == WEG:
             return self._zurueck()
+        if stand == FEHLT_GERADE:                        # die bestandene Antwort bleibt gemerkt; kein Versuch
+            self.zustand.setzen(self.s, ansehen=max(0, _zahl(self.zustand.eintrag(self.s).get("ansehen")) - 1))
+            return self._fehlt_gerade()
         if stand == UNLESBAR:                            # die bestandene Antwort bleibt gemerkt
             return self._ansehen_gescheitert(SATZ_UNKLAR)
         name = dateiname(self.a.marke, self.a.nummer)
@@ -773,7 +788,7 @@ class _Lauf:
 # --- Durchgang -------------------------------------------------------------------------------
 
 
-def _zeilen(gut: list[Auswahl], liegen: list[Liegen], zustand: Zustand) -> list[Zeile]:
+def _zeilen(gut: list[Auswahl], liegen: list[Liegen], zustand: Zustand, jetzt: datetime) -> list[Zeile]:
     zeilen: list[Zeile] = []
     for auswahl in gut:
         eintrag = zustand.eintrag(auswahl.schluessel)
@@ -790,7 +805,26 @@ def _zeilen(gut: list[Auswahl], liegen: list[Liegen], zustand: Zustand) -> list[
             zeilen.append(Zeile(auswahl.anzeige, LAEUFT))
         else:
             zeilen.append(Zeile(auswahl.anzeige, WARTET, satz or SATZ_IN_DER_REIHE))
+    zeilen += _zurueckgenommene(gut, zustand, jetzt)
     zeilen += [Zeile(l.name, "liegt", l.satz) for l in liegen]
+    return zeilen
+
+
+def _zurueckgenommene(gut: list[Auswahl], zustand: Zustand, jetzt: datetime) -> list[Zeile]:
+    """Nachpruefung F: zurueckgenommene Auswahlen ``ZURUECK_ZEIGEN_TAGE`` lang aus dem Zustand, auch ohne Datei;
+    nicht, wenn an derselben Stelle eine Auswahl liegt (die hat ihre eigene Zeile)."""
+    da = {a.schluessel for a in gut} | {a.anzeige for a in gut}
+    zeilen: list[Zeile] = []
+    for schluessel, eintrag in sorted(zustand.eintraege().items()):
+        if eintrag.get("stand") != ZURUECK or schluessel in da:
+            continue
+        ende = _zeitpunkt(eintrag.get("abgeschlossen"))
+        if ende is None or jetzt - ende > timedelta(days=ZURUECK_ZEIGEN_TAGE):
+            continue
+        marke, _, nummer = _fassungs_name(schluessel).rpartition("-")
+        anzeige = f"{marke} Nummer {nummer}"
+        if KURZNAME.fullmatch(marke) and nummer.isdigit() and anzeige not in da:
+            zeilen.append(Zeile(anzeige, ZURUECK, SATZ_ZURUECK))
     return zeilen
 
 
@@ -846,7 +880,7 @@ def _durchgang(einstellungen: Einstellungen, werkzeuge: Werkzeuge, ordner: Path)
         aktuell, liegend = auswahlen(_auswahl_ordner(einstellungen))
         try:
             im_wissen(einstellungen.wissen, "Vorbilder", NOTIZ)
-            notiz_schreiben(im_wissen(einstellungen.wissen, "Vorbilder"), _zeilen(aktuell, liegend, zustand),
+            notiz_schreiben(im_wissen(einstellungen.wissen, "Vorbilder"), _zeilen(aktuell, liegend, zustand, werkzeuge.jetzt()),
                             werkzeuge.jetzt())
         except (OSError, ValueError, WissenUnsicher) as fehler:
             LOG.warning("Stand-Notiz nicht geschrieben (%s)", type(fehler).__name__)
@@ -989,7 +1023,7 @@ EIGENE_SAETZE = frozenset({*HOLEN_SAETZE.values(), SATZ_LADEPROGRAMM, SATZ_LADEN
                            SATZ_LAURA_START, SATZ_OHNE_SPRACHE, SATZ_OHNE_SZENEN, SATZ_MESSEN, SATZ_MESSUNG_LESEN,
                            SATZ_BOGEN, SATZ_MODELL_WARTET, SATZ_MODELL, SATZ_UNERWARTET, SATZ_LIEGT_SCHON,
                            SATZ_ZWEIMAL, SATZ_VERSUCHE, SATZ_TAG, SATZ_SPEICHER, SATZ_NEUSTART, SATZ_ANFRAGEN,
-                           SATZ_UNKLAR, SATZ_ALT, SATZ_ABLAGE,
+                           SATZ_UNKLAR, SATZ_ALT, SATZ_ABLAGE, SATZ_FEHLT_GERADE,
                            *modell.EIGENE_SAETZE})
 
 __all__ = ["Einstellungen", "Werkzeuge", "aufraeumen", "durchgang", "einstellungen_aus_umgebung", "nach_neustart",
