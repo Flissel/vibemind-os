@@ -440,11 +440,14 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         # 2. Sonst bei einer Marke mit Mitarbeit: Schluessel oder Mitglied der uebergeordneten.
         ueber = ueber_fuer(org)
         if isinstance(wer, Schluessel):
+            if wer.team_auskunft is not None:
+                # Ein Team-Schluessel fragt nur /v1/team/... und bekommt hier nie 200: Der Einlass der Spaces
+                # laesst bei einem Aufruf ohne Bereich jede 200 durch, auch mit leerer Liste.
+                raise _fehler(403, KEIN_ZUGANG)
             if wer.org_id == org.id:
                 zugang = wirksam(kette_von(speicher, org.id, wer.konto_kennung, wer.id))
                 subjekt = {"kind": "key", "id": wer.id, "via": "mitglied"}
-            elif ueber is not None and wer.org_id == ueber.id and wer.team_auskunft is None:
-                # Ein Team-Schluessel gilt nur in seiner eigenen Organisation (und oeffnet dort keinen Space).
+            elif ueber is not None and wer.org_id == ueber.id:
                 if wer.konto_kennung is not None and speicher.mitglied(org.id, wer.konto_kennung) is not None:
                     # Der Schluessel folgt seinem Mitglied: Ist es direkt in der Marke, gilt dessen Kette, auch
                     # gesperrt. Die Regel des Schluessels in der uebergeordneten gilt weiter.
@@ -820,7 +823,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         """Schluessel mit dem Recht team_auskunft fuer genau ein Team: ohne Mitglied, ohne Bereiche.
 
         Nur ueber darf_admin_vergeben, denn die Team-Liste nennt Nummern der Admins. Die Regel mit leeren
-        Bereichen sorgt dafuer, dass der Schluessel ueber /v1/zugang keinen Space oeffnet.
+        Bereichen ist die zweite Sicherung: /v1/zugang lehnt einen Team-Schluessel schon vorher mit 403 ab.
         """
         darf_admin_vergeben(request, o.kurzname)
         kurzname = ein.team_auskunft or ""

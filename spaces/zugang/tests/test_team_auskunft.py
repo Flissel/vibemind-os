@@ -125,9 +125,11 @@ def test_gesperrter_team_schluessel_403_widerrufener_401(w):
 
 
 def test_team_schluessel_oeffnet_keinen_space(w):
+    # 403 statt 200 mit leerer Liste: der Einlass laesst bei einem Aufruf ohne Bereich jede 200 durch.
     klartext, sid = team_schluessel(w)
-    antwort = w.client.get("/v1/zugang", params={"organization": "acme"}, headers=w.mit(klartext))
-    assert antwort.status_code == 200 and antwort.json()["access"]["spaces"] == []
+    for organisation in ("acme", "andere"):
+        antwort = w.client.get("/v1/zugang", params={"organization": organisation}, headers=w.mit(klartext))
+        assert antwort.status_code == 403 and antwort.json() == {"detail": "Kein Zugang zu dieser Organisation"}
     kopf = w.als(w.ada)
     for bereiche in (["ideas"], None, []):
         antwort = w.client.patch(f"{S}/{sid}", json={"bereiche": bereiche}, headers=kopf)
@@ -142,8 +144,9 @@ def test_team_schluessel_der_uebergeordneten_oeffnet_keine_marke():
     w.speicher.team_anlegen(w.plattform.id, "laden1", "Laden 1")
     w.speicher.org_bereich_aufnehmen(w.markeb.id, "custom-eigen")
     klartext, _ = team_schluessel(w, org="plattform", kopf=w.als(w.ben))
-    antwort = w.client.get("/v1/zugang", params={"organization": "markeb"}, headers=w.mit(klartext))
-    assert antwort.status_code == 403
+    for organisation in ("markeb", "markec", "plattform"):
+        antwort = w.client.get("/v1/zugang", params={"organization": organisation}, headers=w.mit(klartext))
+        assert antwort.status_code == 403 and antwort.json() == {"detail": "Kein Zugang zu dieser Organisation"}
 
 
 def test_team_schluessel_anlegen_falsch(w):
