@@ -1152,13 +1152,17 @@ _PERSON_NICHT_BEREIT = re.compile(r"person_nicht_bereit_(\d{4})_(\d{2})_(\d{2})"
 _LIPPEN_AUSGEFALLEN = re.compile(r"lippen_ausgefallen_(\d{4})_(\d{2})_(\d{2})")
 _LIPPEN_GEKAPPT = re.compile(r"lippen_gekappt_(\d{4})_(\d{2})_(\d{2})")
 _FIGUR_NICHT_BEREIT = re.compile(r"figur_nicht_bereit_(\d{4})_(\d{2})_(\d{2})")
+# Video-Setup-Anschluss: mit Schalter und nie zugeteilten Ordnern wartet das Werk vor Texten und Sprechen
+_ORDNER_NICHT_ZUGETEILT = re.compile(r"ordner_nicht_zugeteilt_(\d{4})_(\d{2})_(\d{2})")
 _TAG_HINWEISE = (_NUR_LOKAL, _SETUP_NICHT_LESBAR, _KONTO_STIMME,     # gelten nur am Tag aus dem Schluessel
-                 _LIPPEN_WARTET, _PERSON_NICHT_BEREIT, _LIPPEN_AUSGEFALLEN, _LIPPEN_GEKAPPT, _FIGUR_NICHT_BEREIT)
+                 _LIPPEN_WARTET, _PERSON_NICHT_BEREIT, _LIPPEN_AUSGEFALLEN, _LIPPEN_GEKAPPT, _FIGUR_NICHT_BEREIT,
+                 _ORDNER_NICHT_ZUGETEILT)
 _WARTEN_HINWEISE = (_SETUP_NICHT_LESBAR, _KONTO_STIMME,               # dazu nur, solange eine Szene wartet
                     _LIPPEN_WARTET, _PERSON_NICHT_BEREIT)
 # Das Video der Fassung n zeigt eine Person, deren Einwilligung widerrufen ist oder sich nicht pruefen liess
 _PERSON_IM_VIDEO = re.compile(r"person_(?:widerrufen|ungeprueft)_f([0-9]{1,9})")
 SZENE_WARTET = ("text_ok", "wird_erzeugt")      # Staende, aus denen der Arbeiter eine Szene zum Sprechen nimmt
+TEXT_ODER_TON = ("geplant",) + SZENE_WARTET     # dazu der Stand, in dem eine Szene ihren Text bekommt
 _MOTIV_HINWEIS = re.compile(r"motiv_(?:neu|fehlt)_([0-9a-f]{8})_f([0-9]{1,9})")
 KURZFORM_HINWEIS = "kurzform_"
 BILDER_FEHLEN_HINWEIS = "kurzform_bilder_fehlen"
@@ -1195,6 +1199,9 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
     - Figur einer Person und Lippen-Bewegung: lippen_wartet_<JJJJ_MM_TT> und person_nicht_bereit_<JJJJ_MM_TT> (das
       Video wartet) wie setup_nicht_lesbar; lippen_ausgefallen_, lippen_gekappt_ und figur_nicht_bereit_<JJJJ_MM_TT>
       (eine Szene ohne Lippen-Bewegung oder ohne Figur) wie stimme_nur_lokal, nur am selben Tag.
+    - ordner_nicht_zugeteilt_<JJJJ_MM_TT> (mit Schalter und nie zugeteilten Ordnern wartet das Werk vor Texten und
+      Sprechen): nur am selben Tag und nur, solange das Werk noch Texte oder Ton braucht (eine Szene in geplant,
+      text_ok oder wird_erzeugt, TEXT_ODER_TON, oder noch keine Szene).
     - person_widerrufen_f<n> und person_ungeprueft_f<n> (das Video zeigt eine Person, deren Einwilligung widerrufen
       ist oder sich nicht pruefen liess): solange das Video des Werks die Fassung n ist (video_fassung), also ab der
       Meldung dieses Videos bis zu einem neuen.
@@ -1207,6 +1214,8 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
     fehlen_gilt = not karte or any(m.get("stand") != "fertig" for m in karte.values())
     motive_db_gilt = not karte or any(m.get("erledigt") is not True for m in karte.values())
     szene_wartet = any(s.get("stand") in SZENE_WARTET for s in _szenen(werk))
+    # noch Texte oder Ton zu machen (oder noch keine Szene, wie ein Reel vor der Kurzform)
+    text_oder_ton = not _szenen(werk) or any(s.get("stand") in TEXT_ODER_TON for s in _szenen(werk))
     for h in _liste(zaehler.get("hinweise")):
         if not isinstance(h, dict):
             continue
@@ -1232,6 +1241,8 @@ def gespeicherte_hinweise(d: dict) -> list[str]:
             gilt = bool(tag) and (int(tag[1]), int(tag[2]), int(tag[3])) == (heute.year, heute.month, heute.day)
             if gilt and tag.re in _WARTEN_HINWEISE:
                 gilt = szene_wartet
+            elif gilt and tag.re is _ORDNER_NICHT_ZUGETEILT:
+                gilt = text_oder_ton
         if gilt:
             saetze.append(satz)
     return saetze

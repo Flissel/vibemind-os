@@ -526,6 +526,26 @@ def test_fuer_arbeit_liest_setup(db):
     assert len(db.sql) == 1                                    # gelesen: keine Probe
 
 
+@pytest.mark.parametrize("zugeteilt", [True, False])
+def test_fuer_arbeit_sagt_ob_ordner_zugeteilt(db, zugeteilt):
+    """Video-Setup-Anschluss, Teil 2: im selben Lesen steht, ob der Marke je Ordner zugeteilt wurden (ordner_am, auch
+    leer zugeteilt). Ohne Zeile in video_setup: False."""
+    db.antworten = [[{"s": SETUP, "zugeteilt": zugeteilt}]]
+    assert video_setup.fuer_arbeit("vibemind") == {**SETUP, "ordner_zugeteilt": zugeteilt}
+    assert len(db.sql) == 1
+    assert "marketing.video_setup_lesen('vibemind') AS s" in db.sql[0]
+    assert ("EXISTS (SELECT 1 FROM marketing.video_setup WHERE mandant = 'vibemind' AND ordner_am IS NOT NULL) "
+            "AS zugeteilt") in db.sql[0]
+
+
+@pytest.mark.parametrize("wert", [None, "ja", 1])
+def test_fuer_arbeit_ohne_lesbares_zugeteilt_ohne_feld(db, wert):
+    """Kommt kein Wahrheitswert zurueck, fehlt das Feld (der Arbeiter liest das wie nie zugeteilt); das Setup selbst
+    bleibt lesbar wie bisher."""
+    db.antworten = [[{"s": SETUP, "zugeteilt": wert}]]
+    assert video_setup.fuer_arbeit("vibemind") == SETUP
+
+
 def test_fuer_arbeit_reicht_gesperrte_figuren_durch(db):
     setup = {**SETUP, "figuren_gesperrt": ["tux"]}
     db.antworten = [[{"s": setup}]]
