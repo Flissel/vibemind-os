@@ -65,6 +65,9 @@ class Welt:
         self.voraussetzung: str | None = None
         self.nach_holen: Any = None
         self.nach_messen: Any = None
+        self.nach_fragen: Any = None
+        self.beim_schlafen: Any = None
+        self.pausen: list[float] = []
 
     # --- Gegenstellen
 
@@ -139,13 +142,20 @@ class Welt:
         antwort = self.antworten.pop(0)
         if isinstance(antwort, BaseException):
             raise antwort
+        if callable(self.nach_fragen):
+            self.nach_fragen()
         return antwort
+
+    def schlafen(self, sekunden: float) -> None:
+        self.pausen.append(sekunden)
+        if callable(self.beim_schlafen):
+            self.beim_schlafen()
 
     def werkzeuge(self) -> Werkzeuge:
         return Werkzeuge(holer=self.holer, laura=self.laura, messen=self.messen, fragen=self.fragen,
                          cli_des_arbeiters_ohne_server=lambda: self.werkzeug_satz, speicher_frei_gb=lambda: self.speicher,
                          melden=self.meldungen.append, jetzt=lambda: self.jetzt,
-                         voraussetzungen=lambda e: self.voraussetzung)
+                         voraussetzungen=lambda e: self.voraussetzung, schlafen=self.schlafen)
 
     # --- Hilfen
 
@@ -985,3 +995,109 @@ def test_arbeiter_raeumt_bei_jedem_start(monkeypatch: pytest.MonkeyPatch, tmp_pa
     with pytest.raises(Ende):
         vorbild_arbeiter.main()
     assert len(gerufen) == 1
+
+
+# --- Pruefung, Fund 4: zurueckgenommen erst, wenn die Datei wirklich weg ist -------------------
+
+
+def test_kurz_fehlende_datei_ist_nicht_zurueckgenommen(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                      tmp_path: Path) -> None:
+    datei = welt.waehlen()
+    beiseite = tmp_path / "beiseite.json"
+    welt.nach_holen = lambda: datei.replace(beiseite)          # der Spiegel ersetzt die Datei gerade
+    welt.beim_schlafen = lambda: beiseite.replace(datei) if beiseite.exists() else None
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and welt.anleitung().exists()
+    assert welt.pausen == [ablauf.WIEDERLESEN_S]
+
+
+def test_fehlt_auch_beim_wiederlesen_ist_zurueckgenommen(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    datei = welt.waehlen()
+    welt.nach_holen = datei.unlink
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "zurückgenommen" and welt.pausen == [ablauf.WIEDERLESEN_S]
+    assert "fragen" not in welt.schritte
+
+
+@pytest.mark.parametrize("inhalt", [b'{"fassung": 1, "marke": "mus', b"", b"\xff\xfe kaputt"],
+                         ids=["halb", "leer", "kein-utf8"])
+def test_unlesbare_datei_nach_dem_messen_ist_wartet(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                   inhalt: bytes) -> None:
+    datei = welt.waehlen()
+    gut = datei.read_bytes()
+    welt.nach_messen = lambda: datei.write_bytes(inhalt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["satz"].startswith(ablauf.SATZ_UNKLAR)
+    assert "fragen" not in welt.schritte
+    welt.nach_messen = None
+    datei.write_bytes(gut)
+    welt.lauf(monkeypatch)
+    assert welt.anleitung().exists() and welt.schritte.count("laden") == 1
+
+
+def test_unlesbar_vor_dem_schreiben_merkt_die_bestandene_antwort(welt: Welt,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    datei = welt.waehlen()
+    gut = datei.read_bytes()
+    welt.nach_fragen = lambda: datei.write_bytes(b"{halb")
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["satz"].startswith(ablauf.SATZ_UNKLAR) and not welt.anleitung().exists()
+    welt.nach_fragen = None
+    datei.write_bytes(gut)
+    welt.lauf(monkeypatch)
+    assert welt.anleitung().exists() and welt.zustand()["stand"] == "fertig"
+    assert welt.schritte.count("fragen") == 1
+
+
+def _wartend(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> Path:
+    datei = welt.waehlen()
+    welt.speicher = 1.0                                       # wartet, ohne zu laden
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"
+    return datei
+
+
+def test_fehlt_zwischen_durchgaengen_erst_beim_zweiten(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                       tmp_path: Path) -> None:
+    datei = _wartend(welt, monkeypatch)
+    beiseite = tmp_path / "beiseite.json"
+    datei.replace(beiseite)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"
+    beiseite.replace(datei)
+    welt.lauf(monkeypatch)                                    # wieder da: die Zaehlung beginnt von vorn
+    datei.replace(beiseite)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "zurückgenommen"
+
+
+def test_unlesbar_zwischen_durchgaengen_bleibt_wartet(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    datei = _wartend(welt, monkeypatch)
+    datei.write_bytes(b"{halb")
+    for _ in range(4):
+        welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"
+
+
+def test_neue_auswahl_gleichen_namens_nimmt_die_alte_sofort_zurueck(welt: Welt,
+                                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    _wartend(welt, monkeypatch)
+    welt.waehlen(gewaehlt_am="2026-12-25T10:00:00Z")
+    welt.speicher = 16.0
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "zurückgenommen"
+    assert welt.zustand(gewaehlt_am="2026-12-25T10:00:00Z")["stand"] == "fertig"
+
+
+def test_notiz_zeigt_zurueckgenommen_nie_in_der_reihe(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    zustand = Zustand.laden(uebernahme_ordner(welt.ablage))
+    zustand.setzen("muster-2@2026-12-25T08:00:00Z", stand="zurückgenommen", satz="")
+    zustand.speichern()
+    welt.lauf(monkeypatch)
+    assert "muster Nummer 2: zurückgenommen." in welt.notiz()
+    assert "In der Reihe" not in welt.notiz() and welt.schritte == []

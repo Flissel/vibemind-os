@@ -186,6 +186,30 @@ def auswahlen(ordner: Path) -> tuple[list[Auswahl], list[Liegen]]:
     return gut, liegen
 
 
+FEHLT, GUT, UNKLAR = "fehlt", "gut", "unklar"
+
+
+def eine_lesen(ordner: Path, name: str) -> tuple[str, Auswahl | None]:
+    """Genau die Datei ``<ordner>/<name>.json`` (``name`` = ``<kurzname>-<nummer>``): ``(FEHLT, None)``, wenn sie nicht
+    da ist (oder der Ordner nicht); ``(GUT, Auswahl)``, wenn sie gueltig ist; ``(UNKLAR, None)``, wenn sie da, aber
+    unlesbar, halb geschrieben oder ungueltig ist (Pruefung, Fund 4: das ist kein Zuruecknehmen)."""
+    teile = AUSWAHLDATEI.fullmatch(f"{name}.json") if isinstance(name, str) else None
+    if teile is None:
+        return UNKLAR, None
+    ordner = Path(ordner)
+    datei = ordner / f"{name}.json"
+    try:
+        if not ordner.is_dir() or ordner.is_symlink() or umweg(ordner):
+            return FEHLT, None
+        if not os.path.lexists(datei):
+            return FEHLT, None
+        return GUT, _pruefen(_lesen(datei), teile[1], int(teile[2]), datei)
+    except _Ungueltig:
+        return UNKLAR, None
+    except OSError:
+        return UNKLAR, None
+
+
 def stand_setzen(auswahl: Auswahl, stand: str) -> bool:
     """Setzt ``stand`` in der Datei der Auswahl, nur wenn sie noch dieselbe Auswahl ist (Marke, Nummer,
     ``gewaehlt_am``); alle anderen Felder bleiben. Schreibt ueber eine Wegwerf-Datei daneben. Unmittelbar vor dem

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from spaces.video.regie.uebernahme import grenzen
-from spaces.video.regie.uebernahme.auswahl import Auswahl, auswahlen, stand_setzen
+from spaces.video.regie.uebernahme.auswahl import FEHLT, GUT, UNKLAR, Auswahl, auswahlen, eine_lesen, stand_setzen
 
 ADRESSE = "https://www.youtube.com/watch?v=abcDEF12_-x"
 
@@ -215,3 +215,19 @@ def test_stand_setzen_wettlauf_mit_dem_spiegel(tmp_path: Path, monkeypatch: pyte
     else:
         assert json.loads(datei.read_text(encoding="utf-8")) == _daten(wunsch="neu")
     assert [p.name for p in tmp_path.iterdir()] == ([] if dazwischen == "loeschen" else ["muster-2.json"])
+
+
+# --- Pruefung, Fund 4: eine Datei lesen --------------------------------------------------------
+
+
+def test_eine_lesen_gut_fehlt_unklar(tmp_path: Path) -> None:
+    ordner = tmp_path / "Auswahl"
+    assert eine_lesen(ordner, "muster-2") == (FEHLT, None)
+    datei = _schreiben(ordner, "muster-2.json", _daten())
+    art, auswahl = eine_lesen(ordner, "muster-2")
+    assert art == GUT and auswahl is not None and auswahl.schluessel == "muster-2@2026-12-25T08:00:00Z"
+    assert eine_lesen(ordner, "muster-3") == (FEHLT, None)
+    for roh in (b"{halb", b"", json.dumps(_daten(nummer=3)).encode()):
+        datei.write_bytes(roh)
+        assert eine_lesen(ordner, "muster-2") == (UNKLAR, None)
+    assert eine_lesen(ordner, "../x") == (UNKLAR, None)

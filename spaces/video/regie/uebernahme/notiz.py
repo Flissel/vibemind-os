@@ -19,7 +19,7 @@ from pathlib import Path
 from .grenzen import NEU_VERSUCHEN
 
 NOTIZ = "Uebernahme-Stand.md"
-STAENDE = ("wartet", "läuft", "fertig", "gescheitert", "liegt")
+STAENDE = ("wartet", "läuft", "fertig", "gescheitert", "zurückgenommen", "liegt")
 _BAUANLEITUNG = re.compile(r"Vorbild-[a-z][a-z0-9]{1,30}-[1-9][0-9]{0,8}")
 _ZEITZEILE = "Zuletzt geändert: "
 
