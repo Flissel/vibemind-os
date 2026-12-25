@@ -1122,6 +1122,11 @@ ul.unterlagen-liste { list-style: none; padding: 0; margin: 10px 0; display: fle
 ul.unterlagen-liste li { border-top: 1px solid var(--linie-leise); padding-top: .6rem; }
 ul.unterlagen-liste p.titel { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 ul.unterlagen-liste p.meta { margin: 2px 0 0; } ul.unterlagen-liste .marke-aktionen { margin-top: 6px; }
+/* Figuren dieser Marke (Video-Abschnitt): wie die Stimmenliste eine Zeile mit 12px Abstand, Kaestchen und Text
+   nebeneinander, der Satz zu den Videos einer Person auf eigener Zeile */
+ul.unterlagen-liste li.figur .marke-aktionen { gap: 12px; }
+ul.unterlagen-liste li.figur .anlegen label { display: flex; align-items: center; gap: 6px; font-weight: 400; }
+ul.unterlagen-liste li.figur .marke-aktionen p.meta { flex-basis: 100%; margin: 0; }
 section.unterlagen .editor input[type=file] { font: inherit; font-weight: 400; width: 100%; max-width: 100%;
   box-sizing: border-box; padding: 14px 10px; border: 1px dashed var(--linie); border-radius: 10px;
   background: var(--flaeche2); color: var(--text); }
