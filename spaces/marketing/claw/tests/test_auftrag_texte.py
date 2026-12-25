@@ -185,9 +185,12 @@ def test_fremd_erkennt_weitere_formen(text):
     assert t.fremd(text, MARKE) is True
 
 
-@pytest.mark.parametrize("endung", t.ENDUNGEN)
+@pytest.mark.parametrize("endung", sorted(t.ENDUNGEN))
 def test_fremd_erkennt_jede_endung_der_liste(endung):
-    assert t.fremd(f"Mehr auf example.{endung} lesen", MARKE) is True
+    """Haertung 2/3: die vollstaendige Liste. Die wenigen Dateiendungen gelten nackt als Dateiname, mit Pfad als Host."""
+    from spaces.marketing.claw.fremde_adressen import DATEI_ENDUNGEN
+    assert t.fremd(f"Mehr auf example.{endung} lesen", MARKE) is (endung not in DATEI_ENDUNGEN)
+    assert t.fremd(f"Mehr auf example.{endung}/x lesen", MARKE) is True
 
 
 @pytest.mark.parametrize("text", [

@@ -1,0 +1,66 @@
+"""Erkennung fremder Adressen (claw/fremde_adressen.py): reine Funktionen, ohne Netz."""
+import pytest
+
+from spaces.marketing.claw import fremde_adressen as fa
+
+MARKE = "https://example.invalid/a"
+
+
+# ---------------------------------------------------------------- Haertung 2/3: vollstaendige Endungsliste
+
+def test_endungsliste_liegt_im_repo_vollstaendig_und_ascii():
+    zeilen = [z for z in fa.ENDUNGSDATEI.read_text(encoding="ascii").splitlines() if z and not z.startswith("#")]
+    assert len(zeilen) >= 1400 and len(set(zeilen)) == len(zeilen)
+    assert all(z == z.lower() and z.isascii() and " " not in z for z in zeilen)
+    assert fa.ENDUNGEN == frozenset(zeilen)
+    for e in ("de", "com", "berlin", "app", "shop", "xn--qxam"):        # dazu internationalisierte in Punycode
+        assert e in fa.ENDUNGEN, e
+    assert sum(z.startswith("xn--") for z in zeilen) >= 100
+
+
+@pytest.mark.parametrize("text", [
+    "Mehr auf fremd.berlin", "Neu: fremd.shop", "Alles auf fremd.app.", "Siehe fremd.xn--qxam",
+    "Siehe fremd.\u03b5\u03bb",                                    # dieselbe Endung als Unicode
+    "Jetzt fremd.example.com:8080 oeffnen", "Mehr: example.com?ref=post", "Mehr: example.com#angebot",
+    "Mehr: fremd.example.invalid:8443",                            # unbekannte Endung, aber mit Port
+    "Mehr: fremd.example.invalid?x=1", "Mehr: fremd.example.invalid#a",
+    "Archiv: daten.zip", "Video: clip.mov",                       # bewusst keine Ausnahme (beliebte Taeuschung)
+])
+def test_nackte_hosts_mit_vollstaendiger_liste_und_port_frage_raute(text):
+    assert fa.fremd(text, MARKE) is True
+
+
+SAETZE_DE = [
+    "Unser neues Whitepaper erklaert, wie Teams 2027 planen. Jetzt lesen!",
+    "Am 3.1. geht es los, Treffpunkt 9.30 Uhr in Halle 2.",
+    "Die Preise starten bei 9,99 Euro pro Monat (zzgl. MwSt.).",
+    "Wir sind die Muster GmbH & Co.KG aus dem Sueden.",
+    "Neu in Version 2.1.0: schnellere Suche, z.B. nach Kunden.",
+    "Release v3.2.0-rc1 steht bereit, Version 1.2.final folgt.",
+    "Alles Wichtige steht im README.md und in setup.py.",
+    "Gebaut mit Node.js, Vue.js und ASP.NET, getestet mit main.rs und build.sh.",
+    "Die Datei bericht.pdf liegt im Anhang, die Folien als folien.pptx.",
+    "Ca. 30 % mehr Reichweite, d.h. mehr Anfragen, u.a. aus Oesterreich.",
+    "Das Team (5 Leute) arbeitet an Stufe 2/3, im Q3/2026 kommt Teil 2.",
+    "Fragen? Ruft uns an oder schreibt uns im Chat.",
+    "Der Bericht liegt unter mein_bericht.zip im Teamordner.",
+    "Siehe Kapitel 3.2.1 im Handbuch, S. 12 f.",
+    "Wir starten am 25.12./26.12. mit 1.299,00 Euro Budget.",
+]
+SAETZE_EN = [
+    "Our new guide explains how teams plan for 2027. Read it now!",
+    "Join us at 9.30 a.m. on Jan. 3rd, e.g. in Hall 2.",
+    "Prices start at 9.99 per month, i.e. less than a coffee.",
+    "Built with Node.js, Next.js and ASP.NET Core 8.0.",
+    "See README.md and Main.java for details.",
+    "We shipped v2.1.0 today: faster search, better filters.",
+    "Mr. Smith and Dr. Jones will talk about AI at 5 p.m.",
+    "The U.S. and the U.K. markets grew by 3.5 % in Q2.",
+    "Download the slides (slides.pdf) after the talk.",
+    "That's a 10/10 from us, and/or a 9.5/10 at least.",
+]
+
+
+@pytest.mark.parametrize("text", SAETZE_DE + SAETZE_EN)
+def test_gewoehnliche_beitragssaetze_schlagen_nicht_an(text):
+    assert fa.fremd(text, MARKE) is False

@@ -1,0 +1,110 @@
+"""Fremde Adressen in Texten erkennen, die nach aussen gehen (Kanaele beliefern). Ohne I/O ausser dem Lesen der
+Endungsliste beim Import, ohne Netz.
+
+Fremd ist alles, was eine Plattform verlinken oder als Kontakt deuten koennte und nicht der Link der Marke ist:
+Adressen mit Schema, protokoll-relativ, mit www., ohne Schema (nackter Host), Markdown-Linkziele, mailto:/tel:,
+E-Mail-Adressen und @-Erwaehnungen. Ohne Link der Marke ist jede Adresse fremd."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ENDUNGSDATEI = Path(__file__).with_name("endungen.txt")
+# Vollstaendige Liste der Endungen (Haertung 2/3), internationalisierte in Punycode
+ENDUNGEN = frozenset(z.strip() for z in ENDUNGSDATEI.read_text(encoding="ascii").splitlines()
+                     if z.strip() and not z.startswith("#"))
+
+_ERWAEHNUNG = re.compile(r"\B@[A-Za-z0-9_]")     # @name, nicht die Mitte einer Mail-Adresse
+_MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_ZEICHEN = r"[^\s<>\"'()\[\]]"
+_SCHEMA = re.compile(rf"\b[a-z][a-z0-9+.-]*://{_ZEICHEN}*", re.IGNORECASE)
+_SCHEMA_OHNE = re.compile(r"\b(?:mailto|tel):", re.IGNORECASE)
+_RELATIV = re.compile(rf"(?<![\w:/])//{_ZEICHEN}+")
+_WWW = re.compile(rf"\bwww\.{_ZEICHEN}+", re.IGNORECASE)
+_MD_ZIEL = re.compile(r"\]\(\s*<?([^)\s>]*)")
+# Nackter Host: Stufen mit Punkt, danach wahlweise :Port und ein Rest ab /, ? oder #
+_NACKT = re.compile(rf"(?<![\w.@/-])((?:[\w-]+\.)+[\w-]+)((?::\d+)?(?:[/?#]{_ZEICHEN}*)?)")
+# Namen mit Punkt, die wie ein Host aussehen; Abkuerzungen ("Co.KG")
+AUSNAHMEN = frozenset({"asp.net", "vb.net", "ado.net", "co.kg", "z.b.", "u.a.", "d.h."})
+# Dateiendungen, die zugleich Endungen sind: als Dateiname nur ohne Port und Rest. Bewusst NICHT darunter: zip und
+# mov (beliebte Taeuschung), ai, pl, so, cc (viele echte Adressen).
+DATEI_ENDUNGEN = frozenset({"md", "py", "rs", "sh", "java"})
+_VERSION = re.compile(r"v?\d+(?:\.\d+)+(?:\.[a-z][\w-]*)?", re.IGNORECASE)    # 2.1.0, v3.2.final
+_RAND = ".,;:!?)]}"
+
+
+def ist_endung(stufe: str) -> bool:
+    """Die letzte Stufe eines Hosts ist eine bekannte Endung (Gross/Klein egal, Unicode ueber Punycode)."""
+    s = stufe.lower()
+    if s in ENDUNGEN:
+        return True
+    if s.isascii():
+        return False
+    try:
+        return s.encode("idna").decode("ascii") in ENDUNGEN
+    except UnicodeError:
+        return False
+
+
+def _host(adresse: str) -> str:
+    """Host einer Adresse mit oder ohne Schema, klein und ohne www.; "" wenn keiner da ist (relativ, Anker)."""
+    adresse = adresse.strip().rstrip(_RAND)
+    if not re.match(r"[a-z][a-z0-9+.-]*://|//", adresse, re.IGNORECASE):
+        adresse = "//" + adresse
+    try:
+        host = urlsplit(adresse).hostname or ""
+    except ValueError:
+        return ""
+    host = host.rstrip(".").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def _nackter_host(host: str, rest: str) -> bool:
+    """Ist das Wort mit Punkt ein Host? Mit Port oder Rest (/, ?, #) genuegt eine Endung aus Buchstaben, ohne nur
+    eine bekannte Endung. Keine Hosts: Stufen mit _ oder Bindestrich am Rand, Namen auf .js, Ausnahmen, Versionen,
+    Dateinamen mit einer der DATEI_ENDUNGEN (nur ohne Port und Rest)."""
+    stufen = host.split(".")
+    endung = stufen[-1]
+    if any(not s or "_" in s or s.startswith("-") or s.endswith("-") for s in stufen):
+        return False
+    klein = host.lower()
+    if klein in AUSNAHMEN or klein.endswith(".js") or _VERSION.fullmatch(host):
+        return False
+    if rest:
+        return ist_endung(endung) or bool(re.fullmatch(r"[^\W\d_]{2,}|xn--[a-z0-9-]+", endung, re.IGNORECASE))
+    if endung.lower() in DATEI_ENDUNGEN:
+        return False
+    return ist_endung(endung) and not _satzanfang(endung)
+
+
+def _satzanfang(endung: str) -> bool:
+    """"es.Info", "App.Link": Satzende ohne Leerzeichen vor einem gross geschriebenen Wort, keine Endung."""
+    return endung[:1].isupper() and endung[1:].islower()
+
+
+def fremd(text: str, link: str = "") -> bool:
+    """Wahr, wenn der Text eine Adresse enthaelt, deren Host nicht der des Marken-Links ist, mailto:/tel:, eine
+    E-Mail-Adresse oder eine @-Erwaehnung. So etwas schleust das Modell nie ein."""
+    if not text:
+        return False
+    if _ERWAEHNUNG.search(text) or _MAIL.search(text) or _SCHEMA_OHNE.search(text):
+        return True
+    eigen = _host(link) if link else ""
+
+    def anders(adresse: str) -> bool:
+        host = _host(adresse)
+        return not host or host != eigen
+
+    if any(anders(ziel) for ziel in _MD_ZIEL.findall(text)):
+        return True
+    rest = text
+    for muster in (_SCHEMA, _RELATIV, _WWW):
+        if any(anders(u) for u in muster.findall(rest)):
+            return True
+        rest = muster.sub(" ", rest)
+    for m in _NACKT.finditer(rest):
+        host, schwanz = m.group(1), m.group(2).rstrip(_RAND)
+        if _nackter_host(host, schwanz) and anders(host + schwanz):
+            return True
+    return False
