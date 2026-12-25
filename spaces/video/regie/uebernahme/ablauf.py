@@ -35,7 +35,7 @@ from typing import Any
 
 import psutil
 
-from spaces.video.regie.katalog.eintrag import ENDUNGEN, QUELLE, TEIL, KatalogFehler, aus_adresse, eintrag_lesen
+from spaces.video.regie.katalog.eintrag import ENDUNGEN, KatalogFehler, aus_adresse, eintrag_lesen
 from spaces.video.regie.katalog.holer import (
     SATZ_ANMELDUNG,
     SATZ_WEG,
@@ -64,6 +64,7 @@ from .grenzen import (
     ANSEHEN_MAX,
     AUFBEWAHRUNG_TAGE,
     FORMAT,
+    KURZNAME,
     RECHTE,
     SPEICHER_MIN_GB,
     TAG_MAX,
@@ -270,34 +271,55 @@ def _eintrag_ordner(einstellungen: Einstellungen, kuerzel: object) -> Path | Non
     return katalog_ordner(einstellungen.ablage) / kuerzel
 
 
-def _von_der_uebernahme(ordner: Path) -> bool:
-    """Hat die Uebernahme diesen Eintrag angelegt? Mit ``quelle.json``: deren Rechte-Satz ist ``RECHTE`` und die
-    Herkunft eine Adresse. Ohne (Absturz beim Kopieren): der Ordner enthaelt nichts ausser ``video.teil``, einer
-    Videodatei und einem leeren ``bilder/``. Eine Verknuepfung ist es nie."""
-    if umweg(ordner) or not ordner.is_dir():
-        return False
-    if os.path.lexists(ordner / QUELLE):
-        try:
-            quelle = eintrag_lesen(ordner)
-        except KatalogFehler:
-            return False
-        herkunft = quelle.get("herkunft")
-        return quelle.get("rechte") == RECHTE and isinstance(herkunft, dict) and herkunft.get("art") == "adresse"
+MARKE = "uebernahme.json"
+_MARKE_MAX = 1024
+
+
+def _marke_schreiben(ordner: Path, auswahl: Auswahl) -> None:
+    """Nachpruefung C: die eigene Marke, als Erstes im neuen Eintrag (vor der ersten Byte des Videos)."""
+    roh = json.dumps({"marke": auswahl.marke, "nummer": auswahl.nummer, "gewaehlt_am": auswahl.gewaehlt_am},
+                     ensure_ascii=False).encode("utf-8")
+    with open(ordner / MARKE, "xb") as strom:
+        strom.write(roh)
+        strom.flush()
+        os.fsync(strom.fileno())
+
+
+def _marke(ordner: Path) -> str | None:
+    """Der Schluessel aus der eigenen Marke im Katalog-Eintrag, sonst ``None``. Nur eine gepruefte kleine Datei in
+    einem echten Ordner zaehlt; kein Raten am Inhalt (Nachpruefung C)."""
+    datei = ordner / MARKE
     try:
-        inhalt = list(ordner.iterdir())
+        if umweg(ordner) or not ordner.is_dir() or umweg(datei) or not datei.is_file():
+            return None
+        if datei.stat().st_size > _MARKE_MAX:
+            return None
+        daten = json.loads(datei.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(daten, dict) or set(daten) != {"marke", "nummer", "gewaehlt_am"}:
+        return None
+    marke, nummer, gewaehlt_am = daten["marke"], daten["nummer"], daten["gewaehlt_am"]
+    if (not isinstance(marke, str) or not KURZNAME.fullmatch(marke) or not isinstance(nummer, int)
+            or isinstance(nummer, bool) or nummer < 1 or not isinstance(gewaehlt_am, str)
+            or not 0 < len(gewaehlt_am) <= 40 or "@" in gewaehlt_am):
+        return None
+    return f"{marke}-{nummer}@{gewaehlt_am}"
+
+
+def _eigene_im_katalog(einstellungen: Einstellungen) -> dict[str, str]:
+    """Alle Katalog-Eintraege mit eigener Marke: Kuerzel -> Schluessel. Findet eigene Reste auch ohne Zustand."""
+    katalog = katalog_ordner(einstellungen.ablage)
+    try:
+        namen = [p.name for p in katalog.iterdir() if KUERZEL.fullmatch(p.name)] if katalog.is_dir() else []
     except OSError:
-        return False
-    for teil in inhalt:
-        if teil.name == "bilder" and teil.is_dir() and not umweg(teil):
-            try:
-                if any(teil.iterdir()):
-                    return False
-            except OSError:
-                return False
-        elif not (teil.is_file() and not umweg(teil) and (teil.name == TEIL or (
-                teil.stem == "video" and teil.suffix.lower() in ENDUNGEN))):
-            return False
-    return True
+        return {}
+    gefunden: dict[str, str] = {}
+    for name in sorted(namen):
+        schluessel = _marke(katalog / name)
+        if schluessel is not None:
+            gefunden[name] = schluessel
+    return gefunden
 
 
 def _eigene_eintraege(eintrag: Mapping[str, object]) -> list[str]:
@@ -328,9 +350,11 @@ def _material_weg(einstellungen: Einstellungen, schluessel: str, eintrag: Mappin
         basis: Path | None = _fassungen_ort(einstellungen, schluessel)
     except WissenUnsicher:
         basis = None
-    for kuerzel in _eigene_eintraege(eintrag):
+    namen = set(_eigene_eintraege(eintrag)) | {k for k, s in _eigene_im_katalog(einstellungen).items()
+                                                if s == schluessel}
+    for kuerzel in sorted(namen):
         katalog = _eintrag_ordner(einstellungen, kuerzel)
-        if katalog is None or not katalog.is_dir() or not _von_der_uebernahme(katalog):
+        if katalog is None or _marke(katalog) != schluessel:      # Nachpruefung C: nur mit passender Marke
             continue
         if not _gemessen(katalog):
             shutil.rmtree(katalog, ignore_errors=True)
@@ -522,6 +546,7 @@ class _Lauf:
         self._speichern()
         self._notiz()
         def angelegt(neu: Path) -> None:                # Fund 1: der Name steht im Zustand vor dem Kopieren
+            _marke_schreiben(neu, self.a)                # Nachpruefung C: als Erstes die eigene Marke
             bisher = _eigene_eintraege(self.zustand.eintrag(self.s))
             self.zustand.setzen(self.s, eintrag=neu.name, eintraege=[*bisher, neu.name])
             self._speichern()
@@ -539,33 +564,37 @@ class _Lauf:
             return self._versuch_gescheitert(self._satz(fehler))
         except Exception as fehler:                      # Fund 8: zaehlt als Versuch, bleibt nie auf „läuft“
             return self._versuch_gescheitert(self._satz(fehler))
-        self.zustand.setzen(self.s, schritt="messen")
-        self._speichern()
-        if self._noch_gueltig() == WEG:                  # unlesbar: weiter, vor dem Ansehen wird erneut geprueft
-            _videos_weg(ordner)
-            return self._zurueck()
-
-        arbeitsordner = uebernahme_ordner(self.e.ablage) / f".laura-{self.w.jetzt().strftime('%Y%m%dT%H%M%S')}"
-        def gestartet(pid: int, start: float) -> None:   # Fund 2: sofort nach dem Start, vor der Bereitschaft
-            self.zustand.setzen(self.s, laura={"pid": pid, "start": start})
+        try:                                             # Nachpruefung C: die Kopie geht, was auch fliegt
+            self.zustand.setzen(self.s, schritt="messen")
             self._speichern()
+            if self._noch_gueltig() == WEG:              # unlesbar: weiter, vor dem Ansehen wird erneut geprueft
+                return self._zurueck()
 
-        try:
-            with self.w.laura(self.e.laura_python or Path(), arbeitsordner, gestartet=gestartet) as lauf:
-                self.w.messen(ordner, lauf.client)
-        except LauraStartFehler as fehler:
-            _videos_weg(ordner)
-            self.zustand.entfernen(self.s, "laura")
-            return self._versuch_gescheitert(self._satz(fehler))
-        except MessFehler as fehler:
-            _videos_weg(ordner)
-            self.zustand.entfernen(self.s, "laura")
-            satz = self._satz(fehler)
-            if satz in (SATZ_OHNE_SPRACHE, SATZ_OHNE_SZENEN):
-                return self._gescheitert(satz)
-            return self._versuch_gescheitert(satz)
-        except Exception as fehler:
-            _videos_weg(ordner)
+            arbeitsordner = uebernahme_ordner(self.e.ablage) / f".laura-{self.w.jetzt().strftime('%Y%m%dT%H%M%S')}"
+            def gestartet(pid: int, start: float) -> None:   # Fund 2: sofort nach dem Start, vor der Bereitschaft
+                self.zustand.setzen(self.s, laura={"pid": pid, "start": start})
+                self._speichern()
+
+            try:
+                with self.w.laura(self.e.laura_python or Path(), arbeitsordner, gestartet=gestartet) as lauf:
+                    self.w.messen(ordner, lauf.client)
+            except LauraStartFehler as fehler:
+                self.zustand.entfernen(self.s, "laura")
+                return self._versuch_gescheitert(self._satz(fehler))
+            except MessFehler as fehler:
+                self.zustand.entfernen(self.s, "laura")
+                satz = self._satz(fehler)
+                if satz in (SATZ_OHNE_SPRACHE, SATZ_OHNE_SZENEN):
+                    return self._gescheitert(satz)
+                return self._versuch_gescheitert(satz)
+            except WissenUnsicher:
+                raise
+            except Exception as fehler:
+                self.zustand.entfernen(self.s, "laura")
+                return self._versuch_gescheitert(self._satz(fehler))
+        except WissenUnsicher:                           # der Durchgang wartet, kein Versuch
+            raise
+        except Exception as fehler:                      # Fund 8: zaehlt als Versuch, bleibt nie auf „läuft“
             self.zustand.entfernen(self.s, "laura")
             return self._versuch_gescheitert(self._satz(fehler))
         finally:
@@ -854,10 +883,10 @@ def nach_neustart(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> None:
     """Beim Start des Arbeiters: verwaiste Laura beenden, liegende Videokopien und Wegwerf-Ordner loeschen, eine
     laufende Uebernahme auf ``wartet`` setzen (der Schritt wird wiederholt).
 
-    Pruefung, Fund 1: Jeder Katalog-Eintrag, den die Uebernahme angelegt hat (sein Name steht im Zustand, bevor
-    kopiert wird) und der nicht fertig gemessen ist, verschwindet ganz, samt ``video.teil``. Ein Eintrag, der nicht
-    von der Uebernahme stammt (``_von_der_uebernahme``), wird nie angefasst; Wegwerf-Ordner nur mit eigenem
-    Vorsatz.
+    Pruefung, Fund 1, und Nachpruefung C: Jeder Katalog-Eintrag mit eigener Marke (``MARKE``, als Erstes im neuen
+    Eintrag angelegt), der nicht fertig gemessen ist, verschwindet ganz, samt ``video.teil``; gefunden wird er auch
+    bei kaputtem ``zustand.json``. Ein Eintrag ohne passende Marke wird nie angefasst, auch wenn sein Name im Zustand
+    steht; Wegwerf-Ordner nur mit eigenem Vorsatz.
 
     Pruefung, Fund 2: laeuft unabhaengig vom Schalter, aber nur, wenn ``<Ablage>/uebernahme/zustand.json`` da ist;
     dann wird nichts im Wissen gelesen und nichts geladen."""
@@ -873,27 +902,28 @@ def nach_neustart(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> None:
                         laura.get("start"), (int, float)):
                     verwaist_beenden(laura["pid"], float(laura["start"]))
                 zustand.entfernen(schluessel, "laura")
-                bleiben = []
-                for kuerzel in _eigene_eintraege(eintrag):
-                    kopie = _eintrag_ordner(einstellungen, kuerzel)
-                    if kopie is None or not kopie.exists():
-                        continue
-                    if not _von_der_uebernahme(kopie):
-                        LOG.warning("%s gehoert nicht der Uebernahme; unberuehrt", kuerzel)
-                        continue
-                    if _gemessen(kopie):
-                        _videos_weg(kopie)
-                        bleiben.append(kuerzel)
-                    else:
-                        shutil.rmtree(kopie, ignore_errors=True)
-                        if kopie.exists():
-                            _videos_weg(kopie)
-                            bleiben.append(kuerzel)
+                bleiben = [k for k in _eigene_eintraege(eintrag)
+                           if (ort := _eintrag_ordner(einstellungen, k)) is not None and _marke(ort) == schluessel]
                 zustand.setzen(schluessel, eintraege=bleiben)
                 if eintrag.get("eintrag") not in bleiben:
                     zustand.entfernen(schluessel, "eintrag")
                 if eintrag.get("stand") == LAEUFT:
                     zustand.setzen(schluessel, stand=WARTET, satz=SATZ_NEUSTART)
+            for kuerzel in _eigene_im_katalog(einstellungen):
+                kopie = katalog_ordner(einstellungen.ablage) / kuerzel
+                if _gemessen(kopie):
+                    _videos_weg(kopie)
+                    continue
+                shutil.rmtree(kopie, ignore_errors=True)
+                if kopie.exists():
+                    _videos_weg(kopie)
+                    continue
+                for schluessel, eintrag in zustand.eintraege().items():
+                    namen = _eigene_eintraege(eintrag)
+                    if kuerzel in namen:
+                        zustand.setzen(schluessel, eintraege=[n for n in namen if n != kuerzel])
+                        if eintrag.get("eintrag") == kuerzel:
+                            zustand.entfernen(schluessel, "eintrag")
             _reste_weg(ordner, ".laura-")
             _reste_weg(katalog_ordner(einstellungen.ablage), HOLEN_VORSATZ)
             zustand.speichern()

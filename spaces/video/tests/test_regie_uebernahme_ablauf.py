@@ -898,6 +898,7 @@ def test_absturz_beim_speichern_nach_dem_laden(welt: Welt, monkeypatch: pytest.M
 
     with monkeypatch.context() as m:
         m.setattr(Zustand, "speichern", speichern)
+        m.setattr(ablauf, "_videos_weg", lambda _: None)    # ein echter Absturz raeumt nichts mehr weg
         with pytest.raises(_Tod):
             welt.lauf(monkeypatch)
     kopien = [p for p in katalog_ordner(welt.ablage).glob("reel-*/video.mp4") if p.parent != fremd]
@@ -1296,3 +1297,93 @@ def test_junction_unter_der_ablage_nichts_loeschen(welt: Welt, monkeypatch: pyte
     assert len(vorher) > 3
     assert aufraeumen(welt.einstellungen, ZEIT + timedelta(days=29)) == 0
     assert sorted(str(p.relative_to(draussen)) for p in draussen.rglob("*")) == vorher
+
+
+# --- Nachpruefung C: Besitz nur positiv belegt ----------------------------------------------------
+
+
+def _marke_lesen(ordner: Path) -> dict:
+    return json.loads((ordner / ablauf.MARKE).read_text(encoding="utf-8"))
+
+
+def test_eintrag_traegt_die_marke_vor_dem_kopieren(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    gesehen: list[bool] = []
+    echt = eintrag_modul._anlegen
+
+    def anlegen(*a: Any, angelegt: Any = None, **b: Any) -> Path:
+        def pruefen(ordner: Path) -> None:
+            angelegt(ordner)
+            gesehen.append((ordner / ablauf.MARKE).is_file() and not (ordner / "video.teil").exists())
+        return echt(*a, angelegt=pruefen, **b)
+
+    monkeypatch.setattr(eintrag_modul, "_anlegen", anlegen)
+    ergebnis = welt.lauf(monkeypatch)
+    assert gesehen == [True], (ergebnis, welt.zustand())
+    eintrag = _katalog_eintrag(welt)
+    assert _marke_lesen(eintrag) == {"marke": "muster", "nummer": 2, "gewaehlt_am": "2026-12-25T08:00:00Z"}
+    # die zusaetzliche Datei vertragen Lesen des Eintrags, Finden des Videos und die Liste des Katalogs
+    from spaces.video.regie.katalog.eintrag import eintraege
+    assert eintrag_lesen(eintrag)["kuerzel"] == eintrag.name
+    assert eintrag.name in [e["kuerzel"] for e in eintraege(welt.ablage)]
+    assert welt.anleitung().exists()
+
+
+def test_ohne_marke_wird_nie_geloescht_auch_wenn_der_name_im_zustand_steht(welt: Welt,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """Der Betreiber legt gerade von Hand an, oder aus_datei kopiert gerade: nur video.teil, keine quelle.json."""
+    halb = katalog_ordner(welt.ablage) / "reel-007"
+    halb.mkdir(parents=True)
+    (halb / "video.teil").write_bytes(b"\x00" * 10)
+    leer = katalog_ordner(welt.ablage) / "reel-008"
+    leer.mkdir()
+    zustand = Zustand.laden(uebernahme_ordner(welt.ablage))
+    zustand.setzen("muster-2@2026-12-25T08:00:00Z", stand="läuft", eintrag="reel-007",
+                   eintraege=["reel-007", "reel-008"])
+    zustand.speichern()
+    nach_neustart(welt.einstellungen, welt.werkzeuge())
+    assert (halb / "video.teil").exists() and leer.is_dir()
+    zustand = Zustand.laden(uebernahme_ordner(welt.ablage))
+    zustand.setzen("muster-2@2026-12-25T08:00:00Z", stand="zurückgenommen",
+                   abgeschlossen=(ZEIT - timedelta(days=40)).isoformat())
+    zustand.speichern()
+    aufraeumen(welt.einstellungen, ZEIT)
+    assert (halb / "video.teil").exists() and leer.is_dir()
+
+
+def test_marke_eines_anderen_schluessels_berechtigt_nicht(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.lauf(monkeypatch)
+    eintrag = _katalog_eintrag(welt)
+    (eintrag / ablauf.MARKE).write_text(json.dumps({"marke": "muster", "nummer": 2,
+                                                    "gewaehlt_am": "2026-12-01T08:00:00Z"}), encoding="utf-8")
+    assert aufraeumen(welt.einstellungen, ZEIT + timedelta(days=29)) == 1
+    assert (eintrag / "transkript.json").exists()            # gehoert einer anderen Auswahl: unberuehrt
+
+
+def test_neustart_findet_eigene_reste_bei_kaputtem_zustand(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                          tmp_path: Path) -> None:
+    fremd = _fremder_eintrag(welt, tmp_path)
+    welt.waehlen()
+    with monkeypatch.context() as m:
+        _ohne_aufraeumen_sterben(m)
+        with pytest.raises(_Tod):
+            welt.lauf(monkeypatch)
+    (teil,) = [p for p in katalog_ordner(welt.ablage).glob("*/video.teil")]
+    (uebernahme_ordner(welt.ablage) / "zustand.json").write_bytes(b"kaputt")
+    nach_neustart(welt.einstellungen, welt.werkzeuge())
+    assert not teil.parent.exists()
+    assert (fremd / "video.mp4").exists()
+
+
+@pytest.mark.parametrize("fehler", ["wissen", "anderes"])
+def test_kopie_weg_auch_bei_ausnahme_zwischen_laden_und_messen(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                               fehler: str) -> None:
+    welt.waehlen()
+
+    def noch_gueltig(self: Any) -> str:
+        raise ablauf.WissenUnsicher("x") if fehler == "wissen" else RuntimeError("x")
+
+    monkeypatch.setattr(ablauf._Lauf, "_noch_gueltig", noch_gueltig)
+    welt.lauf(monkeypatch)
+    assert welt.videos() == []
