@@ -1,10 +1,18 @@
 """Bauanleitung aus der Antwort des Modells pruefen und schreiben (Schritt 6a), ohne Modell.
 
 Die Antwort ist fremder Text. Sie besteht nur, wenn sie genau die sechs Abschnitte ``ABSCHNITTE`` in dieser
-Reihenfolge hat, zusammen hoechstens ``TEXT_MAX`` Zeichen, reiner Text mit Listen, ohne Adresse, HTML, Einbettung,
-``@`` und Verweise in eckigen Doppelklammern, und nirgends mehr als ``annahme.WOERTLICH_MAX`` Woerter in Folge so
-wie im Transkript (dieselbe Regel wie in ``annahme.py``, dort aufgerufen). Geprueft wird nach NFKC und ohne
-Formatzeichen, damit volle Breite und Nullbreite nichts verstecken; geschrieben wird genau dieser gepruefte Text.
+Reihenfolge hat, zusammen hoechstens ``TEXT_MAX`` Zeichen, und nirgends mehr als ``annahme.WOERTLICH_MAX`` Woerter in
+Folge so wie im Transkript (dieselbe Regel wie in ``annahme.py``, dort aufgerufen).
+
+Erlaubt ist nur, was eine Bauanleitung braucht: Absaetze und einfache Listen aus Text (``_ZEILE``, hoechstens drei
+Leerzeichen eingerueckt). Abgelehnt wird darum jede andere Zeilenform (eingerueckte Bloecke, Zeilen nur aus ``=``
+oder ``-``) und jedes Zeichen, mit dem Markdown oder HTML einen Verweis, eine Einbettung oder Code baut: eckige
+Klammer mit folgendem ``[``, ``(`` oder ``:`` und eckige Klammer am Zeilenanfang, ``//``, jedes Schema ``wort:``
+ohne Leerzeichen dahinter, die bekannten Schemata auch mit Leerzeichen, jede Zeichenfolge ``name.endung`` mit einer
+Endung aus mindestens zwei Buchstaben (gewoehnliche Abkuerzungen wie ``z.B.`` haben einbuchstabige Teile, Zahlen wie
+``2.5`` keine Buchstaben), IP-Adressen, Backticks, spitze Klammern, HTML-Zeichen, ``@`` und Steuerzeichen.
+Geprueft wird nach NFKC und ohne Formatzeichen, damit volle Breite und Nullbreite nichts verstecken; geschrieben
+wird genau dieser gepruefte Text.
 
 Titel ``# Vorbild <nr> (<kurzname>)`` und ``## Herkunft`` setzt das Programm. Eine vorhandene Datei gleichen Namens
 wird nie ueberschrieben. Kein Pruefsatz wiederholt fremden Text.
@@ -27,9 +35,17 @@ TEXT_MAX = 6000
 NAME = re.compile(r"Vorbild-[a-z][a-z0-9]{1,30}-[1-9][0-9]{0,8}\.md")
 
 _UEBERSCHRIFT = re.compile(r" {0,3}#{1,6}(?:[ \t].*)?")
-_ADRESSE = re.compile(r"://|\bwww\.|\b[a-z0-9-]+\.(?:com|de|net|org|io|tv|me|ly|be|app|dev|info|eu|at|ch|co|uk)\b")
-_HTML = re.compile(r"<\s*[a-z!/?]|&[a-z]+;|&#[0-9]+;")
-_EINBETTUNG = re.compile(r"!\[|\]\(|<\s*iframe")
+_ADRESSE = re.compile(
+    r"//"                                                    # auch ohne Schema
+    r"|(?<![\w.+-])[^\W\d_][\w+.-]*:(?=\S)"                   # schema:etwas, ohne Leerzeichen
+    r"|\b(?:javascript|vbscript|mailto|data|file|https?|ftps?|tel|sms)\s*:"
+    r"|\bwww\."
+    r"|(?<![\w.-])[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}(?![\w-])"   # name.endung, beliebige Endung aus Buchstaben
+    r"|\b\d{1,3}(?:\.\d{1,3}){3}\b")                          # IP-Adresse
+_HTML = re.compile(r"[<>]|&[a-z]+;|&#[0-9]+;")
+_EINBETTUNG = re.compile(r"!\[|\]\s*[\[(:]|^\s*\[", re.MULTILINE)
+_ZEILE = re.compile(r"(?: {0,3}\S.*)?")                     # leer oder hoechstens drei Leerzeichen eingerueckt
+_STRICHE = re.compile(r"\s*[=-]+\s*")
 
 SATZ_FORM = ("Die Antwort muss genau die Abschnitte " + ", ".join(f"## {a}" for a in ABSCHNITTE)
              + " in dieser Reihenfolge haben, ohne weitere Überschriften.")
@@ -38,11 +54,13 @@ SATZ_LEER = "Der Abschnitt ## {} ist leer."
 SATZ_LANG = f"Die Antwort ist länger als {TEXT_MAX} Zeichen."
 SATZ_STEUER = "Die Antwort enthält Steuerzeichen."
 SATZ_ADRESSE = "Die Antwort enthält eine Adresse."
-SATZ_HTML = "Die Antwort enthält HTML."
+SATZ_HTML = "Die Antwort enthält HTML oder spitze Klammern."
 SATZ_EINBETTUNG = "Die Antwort enthält eine Einbettung oder einen Verweis in Markdown."
+SATZ_SETEXT = "Die Antwort enthält eine Zeile nur aus = oder - (eine Überschrift oder Linie in Markdown)."
+SATZ_EINRUECKUNG = "Die Antwort enthält einen eingerückten Block; erlaubt sind nur Absätze und einfache Listen."
 SATZ_AT = "Die Antwort enthält ein @."
 SATZ_KLAMMERN = "Die Antwort enthält Verweise in doppelten eckigen Klammern."
-SATZ_CODE = "Die Antwort enthält einen Codeblock."
+SATZ_CODE = "Die Antwort enthält Code (Backticks oder einen Codeblock)."
 SATZ_TABELLE = "Die Antwort enthält eine Tabelle."
 SATZ_KEINE = "Die Antwort ist leer oder kein Text."
 SATZ_LIEGT_SCHON = "Eine Bauanleitung gleichen Namens liegt schon da; nichts wird überschrieben."
@@ -109,10 +127,15 @@ def pruefen(antwort: str, transkript: str) -> list[str]:
         fehler.append(SATZ_AT)
     if "[[" in klein or "]]" in klein:
         fehler.append(SATZ_KLAMMERN)
-    if "```" in klein or "~~~" in klein:
+    if "`" in klein or "~~~" in klein:
         fehler.append(SATZ_CODE)
-    if any(zeile.lstrip().startswith("|") for zeile in klein.split("\n")):
+    zeilen = klein.split("\n")
+    if any(zeile.lstrip().startswith("|") for zeile in zeilen):
         fehler.append(SATZ_TABELLE)
+    if any(_STRICHE.fullmatch(zeile) for zeile in zeilen):
+        fehler.append(SATZ_SETEXT)
+    if any(not _ZEILE.fullmatch(zeile) for zeile in zeilen):
+        fehler.append(SATZ_EINRUECKUNG)
     stellen = woertliche_stellen(text, transkript if isinstance(transkript, str) else "")
     if stellen:
         anzahl = len(stellen)

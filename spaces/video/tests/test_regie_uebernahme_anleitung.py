@@ -155,3 +155,69 @@ def test_schreiben_nur_geprueften_namen(tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             schreiben(tmp_path, name, "x")
     assert anleitung.NAME.fullmatch("Vorbild-muster-2.md")
+
+
+# --- Pruefung, Fund 6: jede Umgehung einzeln ------------------------------------------------
+
+
+@pytest.mark.parametrize("ton", [
+    "Siehe [Text][a]\n\n[a]: ziel",
+    "[a]: ziel",
+    "Siehe [Text] [a]",
+    "Siehe [Text] (ziel)",
+    "Siehe [Text]: ziel",
+    "[Text] steht vorn",
+], ids=["referenz-link", "referenz-definition", "referenz-mit-leerzeichen", "link-mit-leerzeichen",
+        "klammer-doppelpunkt", "klammer-am-zeilenanfang"])
+def test_umgehung_verweis(ton: str) -> None:
+    assert any("Verweis" in s for s in pruefen(_antwort(Ton=ton), TRANSKRIPT))
+
+
+@pytest.mark.parametrize("ton", [
+    "Siehe //example.invalid/x",
+    "Klick javascript:alert(1)",
+    "Klick javascript: alert(1)",
+    "Schreib mailto:jemand",
+    "Lade data:text/plain,hallo",
+    "Siehe www.beispiel",
+    "Siehe beispiel.invalid",
+    "Siehe beispiel.museum",
+    "Siehe sub.beispiel.online",
+    "Siehe beispiel.köln",
+    "Siehe 192.0.2.10",
+    "Siehe ftp:beispiel",
+], ids=["schraegstriche", "javascript", "javascript-leerzeichen", "mailto", "data", "www-ohne-endung",
+        "domain-invalid", "domain-lang", "domain-mehrteilig", "domain-umlaut", "ip", "schema-ohne-schraegstriche"])
+def test_umgehung_adresse(ton: str) -> None:
+    saetze = pruefen(_antwort(Ton=ton), TRANSKRIPT)
+    assert any("Adresse" in s for s in saetze), saetze
+    assert not any("beispiel" in s or "jemand" in s for s in saetze)
+
+
+@pytest.mark.parametrize("ton", ["Unterpunkt\n===", "Unterpunkt\n---", "Unterpunkt\n-", "Text\n\n==="],
+                         ids=["setext-gleich", "setext-strich", "setext-ein-strich", "nur-gleich"])
+def test_umgehung_setext(ton: str) -> None:
+    assert any("Überschrift" in s for s in pruefen(_antwort(Ton=ton), TRANSKRIPT))
+
+
+@pytest.mark.parametrize("ton, satzteil", [
+    ("Ein `Wort` im Code", "Code"),
+    ("Pfeil -> dahin", "spitze Klammern"),
+    ("Kleiner < als", "spitze Klammern"),
+    ("> Zitat", "spitze Klammern"),
+    ("    eingerueckter Block", "eingerückt"),
+    ("\teingerueckter Block", "eingerückt"),
+], ids=["backtick", "pfeil", "kleiner", "zitat", "vier-leerzeichen", "tab"])
+def test_umgehung_zeichen(ton: str, satzteil: str) -> None:
+    assert any(satzteil in s for s in pruefen(_antwort(Ton=ton), TRANSKRIPT))
+
+
+@pytest.mark.parametrize("ton", [
+    "Tempo z.B. schnell, u.a. mit Schnitten, d.h. kurz.",
+    "Bildwechsel alle 2.5 Sekunden, 9:16 Hochformat, 0:30 Länge.",
+    "Ton: eine Stimme. Musik: leise.",
+    "- Punkt eins\n- Punkt zwei\n  weiter im Punkt\n1. Erstens\n2. Zweitens",
+    "Ein *betontes* und _anderes_ Wort, 100 % Tempo.",
+], ids=["abkuerzungen", "zahlen-und-format", "doppelpunkt-mit-leerzeichen", "listen", "betonung"])
+def test_erlaubter_text_besteht(ton: str) -> None:
+    assert pruefen(_antwort(Ton=ton), TRANSKRIPT) == []
