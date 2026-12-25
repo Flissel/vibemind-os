@@ -1,0 +1,528 @@
+"""Ablauf der Vorbild-Uebernahme, Stufe 1 (Entwurf, Schritte 1 bis 6a und 7).
+
+Ein ``durchgang`` bearbeitet hoechstens eine Auswahl, die aelteste offene zuerst:
+
+1. Auswahl lesen und pruefen (``auswahl``).
+2. Laden mit dem Holer in einen Katalog-Eintrag ``reel-NNN`` (``eintrag.aus_adresse``); zaehlt als Versuch.
+3. Vermessen mit Laura fuer genau diesen Lauf (``laura_lauf``, ``messen.messen``).
+4. Die Kopie des Videos loeschen, auch wenn das Messen scheitert.
+5. Kontaktboegen bauen, das Modell ueber die eigene Tuer fragen (``kontaktbogen``, ``modell``).
+6a. Antwort pruefen (hoechstens zwei Runden), Bauanleitung schreiben (``anleitung``).
+7. ``stand: uebernommen``, Stand-Notiz, Meldung (Marke, Nummer, fertig oder gescheitert).
+
+Vor dem Laden muessen Lade-Programm, Laura, Tuer, Werkzeug-Pruefung, Tagesgrenze und freier Speicher stimmen, sonst
+wartet die Auswahl, ohne dass es als Versuch zaehlt. Ist gemessen, wird nie neu geladen: Wartet danach die Tuer oder
+die Werkzeug-Pruefung, geht es beim naechsten Durchgang mit dem Ansehen weiter. Nach jedem Schritt wird geprueft, ob
+die Auswahl noch gilt; ist sie zurueckgenommen, endet die Uebernahme, die Kopie ist weg, nichts wird geschrieben.
+
+Schalter ``VORBILD_UEBERNAHME``: nur bei ``an`` liest oder schreibt ein Aufruf hier ueberhaupt etwas.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+from collections.abc import Callable, Mapping
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from spaces.video.regie.katalog.eintrag import ENDUNGEN, KatalogFehler, aus_adresse, eintrag_lesen
+from spaces.video.regie.katalog.holer import (
+    HolenAbgelehnt,
+    HolenEndgueltig,
+    LadeHoler,
+    befehl_aus_umgebung,
+)
+from spaces.video.regie.katalog.messen import MESSUNG, TRANSKRIPT, MessFehler, gemessen_lesen
+from spaces.video.regie.katalog.messen import messen as katalog_messen
+from spaces.video.regie.skills.ablage import ablage as ablage_aus_umgebung
+from spaces.video.regie.skills.ablage import katalog_ordner
+from spaces.video.regie.skills.grenzen import KUERZEL
+
+from . import modell
+from .anleitung import SATZ_LIEGT_SCHON, AnleitungLiegtSchon, bauen, dateiname, pruefen, schreiben
+from .auswahl import OFFEN, UEBERNOMMEN, Auswahl, Liegen, auswahlen, stand_setzen
+from .grenzen import AUFBEWAHRUNG_TAGE, FORMAT, RECHTE, SPEICHER_MIN_GB, TAG_MAX, VERSUCHE_MAX
+from .kontaktbogen import KontaktbogenFehler, boegen_bauen
+from .laura_lauf import PYTHON_VARIABLE, LauraLauf, LauraStartFehler, verwaist_beenden
+from .notiz import Zeile, notiz_schreiben
+from .zustand import Sperre, SperreBelegt, Zustand, fassung_anlegen, uebernahme_ordner
+
+LOG = logging.getLogger("regie.uebernahme.ablauf")
+
+SCHALTER = "VORBILD_UEBERNAHME"
+WISSEN_VARIABLE = "VORBILD_WISSEN"
+WISSEN_VORGABE = Path.home() / ".rowboat" / "knowledge"
+RUNDEN = 2
+
+# Zustaende in zustand.json und in der Stand-Notiz
+WARTET, LAEUFT, FERTIG, GESCHEITERT, ZURUECK = "wartet", "läuft", "fertig", "gescheitert", "zurückgenommen"
+# Saetze aus messen, nach denen ein zweiter Versuch nichts aendert (Stufe 1)
+_OHNE_SPRACHE_ODER_SZENEN = ("Laura hat kein Transkript geliefert", "Laura hat keine Schnitte gefunden")
+
+SATZ_IN_DER_REIHE = "In der Reihe."
+SATZ_TAG = f"Heute sind schon {TAG_MAX} Vorbilder geladen worden; es geht morgen weiter."
+SATZ_SPEICHER = f"Zu wenig freier Speicher (mindestens {SPEICHER_MIN_GB:g} GB); die Übernahme wartet."
+SATZ_ZWEITER = "Ein zweiter Versuch folgt beim nächsten Durchgang."
+SATZ_ZWEIMAL = "Die Antwort hat die Prüfung zweimal nicht bestanden; die Antworten liegen in den Fassungen."
+SATZ_NEUSTART = "Der Arbeiter wurde neu gestartet; der Schritt wird wiederholt."
+SATZ_VERSUCHE = "Beide Versuche sind gescheitert."
+
+
+def schalter_an(umgebung: Mapping[str, str] | None = None) -> bool:
+    return (os.environ if umgebung is None else umgebung).get(SCHALTER, "").strip() == "an"
+
+
+@dataclass(frozen=True)
+class Einstellungen:
+    wissen: Path                      # Wissensordner am PC (knowledge)
+    ablage: Path                      # Ablage der Regie (VIDEO_SKILL_ABLAGE)
+    tuer: str                         # Modell-Tuer, http://127.0.0.1:<port>
+    laura_python: Path | None         # Python der Laura-Umgebung
+
+
+def einstellungen_aus_umgebung() -> Einstellungen | None:
+    """Aus ``VIDEO_SKILL_ABLAGE``, ``VORBILD_WISSEN``, ``VORBILD_UEBERNAHME_TUER`` und ``VORBILD_LAURA_PYTHON``;
+    ohne Ablage ``None``."""
+    ablage = ablage_aus_umgebung()
+    if ablage is None:
+        return None
+    wissen = os.environ.get(WISSEN_VARIABLE, "").strip()
+    python = os.environ.get(PYTHON_VARIABLE, "").strip()
+    return Einstellungen(wissen=Path(wissen) if wissen else WISSEN_VORGABE, ablage=ablage,
+                         tuer=modell.tuer_aus_umgebung(), laura_python=Path(python) if python else None)
+
+
+def voraussetzungen_pruefen(einstellungen: Einstellungen) -> str | None:
+    """Was vor dem Laden eingerichtet sein muss; ``None``, wenn alles da ist, sonst ein Satz."""
+    try:
+        befehl_aus_umgebung()
+    except HolenAbgelehnt as fehler:
+        return str(fehler)
+    python = einstellungen.laura_python
+    try:
+        python_da = python is not None and python.is_file()
+    except OSError:
+        python_da = False
+    if not python_da:
+        return f"Laura ist nicht eingerichtet ({PYTHON_VARIABLE} zeigt auf keine Datei)."
+    if not modell.tuer_gueltig(einstellungen.tuer):
+        return "Die Modell-Tür ist nicht eingerichtet (nur http://127.0.0.1:<port>)."
+    return None
+
+
+def _speicher_frei_gb() -> float:
+    stand = psutil.virtual_memory()
+    return stand.available / 1024 ** 3
+
+
+@dataclass
+class Werkzeuge:
+    """Alles, was nach aussen greift; die Tests geben Attrappen."""
+
+    holer: Callable[[], Any]
+    laura: Callable[[Path, Path], AbstractContextManager[Any]]
+    messen: Callable[[Path, Any], Any]
+    fragen: Callable[[str, dict], str]
+    werkzeuge_frei: Callable[[], str | None]
+    speicher_frei_gb: Callable[[], float]
+    melden: Callable[[str], None]
+    jetzt: Callable[[], datetime]
+    voraussetzungen: Callable[[Einstellungen], str | None]
+
+
+def werkzeuge_aus_umgebung(melden: Callable[[str], None]) -> Werkzeuge:
+    return Werkzeuge(holer=LadeHoler, laura=LauraLauf, messen=katalog_messen, fragen=modell.fragen,
+                     werkzeuge_frei=modell.werkzeuge_frei, speicher_frei_gb=_speicher_frei_gb, melden=melden,
+                     jetzt=lambda: datetime.now().astimezone(), voraussetzungen=voraussetzungen_pruefen)
+
+
+# --- kleine Bausteine ------------------------------------------------------------------------
+
+
+def _auswahl_ordner(einstellungen: Einstellungen) -> Path:
+    return einstellungen.wissen / "Vorbilder" / "Auswahl"
+
+
+def _videos_weg(eintrag: Path) -> None:
+    """Jede Videodatei direkt im Eintrag loeschen (die Kopie und jede halbe Datei)."""
+    try:
+        kandidaten = list(eintrag.iterdir())
+    except OSError:
+        return
+    for kandidat in kandidaten:
+        if kandidat.suffix.lower() in ENDUNGEN or kandidat.name == "video.teil":
+            try:
+                if not kandidat.is_dir():
+                    kandidat.unlink()
+            except OSError:
+                LOG.warning("Videokopie in %s laesst sich nicht loeschen", eintrag.name)
+
+
+def _eintrag_ordner(einstellungen: Einstellungen, kuerzel: object) -> Path | None:
+    if not isinstance(kuerzel, str) or not KUERZEL.fullmatch(kuerzel):
+        return None
+    return katalog_ordner(einstellungen.ablage) / kuerzel
+
+
+def _gemessen(ordner: Path | None) -> bool:
+    if ordner is None:
+        return False
+    try:
+        return eintrag_lesen(ordner).get("auswertung") == "gemessen"
+    except KatalogFehler:
+        return False
+
+
+def _gilt_noch(einstellungen: Einstellungen, auswahl: Auswahl) -> bool:
+    gut, _ = auswahlen(_auswahl_ordner(einstellungen))
+    return any(a.schluessel == auswahl.schluessel and a.stand == OFFEN for a in gut)
+
+
+def _json_schreiben(datei: Path, daten: object) -> None:
+    datei.write_text(json.dumps(daten, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _fassungs_name(schluessel: str) -> str:
+    return schluessel.split("@", 1)[0]
+
+
+class _Lauf:
+    """Eine Uebernahme einer Auswahl in einem Durchgang."""
+
+    def __init__(self, einstellungen: Einstellungen, werkzeuge: Werkzeuge, zustand: Zustand, auswahl: Auswahl,
+                 notiz: Callable[[], None]) -> None:
+        self.e, self.w, self.zustand, self.a = einstellungen, werkzeuge, zustand, auswahl
+        self.s = auswahl.schluessel
+        self._notiz = notiz
+        self.fassung: Path | None = None
+
+    # Zustand fortschreiben ----------------------------------------------------------------------
+
+    def _speichern(self) -> None:
+        self.zustand.speichern()
+
+    def _wartet(self, satz: str, *, melden: bool = False) -> str:
+        vorher = self.zustand.eintrag(self.s)
+        self.zustand.setzen(self.s, stand=WARTET, satz=satz)
+        if melden and vorher.get("gemeldet") != satz:
+            self.w.melden(f"Vorbild-Übernahme wartet: {satz}")
+            self.zustand.setzen(self.s, gemeldet=satz)
+        LOG.info("%s wartet", self.a.anzeige)
+        return WARTET
+
+    def _ergebnis(self, ergebnis: str, satz: str = "") -> None:
+        if self.fassung is not None:
+            _json_schreiben(self.fassung / "ergebnis.json", {"ergebnis": ergebnis, "satz": satz})
+
+    def _gescheitert(self, satz: str) -> str:
+        self.zustand.setzen(self.s, stand=GESCHEITERT, satz=satz, abgeschlossen=self.w.jetzt().isoformat())
+        self._ergebnis(GESCHEITERT, satz)
+        self.w.melden(f"Vorbild {self.a.marke} Nummer {self.a.nummer}: gescheitert.")
+        LOG.info("%s gescheitert", self.a.anzeige)
+        return GESCHEITERT
+
+    def _versuch_gescheitert(self, satz: str) -> str:
+        if self.zustand.versuche(self.s) >= VERSUCHE_MAX:
+            return self._gescheitert(f"{satz} {SATZ_VERSUCHE}")
+        return self._wartet(f"{satz} {SATZ_ZWEITER}")
+
+    def _zurueck(self) -> str:
+        self.zustand.setzen(self.s, stand=ZURUECK, satz="")
+        self._ergebnis(ZURUECK)
+        LOG.info("%s zurueckgenommen", self.a.anzeige)
+        return ZURUECK
+
+    def _bereit(self) -> str | None:
+        """Pruefung der Werkzeuge vor jedem Modell-Lauf; findet sie etwas, wartet die Auswahl und es geht eine
+        Meldung (nur beim Wechsel in diesen Satz)."""
+        satz = self.w.werkzeuge_frei()
+        return self._wartet(satz, melden=True) if satz else None
+
+    # Schritte -------------------------------------------------------------------------------------
+
+    def ausfuehren(self) -> str:
+        ordner = _eintrag_ordner(self.e, self.zustand.eintrag(self.s).get("eintrag"))
+        if (self.e.wissen / "Bauanleitungen" / dateiname(self.a.marke, self.a.nummer)).exists():
+            return self._gescheitert(SATZ_LIEGT_SCHON)
+        if not _gemessen(ordner):
+            ordner_oder_ende = self._laden_und_messen()
+            if isinstance(ordner_oder_ende, str):
+                return ordner_oder_ende
+            ordner = ordner_oder_ende
+        assert ordner is not None
+        return self._ansehen(ordner)
+
+    def _laden_und_messen(self) -> Path | str:
+        if self.zustand.versuche(self.s) >= VERSUCHE_MAX:
+            return self._gescheitert(SATZ_VERSUCHE)
+        heute: date = self.w.jetzt().date()
+        if self.zustand.heute_begonnen(heute) >= TAG_MAX:
+            return self._wartet(SATZ_TAG)
+        satz = self.w.voraussetzungen(self.e)
+        if satz:
+            return self._wartet(satz)
+        if (warten := self._bereit()) is not None:
+            return warten
+        if self.w.speicher_frei_gb() < SPEICHER_MIN_GB:
+            return self._wartet(SATZ_SPEICHER)
+
+        self.zustand.versuch_beginnen(self.s, heute)
+        self.zustand.setzen(self.s, stand=LAEUFT, satz="", schritt="laden")
+        self._speichern()
+        self._notiz()
+        try:
+            ordner = aus_adresse(self.a.adresse, rechte=RECHTE, format=FORMAT, holer=self.w.holer(),
+                                 wurzel=self.e.ablage)
+        except HolenEndgueltig as fehler:
+            return self._gescheitert(str(fehler))
+        except KatalogFehler as fehler:
+            return self._versuch_gescheitert(str(fehler))
+        self.zustand.setzen(self.s, eintrag=ordner.name, schritt="messen")
+        self._speichern()
+        if not _gilt_noch(self.e, self.a):
+            _videos_weg(ordner)
+            return self._zurueck()
+
+        arbeitsordner = uebernahme_ordner(self.e.ablage) / f".laura-{self.w.jetzt().strftime('%Y%m%dT%H%M%S')}"
+        try:
+            with self.w.laura(self.e.laura_python or Path(), arbeitsordner) as lauf:
+                self.zustand.setzen(self.s, laura={"pid": lauf.pid, "start": lauf.startzeit})
+                self._speichern()
+                self.w.messen(ordner, lauf.client)
+        except LauraStartFehler as fehler:
+            _videos_weg(ordner)
+            self.zustand.entfernen(self.s, "laura")
+            return self._versuch_gescheitert(f"Laura: {fehler}")
+        except MessFehler as fehler:
+            _videos_weg(ordner)
+            self.zustand.entfernen(self.s, "laura")
+            satz = str(fehler)
+            if satz.startswith(_OHNE_SPRACHE_ODER_SZENEN):
+                return self._gescheitert(satz)
+            return self._versuch_gescheitert(satz)
+        except Exception:
+            _videos_weg(ordner)
+            raise
+        finally:
+            _videos_weg(ordner)              # Schritt 4: die Kopie ist weg, sobald gemessen ist (oder nicht)
+        self.zustand.entfernen(self.s, "laura")
+        self.zustand.setzen(self.s, schritt="gemessen")
+        self._speichern()
+        if not _gilt_noch(self.e, self.a):
+            return self._zurueck()
+        return ordner
+
+    def _ansehen(self, ordner: Path) -> str:
+        try:
+            transkript, messung = gemessen_lesen(ordner)
+        except KatalogFehler as fehler:
+            return self._gescheitert(str(fehler))
+        if (warten := self._bereit()) is not None:
+            return warten
+        self.zustand.setzen(self.s, stand=LAEUFT, satz="", schritt="ansehen")
+        self._speichern()
+        self._notiz()
+        self.fassung = fassung_anlegen(uebernahme_ordner(self.e.ablage), _fassungs_name(self.s), self.w.jetzt())
+        fassungen = self.zustand.eintrag(self.s).get("fassungen") or []
+        self.zustand.setzen(self.s, fassungen=[*fassungen, self.fassung.name])
+        self._speichern()
+        _json_schreiben(self.fassung / "messwerte.json", {k: v for k, v in messung.items() if k != "bilder"})
+        try:
+            boegen = [b.datei for b in boegen_bauen(ordner, messung.get("bilder", []), self.fassung)]
+        except KontaktbogenFehler as fehler:
+            return self._gescheitert(str(fehler))
+
+        saetze: list[str] | None = None
+        antwort = ""
+        for runde in range(1, RUNDEN + 1):
+            anfrage = modell.anfrage_bauen(messung=messung, transkript=transkript, wunsch=self.a.wunsch,
+                                           boegen=boegen, saetze=saetze)
+            _json_schreiben(self.fassung / f"anfrage-{runde}.json", modell.ohne_bilder(anfrage))
+            try:
+                antwort = self.w.fragen(self.e.tuer, anfrage)
+            except modell.ModellWartet as fehler:
+                self._ergebnis(WARTET, str(fehler))
+                return self._wartet(str(fehler))
+            except modell.ModellGescheitert as fehler:
+                return self._gescheitert(str(fehler))
+            (self.fassung / f"antwort-{runde}.md").write_text(antwort, encoding="utf-8")
+            saetze = pruefen(antwort, transkript)
+            _json_schreiben(self.fassung / f"pruefung-{runde}.json", saetze)
+            if not saetze:
+                break
+        else:
+            return self._gescheitert(SATZ_ZWEIMAL)
+
+        if not _gilt_noch(self.e, self.a):
+            return self._zurueck()
+        name = dateiname(self.a.marke, self.a.nummer)
+        text = bauen(antwort, marke=self.a.marke, nummer=self.a.nummer, messung=messung, heute=self.w.jetzt().date())
+        try:
+            schreiben(self.e.wissen / "Bauanleitungen", name, text)
+        except AnleitungLiegtSchon as fehler:
+            return self._gescheitert(str(fehler))
+        stand_setzen(self.a, UEBERNOMMEN)
+        self.zustand.setzen(self.s, stand=FERTIG, satz="", bauanleitung=name.removesuffix(".md"),
+                            abgeschlossen=self.w.jetzt().isoformat())
+        self._ergebnis(FERTIG)
+        self.w.melden(f"Vorbild {self.a.marke} Nummer {self.a.nummer}: fertig.")
+        LOG.info("%s fertig", self.a.anzeige)
+        return FERTIG
+
+
+# --- Durchgang -------------------------------------------------------------------------------
+
+
+def _zeilen(gut: list[Auswahl], liegen: list[Liegen], zustand: Zustand) -> list[Zeile]:
+    zeilen: list[Zeile] = []
+    for auswahl in gut:
+        eintrag = zustand.eintrag(auswahl.schluessel)
+        stand = eintrag.get("stand")
+        bauanleitung = eintrag.get("bauanleitung") if isinstance(eintrag.get("bauanleitung"), str) else ""
+        satz = eintrag.get("satz") if isinstance(eintrag.get("satz"), str) else ""
+        if stand == FERTIG or auswahl.stand == UEBERNOMMEN:
+            zeilen.append(Zeile(auswahl.anzeige, FERTIG, bauanleitung=bauanleitung))
+        elif stand == GESCHEITERT:
+            zeilen.append(Zeile(auswahl.anzeige, GESCHEITERT, satz))
+        elif stand == LAEUFT:
+            zeilen.append(Zeile(auswahl.anzeige, LAEUFT))
+        else:
+            zeilen.append(Zeile(auswahl.anzeige, WARTET, satz or SATZ_IN_DER_REIHE))
+    zeilen += [Zeile(l.name, "liegt", l.satz) for l in liegen]
+    return zeilen
+
+
+def durchgang(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> str:
+    """Ein Durchgang; Rueckgabe ein kurzer Satz fuer das Log (ohne fremden Text)."""
+    if not schalter_an():
+        return "aus"
+    ordner = uebernahme_ordner(einstellungen.ablage)
+    try:
+        with Sperre(ordner):
+            return _durchgang(einstellungen, werkzeuge, ordner)
+    except SperreBelegt as fehler:
+        return str(fehler)
+
+
+def _durchgang(einstellungen: Einstellungen, werkzeuge: Werkzeuge, ordner: Path) -> str:
+    zustand = Zustand.laden(ordner)
+    gut, liegen = auswahlen(_auswahl_ordner(einstellungen))
+
+    def notiz() -> None:
+        aktuell, liegend = auswahlen(_auswahl_ordner(einstellungen))
+        try:
+            notiz_schreiben(einstellungen.wissen / "Vorbilder", _zeilen(aktuell, liegend, zustand),
+                            werkzeuge.jetzt())
+        except (OSError, ValueError) as fehler:
+            LOG.warning("Stand-Notiz nicht geschrieben (%s)", type(fehler).__name__)
+
+    for auswahl in gut:                  # Schritt 7 nachziehen, falls die Zentrale die Datei zurueckgesetzt hat
+        if auswahl.stand == OFFEN and zustand.eintrag(auswahl.schluessel).get("stand") == FERTIG:
+            stand_setzen(auswahl, UEBERNOMMEN)
+    offen = [a for a in gut if a.stand == OFFEN
+             and zustand.eintrag(a.schluessel).get("stand") not in (FERTIG, GESCHEITERT, ZURUECK)]
+    ergebnis = "nichts zu tun"
+    try:
+        if offen:
+            ergebnis = f"{offen[0].anzeige}: {_Lauf(einstellungen, werkzeuge, zustand, offen[0], notiz).ausfuehren()}"
+    finally:
+        zustand.speichern()
+        notiz()
+    return ergebnis
+
+
+# --- Neustart und Aufraeumen -----------------------------------------------------------------
+
+
+def _reste_weg(ordner: Path, vorsatz: str) -> None:
+    try:
+        reste = [p for p in ordner.iterdir() if p.name.startswith(vorsatz) and p.is_dir() and not p.is_symlink()]
+    except OSError:
+        return
+    for rest in reste:
+        shutil.rmtree(rest, ignore_errors=True)
+
+
+def nach_neustart(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> None:
+    """Beim Start des Arbeiters: verwaiste Laura beenden, liegende Videokopien und Wegwerf-Ordner loeschen, eine
+    laufende Uebernahme auf ``wartet`` setzen (der Schritt wird wiederholt)."""
+    if not schalter_an():
+        return
+    ordner = uebernahme_ordner(einstellungen.ablage)
+    try:
+        with Sperre(ordner):
+            zustand = Zustand.laden(ordner)
+            for schluessel, eintrag in zustand.eintraege().items():
+                laura = eintrag.get("laura")
+                if isinstance(laura, dict) and isinstance(laura.get("pid"), int) and isinstance(
+                        laura.get("start"), (int, float)):
+                    verwaist_beenden(laura["pid"], float(laura["start"]))
+                zustand.entfernen(schluessel, "laura")
+                kopie = _eintrag_ordner(einstellungen, eintrag.get("eintrag"))
+                if kopie is not None:
+                    _videos_weg(kopie)
+                if eintrag.get("stand") == LAEUFT:
+                    zustand.setzen(schluessel, stand=WARTET, satz=SATZ_NEUSTART)
+            _reste_weg(ordner, ".laura-")
+            _reste_weg(katalog_ordner(einstellungen.ablage), ".holen-")
+            zustand.speichern()
+    except SperreBelegt:
+        LOG.warning("Nach dem Neustart haelt noch ein anderer Prozess die Sperre")
+
+
+def aufraeumen(einstellungen: Einstellungen, jetzt: datetime) -> int:
+    """28 Tage nach dem Abschluss: Transkript und Standbilder im Katalog und alles in den Fassungen ausser
+    ``messwerte.json`` loeschen. Messung, ``quelle.json`` und die Bauanleitung bleiben. Rueckgabe: Zahl der
+    aufgeraeumten Uebernahmen."""
+    if not schalter_an():
+        return 0
+    ordner = uebernahme_ordner(einstellungen.ablage)
+    if not (ordner / "zustand.json").exists():
+        return 0
+    try:
+        with Sperre(ordner):
+            zustand = Zustand.laden(ordner)
+            anzahl = 0
+            for schluessel, eintrag in zustand.eintraege().items():
+                if eintrag.get("aufgeraeumt") or not isinstance(eintrag.get("abgeschlossen"), str):
+                    continue
+                try:
+                    ende = datetime.fromisoformat(eintrag["abgeschlossen"])
+                    if jetzt - ende < timedelta(days=AUFBEWAHRUNG_TAGE):
+                        continue
+                except (ValueError, TypeError):
+                    continue
+                katalog = _eintrag_ordner(einstellungen, eintrag.get("eintrag"))
+                if katalog is not None and katalog.is_dir():
+                    (katalog / TRANSKRIPT).unlink(missing_ok=True)
+                    bilder = katalog / "bilder"
+                    if bilder.is_dir() and not bilder.is_symlink():
+                        for bild in bilder.iterdir():
+                            bild.unlink(missing_ok=True)
+                    _videos_weg(katalog)
+                basis = ordner / _fassungs_name(schluessel)
+                for name in eintrag.get("fassungen") or []:
+                    fassung = basis / name if isinstance(name, str) and "/" not in name and "\\" not in name \
+                        and not name.startswith(".") else None
+                    if fassung is None or not fassung.is_dir() or fassung.is_symlink():
+                        continue
+                    for datei in fassung.iterdir():
+                        if datei.name != "messwerte.json" and datei.is_file():
+                            datei.unlink(missing_ok=True)
+                zustand.setzen(schluessel, aufgeraeumt=True)
+                anzahl += 1
+            zustand.speichern()
+            return anzahl
+    except SperreBelegt:
+        return 0
+
+
+__all__ = ["Einstellungen", "Werkzeuge", "aufraeumen", "durchgang", "einstellungen_aus_umgebung", "nach_neustart",
+           "schalter_an", "voraussetzungen_pruefen", "werkzeuge_aus_umgebung", "MESSUNG"]
