@@ -67,11 +67,13 @@ def test_werkzeuge_des_chats():
         assert name in text and f'toolName: "{name}"' not in text, name
 
 
-def test_auswahl_ist_kein_herunterladen():
+def test_auswahl_ist_das_ja_zum_laden_des_einen_vorbilds():
     text = _flach(_text())
-    assert "Auswählen ist kein Ja zum Herunterladen" in text
-    assert "Heruntergeladen wird nichts, das braucht ein eigenes Ja." in text and "Regie" not in text
-    assert "Behaupte nie, etwas sei heruntergeladen, bestellt oder werde gebaut" in text
+    assert "Auswählen ist das Ja zum Laden genau dieses einen Videos." in text
+    assert "Der PC lädt es, vermisst es und löscht die Kopie danach." in text and "Regie" not in text
+    assert "Vorbilder/Uebernahme-Stand" in text
+    assert "Behaupte nie, etwas sei schon geladen, fertig, bestellt oder werde gebaut" in text
+    assert "Heruntergeladen wird nichts" not in text
 
 
 def test_wunsch_laesst_sich_nachreichen():
