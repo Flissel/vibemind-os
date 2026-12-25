@@ -17,10 +17,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .einbetten import Einbetter, OllamaEinbetter, PcNichtErreichbar
+from .aufnahme import Aufnahme, AufnahmeBuch, buch_datei
 from .erinnern import erinnern, ordner_liste
+from .fakten import Gedaechtnis, HindsightGedaechtnis
 from .index import WissensIndex
 from .indexer import Indexer
 from .lokal import ModellFehlt, Nachsortierer, OnnxEinbetter, OnnxNachsortierer
+from .pruefung import sperrliste_laden
 from .suche import wissen_stand, wissen_suchen
 
 log = logging.getLogger(__name__)
@@ -33,8 +36,9 @@ WERKZEUG_BESCHREIBUNG = (
     "geöffnet werden können. Ist der PC aus, kommen Stichwort-Treffer mit Hinweis.")
 
 ERINNERN_BESCHREIBUNG = (
-    "Vor Beginn einer Arbeit aufrufen: liefert die passenden Abschnitte aus dem freigegebenen Wissen "
-    "(was es gibt, was schon gemacht und gelernt wurde), jeden mit Quelle (pfad unter knowledge/). "
+    "Vor Beginn einer Arbeit aufrufen: liefert kurze Fakten und die passenden Abschnitte aus dem "
+    "freigegebenen Wissen (was es gibt, was schon gemacht und gelernt wurde), jedes Stück mit Quelle "
+    "(pfad unter knowledge/). "
     "frage = die Aufgabe in eigenen Worten; bereich grenzt auf einen Ordner ein, z. B. Doku/Spaces.")
 
 STAND_BESCHREIBUNG = ("Stand der Bedeutungssuche: wie viele Notizen eingebettet, offen oder fehlerhaft "
@@ -62,6 +66,16 @@ class Einstellungen:
     faeden: int = 1
     # Kommagetrennte Ordner unter knowledge/, aus denen ``erinnern`` liefern darf. Leer = kein Werkzeug.
     erinnern_ordner: str = ""
+    # Gedaechtnis (Hindsight), nur auf dem eigenen Rechner. Leer = keine Fakten, keine Aufnahme.
+    hindsight_url: str = ""
+    hindsight_bank: str = "vibemind"
+    fakten_anzahl: int = 8
+    # Aufnahme freigegebener Notizen: Abstand der Runden (0 = aus), Notizen je Runde, zugleich.
+    aufnahme_abstand_s: int = 3600
+    aufnahme_hoechstens: int = 40
+    aufnahme_parallel: int = 4
+    # Datei mit gesperrten Namen (liegt nicht im Repo). Ohne sie startet der Dienst mit Aufnahme nicht.
+    sperrliste_datei: str = ""
 
 
 _ENV = {"wissen_ordner": "WISSEN_ORDNER", "index_datei": "WISSEN_INDEX", "ollama_url": "OLLAMA_URL",
@@ -70,7 +84,10 @@ _ENV = {"wissen_ordner": "WISSEN_ORDNER", "index_datei": "WISSEN_INDEX", "ollama
         "einbetter_art": "EINBETTER_ART", "onnx_modell": "ONNX_EMBED_MODELL",
         "onnx_tokenizer": "ONNX_EMBED_TOKENIZER", "sortier_modell": "SORTIER_MODELL",
         "sortier_tokenizer": "SORTIER_TOKENIZER", "sortier_kandidaten": "SORTIER_KANDIDATEN",
-        "faeden": "MODELL_FAEDEN", "erinnern_ordner": "ERINNERN_ORDNER"}
+        "faeden": "MODELL_FAEDEN", "erinnern_ordner": "ERINNERN_ORDNER",
+        "hindsight_url": "HINDSIGHT_URL", "hindsight_bank": "HINDSIGHT_BANK", "fakten_anzahl": "FAKTEN_ANZAHL",
+        "aufnahme_abstand_s": "AUFNAHME_ABSTAND_S", "aufnahme_hoechstens": "AUFNAHME_HOECHSTENS",
+        "aufnahme_parallel": "AUFNAHME_PARALLEL", "sperrliste_datei": "SPERRLISTE_DATEI"}
 
 
 def einstellungen_laden(env: Mapping[str, str]) -> Einstellungen:
@@ -111,8 +128,27 @@ def baue_nachsortierer(e: Einstellungen) -> Nachsortierer | None:
     return OnnxNachsortierer(e.sortier_modell, e.sortier_tokenizer, faeden=e.faeden)
 
 
+def baue_gedaechtnis(e: Einstellungen) -> Gedaechtnis | None:
+    """Anbindung an Hindsight, falls eingestellt. Eine Adresse ausserhalb des Rechners beendet den Start."""
+    return HindsightGedaechtnis(e.hindsight_url, e.hindsight_bank) if e.hindsight_url else None
+
+
+def baue_aufnahme(e: Einstellungen, gedaechtnis: Gedaechtnis | None) -> Aufnahme | None:
+    """Der Faden fuer die Aufnahme, falls Gedaechtnis und Freigabe gesetzt sind und der Abstand > 0 ist.
+
+    Fehlt die Sperrliste, endet der Start (``SperrlisteFehlt``): ohne sie gingen Namen ungeprueft hinaus.
+    """
+    ordner = ordner_liste(e.erinnern_ordner)
+    if gedaechtnis is None or not ordner or e.aufnahme_abstand_s <= 0:
+        return None
+    sperrliste_laden(e.sperrliste_datei)
+    return Aufnahme(Path(e.wissen_ordner), ordner, AufnahmeBuch(buch_datei(e.index_datei)), gedaechtnis,
+                    e.sperrliste_datei, e.aufnahme_abstand_s, e.aufnahme_hoechstens, e.aufnahme_parallel)
+
+
 def baue_server(e: Einstellungen, einbetter: Einbetter | None = None,
-                index: WissensIndex | None = None, nachsortierer: Nachsortierer | None = None) -> FastMCP:
+                index: WissensIndex | None = None, nachsortierer: Nachsortierer | None = None,
+                gedaechtnis: Gedaechtnis | None = None) -> FastMCP:
     if index is None:
         index, einbetter = _bauteile(e, einbetter)
     if einbetter is None:
@@ -143,7 +179,7 @@ def baue_server(e: Einstellungen, einbetter: Einbetter | None = None,
         async def _erinnern(frage: str, anzahl: int = 3, bereich: str = "") -> str:
             ergebnis = await anyio.to_thread.run_sync(lambda: erinnern(
                 frage, anzahl, index, wurzel, einbetter, nachsortierer, freigegeben, bereich,
-                kandidaten=e.sortier_kandidaten))
+                kandidaten=e.sortier_kandidaten, gedaechtnis=gedaechtnis, fakten_anzahl=e.fakten_anzahl))
             return json.dumps(ergebnis, ensure_ascii=False)
 
     @mcp.custom_route("/gesund", methods=["GET"])
@@ -161,13 +197,19 @@ def main() -> None:
     # Erst alle Modelle laden: scheitert eines, endet der Start, bevor der Index angefasst wird
     # (ein geaendertes Einbett-Modell leert ihn).
     nachsortierer = baue_nachsortierer(e)
+    gedaechtnis = baue_gedaechtnis(e)
+    aufnahme = baue_aufnahme(e, gedaechtnis)
     index, einbetter = _bauteile(e, None)
-    log.info("rowboat-wissen: Wissen %s, Index %s, Einbetter %s (%s, %d Dim.), Nachsortierer %s, erinnern %s, %s:%d/mcp",
+    log.info("rowboat-wissen: Wissen %s, Index %s, Einbetter %s (%s, %d Dim.), Nachsortierer %s, erinnern %s, "
+             "Gedaechtnis %s, Aufnahme %s, %s:%d/mcp",
              e.wissen_ordner, e.index_datei, e.ollama_url if e.einbetter_art == "ollama" else "lokal",
              e.modell, e.dim, "an" if nachsortierer else "aus",
-             ", ".join(ordner_liste(e.erinnern_ordner)) or "aus", HOST, e.port)
-    mcp = baue_server(e, einbetter, index=index, nachsortierer=nachsortierer)
+             ", ".join(ordner_liste(e.erinnern_ordner)) or "aus", "an" if gedaechtnis else "aus",
+             f"alle {e.aufnahme_abstand_s} s" if aufnahme else "aus", HOST, e.port)
+    mcp = baue_server(e, einbetter, index=index, nachsortierer=nachsortierer, gedaechtnis=gedaechtnis)
     Indexer(index, Path(e.wissen_ordner), einbetter, intervall_s=e.intervall_s).start()
+    if aufnahme is not None:
+        aufnahme.start()
     mcp.run(transport="streamable-http")
 
 
