@@ -26,13 +26,16 @@ _WWW = re.compile(rf"\bwww\.{_ZEICHEN}+", re.IGNORECASE)
 _MD_ZIEL = re.compile(r"\]\(\s*<?([^)\s>]*)")
 # Nackter Host: Stufen mit Punkt, danach wahlweise :Port und ein Rest ab /, ? oder #
 _NACKT = re.compile(rf"(?<![\w.@/-])((?:[\w-]+\.)+[\w-]+)((?::\d+)?(?:[/?#]{_ZEICHEN}*)?)")
-# Namen mit Punkt, die wie ein Host aussehen; Abkuerzungen ("Co.KG")
-AUSNAHMEN = frozenset({"asp.net", "vb.net", "ado.net", "co.kg", "z.b.", "u.a.", "d.h."})
+# Namen mit Punkt, die wie ein Host aussehen (nur ohne Port und Rest)
+AUSNAHMEN = frozenset({"asp.net", "vb.net", "ado.net", "co.kg"})
 # Einzelne Dateinamen (genau ein Name vor der Endung, ohne Port und Rest). zip und mov nur mit Unterstrich im Namen:
 # so einen Namen vergibt keine Stelle als Adresse ("mein_bericht.zip"), "daten.zip" bleibt eine Adresse.
 DATEI_ENDUNGEN = frozenset({"md", "py", "rs", "sh", "java"})
 DATEI_ENDUNGEN_MIT_UNTERSTRICH = frozenset({"zip", "mov"})
-_VERSION = re.compile(r"v?\d+(?:\.\d+)+(?:\.[a-z][\w-]*)?", re.IGNORECASE)    # 2.1.0, v3.2.final
+# Versionen "1.2.final" (nur ohne Port und Rest); alle anderen Endungen hinter Ziffern sind Adressen ("1.2.com")
+VERSIONSWOERTER = frozenset({"final"})
+_ZAHL = r"(?:0x[0-9a-f]+|\d+)"
+_IPV4 = re.compile(rf"{_ZAHL}(?:\.{_ZAHL}){{3}}", re.IGNORECASE)
 _RAND = ".,;:!?)]}"
 
 
@@ -99,19 +102,27 @@ def _erlaubt(adresse: str, eigen: tuple[str, str, int, str] | None) -> bool:
 
 def _nackter_host(host: str, rest: str) -> bool:
     """Ist das Wort mit Punkt ein Host? "_" und "-" am Rand des Wortes fallen weg, im Wort sind sie Host-Zeichen
-    (Haertung 3/2). Mit Port oder Rest (/, ?, #) genuegt eine Endung aus Buchstaben, ohne nur eine bekannte Endung.
-    Keine Hosts: Namen auf .js, Ausnahmen, Versionen, einzelne Dateinamen (nur ohne Port und Rest)."""
+    (Haertung 3/2). IPv4 ist immer ein Host. Mit Port oder Rest (/, ?, #) genuegt eine Endung aus Buchstaben;
+    Namen auf .js ausgenommen (keine Endung). Ohne Rest: eine bekannte Endung, ausser Ausnahmen, einzelnen
+    Dateinamen und Versionen (Haertung 3/3)."""
     host = host.strip("_-")
     stufen = host.split(".")
     endung, klein = stufen[-1].lower(), host.lower()
     if len(stufen) < 2:
         return False
-    if klein in AUSNAHMEN or klein.endswith(".js") or _VERSION.fullmatch(host):
-        return False
+    if _IPV4.fullmatch(host):
+        return True
     if rest:
+        if klein.endswith(".js"):
+            return False
         return ist_endung(endung) or bool(re.fullmatch(r"[^\W\d_]{2,}|xn--[a-z0-9-]+", endung, re.IGNORECASE))
+    if klein in AUSNAHMEN:
+        return False
     if len(stufen) == 2 and (endung in DATEI_ENDUNGEN or (endung in DATEI_ENDUNGEN_MIT_UNTERSTRICH
                                                           and "_" in stufen[0])):
+        return False
+    if endung in VERSIONSWOERTER and re.fullmatch(r"v?\d+", stufen[0], re.IGNORECASE) and all(
+            s.isdigit() for s in stufen[1:-1]):
         return False
     # Haertung 2/1: die Schreibweise der Endung ist keine Ausnahme ("fremd.Com"); "es.Info" trennt der Arbeiter
     return ist_endung(endung)

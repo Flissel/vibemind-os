@@ -178,3 +178,18 @@ def test_rand_zeichen_sind_kein_beweis_gegen_einen_host(text):
                                   "Lies setup.py und main.rs, dann build.sh."])
 def test_einzelne_dateinamen_mit_gelisteter_endung_bleiben(text):
     assert fa.fremd(text, MARKE) is False
+
+
+# ---------------------------------------------------------------- Haertung 3/3: Versionen und IPv4
+
+@pytest.mark.parametrize("text", ["Mehr: 1.2.com", "Mehr: 1.2.com/x", "Mehr: 203.0.113.5/x", "Mehr: 203.0.113.5:8080",
+                                  "Mehr: 203.0.113.5", "Mehr: v1.2.com", "Mehr: 1.2.final/x", "Mehr: 1.2.dev",
+                                  "Mehr: 0x7f.0x0.0x0.0x1/x", "Mehr: 0177.0.0.1/x"])
+def test_versionsausnahme_nur_ohne_rest_und_ip_ist_fremd(text):
+    assert fa.fremd(text, MARKE) is True
+
+
+@pytest.mark.parametrize("text", ["Neu in 2.1.0.", "Release v3.2.final ist da.", "Version 1.2.final folgt.",
+                                  "Note 9.5/10.", "Kapitel 3.2.1 lesen."])
+def test_versionen_bleiben(text):
+    assert fa.fremd(text, MARKE) is False
