@@ -153,7 +153,7 @@ schaltet ein.
 ## Grenzen im Betrieb
 
 Höchstens 3 Ladevorgänge am Tag, 2 Versuche je Auswahl, eine Übernahme zur selben Zeit (Sperre
-`<Ablage>/uebernahme/sperre`). Modell-Anfragen: höchstens 2 je Versuch des Ansehens, 2 solche Versuche und hart 4
+des Betriebssystems auf `<Ablage>/uebernahme/sperre`; die Datei bleibt liegen, nicht löschen). Modell-Anfragen: höchstens 2 je Versuch des Ansehens, 2 solche Versuche und hart 4
 Anfragen je Auswahl; jede Anfrage steht im Zustand, bevor sie hinausgeht. Weist die Tür wegen der Tagesgrenze ab,
 wartet die Auswahl bis zum nächsten Tag und scheitert nach 7 solchen Abweisungen. 28 Tage nach jedem Ausgang (fertig,
 gescheitert, zurückgenommen; eine Auswahl, die 28 Tage nicht weiterkam, wird mit Satz beendet) löscht der Arbeiter

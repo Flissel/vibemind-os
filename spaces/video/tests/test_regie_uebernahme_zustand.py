@@ -76,56 +76,80 @@ def test_sperre_haelt_einen_zweiten_ab(tmp_path: Path) -> None:
         with pytest.raises(SperreBelegt):
             with Sperre(tmp_path):
                 pass
-    assert not (tmp_path / z.SPERRE).exists()
+    with Sperre(tmp_path):                                   # nach dem Austritt wieder frei
+        pass
+
+
+@pytest.mark.parametrize("roh", [b"", b"kein json", json.dumps({"pid": os.getpid(), "start": 1.0}).encode()])
+def test_liegende_datei_ohne_halter_ist_frei(tmp_path: Path, roh: bytes) -> None:
+    """Nachpruefung I: ob jemand haelt, sagt die Sperre des Betriebssystems, nie das Dasein oder der Inhalt der Datei.
+    Eine liegende Datei ohne Halter (leer, kaputt, mit fremder Nummer) haelt niemanden ab und wird nie geloescht."""
+    (tmp_path / z.SPERRE).write_bytes(roh)
     with Sperre(tmp_path):
-        assert (tmp_path / z.SPERRE).exists()
-
-
-def test_sperre_eines_toten_prozesses_wird_uebernommen(tmp_path: Path) -> None:
-    (tmp_path / z.SPERRE).write_text(json.dumps({"pid": 999_999_999, "start": 1.0}), encoding="utf-8")
-    with Sperre(tmp_path, lebt=lambda pid, start: False):
-        daten = json.loads((tmp_path / z.SPERRE).read_text(encoding="utf-8"))
-        assert daten["pid"] == os.getpid()
-
-
-def test_verwaiste_sperre_gewinnt_hoechstens_einer(tmp_path: Path) -> None:
-    """Pruefung, Fund 10a: A haelt die Sperre fuer verwaist, B uebernimmt sie zuerst und legt eine frische an.
-    A darf die frische Sperre von B nicht loeschen; A bekommt SperreBelegt, B behaelt seine Sperre."""
-    (tmp_path / z.SPERRE).write_text(json.dumps({"pid": 999_999_999, "start": 1.0}), encoding="utf-8")
-    tot = lambda pid, start: start == 1.0                  # noqa: E731 - nur die alte Sperre ist verwaist
-    b = Sperre(tmp_path, lebt=lambda pid, start: not tot(pid, start))
-    a = Sperre(tmp_path, lebt=lambda pid, start: not tot(pid, start))
-    echt = a._verwaist
-
-    def b_kommt_dazwischen() -> bool:
-        ergebnis = echt()
-        b.__enter__()
-        return ergebnis
-
-    a._verwaist = b_kommt_dazwischen  # type: ignore[method-assign]
-    with pytest.raises(SperreBelegt):
-        a.__enter__()
-    assert (tmp_path / z.SPERRE).read_bytes() == b._inhalt
-    assert sorted(p.name for p in tmp_path.iterdir()) == [z.SPERRE]
-    a.__exit__(None, None, None)
+        pass
     assert (tmp_path / z.SPERRE).exists()
-    b.__exit__(None, None, None)
-    assert not (tmp_path / z.SPERRE).exists()
 
 
-def test_kaputte_sperre_gilt_als_belegt(tmp_path: Path) -> None:
-    (tmp_path / z.SPERRE).write_text("kein json", encoding="utf-8")
+_HALTER = """
+import sys, time
+from pathlib import Path
+from spaces.video.regie.uebernahme.zustand import Sperre
+with Sperre(Path(sys.argv[1])):
+    Path(sys.argv[2]).write_text("haelt", encoding="utf-8")
+    time.sleep(60)
+"""
+
+
+def test_zweiter_prozess_bekommt_die_sperre_nie_und_der_tod_gibt_sie_frei(tmp_path: Path) -> None:
+    """Nachpruefung I: kein Weg ergibt zwei Halter; stirbt der Halter, ist die Sperre ohne Raten frei."""
+    import subprocess
+    import sys
+    import time as zeit
+
+    wurzel = Path(__file__).resolve().parents[3]
+    zeichen = tmp_path / "haelt.txt"
+    halter = subprocess.Popen([sys.executable, "-c", _HALTER, str(tmp_path / "u"), str(zeichen)], cwd=wurzel,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        ende = zeit.monotonic() + 30
+        while not zeichen.exists() and zeit.monotonic() < ende:
+            zeit.sleep(0.1)
+        assert zeichen.exists(), "der Halter ist nicht angelaufen"
+        for _ in range(3):
+            with pytest.raises(SperreBelegt):
+                with Sperre(tmp_path / "u"):
+                    pass
+    finally:
+        halter.kill()
+        halter.wait(timeout=30)
+    ende = zeit.monotonic() + 10                             # Windows gibt die Sperre eines Toten kurz danach frei
+    while True:
+        try:
+            with Sperre(tmp_path / "u"):
+                break
+        except SperreBelegt:
+            if zeit.monotonic() > ende:
+                raise
+            zeit.sleep(0.2)
+
+
+def test_unklarer_fehler_heisst_niemand_haelt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung I: im Zweifel bekommt niemand die Sperre."""
+    def kaputt(griff: int) -> bool:
+        raise OSError(5, "unklar")
+
+    monkeypatch.setattr(z, "_sperren", kaputt)
     with pytest.raises(SperreBelegt):
-        with Sperre(tmp_path, lebt=lambda pid, start: False):
+        with Sperre(tmp_path):
             pass
 
 
-def test_lebt_erkennt_den_eigenen_prozess() -> None:
+def test_pruefen_erkennt_den_eigenen_prozess() -> None:
     import psutil
     start = psutil.Process(os.getpid()).create_time()
-    assert z.prozess_lebt(os.getpid(), start) is True
-    assert z.prozess_lebt(os.getpid(), start - 100) is False
-    assert z.prozess_lebt(999_999_999, start) is False
+    assert z.prozess_pruefen(os.getpid(), start) is True
+    assert z.prozess_pruefen(os.getpid(), start - 100) is False
+    assert z.prozess_pruefen(999_999_999, start) is False
 
 
 # --- Fassungen -------------------------------------------------------------------------------

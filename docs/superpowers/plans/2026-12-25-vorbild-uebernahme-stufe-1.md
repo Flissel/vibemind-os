@@ -36,7 +36,7 @@ Weitere Festlegungen des Baus:
 
 - **Tagesgrenze.** Gezählt wird jeder begonnene Ladevorgang (Versuch) am Kalendertag des PCs; so begrenzt die Zahl genau, wie viele Videos am Tag geladen werden (Rest-Gefahr im Entwurf).
 - **Versuche.** Ein Versuch beginnt mit dem Laden. Er zählt zweimal je Schlüssel (Marke, Nummer, `gewaehlt_am`). „Wartet“ zählt nie.
-- **Eine Übernahme zur selben Zeit.** Sperrdatei `<Ablage>/uebernahme/sperre` (exklusiv angelegt, PID, Startzeit und Zufallsmarke darin); eine Sperre eines toten Prozesses wird nur atomar übernommen (umbenennen auf einen eigenen Namen, Inhalt erneut prüfen), sodass höchstens einer gewinnt. Je Durchgang wird höchstens eine Auswahl bearbeitet, die älteste offene zuerst.
+- **Eine Übernahme zur selben Zeit.** Sperre des Betriebssystems auf `<Ablage>/uebernahme/sperre` (seit der Nachprüfung, Punkt I, siehe unten). Je Durchgang wird höchstens eine Auswahl bearbeitet, die älteste offene zuerst.
 - **Voraussetzungen vor dem Laden.** Lade-Programm, Laura-Python, Tür und die Werkzeug-Prüfung müssen stimmen, sonst „wartet“ ohne Laden. So wird kein Video geladen, das danach nicht ausgewertet werden könnte.
 - **Werkzeug-Prüfung.** Die Sperre steht in der Tür (siehe 1.). Im Arbeiter läuft nur eine Vorprüfung `cli_des_arbeiters_ohne_server`: `<cli> mcp list` in der Umgebung des Arbeiters, ohne erzwungene Variable, in einem leeren Wegwerf-Ordner; sie belegt nur die CLI des Arbeiters, nicht die Tür. Die CLI-Probe gegen die Tür ist Pflicht vor dem Einschalten. Sauber nur bei Ende 0 und der Ausgabe „No MCP servers configured“. Alles andere (auch ein unbekanntes Ausgabeformat) heißt „wartet“ plus eine Meldung, nur beim Wechsel in diesen Zustand. Die CLI kommt aus `CLAUDE_CODE_CLI`, sonst wie im Shim.
 - **Formate.** Nur `reel` wird bearbeitet. `erklaervideo` bleibt mit dem Satz „Erklärvideos übernimmt erst Stufe 2.“ liegen, jedes andere mit „Unbekanntes Format.“.
@@ -52,6 +52,11 @@ Nach der unabhängigen Prüfung (Funde 1 bis 12) dazu:
 - **Feste Sätze (Fund 5).** In Zustand, Stand-Notiz und Meldung stehen nur eigene Sätze aus einer festen Zuordnung je Fehlerart; der Text der Ausnahme geht nur ins Protokoll und in `ergebnis.json` der Fassung.
 - **Aufräumen bei jedem Start (Funde 1 bis 3).** Neustart und 28-Tage-Frist laufen auch bei Schalter aus, nur mit eigenem `zustand.json`. Der Name jedes Katalog-Eintrags steht im Zustand, bevor kopiert wird; nicht fertig gemessene eigene Einträge verschwinden beim Neustart ganz, fremde nie. Laura steht mit PID und Startzeit im Zustand, sobald der Prozess läuft.
 - **Wissensordner am PC.** `VORBILD_WISSEN`, Vorgabe `~/.rowboat/knowledge`. Ablage aus `VIDEO_SKILL_ABLAGE` wie die Regie.
+
+Nach der Nachprüfung (Punkte A bis K) dazu:
+
+- **Sperre des Betriebssystems (Punkt I, Abweichung).** Vorgegeben war: im Zweifel hält niemand, scheitert das Zurücklegen, hält keiner, und eine leere oder unlesbare Sperre älter als 15 Minuten gilt als verwaist. Mit einer Sperrdatei, deren Dasein sperrt, geht das nicht: Wer eine fremde, frische Sperre beim Übernehmen versehentlich weggenommen hat und sie nicht zurücklegen kann, kann dem anderen Prozess nicht sagen, dass er nicht mehr hält; der hält weiter, und ein Dritter legt eine neue an. Darum sperrt jetzt das Betriebssystem (wie `werkzeuge.lauf.sperre`): Es gibt keinen Übernahme- und keinen Zurücklege-Schritt mehr, eine liegende Datei ohne Halter (leer, kaputt, alt) ist sofort frei, stirbt der Halter, gibt das Betriebssystem sie frei. Die Datei wird nie gelöscht. Jeder unklare Fehler heißt „belegt“, der Durchgang wird ausgelassen. Die 15-Minuten-Regel ist damit überflüssig.
+- **Bekannte Grenze: `stand_setzen`.** Zwischen dem erneuten Lesen der Auswahl-Datei und dem Ersetzen bleibt ein kurzes Fenster: Schreibt der Vorbilder-Dienst genau dann, geht seine Änderung verloren. Eine gemeinsame Sperre beider Prozesse gibt es nicht (Wissen und Ablage gehören verschiedenen Diensten); das Fenster bleibt.
 
 ## Review Focus
 

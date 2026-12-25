@@ -533,12 +533,10 @@ def test_vierter_ladevorgang_am_tag_wartet(welt: Welt, monkeypatch: pytest.Monke
 
 def test_sperre_belegt(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
     welt.waehlen()
-    ordner = uebernahme_ordner(welt.ablage)
-    ordner.mkdir(parents=True)
-    import psutil
-    (ordner / "sperre").write_text(json.dumps({"pid": os.getpid(), "start": psutil.Process().create_time() + 0.0}),
-                                   encoding="utf-8")
-    assert "läuft" in welt.lauf(monkeypatch)
+    from spaces.video.regie.uebernahme.zustand import Sperre
+
+    with Sperre(uebernahme_ordner(welt.ablage)):             # ein anderer Lauf haelt sie
+        assert "läuft" in welt.lauf(monkeypatch)
     assert welt.schritte == []
 
 

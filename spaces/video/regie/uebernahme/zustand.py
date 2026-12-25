@@ -6,17 +6,23 @@ frischen Eintrag. Eine kaputte Zustandsdatei wird zur Seite gelegt, nie geloesch
 """
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
 import re
-import secrets
+import sys
 import tempfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import psutil
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 LOG = logging.getLogger("regie.uebernahme.zustand")
 
@@ -147,90 +153,76 @@ def prozess_pruefen(pid: int, start: float) -> bool | None:
         return None
 
 
-def prozess_lebt(pid: int, start: float) -> bool:
-    """Fuer die Sperre: lebt im Zweifel (ungeklaert heisst belegt)."""
-    return prozess_pruefen(pid, start) is not False
-
-
 class SperreBelegt(Exception):
-    """Eine andere Uebernahme laeuft gerade."""
+    """Eine andere Uebernahme laeuft gerade (oder es ist unklar, ob; dann haelt niemand)."""
+
+
+_BELEGT = "Eine andere Übernahme läuft gerade."
+_SPERRE_BELEGT = (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+
+
+def _sperren(griff: int) -> bool:
+    """Ein Versuch; ``False``, wenn ein anderer die Sperre haelt."""
+    try:
+        if sys.platform == "win32":
+            os.lseek(griff, 0, os.SEEK_SET)      # gesperrt wird das erste Byte, auch wenn die Datei leer ist
+            msvcrt.locking(griff, msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(griff, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as ausnahme:
+        if ausnahme.errno in _SPERRE_BELEGT:
+            return False
+        raise
+    return True
+
+
+def _entsperren(griff: int) -> None:
+    if sys.platform == "win32":
+        os.lseek(griff, 0, os.SEEK_SET)
+        msvcrt.locking(griff, msvcrt.LK_UNLCK, 1)
+    else:
+        fcntl.flock(griff, fcntl.LOCK_UN)
 
 
 class Sperre:
-    """Eine Uebernahme zur selben Zeit: ``<ordner>/sperre`` exklusiv anlegen, mit PID, Startzeit und einer
-    Zufallsmarke darin.
+    """Eine Uebernahme zur selben Zeit: die Sperre des Betriebssystems auf ``<ordner>/sperre``.
 
-    Die Sperre eines Prozesses, der nicht mehr lebt, wird nur atomar uebernommen: umbenennen auf einen eigenen Namen
-    (das gelingt hoechstens einem), dann pruefen, dass es noch genau die als verwaist gelesene ist. Ist sie inzwischen
-    eine frische (ein anderer war schneller), kommt sie unveraendert zurueck, und diese Sperre gilt als belegt. Eine
-    unlesbare gilt als belegt. Freigegeben wird nur die eigene (gleicher Inhalt)."""
+    Gesperrt ist, was das Betriebssystem sperrt, nie das Dasein oder der Inhalt der Datei (Nachpruefung I, wie
+    ``werkzeuge.lauf.sperre``). Es gibt darum keinen Schritt, der eine verwaiste Sperre uebernimmt oder zuruecklegt:
+    Stirbt der Halter, gibt das Betriebssystem sie frei, und die Datei bleibt liegen; sie wird nie geloescht (ein
+    Loeschen liesse einen zweiten auf einer neuen Datei sperren). Jeder unklare Fehler heisst ``SperreBelegt``: Im
+    Zweifel haelt niemand. Nicht verschachtelbar: Auch derselbe Prozess bekommt sie kein zweites Mal."""
 
-    def __init__(self, ordner: Path, *, lebt: Callable[[int, float], bool] = prozess_lebt) -> None:
+    def __init__(self, ordner: Path) -> None:
         self.datei = Path(ordner) / SPERRE
-        self._lebt = lebt
-        self._inhalt = b""
+        self._griff: int | None = None
 
     def __enter__(self) -> Sperre:
-        self.datei.parent.mkdir(parents=True, exist_ok=True)
-        eigen = psutil.Process(os.getpid())
-        self._inhalt = json.dumps({"pid": eigen.pid, "start": eigen.create_time(),
-                                   "marke": secrets.token_hex(8)}).encode("utf-8")
-        for _ in range(2):
-            try:
-                nummer = os.open(self.datei, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-            except FileExistsError:
-                try:
-                    alt = self.datei.read_bytes()
-                except OSError:
-                    raise SperreBelegt("Eine andere Übernahme läuft gerade.") from None
-                if not self._verwaist():
-                    raise SperreBelegt("Eine andere Übernahme läuft gerade.") from None
-                self._verwaiste_entfernen(alt)
-                continue
-            with os.fdopen(nummer, "wb") as strom:
-                strom.write(self._inhalt)
-            return self
-        raise SperreBelegt("Eine andere Übernahme läuft gerade.")
-
-    def _verwaiste_entfernen(self, alt: bytes) -> None:
-        """Nimmt die als verwaist gelesene Sperre (Inhalt ``alt``) weg, atomar und nur genau diese."""
-        eigen = self.datei.with_name(f".{SPERRE}-{secrets.token_hex(8)}")
         try:
-            os.rename(self.datei, eigen)
-        except FileNotFoundError:
-            return                                   # ein anderer hat sie schon genommen; neu versuchen
+            self.datei.parent.mkdir(parents=True, exist_ok=True)
+            griff = os.open(self.datei, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError:
-            raise SperreBelegt("Eine andere Übernahme läuft gerade.") from None
+            raise SperreBelegt(_BELEGT) from None
         try:
-            gleich = eigen.read_bytes() == alt
+            gesperrt = _sperren(griff)
         except OSError:
-            gleich = False
-        if gleich:
-            eigen.unlink(missing_ok=True)
-            return
-        try:                                         # eine frische Sperre: unveraendert zurueck, nie ueberschreiben
-            os.link(eigen, self.datei)
-            eigen.unlink()
-        except OSError:
-            LOG.warning("Fremde Sperre liess sich nicht zuruecklegen")
-        raise SperreBelegt("Eine andere Übernahme läuft gerade.")
-
-    def _verwaist(self) -> bool:
-        try:
-            daten = json.loads(self.datei.read_text(encoding="utf-8"))
-            pid, start = daten["pid"], daten["start"]
-            if not isinstance(pid, int) or not isinstance(start, (int, float)):
-                return False
-        except (OSError, ValueError, KeyError, TypeError):
-            return False
-        return not self._lebt(pid, float(start))
+            gesperrt = False
+        if not gesperrt:
+            os.close(griff)
+            raise SperreBelegt(_BELEGT)
+        self._griff = griff
+        return self
 
     def __exit__(self, *_: object) -> None:
+        griff, self._griff = self._griff, None
+        if griff is None:
+            return
         try:
-            if self.datei.read_bytes() == self._inhalt:
-                self.datei.unlink()
+            _entsperren(griff)
         except OSError:
-            LOG.warning("Sperre laesst sich nicht entfernen")
+            LOG.warning("Sperre laesst sich nicht entsperren; das Schliessen gibt sie frei")
+        finally:
+            os.close(griff)
 
 
 def fassung_anlegen(ordner: Path, name: str, jetzt: datetime) -> Path:
