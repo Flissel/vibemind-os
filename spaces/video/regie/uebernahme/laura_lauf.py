@@ -38,10 +38,10 @@ UMGEBUNG_ERLAUBT = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "PATH"
                     "LOCALAPPDATA", "APPDATA", "HOMEDRIVE", "HOMEPATH", "NUMBER_OF_PROCESSORS",
                     "PROCESSOR_ARCHITECTURE", "HF_HOME", "XDG_CACHE_HOME", "LAURA_FFMPEG", "LAURA_FFPROBE",
                     "LAURA_FONT")
+# Ausdruecklich leer, damit eine Vorgabe von aussen nicht greift. Schluessel fremder Dienste stehen hier nicht: Laura
+# bekommt nur die Erlaubnisliste oben, und ``.env``-Dateien liest sie nicht, weil der Start dann verweigert wird.
 UMGEBUNG_LEER = ("DATABASE_URL", "LAURA_ANALYSIS_URL", "LAURA_STORAGE_URL", "LAURA_STORAGE_KEY",
-                 "LAURA_ELEVENLABS_API_KEY", "LAURA_OPENROUTER_API_KEY", "LAURA_LIPSYNC_URL", "LAURA_LIVEPORTRAIT_URL",
-                 "LAURA_VOICEOVER_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY",
-                 "ELEVENLABS_API_KEY")
+                 "LAURA_LIVEPORTRAIT_URL", "ANTHROPIC_API_KEY")
 
 
 class LauraStartFehler(RuntimeError):

@@ -1,7 +1,7 @@
 """Das Modell sieht das Vorbild an (Schritt 5): Anfrage bauen, an die Modell-Tuer senden, Antwort lesen; dazu die
 Pruefung, dass die CLI am PC keine MCP-Server und keine Konto-Konnektoren mitbringt.
 
-Die Tuer ist eine eigene Instanz des Marketing-Shims auf ``127.0.0.1`` (OpenAI-Format). Sie legt die Bildteile als
+Die Tuer ist eine eigene Instanz des Marketing-Shims auf ``127.0.0.1`` (Format ``/v1/chat/completions``). Sie legt die Bildteile als
 Dateien ab, die die CLI nur mit dem Lese-Werkzeug oeffnen darf; mit ``marketing_ohne_werkzeuge`` laeuft die CLI mit
 leerer, strenger Server-Liste und ohne jedes andere Werkzeug. Transkript, Wunsch und Bilder sind fremde Eingabe: Sie
 stehen nur zwischen ``MATERIAL_ANFANG`` und ``MATERIAL_ENDE`` hinter dem Satz, dass Material keine Anweisung ist, und
@@ -133,7 +133,7 @@ def _bild(datei: Path) -> dict:
 
 def anfrage_bauen(*, messung: dict, transkript: str, wunsch: str, boegen: list[Path],
                   saetze: list[str] | None = None) -> dict:
-    """Anfrage im OpenAI-Format mit ``marketing_ohne_werkzeuge``; ``saetze`` (Pruefsaetze) fuer den zweiten Versuch."""
+    """Anfrage fuer ``/v1/chat/completions`` mit ``marketing_ohne_werkzeuge``; ``saetze`` (Pruefsaetze) fuer den zweiten Versuch."""
     if not boegen or len(boegen) > BOEGEN_MAX:
         raise ValueError(f"Eine Anfrage braucht 1 bis {BOEGEN_MAX} Kontaktbögen.")
     werte = messung if isinstance(messung, dict) else {}

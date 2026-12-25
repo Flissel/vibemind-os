@@ -101,15 +101,14 @@ def test_token_je_lauf_neu(tmp_path: Path) -> None:
 
 def test_umgebung_nur_erlaubtes() -> None:
     quelle = {"SYSTEMROOT": "C:\\Windows", "PATH": "C:\\bin", "ANTHROPIC_API_KEY": "geheim",
-              "LAURA_ELEVENLABS_API_KEY": "geheim", "DATABASE_URL": "postgresql://geheim", "LAURA_FFMPEG": "C:\\ff.exe",
+              "LAURA_IRGENDEIN_API_KEY": "geheim", "DATABASE_URL": "postgresql://geheim", "LAURA_FFMPEG": "C:\\ff.exe",
               "HF_HOME": "C:\\hf", "IRGENDWAS": "x"}
     env = kind_umgebung(quelle, port=9999, token="t", ordner=Path("C:/w"))
     assert env["SYSTEMROOT"] == "C:\\Windows" and env["PATH"] == "C:\\bin"
     assert env["LAURA_FFMPEG"] == "C:\\ff.exe" and env["HF_HOME"] == "C:\\hf"
-    assert "IRGENDWAS" not in env
+    assert "IRGENDWAS" not in env and "LAURA_IRGENDEIN_API_KEY" not in env
     assert "geheim" not in "".join(env.values())
-    for leer in ("DATABASE_URL", "LAURA_ANALYSIS_URL", "LAURA_STORAGE_URL", "LAURA_STORAGE_KEY",
-                 "LAURA_ELEVENLABS_API_KEY", "LAURA_OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"):
+    for leer in ("DATABASE_URL", "LAURA_ANALYSIS_URL", "LAURA_STORAGE_URL", "LAURA_STORAGE_KEY", "ANTHROPIC_API_KEY"):
         assert env[leer] == ""
     assert env["LAURA_ASR_DEVICE"] == "cpu"
     assert env["LAURA_AUTO_ANALYZE"] == "0" and env["LAURA_AUTO_ROUGH_CUT"] == "0"
