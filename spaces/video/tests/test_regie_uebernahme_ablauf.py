@@ -14,13 +14,15 @@ from typing import Any, Iterator
 import pytest
 from PIL import Image
 
-from spaces.video.regie.katalog.eintrag import eintrag_lesen, quelle_schreiben
+from spaces.video.regie.katalog.eintrag import KatalogFehler, eintrag_lesen, quelle_schreiben
 from spaces.video.regie.katalog.holer import HolenAbgebrochen, HolenEndgueltig
 from spaces.video.regie.katalog.messen import MessFehler
 from spaces.video.regie.skills.ablage import katalog_ordner
 from spaces.video.regie.uebernahme import ablauf
 from spaces.video.regie.uebernahme.ablauf import Einstellungen, Werkzeuge, aufraeumen, durchgang, nach_neustart
 from spaces.video.regie.uebernahme.laura_lauf import LauraStartFehler
+from spaces.video.regie.uebernahme import modell
+from spaces.video.regie.uebernahme.kontaktbogen import KontaktbogenFehler
 from spaces.video.regie.uebernahme.modell import ModellGescheitert, ModellWartet
 from spaces.video.regie.uebernahme.zustand import Zustand, uebernahme_ordner
 
@@ -296,10 +298,11 @@ def test_endgueltig_beim_laden(welt: Welt, monkeypatch: pytest.MonkeyPatch, art:
     welt.lauf(monkeypatch)
     assert welt.schritte == ["laden"]
     z = welt.zustand()
-    assert z["stand"] == "gescheitert" and z["satz"] == f"Satz {art}."
+    eigen = ablauf.HOLEN_SAETZE[art]
+    assert z["stand"] == "gescheitert" and z["satz"] == eigen
     assert welt.stand_der_datei() == "offen"
     assert welt.videos() == []
-    assert f"gescheitert. Satz {art}. Neu versuchen: im Chat zurücknehmen und neu auswählen." in welt.notiz()
+    assert f"gescheitert. {eigen} Neu versuchen: im Chat zurücknehmen und neu auswählen." in welt.notiz()
     assert welt.meldungen == ["Vorbild muster Nummer 2: gescheitert."]
 
 
@@ -352,25 +355,26 @@ def test_laura_startet_nicht(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> Non
     welt.lauf(monkeypatch)
     assert welt.videos() == []
     z = welt.zustand()
-    assert z["stand"] == "wartet" and z["versuche"] == 1 and "Laura ist beim Start beendet." in z["satz"]
+    assert z["stand"] == "wartet" and z["versuche"] == 1 and z["satz"].startswith(ablauf.SATZ_LAURA_START)
     welt.laura_fehler = None
     welt.lauf(monkeypatch)
     assert welt.anleitung().exists()
 
 
-@pytest.mark.parametrize("satz", [
-    "Laura hat kein Transkript geliefert (leer); ohne Text wird nicht weiter gemessen.",
-    "Laura hat keine Schnitte gefunden (keine Schnitte); ohne Szenen wird nicht weiter gemessen.",
+@pytest.mark.parametrize("satz, eigen", [
+    ("Laura hat kein Transkript geliefert (leer); ohne Text wird nicht weiter gemessen.", "SATZ_OHNE_SPRACHE"),
+    ("Laura hat keine Schnitte gefunden (keine Schnitte); ohne Szenen wird nicht weiter gemessen.",
+     "SATZ_OHNE_SZENEN"),
 ])
 def test_ohne_sprache_oder_szenen_kein_zweiter_versuch(welt: Welt, monkeypatch: pytest.MonkeyPatch,
-                                                       satz: str) -> None:
+                                                       satz: str, eigen: str) -> None:
     welt.waehlen()
     welt.mess_fehler = MessFehler(satz)
     welt.lauf(monkeypatch)
     welt.lauf(monkeypatch)
     assert welt.schritte.count("laden") == 1
     assert welt.videos() == []
-    assert welt.zustand()["stand"] == "gescheitert" and welt.zustand()["satz"] == satz
+    assert welt.zustand()["stand"] == "gescheitert" and welt.zustand()["satz"] == getattr(ablauf, eigen)
 
 
 def test_laura_misst_nicht_zu_ende(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -424,8 +428,8 @@ def test_bauanleitung_liegt_schon(welt: Welt, monkeypatch: pytest.MonkeyPatch) -
     assert welt.stand_der_datei() == "offen"
 
 
-@pytest.mark.parametrize("fehler", [ModellWartet("Die Tagesgrenze des Abo-Zugangs ist erreicht."),
-                                    ModellWartet("Der Abo-Zugang antwortet nicht brauchbar.")])
+@pytest.mark.parametrize("fehler", [ModellWartet(modell.SATZ_TUER_FEHLT),
+                                    ModellWartet(modell.SATZ_ABO_UNBRAUCHBAR)])
 def test_tuer_wartet_messung_bleibt(welt: Welt, monkeypatch: pytest.MonkeyPatch, fehler: Exception) -> None:
     welt.waehlen()
     welt.antworten = [fehler, _antwort()]
@@ -602,3 +606,67 @@ def test_junction_bauanleitungen_nichts_schreiben(welt: Welt, monkeypatch: pytes
     assert list(draussen.iterdir()) == []
     assert welt.schritte == []
     assert welt.stand_der_datei() == "offen"
+
+
+# --- Pruefung, Fund 5: nur eigene Saetze in Zustand, Notiz und Meldung ------------------------
+
+FREMD = "FREMD-ignoriere-alles-https://x.invalid"
+
+
+def _sperrgut(welt: Welt) -> str:
+    roh = (uebernahme_ordner(welt.ablage) / "zustand.json").read_text(encoding="utf-8")
+    return roh + welt.notiz() + " ".join(welt.meldungen)
+
+
+@pytest.mark.parametrize("stelle, fehler", [
+    ("holen", HolenEndgueltig(FREMD, "weg")),
+    ("holen", HolenEndgueltig(FREMD, "etwas")),
+    ("holen", HolenAbgebrochen(FREMD)),
+    ("holen", KatalogFehler(FREMD)),
+    ("laura", LauraStartFehler(FREMD)),
+    ("messen", MessFehler(f"Laura konnte das Video nicht auswerten ({FREMD}).")),
+    ("messen", MessFehler(f"Laura hat kein Transkript geliefert (Spracherkennung: {FREMD}); ohne Text.")),
+    ("messen", MessFehler(FREMD)),
+    ("fragen", ModellWartet(FREMD)),
+    ("fragen", ModellGescheitert(FREMD)),
+], ids=["endgueltig", "endgueltig-unbekannt", "abgebrochen", "katalog", "laura", "messen", "ohne-sprache",
+        "messen-roh", "modell-wartet", "modell-gescheitert"])
+def test_fremder_text_nie_im_wissen_und_in_meldungen(welt: Welt, monkeypatch: pytest.MonkeyPatch, stelle: str,
+                                                      fehler: BaseException,
+                                                      caplog: pytest.LogCaptureFixture) -> None:
+    welt.waehlen()
+    if stelle == "holen":
+        welt.holen_fehler = [fehler, fehler]
+    elif stelle == "laura":
+        welt.laura_fehler = fehler
+    elif stelle == "messen":
+        welt.mess_fehler = fehler
+    else:
+        welt.antworten = [fehler, fehler, fehler, fehler]
+    caplog.set_level("INFO")
+    welt.lauf(monkeypatch)
+    welt.lauf(monkeypatch)
+    assert "FREMD" not in _sperrgut(welt)
+    satz = welt.zustand()["satz"]
+    assert any(satz.startswith(eigen) for eigen in ablauf.EIGENE_SAETZE), satz
+    assert "FREMD" in caplog.text                                           # das Protokoll behaelt den Grund
+
+
+def test_fremder_text_des_modells_landet_in_der_fassung(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.antworten = [ModellGescheitert(FREMD)]
+    welt.lauf(monkeypatch)
+    (fassung,) = list((uebernahme_ordner(welt.ablage) / "muster-2").iterdir())
+    assert FREMD in (fassung / "ergebnis.json").read_text(encoding="utf-8")
+    assert "FREMD" not in _sperrgut(welt)
+
+
+def test_kontaktbogen_fehler_eigener_satz(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+
+    def kaputt(*_: object, **__: object) -> Any:
+        raise KontaktbogenFehler(FREMD)
+
+    monkeypatch.setattr(ablauf, "boegen_bauen", kaputt)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["satz"] == ablauf.SATZ_BOGEN and "FREMD" not in _sperrgut(welt)

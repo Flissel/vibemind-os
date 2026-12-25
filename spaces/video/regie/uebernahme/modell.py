@@ -79,6 +79,19 @@ Nur Text und Listen, zusammen höchstens {TEXT_MAX} Zeichen. Keine Adressen, kei
 keine Links, kein @, keine Verweise in doppelten eckigen Klammern, keine Tabellen, keine Codeblöcke."""
 
 
+SATZ_TUER_FEHLT = "Die Modell-Tür ist nicht eingerichtet (nur http://127.0.0.1:<port>)."
+SATZ_TUER_WEG = "Die Modell-Tür ist nicht erreichbar."
+SATZ_BUDGET = "Die Tagesgrenze des Abo-Zugangs ist erreicht, oder er ist gerade pausiert."
+SATZ_ABGELEHNT = "Die Modell-Tür hat die Anfrage abgelehnt."
+SATZ_ABO_UNBRAUCHBAR = "Der Abo-Zugang antwortet nicht brauchbar; vielleicht ist er abgemeldet."
+SATZ_ZU_GROSS = "Die Antwort des Modells ist zu groß."
+SATZ_FORM = "Die Antwort der Modell-Tür hat nicht die erwartete Form."
+SATZ_OHNE_TEXT = "Die Antwort des Modells enthält keinen Text."
+# Alle Saetze, die ModellWartet und ModellGescheitert hier tragen; der Ablauf gibt nur diese weiter (Fund 5).
+EIGENE_SAETZE = frozenset({SATZ_TUER_FEHLT, SATZ_TUER_WEG, SATZ_BUDGET, SATZ_ABGELEHNT, SATZ_ABO_UNBRAUCHBAR,
+                           SATZ_ZU_GROSS, SATZ_FORM, SATZ_OHNE_TEXT})
+
+
 class ModellWartet(RuntimeError):
     """Die Tuer antwortet gerade nicht brauchbar (abgemeldet, Tagesgrenze, nicht erreichbar); spaeter wieder."""
 
@@ -209,29 +222,29 @@ def fragen(tuer: str, anfrage: dict, *, senden: Callable[[str, bytes, float], tu
            zeitlimit_s: float = ZEITLIMIT_S) -> str:
     """Sendet die Anfrage an ``<tuer>/v1/chat/completions`` und gibt den Text der Antwort zurueck."""
     if not tuer_gueltig(tuer):
-        raise ModellWartet("Die Modell-Tür ist nicht eingerichtet (nur http://127.0.0.1:<port>).")
+        raise ModellWartet(SATZ_TUER_FEHLT)
     daten = json.dumps(anfrage, ensure_ascii=False).encode("utf-8")
     try:
         status, roh = senden(f"{tuer}/v1/chat/completions", daten, zeitlimit_s)
     except (OSError, TimeoutError, ValueError):
-        raise ModellWartet("Die Modell-Tür ist nicht erreichbar.") from None
+        raise ModellWartet(SATZ_TUER_WEG) from None
     LOG.info("Modell-Tuer antwortet %s", status)
     if status == 429:
-        raise ModellWartet("Die Tagesgrenze des Abo-Zugangs ist erreicht, oder er ist gerade pausiert.")
+        raise ModellWartet(SATZ_BUDGET)
     if status == 400:
-        raise ModellGescheitert("Die Modell-Tür hat die Anfrage abgelehnt.")
+        raise ModellGescheitert(SATZ_ABGELEHNT)
     if status != 200:
-        raise ModellWartet("Der Abo-Zugang antwortet nicht brauchbar; vielleicht ist er abgemeldet.")
+        raise ModellWartet(SATZ_ABO_UNBRAUCHBAR)
     if len(roh) > ANTWORT_ROH_MAX:
-        raise ModellGescheitert("Die Antwort des Modells ist zu groß.")
+        raise ModellGescheitert(SATZ_ZU_GROSS)
     try:
         text = json.loads(roh.decode("utf-8"))["choices"][0]["message"]["content"]
     except (UnicodeDecodeError, ValueError, KeyError, IndexError, TypeError, RecursionError):
-        raise ModellGescheitert("Die Antwort der Modell-Tür hat nicht die erwartete Form.") from None
+        raise ModellGescheitert(SATZ_FORM) from None
     if not isinstance(text, str) or not text.strip():
-        raise ModellGescheitert("Die Antwort des Modells enthält keinen Text.")
+        raise ModellGescheitert(SATZ_OHNE_TEXT)
     if len(text) > ANTWORT_MAX:
-        raise ModellGescheitert("Die Antwort des Modells ist zu groß.")
+        raise ModellGescheitert(SATZ_ZU_GROSS)
     return text
 
 

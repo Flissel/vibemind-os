@@ -34,9 +34,15 @@ import psutil
 
 from spaces.video.regie.katalog.eintrag import ENDUNGEN, KatalogFehler, aus_adresse, eintrag_lesen
 from spaces.video.regie.katalog.holer import (
+    SATZ_ANMELDUNG,
+    SATZ_WEG,
+    SATZ_ZU_GROSS,
+    SATZ_ZU_LANG,
+    HolenAbgebrochen,
     HolenAbgelehnt,
     HolenEndgueltig,
     LadeHoler,
+    LadeProgrammFehlt,
     befehl_aus_umgebung,
 )
 from spaces.video.regie.katalog.messen import MESSUNG, TRANSKRIPT, MessFehler, gemessen_lesen
@@ -64,8 +70,8 @@ RUNDEN = 2
 
 # Zustaende in zustand.json und in der Stand-Notiz
 WARTET, LAEUFT, FERTIG, GESCHEITERT, ZURUECK = "wartet", "läuft", "fertig", "gescheitert", "zurückgenommen"
-# Saetze aus messen, nach denen ein zweiter Versuch nichts aendert (Stufe 1)
-_OHNE_SPRACHE_ODER_SZENEN = ("Laura hat kein Transkript geliefert", "Laura hat keine Schnitte gefunden")
+# Anfaenge der Saetze aus messen, nach denen ein zweiter Versuch nichts aendert (Stufe 1)
+_OHNE_SPRACHE, _OHNE_SZENEN = "Laura hat kein Transkript geliefert", "Laura hat keine Schnitte gefunden"
 
 SATZ_IN_DER_REIHE = "In der Reihe."
 SATZ_TAG = f"Heute sind schon {TAG_MAX} Vorbilder geladen worden; es geht morgen weiter."
@@ -74,6 +80,64 @@ SATZ_ZWEITER = "Ein zweiter Versuch folgt beim nächsten Durchgang."
 SATZ_ZWEIMAL = "Die Antwort hat die Prüfung zweimal nicht bestanden; die Antworten liegen in den Fassungen."
 SATZ_NEUSTART = "Der Arbeiter wurde neu gestartet; der Schritt wird wiederholt."
 SATZ_VERSUCHE = "Beide Versuche sind gescheitert."
+
+# Pruefung, Fund 5: In Zustand, Stand-Notiz und Meldung stehen nur diese eigenen Saetze; der Text der Ausnahme
+# (der fremden Text von Laura, vom Lade-Programm oder von der Tuer tragen kann) geht nur ins Protokoll und, wo es
+# eine gibt, in die Fassung am PC.
+HOLEN_SAETZE = {"weg": SATZ_WEG, "anmeldung": SATZ_ANMELDUNG, "zu_lang": SATZ_ZU_LANG, "zu_gross": SATZ_ZU_GROSS,
+                "form": "Das Video gibt es nicht in der erlaubten Form; geladen wird nichts."}
+SATZ_LADEPROGRAMM = "Das Lade-Programm fehlt oder lässt sich nicht starten; die Übernahme wartet."
+SATZ_LADEN = "Das Laden ist abgebrochen oder hat zu lange gedauert."
+SATZ_LADEN_ABGELEHNT = "Das Laden wurde abgelehnt; geladen wird nichts."
+SATZ_KATALOG = "Das geladene Video ließ sich nicht in den Katalog übernehmen."
+SATZ_LAURA_START = "Laura ist nicht gestartet oder nicht rechtzeitig bereit geworden."
+SATZ_OHNE_SPRACHE = "Laura hat kein Transkript geliefert; ohne Text wird nicht weiter gemessen."
+SATZ_OHNE_SZENEN = "Laura hat keine Schnitte gefunden; ohne Szenen wird nicht weiter gemessen."
+SATZ_MESSEN = "Das Vermessen mit Laura ist nicht gelungen; der Grund steht im Protokoll."
+SATZ_MESSUNG_LESEN = "Die Messung im Katalog ist nicht lesbar."
+SATZ_BOGEN = "Aus den Standbildern ließ sich kein Kontaktbogen bauen."
+SATZ_MODELL_WARTET = "Die Modell-Tür antwortet gerade nicht brauchbar; die Übernahme wartet."
+SATZ_MODELL = "Die Modell-Tür hat keine brauchbare Antwort geliefert."
+SATZ_UNERWARTET = "Ein unerwarteter Fehler ist aufgetreten; der Grund steht im Protokoll."
+
+
+def _satz(fehler: BaseException) -> str:
+    """Feste Zuordnung Fehlerart -> eigener Satz; nie der Text der Ausnahme selbst (ausser den festen Saetzen der
+    Modell-Tuer aus ``modell.EIGENE_SAETZE``)."""
+    if isinstance(fehler, HolenEndgueltig):
+        return HOLEN_SAETZE.get(fehler.art, HOLEN_SAETZE["form"])
+    if isinstance(fehler, LadeProgrammFehlt):
+        return SATZ_LADEPROGRAMM
+    if isinstance(fehler, HolenAbgebrochen):
+        return SATZ_LADEN
+    if isinstance(fehler, HolenAbgelehnt):
+        return SATZ_LADEN_ABGELEHNT
+    if isinstance(fehler, MessFehler):
+        text = str(fehler)
+        if text.startswith(_OHNE_SPRACHE):
+            return SATZ_OHNE_SPRACHE
+        if text.startswith(_OHNE_SZENEN):
+            return SATZ_OHNE_SZENEN
+        return SATZ_MESSEN
+    if isinstance(fehler, KatalogFehler):
+        return SATZ_KATALOG
+    if isinstance(fehler, LauraStartFehler):
+        return SATZ_LAURA_START
+    if isinstance(fehler, (modell.ModellWartet, modell.ModellGescheitert)):
+        if str(fehler) in modell.EIGENE_SAETZE:
+            return str(fehler)
+        return SATZ_MODELL_WARTET if isinstance(fehler, modell.ModellWartet) else SATZ_MODELL
+    if isinstance(fehler, KontaktbogenFehler):
+        return SATZ_BOGEN
+    if isinstance(fehler, AnleitungLiegtSchon):
+        return SATZ_LIEGT_SCHON
+    return SATZ_UNERWARTET
+
+
+def _grund(fehler: BaseException) -> str:
+    """Der Text der Ausnahme, einzeilig und gekuerzt, nur fuer Protokoll und Fassung."""
+    text = " ".join(f"{type(fehler).__name__}: {fehler}".split())
+    return text[:400]
 
 
 def schalter_an(umgebung: Mapping[str, str] | None = None) -> bool:
@@ -226,13 +290,20 @@ class _Lauf:
         LOG.info("%s wartet", self.a.anzeige)
         return WARTET
 
-    def _ergebnis(self, ergebnis: str, satz: str = "") -> None:
-        if self.fassung is not None:
-            _json_schreiben(self.fassung / "ergebnis.json", {"ergebnis": ergebnis, "satz": satz})
+    def _satz(self, fehler: BaseException) -> str:
+        """Eigener Satz zum Fehler; der Grund geht ins Protokoll."""
+        LOG.warning("%s: %s", self.a.anzeige, _grund(fehler))
+        return _satz(fehler)
 
-    def _gescheitert(self, satz: str) -> str:
+    def _ergebnis(self, ergebnis: str, satz: str = "", grund: str = "") -> None:
+        if self.fassung is not None:
+            daten = {"ergebnis": ergebnis, "satz": satz, **({"grund": grund} if grund else {})}
+            _json_schreiben(self.fassung / "ergebnis.json", daten)
+
+    def _gescheitert(self, satz: str, *, ergebnis: bool = True) -> str:
         self.zustand.setzen(self.s, stand=GESCHEITERT, satz=satz, abgeschlossen=self.w.jetzt().isoformat())
-        self._ergebnis(GESCHEITERT, satz)
+        if ergebnis:
+            self._ergebnis(GESCHEITERT, satz)
         self.w.melden(f"Vorbild {self.a.marke} Nummer {self.a.nummer}: gescheitert.")
         LOG.info("%s gescheitert", self.a.anzeige)
         return GESCHEITERT
@@ -291,9 +362,9 @@ class _Lauf:
                                  holer=self.w.holer(erlaubt=self.a.laden_erlaubt),
                                  wurzel=self.e.ablage)
         except HolenEndgueltig as fehler:
-            return self._gescheitert(str(fehler))
+            return self._gescheitert(self._satz(fehler))
         except KatalogFehler as fehler:
-            return self._versuch_gescheitert(str(fehler))
+            return self._versuch_gescheitert(self._satz(fehler))
         self.zustand.setzen(self.s, eintrag=ordner.name, schritt="messen")
         self._speichern()
         if not _gilt_noch(self.e, self.a):
@@ -309,12 +380,12 @@ class _Lauf:
         except LauraStartFehler as fehler:
             _videos_weg(ordner)
             self.zustand.entfernen(self.s, "laura")
-            return self._versuch_gescheitert(f"Laura: {fehler}")
+            return self._versuch_gescheitert(self._satz(fehler))
         except MessFehler as fehler:
             _videos_weg(ordner)
             self.zustand.entfernen(self.s, "laura")
-            satz = str(fehler)
-            if satz.startswith(_OHNE_SPRACHE_ODER_SZENEN):
+            satz = self._satz(fehler)
+            if satz in (SATZ_OHNE_SPRACHE, SATZ_OHNE_SZENEN):
                 return self._gescheitert(satz)
             return self._versuch_gescheitert(satz)
         except Exception:
@@ -333,7 +404,8 @@ class _Lauf:
         try:
             transkript, messung = gemessen_lesen(ordner)
         except KatalogFehler as fehler:
-            return self._gescheitert(str(fehler))
+            LOG.warning("%s: %s", self.a.anzeige, _grund(fehler))
+            return self._gescheitert(SATZ_MESSUNG_LESEN)
         if (warten := self._bereit()) is not None:
             return warten
         self.zustand.setzen(self.s, stand=LAEUFT, satz="", schritt="ansehen")
@@ -347,7 +419,7 @@ class _Lauf:
         try:
             boegen = [b.datei for b in boegen_bauen(ordner, messung.get("bilder", []), self.fassung)]
         except KontaktbogenFehler as fehler:
-            return self._gescheitert(str(fehler))
+            return self._gescheitert(self._satz(fehler))
 
         saetze: list[str] | None = None
         antwort = ""
@@ -358,10 +430,13 @@ class _Lauf:
             try:
                 antwort = self.w.fragen(self.e.tuer, anfrage)
             except modell.ModellWartet as fehler:
-                self._ergebnis(WARTET, str(fehler))
-                return self._wartet(str(fehler))
+                satz = self._satz(fehler)
+                self._ergebnis(WARTET, satz, _grund(fehler))
+                return self._wartet(satz)
             except modell.ModellGescheitert as fehler:
-                return self._gescheitert(str(fehler))
+                satz = self._satz(fehler)
+                self._ergebnis(GESCHEITERT, satz, _grund(fehler))
+                return self._gescheitert(satz, ergebnis=False)
             (self.fassung / f"antwort-{runde}.md").write_text(antwort, encoding="utf-8")
             saetze = pruefen(antwort, transkript)
             _json_schreiben(self.fassung / f"pruefung-{runde}.json", saetze)
@@ -378,7 +453,7 @@ class _Lauf:
             im_wissen(self.e.wissen, "Bauanleitungen", name)
             schreiben(im_wissen(self.e.wissen, "Bauanleitungen"), name, text)
         except AnleitungLiegtSchon as fehler:
-            return self._gescheitert(str(fehler))
+            return self._gescheitert(self._satz(fehler))
         stand_setzen(self.a, UEBERNOMMEN)
         self.zustand.setzen(self.s, stand=FERTIG, satz="", bauanleitung=name.removesuffix(".md"),
                             abgeschlossen=self.w.jetzt().isoformat())
@@ -543,6 +618,12 @@ def aufraeumen(einstellungen: Einstellungen, jetzt: datetime) -> int:
     except SperreBelegt:
         return 0
 
+
+EIGENE_SAETZE = frozenset({*HOLEN_SAETZE.values(), SATZ_LADEPROGRAMM, SATZ_LADEN, SATZ_LADEN_ABGELEHNT, SATZ_KATALOG,
+                           SATZ_LAURA_START, SATZ_OHNE_SPRACHE, SATZ_OHNE_SZENEN, SATZ_MESSEN, SATZ_MESSUNG_LESEN,
+                           SATZ_BOGEN, SATZ_MODELL_WARTET, SATZ_MODELL, SATZ_UNERWARTET, SATZ_LIEGT_SCHON,
+                           SATZ_ZWEIMAL, SATZ_VERSUCHE, SATZ_TAG, SATZ_SPEICHER, SATZ_NEUSTART,
+                           *modell.EIGENE_SAETZE})
 
 __all__ = ["Einstellungen", "Werkzeuge", "aufraeumen", "durchgang", "einstellungen_aus_umgebung", "nach_neustart",
            "schalter_an", "voraussetzungen_pruefen", "werkzeuge_aus_umgebung", "MESSUNG"]
