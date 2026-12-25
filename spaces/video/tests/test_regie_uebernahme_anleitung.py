@@ -216,8 +216,69 @@ def test_umgehung_zeichen(ton: str, satzteil: str) -> None:
     "Tempo z.B. schnell, u.a. mit Schnitten, d.h. kurz.",
     "Bildwechsel alle 2.5 Sekunden, 9:16 Hochformat, 0:30 Länge.",
     "Ton: eine Stimme. Musik: leise.",
-    "- Punkt eins\n- Punkt zwei\n  weiter im Punkt\n1. Erstens\n2. Zweitens",
-    "Ein *betontes* und _anderes_ Wort, 100 % Tempo.",
-], ids=["abkuerzungen", "zahlen-und-format", "doppelpunkt-mit-leerzeichen", "listen", "betonung"])
+    "- Punkt eins\n- Punkt zwei\n1. Erstens\n2. Zweitens\n- 3 Schnitte",
+    "Ein „betontes“ und 'anderes' Wort, 100 % Tempo – schnell/laut, Bild + Ton & Text; fertig? Ja! (kurz)",
+    " Eine Zeile mit einem Leerzeichen vorn.",
+], ids=["abkuerzungen", "zahlen-und-format", "doppelpunkt-mit-leerzeichen", "listen", "satzzeichen",
+        "ein-leerzeichen"])
 def test_erlaubter_text_besteht(ton: str) -> None:
     assert pruefen(_antwort(Ton=ton), TRANSKRIPT) == []
+
+
+# --- Nachpruefung G: enger Zeichenvorrat statt Einzelverbote -----------------------------------
+
+
+@pytest.mark.parametrize("ton, satzteil", [
+    ("a | b\n- | -", "Tabelle"),
+    ("Spalte a | Spalte b", "Tabelle"),
+    ("***", "Linie"),
+    ("___", "Linie"),
+    ("- - -", "Linie"),
+    ("* * *", "Linie"),
+    ("-  -  -", "Linie"),
+    ("- Punkt\n\n      code im Punkt", "eingerückt"),
+    ("-     code im Punkt", "Listenzeichen"),
+    ("Ein Satz^[eine Fußnote]", "Zeichen"),
+    ("Siehe beispiel.xn--p1ai", "Adresse"),
+    ("Siehe xn--bcher-kva.beispiel", "Adresse"),
+    ("Siehe beispiel.de1", "Adresse"),
+    ("Siehe beispiel.a", "Adresse"),
+    ("Siehe beispiel\u3002invalid", "Adresse"),
+    ("Siehe beispiel\uff61invalid", "Adresse"),
+    ("Siehe beispiel\ufe52invalid", "Adresse"),
+    ("Siehe beispiel\u2024invalid", "Adresse"),
+    ("Siehe beispiel\uff0einvalid", "Adresse"),
+    ("+ Plus als Listenzeichen", "Listenzeichen"),
+    ("* Stern als Listenzeichen", "Zeichen"),
+    ("1) Klammer als Listenzeichen", "Listenzeichen"),
+    ("-  zwei Leerzeichen nach dem Strich", "Listenzeichen"),
+    ("- (Klammer statt Wort)", "Listenzeichen"),
+    ("1.  zwei Leerzeichen", "Listenzeichen"),
+    ("  zwei Leerzeichen vorn", "eingerückt"),
+    ("Ein *betontes* Wort", "Zeichen"),
+    ("Ein _anderes_ Wort", "Zeichen"),
+    ("Gleich = so", "Zeichen"),
+    ("Mit {Klammer}", "Zeichen"),
+    ("Mit \\ Rueckstrich", "Zeichen"),
+    ("Mit # Raute", "Zeichen"),
+    ("Mit ~ Welle", "Code"),
+    ("Mit [eckiger] Klammer", "Zeichen"),
+    ("Mit · Punkt", "Zeichen"),
+], ids=["tabelle-ohne-strich-vorn", "tabelle-eine-zeile", "linie-sterne", "linie-unterstriche",
+        "linie-striche-mit-leerzeichen", "linie-sterne-mit-leerzeichen", "linie-weit", "code-im-listenpunkt",
+        "code-nach-listenzeichen", "fussnote", "endung-punycode", "punycode-vorn", "endung-mit-ziffer",
+        "endung-ein-buchstabe", "punkt-3002", "punkt-ff61", "punkt-fe52", "punkt-2024", "punkt-ff0e",
+        "liste-plus", "liste-stern", "liste-klammer", "liste-zwei-leerzeichen", "liste-ohne-wort",
+        "zahlliste-zwei-leerzeichen", "zwei-leerzeichen-vorn", "stern", "unterstrich", "gleich",
+        "geschweift", "rueckstrich", "raute", "welle", "eckig", "mittelpunkt"])
+def test_nachpruefung_umgehung(ton: str, satzteil: str) -> None:
+    saetze = pruefen(_antwort(Ton=ton), TRANSKRIPT)
+    assert any(satzteil in s for s in saetze), saetze
+    assert not any("beispiel" in s or "Fußnote" in s or "Klammer statt" in s for s in saetze)
+
+
+def test_geprueft_wird_der_gefaltete_text() -> None:
+    """Die Punkt-Doppelgaenger werden vor der Pruefung zu einem Punkt; geschrieben wird genau das Gepruefte."""
+    text = bauen(_antwort(Ton="Kurz\u3002 Dann weiter\uff0e"), marke="muster", nummer=2, messung={},
+                 heute=date(2026, 12, 25))
+    assert "Kurz. Dann weiter." in text and "\u3002" not in text and "\uff0e" not in text

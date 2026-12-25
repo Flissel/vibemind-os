@@ -75,8 +75,10 @@ Antworte nur mit diesen sechs Abschnitten in dieser Reihenfolge, als Markdown, o
 - ## Ton: Stimme, Tempo, Musik.
 - ## Nicht: was man vermeiden soll, als Liste.
 
-Nur Text und Listen, zusammen höchstens {TEXT_MAX} Zeichen. Keine Adressen, kein HTML, keine Bilder oder Einbettungen, \
-keine Links, kein @, keine Verweise in doppelten eckigen Klammern, keine Tabellen, keine Codeblöcke."""
+Nur Absätze und einfache Listen („- “ oder „1. “ am Zeilenanfang, nicht eingerückt), zusammen höchstens {TEXT_MAX} \
+Zeichen. Nur Buchstaben, Ziffern und die Satzzeichen . , ; : ! ? ( ) „ “ " ' – - / % + &; kein Fettdruck, keine \
+Sternchen, Unterstriche, Rauten, eckigen oder geschweiften Klammern. Keine Adressen, kein HTML, keine Bilder oder \
+Einbettungen, keine Links, kein @, keine Tabellen, keine Codeblöcke. Nach einem Punkt folgt ein Leerzeichen."""
 
 
 SATZ_TUER_FEHLT = "Die Modell-Tür ist nicht eingerichtet (nur http://127.0.0.1:<port>)."
