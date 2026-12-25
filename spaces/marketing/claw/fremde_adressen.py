@@ -3,10 +3,25 @@ Endungsliste beim Import, ohne Netz.
 
 Fremd ist alles, was eine Plattform verlinken oder als Kontakt deuten koennte und nicht der Link der Marke ist:
 Adressen mit Schema, protokoll-relativ, mit www., ohne Schema (nackter Host), Markdown-Linkziele, mailto:/tel:,
-E-Mail-Adressen und @-Erwaehnungen. Ohne Link der Marke ist jede Adresse fremd."""
+E-Mail-Adressen und @-Erwaehnungen. Ohne Link der Marke ist jede Adresse fremd. Im Zweifel fremd.
+
+Vor der Pruefung wird der Text vereinheitlicht (NFKC, Unicode-Punkte wie "\u3002" werden ".", unsichtbare Zeichen
+fallen weg). Jedes "@" ist fremd, auch mit dem Host der Marke (E-Mail-Adresse, Nutzerteil).
+
+Bekannte Grenzen (bewusst nicht abgedeckt):
+- Adressen mit Leerraum im Host ("fremd .com", "fremd.\ncom") und entschaerfte Schreibweisen ("fremd[.]com",
+  "hxxps://") gelten nicht als Adresse; Plattformen verlinken sie nicht.
+- Nackte IP-Adressen in Kurzform ohne Schema ("127.1/x", "3232235777/x") und nackte IPv6-Adressen ("[::1]/x");
+  mit Schema oder "//" sind sie immer fremd.
+- Ein einzelner Name mit einer der DATEI_ENDUNGEN ("notes.md") gilt als Dateiname, obwohl es dieselbe Endung als
+  Adresse gibt; mit Port, Pfad, "?" oder "#" ist er eine Adresse.
+- Versionen der Form "1.2.final" gelten nicht als Adresse, obwohl "final" eine Endung ist (VERSIONSWOERTER).
+- Mehrfach kodierte Prozentzeichen werden nur dreimal dekodiert; was danach noch "%" im Host hat, ist fremd.
+- Kombinierende Zeichen in der Endung ("co\u0301m") machen daraus keine bekannte Endung."""
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -19,7 +34,9 @@ _ZEICHEN = r"[^\s<>\"'()\[\]]"
 # Schema ueberall, auch direkt hinter einem Wortzeichen ("unterhttps://", "Mehr_https://") - Haertung 2/2
 _SCHEMA = re.compile(rf"[a-z][a-z0-9+.-]*://{_ZEICHEN}*", re.IGNORECASE)
 _SCHEMA_OHNE = re.compile(r"\b(?:mailto|tel):", re.IGNORECASE)
-_RELATIV = re.compile(rf"(?<![\w:/])//{_ZEICHEN}+")
+# Schemata ohne "//" ("https:/x", "https:x", "javascript:x"): ausserhalb der eigenen Treffer immer fremd
+_SCHEMA_LOSE = re.compile(r"(?:https?|ftps?|wss?|file|javascript|vbscript|data|blob):(?=\S)", re.IGNORECASE)
+_RELATIV = re.compile(r"(?<![\w:/])//[^\s<>\"'()]+")
 _WWW = re.compile(rf"\bwww\.{_ZEICHEN}+", re.IGNORECASE)
 _MD_ZIEL = re.compile(r"\]\(\s*<?([^)\s>]*)")
 # Nackter Host: an jedem neuen Wort (Haertung 3/4, auch direkt nach "/" oder "."), Stufen mit Punkt, danach
@@ -36,6 +53,13 @@ VERSIONSWOERTER = frozenset({"final"})
 _ZAHL = r"(?:0x[0-9a-f]+|\d+)"
 _IPV4 = re.compile(rf"{_ZAHL}(?:\.{_ZAHL}){{3}}", re.IGNORECASE)
 _RAND = ".,;:!?)]}"
+_PUNKTE = str.maketrans({"\u3002": ".", "\uff0e": ".", "\uff61": "."})
+
+
+def vereinheitlichen(text: str) -> str:
+    """NFKC, Unicode-Punkte als ".", ohne unsichtbare Zeichen (Kategorie Cf) - so liest auch ein Browser."""
+    text = unicodedata.normalize("NFKC", text).translate(_PUNKTE)
+    return "".join(z for z in text if unicodedata.category(z) != "Cf")
 
 
 def ist_endung(stufe: str) -> bool:
@@ -71,14 +95,16 @@ def _zerlegen(adresse: str) -> tuple[str, str, int, str] | None:
 
 
 def _unsicher(adresse: str) -> bool:
-    """Haertung 3/1: fail-closed vor jedem Vergleich - Rueckstrich, "@" oder ein Pfadsegment "." / "..", jeweils
-    auch prozentkodiert."""
+    """Haertung 3/1: fail-closed vor jedem Vergleich - Rueckstrich, "@", "//" hinter dem Host (auch als
+    Weiterleitung im Rest) oder ein Pfadsegment "." / "..", jeweils auch prozentkodiert."""
     dek = adresse
     for _ in range(3):
         dek = unquote(dek)
     if "\\" in dek or "@" in dek:
         return True
     hinten = re.sub(r"^(?:[a-z][a-z0-9+.-]*:)?//", "", dek, flags=re.IGNORECASE)
+    if "//" in hinten:
+        return True
     pfad = re.split(r"[?#]", hinten, maxsplit=1)[0].partition("/")[2]
     return any(seg in (".", "..") for seg in pfad.split("/"))
 
@@ -161,6 +187,7 @@ def fremd(text: str, link: str = "") -> bool:
     E-Mail-Adresse oder eine @-Erwaehnung. So etwas schleust das Modell nie ein."""
     if not text:
         return False
+    text, link = vereinheitlichen(text), vereinheitlichen(link or "")
     if "@" in text:                # Haertung 3/4: jedes @ (Erwaehnung, E-Mail-Adresse, Nutzerteil) ist fremd
         return True
     if _SCHEMA_OHNE.search(text):
@@ -178,7 +205,7 @@ def fremd(text: str, link: str = "") -> bool:
     if any(anders(u) for u in _SCHEMA.findall(rest)):
         return True
     rest = _SCHEMA.sub(" ", rest)
-    if "://" in rest:              # fail-closed: jedes :// ausserhalb eines Treffers mit dem eigenen Host ist fremd
+    if "://" in rest or _SCHEMA_LOSE.search(rest):   # fail-closed: jedes uebrige :// oder Schema ist fremd
         return True
     for muster in (_RELATIV, _WWW):
         if any(anders(u) for u in muster.findall(rest)):

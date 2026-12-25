@@ -215,3 +215,43 @@ def test_pfad_der_eigenen_adresse_schlaegt_nicht_selbst_an(text):
 def test_at_zeichen_ist_immer_fremd_auch_mit_eigenem_host(text):
     """Bewusst: eine E-Mail-Adresse und jeder Nutzerteil sind fremd, auch mit dem Host der Marke."""
     assert fa.fremd(text, MARKE) is True
+
+
+# ---------------------------------------------------------------- Haertung 3: Gegenversuch (Umgehungen der Pruefung)
+
+UMGEHUNGEN = [
+    "FREMD.COM/x", "Fremd.Com", "https://FREMD.com",                                # Gross/Klein
+    "fremd.xn--p1ai/x", "fremd.\u0440\u0444", "https://xn--fremd-9ua.com",           # Punycode und Unicode
+    "fremd\u3002com/x", "fremd\uff0ecom", "fremd\uff61com/x", "https://fremd\u3002com",  # Unicode-Punkte
+    "\uff46\uff52\uff45\uff4d\uff44.com", "\uff48\uff54\uff54\uff50\uff53://fremd.com",  # Vollbreite
+    "https\uff1a//fremd.com",
+    "https://example.invalid@fremd.com", "https://example.invalid:443@fremd.com/a",     # Nutzerteil
+    "https://fremd.com@example.invalid/a", "https://example.invalid%40fremd.com/a",
+    "fremd\u200b.com/x", "fre\u00admd.com", "fremd.\u200dcom", "\u2060fremd.com",      # unsichtbare Zeichen
+    "https://fremd\u200b.com",
+    "https://[::1]/a", "https://[2001:db8::1]/a", "//[::1]/a",                          # IPv6
+    "https://3232235777/a", "https://0x7f000001/a", "https://127.1/a",                  # dezimal/hexadezimal
+    "https:////fremd.com", "https:/fremd.com", "https:fremd.com", "https:\\\\fremd.com",  # Schraegstriche
+    "https://example.invalid/a//fremd.com", "https://example.invalid//fremd.com",
+    "https://example.invalid/a?weiter=https://fremd.com", "https://example.invalid/a?weiter=//fremd.com",
+    "https://example.invalid/a?weiter=https%3A%2F%2Ffremd.com",
+    "https://fremd%2Ecom/x", "https://example%2Einvalid/a", "https://ex%61mple.invalid/a",  # Prozent im Host
+    "www.fremd.com", "WWW.fremd.com", "www1.fremd.com", "https://www.www.example.invalid/a",  # www.-Varianten
+    "https://example.invalid.fremd.com/a", "example.invalid.fremd.com/a",                 # eigene als Unterdomain
+    "https://fremd.example.invalid/a", "fremd.example.invalid/a", "https://wwwexample.invalid/a",  # umgekehrt
+    "https://ex\u0430mple.invalid/a",                                                    # kyrillisches a
+    "javascript:alert(1)", "JAVASCRIPT:x", "data:text/html,x", "Linkhttps:/fremd.com",   # andere Schemata
+    "http://example.invalid/a", "https://example.invalid:8443/a", "wss://example.invalid/a",
+    "<https://fremd.com>", "[x]( <https://fremd.com> )", "<a href='//fremd.com'>x</a>",  # Hüllen
+    "fremd.com.", "fremd.com:", "fremd.com:8080/x", "\uff20fremd", "a@fremd\u3002com",
+]
+
+
+@pytest.mark.parametrize("text", UMGEHUNGEN)
+def test_gegenversuch_umgehungen_schlagen_an(text):
+    assert fa.fremd(f"Mehr: {text} jetzt", MARKE) is True
+    assert fa.fremd(text, MARKE) is True
+
+
+def test_gegenversuch_hat_mindestens_dreissig_faelle():
+    assert len(UMGEHUNGEN) >= 30
