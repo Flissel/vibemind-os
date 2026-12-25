@@ -166,6 +166,9 @@ stört sich an den neuen Tabellen nicht, der neue braucht sie.
    `ZUGANG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps zugang python -m spaces.zugang.deploy.speicher_probe`.
    Sie spielt jetzt auch Teams, Kanäle, Codes und Team-Schlüssel mit erfundenen Werten durch. Erwartung: nur Zeilen
    mit `ok`. Bei `FEHLER`: anhalten und den Rückweg der Ergänzung klären.
+6. **Diesen Schritt führt der Betreiber selbst aus:** je Team in der Verwaltung einen Schlüssel mit
+   „Team-Auskunft“ für genau dieses Team anlegen (ohne Mitglied, ohne Bereiche). Der Klartext erscheint einmal und
+   geht direkt in die Geheimnis-Datei des Ladens, nie in Chat, Log oder Repo.
 
 ## Rückweg
 

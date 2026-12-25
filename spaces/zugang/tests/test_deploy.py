@@ -228,9 +228,10 @@ def test_runbook_lese_schritte_aendern_wirklich_nichts() -> None:
 
 def test_runbook_schluessel_und_link_bleiben_beim_betreiber() -> None:
     selbst = [s for text in _abschnitte().values() for s in _schritte(text, r"\d+\. ") if SELBST in s]
-    assert len(selbst) == 2
+    assert len(selbst) == 3
     assert "laufzeit/supabase-schluessel" in selbst[0] and "cut -d= -f2-" in selbst[0]
     assert "spaces.zugang.einrichten organisation" in selbst[1]
+    assert "Team-Auskunft" in selbst[2] and "nie in Chat, Log oder Repo" in selbst[2]
     text = RUNBOOK.read_text(encoding="utf-8")
     assert text.count("einrichten organisation") == 1 and text.count("> laufzeit/supabase-schluessel") == 1
 
@@ -283,6 +284,7 @@ def test_runbook_ergaenzung_003_in_der_richtigen_reihenfolge() -> None:
     assert LIEST in schritte[2] and "kanal_code" in schritte[2]
     assert "docker compose build zugang" in schritte[3] and "docker compose up -d --no-deps zugang" in schritte[3]
     assert "speicher_probe" in schritte[4]
+    assert SELBST in schritte[5] and "Team-Auskunft" in schritte[5] and len(schritte) == 6
     assert "003 ist nie auf der echten Datenbank gelaufen." in _abschnitte()["Nicht geprüft, offene Punkte"]
 
 
