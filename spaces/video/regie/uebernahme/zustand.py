@@ -133,16 +133,23 @@ class Zustand:
         return self._tage.get(heute.isoformat(), 0)
 
 
-def prozess_lebt(pid: int, start: float) -> bool:
-    """Laeuft ``pid`` noch, und ist es derselbe Prozess (Startzeit auf eine Sekunde genau)? Ohne Zugriff: ja."""
+def prozess_pruefen(pid: int, start: float) -> bool | None:
+    """Ist ``pid`` derselbe Prozess (Startzeit auf eine Sekunde genau)? ``True`` nachweislich ja, ``False``
+    nachweislich nein (kein solcher Prozess oder andere Startzeit), ``None``, wenn sich die Startzeit nicht lesen
+    laesst (kein Zugriff, Zombie)."""
     try:
         return abs(psutil.Process(pid).create_time() - start) < 1.0
+    except (psutil.AccessDenied, psutil.ZombieProcess):   # ZombieProcess erbt von NoSuchProcess: zuerst
+        return None
     except psutil.NoSuchProcess:
         return False
-    except (psutil.AccessDenied, psutil.ZombieProcess):
-        return True
     except (OSError, ValueError, OverflowError):
-        return False
+        return None
+
+
+def prozess_lebt(pid: int, start: float) -> bool:
+    """Fuer die Sperre: lebt im Zweifel (ungeklaert heisst belegt)."""
+    return prozess_pruefen(pid, start) is not False
 
 
 class SperreBelegt(Exception):

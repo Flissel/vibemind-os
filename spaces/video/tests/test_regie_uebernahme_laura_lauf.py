@@ -174,10 +174,29 @@ def test_fehler_im_lauf_beendet_laura(tmp_path: Path) -> None:
 
 def test_verwaist_beenden_nur_bei_passender_startzeit() -> None:
     beendet: list[int] = []
-    assert verwaist_beenden(77, 5.0, beenden=beendet.append, lebt=lambda pid, start: False) is False
+    assert verwaist_beenden(77, 5.0, beenden=beendet.append, pruefen=lambda pid, start: False) is False
     assert beendet == []
-    assert verwaist_beenden(77, 5.0, beenden=beendet.append, lebt=lambda pid, start: True) is True
+    assert verwaist_beenden(77, 5.0, beenden=beendet.append, pruefen=lambda pid, start: True) is True
     assert beendet == [77]
+
+
+@pytest.mark.parametrize("fehler", ["AccessDenied", "ZombieProcess"])
+def test_ohne_lesbare_startzeit_wird_nichts_beendet(monkeypatch: pytest.MonkeyPatch, fehler: str,
+                                                    caplog: pytest.LogCaptureFixture) -> None:
+    """Pruefung, Nachpruefung E: nur bei nachweislich passender Prozessnummer und Startzeit."""
+    import psutil
+
+    from spaces.video.regie.uebernahme import zustand
+
+    def prozess(pid: int) -> object:
+        raise getattr(psutil, fehler)(pid)
+
+    monkeypatch.setattr(zustand.psutil, "Process", prozess)
+    assert zustand.prozess_pruefen(77, 5.0) is None
+    beendet: list[int] = []
+    caplog.set_level("INFO")
+    assert verwaist_beenden(77, 5.0, beenden=beendet.append) is False
+    assert beendet == [] and laura_lauf.SATZ_UNGEPRUEFT in caplog.text
 
 
 def test_taskkill_mit_fester_argumentliste(monkeypatch: pytest.MonkeyPatch) -> None:

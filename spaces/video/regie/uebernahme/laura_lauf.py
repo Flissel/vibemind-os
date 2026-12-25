@@ -27,7 +27,9 @@ import psutil
 
 from spaces.video.regie.katalog.laura_client import LauraClient, LauraFehler
 
-from .zustand import prozess_lebt
+from .zustand import prozess_pruefen
+
+SATZ_UNGEPRUEFT = "Startzeit der früheren Laura nicht lesbar; beendet wird nichts."
 
 LOG = logging.getLogger("regie.uebernahme.laura_lauf")
 
@@ -211,9 +213,14 @@ class LauraLauf:
 
 
 def verwaist_beenden(pid: int, startzeit: float, *, beenden: Callable[[int], None] = baum_beenden,
-                     lebt: Callable[[int, float], bool] = prozess_lebt) -> bool:
-    """Beendet einen frueheren Lauf, wenn ``pid`` mit dieser Startzeit noch lebt; ``True``, wenn beendet."""
-    if not lebt(pid, startzeit):
+                     pruefen: Callable[[int, float], bool | None] = prozess_pruefen) -> bool:
+    """Beendet einen frueheren Lauf nur, wenn Prozessnummer UND Startzeit nachweislich passen; ``True``, wenn
+    beendet. Ist die Startzeit nicht lesbar, wird nichts beendet (Nachpruefung E)."""
+    passt = pruefen(pid, startzeit)
+    if passt is None:
+        LOG.warning(SATZ_UNGEPRUEFT)
+        return False
+    if not passt:
         return False
     beenden(pid)
     LOG.info("Verwaiste Laura (PID %s) beendet", pid)
