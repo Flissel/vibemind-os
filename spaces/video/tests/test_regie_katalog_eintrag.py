@@ -498,3 +498,34 @@ def test_modul_kann_nichts_aus_dem_netz_laden() -> None:
                      "popen", "spawn", "system(", "startfile", "exec", "eval(", "__import__", "importlib",
                      "webbrowser", "asyncio", "ctypes"):
         assert verboten not in klein, verboten
+
+
+# --- Pruefung der Vorbild-Uebernahme, Fund 1 ---------------------------------------------------
+
+
+def test_aus_adresse_nennt_den_ordner_vor_dem_kopieren(tmp_path: Path) -> None:
+    gesehen: list[tuple[str, list[str]]] = []
+
+    def angelegt(ordner: Path) -> None:
+        gesehen.append((ordner.name, sorted(p.name for p in ordner.iterdir())))
+
+    ordner = aus_adresse("https://beispiel.invalid/v", rechte="eigenes Video", format="reel", holer=_Attrappe(),
+                         wurzel=tmp_path, heute=HEUTE, angelegt=angelegt, vorsatz=".holen-probe-")
+    assert gesehen == [(ordner.name, [])]
+
+
+def test_wirft_angelegt_bleibt_nichts(tmp_path: Path) -> None:
+    def angelegt(ordner: Path) -> None:
+        raise OSError("Zustand nicht schreibbar")
+
+    with pytest.raises(KatalogFehler):
+        aus_adresse("https://beispiel.invalid/v", rechte="eigenes Video", format="reel", holer=_Attrappe(),
+                    wurzel=tmp_path, heute=HEUTE, angelegt=angelegt)
+    assert _leer(_katalog(tmp_path))
+
+
+@pytest.mark.parametrize("vorsatz", ["", "holen-", ".holen", ".holen-../", ".holen-A-", ".x-"])
+def test_vorsatz_nur_in_eigener_form(tmp_path: Path, vorsatz: str) -> None:
+    with pytest.raises(KatalogFehler):
+        aus_adresse("https://beispiel.invalid/v", rechte="eigenes Video", holer=_Attrappe(), wurzel=tmp_path,
+                    vorsatz=vorsatz)

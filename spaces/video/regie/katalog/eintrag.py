@@ -17,7 +17,7 @@ import shutil
 import tempfile
 from datetime import date
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 from spaces.video.regie.skills.ablage import ablage, katalog_ordner
 from spaces.video.regie.skills.grenzen import FORMATE, KUERZEL, KUERZEL_VORSATZ
@@ -32,6 +32,8 @@ NUMMER_MAX = 999
 ARTEN = ("datei", "adresse", "hingelegt")
 REIHENFOLGE = ("kuerzel", "format", "herkunft", "geholt_am", "rechte", "auswertung", "laura", "fehler")
 _TEIL = "video.teil"                  # halbe Kopie; die Endung ist keine Video-Endung
+TEIL = _TEIL
+_VORSATZ = re.compile(r"\.holen-(?:[a-z]{1,20}-)?")   # Wegwerf-Ordner beim Holen, je Aufrufer eigener Vorsatz
 _BLOCK = 1024 * 1024
 _VERSUCHE = 20
 _DATUM = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -201,10 +203,14 @@ def _ordner_anlegen(katalog: Path, format: str) -> Path:
 
 
 def _anlegen(datei: Path, endung: str, herkunft: dict, *, rechte: str, format: str, wurzel: Path,
-             heute: date | None) -> Path:
-    """Kopiert ``datei`` in einen neuen Eintrag. Geht etwas schief, verschwindet der neue Ordner wieder."""
+             heute: date | None, angelegt: Callable[[Path], None] | None = None) -> Path:
+    """Kopiert ``datei`` in einen neuen Eintrag. Geht etwas schief, verschwindet der neue Ordner wieder.
+    ``angelegt`` erfaehrt den Ordner, bevor die erste Byte kopiert ist (damit ein Aufrufer ihn nach einem Absturz
+    wiederfindet); wirft er, wird nichts kopiert."""
     ordner = _ordner_anlegen(katalog_ordner(wurzel), format)
     try:
+        if angelegt is not None:
+            angelegt(ordner)
         teil = ordner / _TEIL
         with datei.open("rb") as quelle, teil.open("xb") as ziel:
             shutil.copyfileobj(quelle, ziel, _BLOCK)
@@ -239,9 +245,13 @@ def aus_datei(datei: Path, *, rechte: str, format: str = "erklaervideo", wurzel:
 
 
 def aus_adresse(adresse: str, *, rechte: str, format: str = "erklaervideo", holer: Holer | None = None,
-                wurzel: Path | None = None, heute: date | None = None) -> Path:
+                wurzel: Path | None = None, heute: date | None = None,
+                angelegt: Callable[[Path], None] | None = None, vorsatz: str = ".holen-") -> Path:
     """Laesst den Holer in einen Wegwerf-Ordner im Katalog holen und uebernimmt die Datei. Ohne eigenen Holer lehnt
-    ``KeinDownload`` ab; wirft der Holer, bleibt keine Spur."""
+    ``KeinDownload`` ab; wirft der Holer, bleibt keine Spur. ``vorsatz`` benennt den Wegwerf-Ordner
+    (``.holen-`` oder ``.holen-<wort>-``), ``angelegt`` siehe ``_anlegen``."""
+    if not isinstance(vorsatz, str) or not _VORSATZ.fullmatch(vorsatz):
+        raise KatalogFehler("Der Vorsatz des Wegwerf-Ordners hat nicht die erlaubte Form.")
     rechte = _rechte(rechte)
     _vorsatz(format)
     if not _text(adresse):
@@ -253,7 +263,7 @@ def aus_adresse(adresse: str, *, rechte: str, format: str = "erklaervideo", hole
         katalog.mkdir(parents=True, exist_ok=True)
     except OSError as ausnahme:
         raise KatalogFehler(f"Katalog nicht anlegbar ({type(ausnahme).__name__}).") from None
-    with tempfile.TemporaryDirectory(dir=katalog, prefix=".holen-") as wegwerf:
+    with tempfile.TemporaryDirectory(dir=katalog, prefix=vorsatz) as wegwerf:
         ziel = Path(wegwerf)
         datei = Path(holer.holen(adresse, ziel))
         try:
@@ -264,7 +274,7 @@ def aus_adresse(adresse: str, *, rechte: str, format: str = "erklaervideo", hole
             raise KatalogFehler("Der Holer hat keine Datei in den Zielordner gelegt.")
         endung = _quelldatei(datei)
         return _anlegen(datei, endung, {"art": "adresse", "adresse": adresse}, rechte=rechte, format=format,
-                        wurzel=wurzel, heute=heute)
+                        wurzel=wurzel, heute=heute, angelegt=angelegt)
 
 
 # --- Lesen und Schreiben ---------------------------------------------------------------------
