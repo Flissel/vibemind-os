@@ -109,6 +109,11 @@ SATZ_LIPPEN_AUSGEFALLEN = "Eine Szene zeigt die Figur ohne Lippen-Bewegung, weil
 SATZ_LIPPEN_GEKAPPT = ("Eine Szene zeigt die Figur teils ohne Lippen-Bewegung, weil die Obergrenze je Szene erreicht "
                        "war.")
 SATZ_FIGUR_NICHT_BEREIT = "Die Figur der Marke ließ sich gerade nicht holen. Dieses Video entsteht ohne sie."
+# Video-Setup-Anschluss: "warten" = fehlt das Bild der Figur der Marke, wartet das Werk; sonst ("ohne", Vorgabe, und
+# jeder unbekannte Wert) entsteht das Video ohne sie wie bisher
+FIGUR_FEHLT_ENV = "WERKBANK_FIGUR_FEHLT"
+SATZ_FIGUR_FEHLT_WARTET = ("Die Figur der Marke ließ sich gerade nicht holen. Das Video wartet, bis sie wieder da ist, "
+                           "und entsteht nicht ohne sie.")
 # am fertigen Video (Schlusswelle F19): eine Person darin ist nicht mehr gueltig, oder das liess sich nicht pruefen
 SATZ_PERSON_WIDERRUFEN = ("Dieses Video zeigt eine Person, deren Einwilligung inzwischen widerrufen ist. Prüfe es vor "
                           "der Freigabe oder verwirf es.")
@@ -663,7 +668,7 @@ def _kurzform(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     wunsch = str(werk.get("gliederung_wunsch") or "").strip()
     schluessel = _gliederung_schluessel(werk)
-    if _person_nicht_bereit(_figur(c, werk)) or _ordner_wartet(c, werk):
+    if _figur_fehlt_haelt(_figur(c, werk)) or _ordner_wartet(c, werk):
         # der Plan wird nur einmal gebaut: nicht gegen eine andere Figur als die spaeter gerenderte. Der naechste
         # Durchlauf versucht es (ohne eigenen Hinweis). Schon bestellte Motive laufen weiter (Frist, Holen), damit
         # kein bezahltes Bild ungenutzt verfaellt; bestellt wird dabei nichts
@@ -1238,7 +1243,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
     if _ordner_wartet(c, werk):
         # mit Schalter und nie zugeteilten Ordnern: welche Bilder und welcher Code gelten, steht noch nicht fest
         return None
-    if _person_nicht_bereit(_figur(c, werk)):
+    if _figur_fehlt_haelt(_figur(c, werk)):
         # gegen welche Figur die Texte zu pruefen sind, steht noch nicht fest: der naechste Durchlauf versucht es
         return None
     if c.budget:
@@ -1908,9 +1913,9 @@ def _lippen_bereit(c: _Lauf) -> bool:
 def _figur_wartet(c: _Lauf, werk: dict) -> bool:
     """Vor jedem Weg zum Sprechen: ist die Figur der Marke eine Person, deren Clip nicht bereit ist (Hinweis
     person_nicht_bereit_<Tag>), oder antwortet die Lippen-Laufzeit nicht (Hinweis lippen_wartet_<Tag>), wartet das
-    Werk; je Hinweis einmal je Werk und Tag. Eine Bildfigur, die nicht bereit ist, wartet nie (die Szene entsteht ohne
-    Figur)."""
-    if _person_wartet(c, werk):
+    Werk; je Hinweis einmal je Werk und Tag. Eine Bildfigur, die nicht bereit ist, wartet nur mit
+    WERKBANK_FIGUR_FEHLT=warten (_figur_fehlt_wartet); sonst entsteht die Szene ohne Figur wie bisher."""
+    if _person_wartet(c, werk) or _figur_fehlt_wartet(c, werk):
         return True
     if _ist_person(_figur(c, werk)) and not _lippen_bereit(c):
         _tag_hinweis(c, str(werk["auftrag"]), f"lippen_wartet_{c.heute():%Y_%m_%d}", SATZ_LIPPEN_WARTET)
@@ -1920,6 +1925,31 @@ def _figur_wartet(c: _Lauf, werk: dict) -> bool:
 
 def _person_nicht_bereit(figur: dict | None) -> bool:
     return isinstance(figur, dict) and figur.get("grund") == lippen.PERSON_NICHT_BEREIT
+
+
+def figur_fehlt_warten() -> bool:
+    """WERKBANK_FIGUR_FEHLT=warten (ohne Gross-/Kleinschreibung): fehlt das Bild der Figur der Marke, wartet das Werk.
+    Jeder andere Wert (Vorgabe "ohne") heisst: das Video entsteht ohne sie, wie bisher."""
+    return os.environ.get(FIGUR_FEHLT_ENV, "").strip().lower() == "warten"
+
+
+def _figur_fehlt_haelt(figur: dict | None) -> bool:
+    """Haelt eine fehlende Figur das Werk an? Eine Person, die nicht bereit ist, immer; eine Bildfigur, die sich
+    nicht holen liess, nur mit WERKBANK_FIGUR_FEHLT=warten. Fuer die stillen Wartestellen vor Texten und Kurzform."""
+    return _person_nicht_bereit(figur) or (figur_fehlt_warten() and isinstance(figur, dict)
+                                           and figur.get("grund") == lippen.FIGUR_NICHT_BEREIT)
+
+
+def _figur_fehlt_wartet(c: _Lauf, werk: dict) -> bool:
+    """Mit WERKBANK_FIGUR_FEHLT=warten: liess sich die Bildfigur der Marke nicht holen (lippen.FIGUR_NICHT_BEREIT),
+    wartet das Werk vor dem Sprechen, Hinweis figur_fehlt_<Tag> (einmal je Werk und Tag), True. Keine andere Figur,
+    nichts gesprochen; der naechste Durchlauf holt die Figur neu (_figur merkt sie nur je Durchlauf). Ohne Schalter,
+    ohne Setup, ohne Erklaer-Rahmen und fuer eine Person (eigener Hinweis) False."""
+    figur = _figur(c, werk)
+    if not (figur_fehlt_warten() and isinstance(figur, dict) and figur.get("grund") == lippen.FIGUR_NICHT_BEREIT):
+        return False
+    _tag_hinweis(c, str(werk["auftrag"]), f"figur_fehlt_{c.heute():%Y_%m_%d}", SATZ_FIGUR_FEHLT_WARTET)
+    return True
 
 
 def _person_wartet(c: _Lauf, werk: dict) -> bool:
@@ -2593,7 +2623,8 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     # "Bild neu" (Stufe C): wird die naechste Szene aus dem behaltenen Ton gerendert, gibt es keinen Weg zum Sprechen,
     # also auch keine der vier Pruefungen davor (keine Anfrage an den Sprech-Dienst, keine Tagesgrenze)
     wieder = naechste is not None and _ton_vorab(c, werk, naechste)
-    if wieder and (_setup_nicht_lesbar_wartet(c, werk) or _ordner_wartet(c, werk) or _person_wartet(c, werk)):
+    if wieder and (_setup_nicht_lesbar_wartet(c, werk) or _ordner_wartet(c, werk) or _person_wartet(c, werk)
+                   or _figur_fehlt_wartet(c, werk)):
         # Setup nicht lesbar oder die Person nicht bereit: die Szene entstuende mit einer anderen Figur als die
         # anderen des Videos. Vor dem Nehmen: keine Leihe, nichts gesprochen; der behaltene Ton bleibt in der Ablage
         # und gilt als benutzt (die Frist des taeglichen Aufraeumens zaehlt ab diesem Warten)

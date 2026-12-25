@@ -2188,7 +2188,7 @@ LIPPEN_SATZ = "Die Lippen-Bewegung läuft gerade nicht <i>jetzt</i>. Das Video w
 FIGUR_SATZ = "Die Figur ließ sich nicht holen & so."
 WIDERRUF_SATZ = "Dieses Video zeigt eine Person, deren Einwilligung widerrufen ist <b>!</b>."
 
-WARTEN_KEYS = ("lippen_wartet_2026_12_15", "person_nicht_bereit_2026_12_15")
+WARTEN_KEYS = ("lippen_wartet_2026_12_15", "person_nicht_bereit_2026_12_15", "figur_fehlt_2026_12_15")   # figur_fehlt: Teil 4
 SZENEN_KEYS = ("lippen_ausgefallen_2026_12_15", "lippen_gekappt_2026_12_15", "figur_nicht_bereit_2026_12_15")
 SZENE_WARTET_STAENDE = ("text_ok", "wird_erzeugt")
 
