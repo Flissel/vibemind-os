@@ -131,7 +131,7 @@ class Werkzeuge:
     laura: Callable[[Path, Path], AbstractContextManager[Any]]
     messen: Callable[[Path, Any], Any]
     fragen: Callable[[str, dict], str]
-    werkzeuge_frei: Callable[[], str | None]
+    cli_des_arbeiters_ohne_server: Callable[[], str | None]
     speicher_frei_gb: Callable[[], float]
     melden: Callable[[str], None]
     jetzt: Callable[[], datetime]
@@ -140,7 +140,7 @@ class Werkzeuge:
 
 def werkzeuge_aus_umgebung(melden: Callable[[str], None]) -> Werkzeuge:
     return Werkzeuge(holer=LadeHoler, laura=LauraLauf, messen=katalog_messen, fragen=modell.fragen,
-                     werkzeuge_frei=modell.werkzeuge_frei, speicher_frei_gb=_speicher_frei_gb, melden=melden,
+                     cli_des_arbeiters_ohne_server=modell.cli_des_arbeiters_ohne_server, speicher_frei_gb=_speicher_frei_gb, melden=melden,
                      jetzt=lambda: datetime.now().astimezone(), voraussetzungen=voraussetzungen_pruefen)
 
 
@@ -251,7 +251,7 @@ class _Lauf:
     def _bereit(self) -> str | None:
         """Pruefung der Werkzeuge vor jedem Modell-Lauf; findet sie etwas, wartet die Auswahl und es geht eine
         Meldung (nur beim Wechsel in diesen Satz)."""
-        satz = self.w.werkzeuge_frei()
+        satz = self.w.cli_des_arbeiters_ohne_server()
         return self._wartet(satz, melden=True) if satz else None
 
     # Schritte -------------------------------------------------------------------------------------

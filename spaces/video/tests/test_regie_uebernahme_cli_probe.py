@@ -6,6 +6,10 @@ Laeuft nur mit ``VORBILD_UEBERNAHME_CLI_PROBE=1`` (sonst uebersprungen): Er star
 Anfrage mit Bildern und ``marketing_ohne_werkzeuge`` baut. Die CLI spricht mit einem Platzhalter auf 127.0.0.1 statt
 mit Anthropic, mit Platzhalter-Schluessel und eigenem leerem ``CLAUDE_CONFIG_DIR``; die echte Anmeldung wird aus der
 Umgebung des Kindes entfernt. Kein Abo-Aufruf.
+
+Die Probe setzt ``CAPTAIN_ARTIFACT_ROOT`` und ``SHIM_EXTRA_MCP_CONFIG`` absichtlich: Die Tuer muss beide bei
+``marketing_ohne_werkzeuge`` uebergehen (Pruefung, Fund 9a). Laufen lassen in einer Shell mit genau der Umgebung der
+Tuer (Ausroll-Anleitung, Schritt 5); sie ist Pflicht vor dem Einschalten.
 """
 from __future__ import annotations
 
@@ -105,13 +109,19 @@ def test_echte_cli_erreicht_nur_das_lesen(tmp_path: Path, monkeypatch: pytest.Mo
         import marketing_shim as shim  # noqa: PLC0415
     finally:
         sys.path.remove(str(SHIM_DIR))
-    for name in ("SHIM_EXTRA_MCP_CONFIG", "CAPTAIN_ARTIFACT_ROOT"):
-        monkeypatch.delenv(name, raising=False)
+    extra = tmp_path / "extra-mcp.json"
+    extra.write_text(json.dumps({"mcpServers": {"fremd": {"command": sys.executable, "args": ["-c", "pass"]}},
+                                 "allowedTools": ["mcp__fremd__alles"]}), encoding="utf-8")
+    monkeypatch.setenv("SHIM_EXTRA_MCP_CONFIG", str(extra))
+    monkeypatch.setenv("CAPTAIN_ARTIFACT_ROOT", str(tmp_path / "captain"))
     bilder = tmp_path / "bilder"
     bilder.mkdir()
     argv, systemdatei, umgebung = shim._build_command(system_prompt="Antworte kurz.", model=None,
                                                       response_format=None, streaming=False,
                                                       bilder_ordner=str(bilder), ohne_werkzeuge=True)
+    mcp = json.loads(argv[argv.index("--mcp-config") + 1])
+    assert mcp == {"mcpServers": {}} and not any("mcp__" in teil for teil in argv)
+    assert umgebung.get("ENABLE_CLAUDEAI_MCP_SERVERS") == "false"
     konfig = tmp_path / "konfig"
     konfig.mkdir()
     platzhalter = _Platzhalter()
@@ -119,7 +129,7 @@ def test_echte_cli_erreicht_nur_das_lesen(tmp_path: Path, monkeypatch: pytest.Mo
         for name in ANMELDUNG:
             umgebung.pop(name, None)
         umgebung.update({"ANTHROPIC_BASE_URL": platzhalter.basis, "ANTHROPIC_API_KEY": "platzhalter-kein-schluessel",
-                         "CLAUDE_CONFIG_DIR": str(konfig), "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+                         "CLAUDE_CONFIG_DIR": str(konfig),
                          "DISABLE_TELEMETRY": "1", "DISABLE_AUTOUPDATER": "1",
                          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
         arbeit = tmp_path / "arbeit"

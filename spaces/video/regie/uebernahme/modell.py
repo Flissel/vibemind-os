@@ -1,5 +1,9 @@
-"""Das Modell sieht das Vorbild an (Schritt 5): Anfrage bauen, an die Modell-Tuer senden, Antwort lesen; dazu die
-Pruefung, dass die CLI am PC keine MCP-Server und keine Konto-Konnektoren mitbringt.
+"""Das Modell sieht das Vorbild an (Schritt 5): Anfrage bauen, an die Modell-Tuer senden, Antwort lesen; dazu eine
+Vorpruefung der CLI in der Umgebung des Arbeiters (``cli_des_arbeiters_ohne_server``).
+
+Was wirklich verhindert, dass das Modell ein Werkzeug erreicht, steht in der Tuer: Mit ``marketing_ohne_werkzeuge``
+bekommt die CLI dort keinen Server und keine Konto-Konnektoren, gleich was die Umgebung der Tuer sagt. Die
+Vorpruefung hier sieht die Tuer nicht; dass die Tuer so laeuft, belegt erst die CLI-Probe aus der Ausroll-Anleitung.
 
 Die Tuer ist eine eigene Instanz des Marketing-Shims auf ``127.0.0.1`` (Format ``/v1/chat/completions``). Sie legt die Bildteile als
 Dateien ab, die die CLI nur mit dem Lese-Werkzeug oeffnen darf; mit ``marketing_ohne_werkzeuge`` laeuft die CLI mit
@@ -251,15 +255,18 @@ SATZ_SERVER = ("In der Claude-CLI sind MCP-Server oder Konto-Konnektoren eingetr
 SATZ_PRUEFUNG = "Die Prüfung der Claude-CLI auf MCP-Server ist nicht gelungen; die Übernahme wartet."
 
 
-def werkzeuge_frei(*, cli: str | None = None,
-                   ausfuehren: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
-    """``None``, wenn ``<cli> mcp list`` (ohne Konto-Konnektoren, in einem leeren Ordner) genau „keine Server“
-    meldet; sonst ein Satz. Ein unbekanntes Ausgabeformat zaehlt wie gefundene Server."""
+def cli_des_arbeiters_ohne_server(*, cli: str | None = None,
+                                  ausfuehren: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
+    """Vorpruefung: ``None``, wenn ``<cli> mcp list`` in der Umgebung des Arbeiters, in einem leeren Ordner, genau
+    „keine Server“ meldet; sonst ein Satz. Ein unbekanntes Ausgabeformat zaehlt wie gefundene Server.
+
+    Belegt ist damit nur: Die CLI, wie der Arbeiter sie sieht, bringt keine Server und keine Konto-Konnektoren mit.
+    Sie belegt nicht die Tuer: Die laeuft als eigener Prozess mit eigener Umgebung. Fuer sie gilt die Sperre in der
+    Tuer selbst und die CLI-Probe aus der Ausroll-Anleitung."""
     cli = cli or cli_finden()
     if not cli:
         return SATZ_KEINE_CLI
     umgebung = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
-    umgebung["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"
     with tempfile.TemporaryDirectory(prefix="vorbild-mcp-") as leer:
         try:
             ergebnis = ausfuehren([cli, "mcp", "list"], cwd=leer, env=umgebung, stdin=subprocess.DEVNULL,

@@ -17,7 +17,7 @@ from spaces.video.regie.uebernahme.modell import (
     anfrage_bauen,
     fragen,
     ohne_bilder,
-    werkzeuge_frei,
+    cli_des_arbeiters_ohne_server,
 )
 
 MESSUNG = {"version": 1, "dauer_s": 42.5, "szenen": 3, "szene_s": {"mittel": 14.2, "min": 10.0, "max": 20.0},
@@ -149,7 +149,7 @@ def test_unbrauchbare_antwort(roh: bytes) -> None:
     assert "xxx" not in str(fehler.value)
 
 
-# --- werkzeuge_frei --------------------------------------------------------------------------
+# --- cli_des_arbeiters_ohne_server --------------------------------------------------------------------------
 
 
 class _Lauf:
@@ -167,16 +167,28 @@ class _Lauf:
         return subprocess.CompletedProcess(argv, self.ende, self.aus, "")
 
 
-def test_werkzeuge_frei_sauber(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("vorher", [None, "true", "false"], ids=["fehlt", "an", "aus"])
+def test_pruefung_in_der_umgebung_des_arbeiters(monkeypatch: pytest.MonkeyPatch, vorher: str | None) -> None:
+    """Pruefung, Fund 9b: die Pruefung erzwingt nichts; sie sieht die CLI so, wie der Arbeiter sie hat."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "nicht-weitergeben")
+    if vorher is None:
+        monkeypatch.delenv("ENABLE_CLAUDEAI_MCP_SERVERS", raising=False)
+    else:
+        monkeypatch.setenv("ENABLE_CLAUDEAI_MCP_SERVERS", vorher)
     lauf = _Lauf()
-    assert werkzeuge_frei(cli="C:/cli/claude.exe", ausfuehren=lauf) is None
+    assert cli_des_arbeiters_ohne_server(cli="C:/cli/claude.exe", ausfuehren=lauf) is None
     (aufruf,) = lauf.aufrufe
     assert aufruf["argv"] == ["C:/cli/claude.exe", "mcp", "list"]
     umgebung = aufruf["env"]
-    assert umgebung["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+    assert umgebung.get("ENABLE_CLAUDEAI_MCP_SERVERS") == vorher
     assert "ANTHROPIC_API_KEY" not in umgebung
     assert "shell" not in aufruf
+
+
+def test_name_und_beschreibung_sagen_was_belegt_ist() -> None:
+    text = modell.cli_des_arbeiters_ohne_server.__doc__ or ""
+    assert "Arbeiter" in text and "nicht die Tuer" in text
+    assert not hasattr(modell, "werkzeuge_frei")
 
 
 @pytest.mark.parametrize("lauf", [
@@ -188,12 +200,12 @@ def test_werkzeuge_frei_sauber(monkeypatch: pytest.MonkeyPatch) -> None:
     _Lauf(fehler=FileNotFoundError()),
 ])
 def test_werkzeuge_gefunden_oder_unklar(lauf: _Lauf) -> None:
-    satz = werkzeuge_frei(cli="C:/cli/claude.exe", ausfuehren=lauf)
+    satz = cli_des_arbeiters_ohne_server(cli="C:/cli/claude.exe", ausfuehren=lauf)
     assert isinstance(satz, str) and satz
     assert "Gmail" not in satz and "filesystem" not in satz
 
 
 def test_ohne_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(modell, "cli_finden", lambda: None)
-    satz = werkzeuge_frei(ausfuehren=lambda *a, **b: pytest.fail("darf nicht laufen"))
+    satz = cli_des_arbeiters_ohne_server(ausfuehren=lambda *a, **b: pytest.fail("darf nicht laufen"))
     assert satz and "CLI" in satz

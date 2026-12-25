@@ -93,18 +93,26 @@ Zwei Einträge in `spaces/marketing/claw/scripts/marketing-dienste-starten.ps1`,
   er; die Ausroll-Runde am PC darum bündeln.
 - Vor dem Eintragen mit der Skill `port-hygiene` prüfen, dass 8160 und 8162 frei sind.
 
-### 5. Werkzeug-Prüfung von Hand
+### 5. Werkzeuge: Sperre in der Tür, Probe gegen die Tür (Pflicht vor Schritt 8)
 
-Aus einem leeren Ordner mit `ENABLE_CLAUDEAI_MCP_SERVERS=false`: `claude mcp list`. Erwartet: „No MCP servers
-configured“. Sonst wartet jede Übernahme mit einer Meldung, bis die Server entfernt sind. Danach, mit der Tür
-gestartet und ohne Schalter, den Test mit der echten CLI laufen lassen:
+Die eigentliche Sperre steht in der Tür: Mit `marketing_ohne_werkzeuge` gibt sie der CLI eine leere, strenge
+Server-Liste und setzt `ENABLE_CLAUDEAI_MCP_SERVERS=false`, auch wenn ihr Prozess `CAPTAIN_ARTIFACT_ROOT` oder
+`SHIM_EXTRA_MCP_CONFIG` erbt.
+
+**Pflicht vor dem Einschalten:** die CLI-Probe in einer Shell mit genau der Umgebung der Tür (dieselben Variablen wie
+im Eintrag `marketing_vorbild_shim`, dieselbe Claude-CLI, derselbe Benutzer):
 
 ```
 VORBILD_UEBERNAHME_CLI_PROBE=1 python -m pytest spaces/video/tests/test_regie_uebernahme_cli_probe.py -q
 ```
 
-Er spricht nur mit einem Platzhalter auf 127.0.0.1, nicht mit dem Abo. Grün heißt: Die CLI bietet in diesem Aufbau
-kein Werkzeug außer `Read` an.
+Sie baut den Befehl mit dem Code der Tür, setzt dabei absichtlich `CAPTAIN_ARTIFACT_ROOT` und
+`SHIM_EXTRA_MCP_CONFIG` und lässt die echte CLI gegen einen Platzhalter auf 127.0.0.1 laufen, nicht gegen das Abo.
+Grün heißt: Die CLI bietet in diesem Aufbau kein Werkzeug außer `Read` an. Nicht grün: nicht einschalten.
+
+Dazu prüft der Arbeiter vor jedem Laden und vor jedem Ansehen selbst `claude mcp list` aus einem leeren Ordner, in
+seiner eigenen Umgebung, ohne etwas zu erzwingen. Erwartet: „No MCP servers configured“; sonst wartet die Übernahme
+mit einer Meldung. Diese Vorprüfung sieht nur die CLI des Arbeiters, nicht die Tür.
 
 ### 6. Vorbilder-Dienst an der Zentrale neu bauen
 
