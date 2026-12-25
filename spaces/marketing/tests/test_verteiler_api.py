@@ -850,3 +850,19 @@ def test_abgeben_person_ohne_ki_zeile_abgelehnt(db, c, monkeypatch):
 def test_abgeben_ohne_person_braucht_keine_ki_zeile(db, c, leser):
     db.antworten = [[{"r": OK}]]
     assert abgeben(c, nachricht="Kurz.").json()["ok"] is True
+
+
+# ---------------------------------------------------------------- Haertung 4: Index aus 123
+
+def test_abgeben_eindeutigkeit_des_index_ist_schon_da(db, c, leser):
+    """Mit dem Index aus 123 scheitert eine zweite gleichzeitige Abgabe in der Datenbank - das ist "schon da", kein
+    Fehler. Die Meldung kann je nach Sprache des Servers anders lauten; massgeblich ist der Name des Index."""
+    db.fehler = [RuntimeError('psql failed: ERROR:  duplicate key value violates unique constraint '
+                              '"versandauftraege_verteiler_einmal"')]
+    r = abgeben(c)
+    assert r.status_code == 200 and r.json() == {"ok": False, "grund": "schon_da"}
+
+
+def test_abgeben_andere_db_absage_bleibt_422(db, c, leser):
+    db.fehler = [RuntimeError('psql failed: ERROR:  duplicate key value violates unique constraint "anderer_index"')]
+    assert abgeben(c).status_code == 422

@@ -20,6 +20,10 @@ Der Bau (Plan `docs/superpowers/plans/2026-12-25-kanaele-beliefern-stufe-a.md`, 
 - Migration 122 (`spaces/marketing/db/122_bildbeitrag.sql`, Rückweg `db/rueckweg/122_bildbeitrag_zurueck.sql`,
   Nachweis `db/verify_122.sql`): nur Datei, auf keiner echten Datenbank gelaufen, nur gegen einen Wegwerf-Postgres
   geprüft.
+- Härtung (Zweig `cc/kanaele-beliefern-haertung`): `abgeben` prüft die Texte selbst (Gründe `fremder_link` und
+  `ki_zeile_fehlt`), das Kalender-Einreichen reicht nur die geprüfte Fassung ein, und Migration 123
+  (`db/123_verteiler_einmal.sql`, Rückweg `db/rueckweg/123_verteiler_einmal_zurueck.sql`, Nachweis
+  `db/verify_123.sql`) ist nur Datei, wie 122. Sie wird in Abschnitt 9 eingespielt.
 
 Das Repo ist öffentlich: Hier stehen keine echten Namen, Adressen, Kennungen oder Schlüssel. Die Platzhalter
 `<mini-pc>`, `<psql>`, `<db-container>`, `<db-name>`, `<marketing-checkout-pc>`, `<marketing-umgebung-vm>`, `<vm>`,
@@ -231,7 +235,7 @@ d) und `"link": true`. `"marken_gesetzt": true` mit `"marken": {}` heißt: Die D
 kann den Wert nicht lesen, meist wegen der Anführungszeichen (3 c). Dann den Rückweg nehmen.
 
 Danach geschieht bis zum ersten fertigen Stück nach dem Stichtag nichts. Im Log des Arbeiters steht
-je Kanal eine Zeile „Abgegeben: art=… kennung=… kanal=…“ (oder „Abgabe ohne Auftrag (…)“), nie ein Text. Auf dem
+je Kanal eine Zeile „Abgegeben: art=… kennung=… kanal=…“ (oder „Abgabe ohne Auftrag (…)“; `fremder_link` und `ki_zeile_fehlt` heißen: Die API hat den Text abgelehnt, und der Arbeiter versucht den Kanal erst morgen wieder), nie ein Text. Auf dem
 Mini-PC:
 
 ```
@@ -391,7 +395,7 @@ im Auftragsbuch zu Ende.
 ## 7. Ganz zurück
 
 Je Schritt eigenes Wort: erst die Schalter aus (Abschnitte 3 bis 6, Rückwege), dann den Arbeiter und beide APIs auf
-`<vorher>` (Abschnitte 1 und 2, Rückwege), zuletzt, wenn eingespielt, 122 zurück (Abschnitt 5). Versandaufträge,
+`<vorher>` (Abschnitte 1 und 2, Rückwege), zuletzt, wenn eingespielt, 123 und 122 zurück (Abschnitte 9 und 5). Versandaufträge,
 Inhalte, Vermerke und erledigte Einträge bleiben stehen.
 
 ## 8. Ungeprüft am echten Rechner
@@ -404,9 +408,45 @@ Inhalte, Vermerke und erledigte Einträge bleiben stehen.
 - Wie systemd die Anführungszeichen in `~/marketing-api.env` behandelt (3 c): aus `systemd.exec(5)`, nicht am
   Rechner geprüft. Den Beleg liefert `--stand` nach 3 e).
 - Ob `marketing-api` auf der VM ein Access-Log ins Journal schreibt (3 0). Ohne das bleibt nur `--stand` als Beleg.
-- **Offen (Behebungsrunde):** Zwei gleichzeitige Abgaben desselben Stücks auf denselben Kanal können zwei
-  Versandaufträge anlegen. Die Sperre der Marke müsste als eigene Anweisung vor der Abgabe in derselben Transaktion
-  stehen. Der DB-Helfer (`sync/_db.query_via_docker`) führt aber nur eine Anweisung im Autocommit aus. Belegt ist das
-  durch `test_live_zwei_gleichzeitige_abgaben_ein_auftrag` (strikt erwarteter Fehlschlag). Heute schützen davor der
-  eine Arbeiter mit exklusivem Port (Abschnitt 2) und der Takt, der ein Stück nach dem anderen abgibt.
+- **Offen bis Abschnitt 9:** Zwei gleichzeitige Abgaben desselben Stücks auf denselben Kanal können ohne 123 zwei
+  Versandaufträge anlegen. Belegt ist das durch `test_live_zwei_gleichzeitige_abgaben_ein_auftrag` (strikt erwarteter
+  Fehlschlag). Sein Zwilling `test_123_zwei_gleichzeitige_abgaben_ein_auftrag` zeigt mit dem Index genau einen. Bis
+  dahin schützen der eine Arbeiter mit exklusivem Port (Abschnitt 2) und der Takt, der ein Stück nach dem anderen
+  abgibt.
+- **Offener Vorschlag (nicht gebaut):** ein eigener Schlüssel für `/api/verteiler/arbeiter/`. Heute teilen sich alle
+  Arbeiter `X-Bild-Key`. Die Inhaltsregeln prüft deshalb die API selbst.
 - Die Spaltennamen von `sales.kanal_status` in 3 b).
+
+## 9. Migration 123: eine Abgabe je Stück und Kanal
+
+**Braucht das Wort des Betreibers.** Ein eigener Schritt, unabhängig von den Schaltern. Er geht frühestens nach
+Abschnitt 1, am besten vor Abschnitt 3. Der Code aus Abschnitt 1 kennt den Index schon: Ohne den Index ändert sich
+nichts. Mit dem Index meldet `abgeben` eine zweite gleichzeitige Abgabe als `schon_da`.
+
+**a) Stand lesen** (liest nur, Mini-PC):
+
+```
+printf '%s\n' "SELECT to_regclass('marketing.versandauftraege_verteiler_einmal') IS NULL AS ohne_123, (SELECT count(*) FROM (SELECT 1 FROM marketing.versandauftraege WHERE quelle LIKE 'verteiler:%' GROUP BY quelle, kanal HAVING count(*) > 1) d) AS doppelt;" | <psql>
+```
+
+Erwartung: `t` und `0`. Ist `doppelt` größer als `0`, anhalten und den Betreiber fragen. 123 bräche ab, und
+gelöscht wird nichts ohne sein Wort.
+
+**b) Dateien auf den Mini-PC**, wie in 5 b), mit `spaces/marketing/db/123_verteiler_einmal.sql`,
+`spaces/marketing/db/verify_123.sql` und `spaces/marketing/db/rueckweg/123_verteiler_einmal_zurueck.sql`.
+
+**c) Probe mit `ROLLBACK`** (nur die Koordination), wie in 5 c), mit 123 und `verify_123`. Prüfen: kein `ERROR`,
+keine Zeile `PROBE: …`, letzte Zeile `ROLLBACK`. Danach zeigt „Stand lesen“ dasselbe wie vorher.
+
+**d) Einspielen:**
+
+```
+<psql> < spaces/marketing/db/123_verteiler_einmal.sql
+<psql> < spaces/marketing/db/verify_123.sql
+```
+
+Erfolg: Die letzte Zeile von 123 ist `COMMIT`. `verify_123` zeigt `verify_123 ok` und endet mit `ROLLBACK`.
+„Stand lesen“ zeigt `ohne_123` `f`. 123 ist wiederholbar.
+
+**Rückweg** (eigenes Wort): `<psql> < spaces/marketing/db/rueckweg/123_verteiler_einmal_zurueck.sql`. Das nimmt
+nur den Index weg, die Versandaufträge bleiben.

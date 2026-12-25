@@ -405,7 +405,8 @@ def _zwei_sitzungen(pg, kennung: str, datei: str, mit_sperre: bool) -> str:
                    "im Autocommit aus; die Sperre als eigene Anweisung in derselben Transaktion geht damit nicht")
 def test_live_zwei_gleichzeitige_abgaben_ein_auftrag(pg):
     """So wie abgeben heute schreibt (eine Anweisung, keine Sperre davor): zwei Sitzungen legen ZWEI Auftraege an.
-    Wird der Helfer erweitert und abgeben nimmt die Sperre, faellt dieser Test um (strict) - dann Markierung weg."""
+    Wird der Helfer erweitert und abgeben nimmt die Sperre, faellt dieser Test um (strict) - dann Markierung weg.
+    Zwilling mit dem Index aus Migration 123: test_migration_123.test_123_zwei_gleichzeitige_abgaben_ein_auftrag."""
     assert _zwei_sitzungen(pg, "0123abcd-9999-9999-9999-99999999aa01", "vid-0123abcd-gleich-a.mp4", False) == "1"
 
 

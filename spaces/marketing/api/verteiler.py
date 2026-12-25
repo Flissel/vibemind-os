@@ -873,8 +873,18 @@ def abgeben(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
         return _nein("tagesgrenze")
     medium = _medium(st)
     st["_datei"] = medium.name if (mit_medium and medium is not None) else ""
-    zeile = _schreiben(lambda: _abgeben_sql(st, kanal, nachricht, betreff, grenze))
+    try:
+        zeile = _schreiben(lambda: _abgeben_sql(st, kanal, nachricht, betreff, grenze))
+    except HTTPException as e:
+        # Migration 123: eine zweite gleichzeitige Abgabe scheitert am Index - das ist "schon da". Erkannt am Namen
+        # des Index, denn der Text der Meldung haengt an der Sprache des Servers. Ohne den Index aendert sich nichts.
+        if e.status_code == 422 and EINMAL_INDEX in str(e.detail):
+            return _nein("schon_da")
+        raise
     return _ergebnis(zeile.get("r"))
+
+
+EINMAL_INDEX = "versandauftraege_verteiler_einmal"   # db/123_verteiler_einmal.sql
 
 
 # ---------------------------------------------------------------- Kalender-Ausfuehrung (7.5)
