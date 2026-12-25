@@ -54,6 +54,7 @@ class Auswahl:
     wunsch: str
     stand: str
     datei: Path
+    laden_erlaubt: bool = False       # nur aus ``herunterladen_erlaubt: true`` einer offenen, gepruefte Datei
 
     @property
     def schluessel(self) -> str:
@@ -145,7 +146,8 @@ def _pruefen(daten: dict, marke: str, nummer: int, datei: Path) -> Auswahl:
             raise _Ungueltig(SATZ_STUFE_2 if format_ == "erklaervideo" else SATZ_FORMAT)
     return Auswahl(marke=marke, nummer=nummer, adresse=adresse if isinstance(adresse, str) else "",
                    format=format_ if isinstance(format_, str) else "", gewaehlt_am=daten["gewaehlt_am"],
-                   wunsch=wunsch if isinstance(wunsch, str) else "", stand=stand, datei=datei)
+                   wunsch=wunsch if isinstance(wunsch, str) else "", stand=stand, datei=datei,
+                   laden_erlaubt=stand == OFFEN and daten.get("herunterladen_erlaubt") is True)
 
 
 def auswahlen(ordner: Path) -> tuple[list[Auswahl], list[Liegen]]:

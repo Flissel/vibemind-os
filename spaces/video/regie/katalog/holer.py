@@ -12,9 +12,15 @@ mit einer Erlaubnisliste der Umgebung und im Zielordner als Arbeitsordner:
 2. Laden in ``video.<endung>``: eine Datei (kein Zusammenfuegen), keine Wiedergabeliste, keine Untertitel, keine
    Vorschaubilder, keine Cookies, keine Konfigurationsdateien, Zeitlimit ``ZEITLIMIT_S``.
 
+Das Zeitlimit gilt fuer beide Aufrufe zusammen. Gebaut wird der Holer nur mit ``erlaubt=True``; das setzt die
+Uebernahme allein aus einer geprueften Auswahl-Datei. Ohne lehnt ``holen`` ab, bevor ein Prozess startet.
+
+Ein Aufruf mit Ende 0 und genau einer gueltigen Datei ist ein Erfolg, gleich was in der Ausgabe steht (Warnungen).
+Eingeordnet wird nur ein Aufruf mit Ende ungleich 0, und nur aus seiner Fehlerausgabe.
+
 Scheitert etwas, ist der Zielordner danach leer. ``HolenEndgueltig`` (mit ``art``) heisst: ein zweiter Versuch
-aendert nichts; ``HolenAbgebrochen``: ein zweiter Versuch kann gelingen. Kein Satz wiederholt die Ausgabe des
-Programms, den Titel oder die Adresse.
+aendert nichts; ``HolenAbgebrochen``: ein zweiter Versuch kann gelingen; ``LadeProgrammFehlt``: das Programm fehlt
+oder startet nicht, geladen wurde nichts. Kein Satz wiederholt die Ausgabe des Programms, den Titel oder die Adresse.
 """
 from __future__ import annotations
 
@@ -25,6 +31,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -56,8 +63,9 @@ _LADEN = ("--no-progress", "--no-write-subs", "--no-write-auto-subs", "--no-writ
 
 # Muster in der Ausgabe des Programms (klein geschrieben); nur zum Einordnen, nie weitergegeben.
 _ANMELDUNG = ("sign in to confirm", "not a bot", "login required", "use --cookies", "cookies-from-browser")
-_WEG = ("private video", "video unavailable", "this video is not available", "has been removed", "terminated",
-        "not available in your country", "members-only", "copyright")
+_WEG = ("private video", "video unavailable", "this video is not available", "video has been removed",
+        "account associated with this video has been terminated", "not available in your country",
+        "members-only", "copyright claim")
 _KEIN_FORMAT = ("requested format is not available",)
 _ZU_GROSS = ("larger than max-filesize",)
 
@@ -75,6 +83,8 @@ SATZ_ANMELDUNG = "YouTube verlangt eine Anmeldung oder eine Prüfung; Anmeldedat
 SATZ_ABGEBROCHEN = "Das Laden ist abgebrochen."
 SATZ_ERGEBNIS = "Das Lade-Programm hat nicht genau eine Videodatei abgelegt."
 SATZ_ZIEL = "Der Zielordner ist nicht leer oder nicht lesbar; geladen wird nichts."
+SATZ_START = "Das Lade-Programm lässt sich nicht starten; geladen wird nichts."
+SATZ_NICHT_ERLAUBT = "Laden ist für diese Auswahl nicht erlaubt; geladen wird nichts."
 
 
 class HolenAbgebrochen(KatalogFehler):
@@ -89,6 +99,10 @@ class HolenEndgueltig(HolenAbgelehnt):
         self.art = art if art in ARTEN else "form"
 
 
+class LadeProgrammFehlt(HolenAbgelehnt):
+    """Das Lade-Programm fehlt oder laesst sich nicht starten; geladen wurde nichts, ein Versuch zaehlt nicht."""
+
+
 def befehl_aus_umgebung() -> tuple[str, ...]:
     """Das Lade-Programm aus ``VORBILD_LADEPROGRAMM``: eine vorhandene Datei, sonst ``HolenAbgelehnt``."""
     wert = os.environ.get(PROGRAMM_VARIABLE, "").strip()
@@ -97,7 +111,7 @@ def befehl_aus_umgebung() -> tuple[str, ...]:
             return (wert,)
     except (OSError, ValueError):
         pass
-    raise HolenAbgelehnt(SATZ_PROGRAMM)
+    raise LadeProgrammFehlt(SATZ_PROGRAMM)
 
 
 def _kennung(adresse: object) -> str:
@@ -179,36 +193,46 @@ def _angaben_pruefen(roh: str, kennung: str) -> None:
 class LadeHoler:
     """Holer fuer genau eine gepruefte Adresse. ``befehl`` ist das Lade-Programm (Tests geben ein unechtes)."""
 
-    def __init__(self, befehl: Sequence[str] | None = None, *, zeitlimit_s: float = ZEITLIMIT_S) -> None:
+    def __init__(self, befehl: Sequence[str] | None = None, *, erlaubt: bool = False,
+                 zeitlimit_s: float = ZEITLIMIT_S) -> None:
         self._befehl = tuple(befehl) if befehl is not None else None
+        self._erlaubt = erlaubt is True
         self.zeitlimit_s = zeitlimit_s
+        self._frist = 0.0
 
     def _programm(self) -> tuple[str, ...]:
         if self._befehl is None:
             return befehl_aus_umgebung()
         if not self._befehl or not all(isinstance(teil, str) and teil for teil in self._befehl):
-            raise HolenAbgelehnt(SATZ_PROGRAMM)
+            raise LadeProgrammFehlt(SATZ_PROGRAMM)
         return self._befehl
+
+    def _zu_lange(self) -> HolenAbgebrochen:
+        dauer = f"{self.zeitlimit_s / 60:g} Minuten" if self.zeitlimit_s >= 60 else f"{self.zeitlimit_s:g} Sekunden"
+        return HolenAbgebrochen(f"Das Laden hat länger als {dauer} gedauert und ist abgebrochen.")
 
     def _ausfuehren(self, programm: tuple[str, ...], teile: tuple[str, ...], adresse: str,
                     ziel: Path) -> tuple[int, str, str]:
         """Der einzige Prozessaufruf: feste Teile, dann ``--`` und die gepruefte Adresse."""
         argv = [*programm, *_GEMEINSAM, *teile, "--", adresse]
+        rest = self._frist - time.monotonic()
+        if rest <= 0:
+            raise self._zu_lange()
         try:
             ergebnis = subprocess.run(argv, cwd=str(ziel), env=_umgebung(), stdin=subprocess.DEVNULL,
-                                      capture_output=True, timeout=self.zeitlimit_s, check=False,
+                                      capture_output=True, timeout=rest, check=False,
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
-            dauer = (f"{self.zeitlimit_s / 60:g} Minuten" if self.zeitlimit_s >= 60
-                     else f"{self.zeitlimit_s:g} Sekunden")
-            raise HolenAbgebrochen(f"Das Laden hat länger als {dauer} gedauert und ist abgebrochen.") from None
+            raise self._zu_lange() from None
         except OSError:
-            raise HolenAbgelehnt(SATZ_PROGRAMM) from None
+            raise LadeProgrammFehlt(SATZ_START) from None
         aus = (ergebnis.stdout or b"")[:AUSGABE_MAX_BYTES + 1]
         fehler = (ergebnis.stderr or b"")[-AUSGABE_MAX_BYTES:]
         return ergebnis.returncode, aus.decode("utf-8", "replace"), fehler.decode("utf-8", "replace")
 
     def holen(self, adresse: str, ziel_ordner: Path) -> Path:
+        if not self._erlaubt:
+            raise HolenAbgelehnt(SATZ_NICHT_ERLAUBT)
         kennung = _kennung(adresse)
         programm = self._programm()
         ziel = Path(ziel_ordner)
@@ -218,6 +242,7 @@ class LadeHoler:
             leer = False
         if not leer:
             raise KatalogFehler(SATZ_ZIEL)
+        self._frist = time.monotonic() + self.zeitlimit_s      # beide Aufrufe zusammen
         try:
             return self._holen(programm, adresse, kennung, ziel)
         except BaseException as fehler:
@@ -229,19 +254,16 @@ class LadeHoler:
     def _holen(self, programm: tuple[str, ...], adresse: str, kennung: str, ziel: Path) -> Path:
         ende, aus, fehler = self._ausfuehren(programm, _ANGABEN, adresse, ziel)
         if ende != 0:
-            raise _einordnen(fehler + aus) or HolenAbgebrochen(SATZ_ABGEBROCHEN)
+            raise _einordnen(fehler) or HolenAbgebrochen(SATZ_ABGEBROCHEN)
         if len(aus.encode("utf-8")) > AUSGABE_MAX_BYTES:
             raise HolenEndgueltig(SATZ_FORM, "form")
         _angaben_pruefen(aus, kennung)
         _leeren(ziel)                                    # was das Programm beim Lesen liegen liess
 
-        ende, aus, fehler = self._ausfuehren(programm, _LADEN, adresse, ziel)
-        endgueltig = _einordnen(fehler + aus)
-        if endgueltig is not None:
-            raise endgueltig
+        ende, _, fehler = self._ausfuehren(programm, _LADEN, adresse, ziel)
         if ende != 0:
-            raise HolenAbgebrochen(SATZ_ABGEBROCHEN)
-        return _ergebnis(ziel)
+            raise _einordnen(fehler) or HolenAbgebrochen(SATZ_ABGEBROCHEN)
+        return _ergebnis(ziel)                           # Ende 0: nur die Datei zaehlt, nicht die Ausgabe
 
 
 def _ergebnis(ziel: Path) -> Path:

@@ -5,7 +5,8 @@ Aufruf wie das echte Programm, nur mit dem Pfad eines Plans davor: ``python unec
 
 - ``protokoll``: Datei, an die je Aufruf eine Zeile JSON mit der Argumentliste und dem Arbeitsordner angehaengt wird;
 - ``angaben``: Objekt, das bei ``--dump-json`` als eine Zeile JSON ausgegeben wird (``angaben_roh`` statt dessen:
-  genau dieser Text), ``angaben_ende`` und ``angaben_fehler`` fuer Ende und Fehlerausgabe;
+  genau dieser Text), ``angaben_ende`` und ``angaben_fehler`` fuer Ende und Fehlerausgabe,
+  ``angaben_schlafen`` (Sekunden vor der Ausgabe);
 - ``laden``: ``dateien`` (Name -> Groesse in Bytes, angelegt im Arbeitsordner), ``ende``, ``fehler``, ``ausgabe``
   und ``schlafen`` (Sekunden vor dem Ende).
 
@@ -29,6 +30,7 @@ def main(argv: list[str]) -> int:
             strom.write(json.dumps({"argv": argumente, "cwd": os.getcwd(),
                                     "umgebung": sorted(os.environ)}) + "\n")
     if "--dump-json" in argumente:
+        time.sleep(float(plan.get("angaben_schlafen", 0)))
         if "angaben_roh" in plan:
             sys.stdout.write(plan["angaben_roh"])
         elif "angaben" in plan:

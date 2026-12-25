@@ -21,6 +21,7 @@ from spaces.video.regie.katalog.holer import (
     HolenAbgebrochen,
     HolenEndgueltig,
     LadeHoler,
+    LadeProgrammFehlt,
     befehl_aus_umgebung,
 )
 from spaces.video.regie.skills import ablage
@@ -37,7 +38,7 @@ def _holer(tmp_path: Path, **plan: object) -> tuple[LadeHoler, Path]:
     voll = {"protokoll": str(protokoll), "angaben": ANGABEN, "laden": {"dateien": {"video.mp4": 1000}}, **plan}
     plan_datei = tmp_path / "plan.json"
     plan_datei.write_text(json.dumps(voll), encoding="utf-8")
-    return LadeHoler((sys.executable, str(UNECHT), str(plan_datei)), zeitlimit_s=30), protokoll
+    return LadeHoler((sys.executable, str(UNECHT), str(plan_datei)), erlaubt=True, zeitlimit_s=30), protokoll
 
 
 def _aufrufe(protokoll: Path) -> list[dict]:
@@ -80,7 +81,7 @@ def test_fremde_adresse_ohne_prozessaufruf_abgelehnt(tmp_path: Path, adresse: st
 def test_ohne_programm_klarer_satz(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv(PROGRAMM_VARIABLE, raising=False)
     with pytest.raises(HolenAbgelehnt) as fehler:
-        LadeHoler().holen(ADRESSE, _ziel(tmp_path))
+        LadeHoler(erlaubt=True).holen(ADRESSE, _ziel(tmp_path))
     assert PROGRAMM_VARIABLE in str(fehler.value)
     monkeypatch.setenv(PROGRAMM_VARIABLE, str(tmp_path / "gibt-es-nicht.exe"))
     with pytest.raises(HolenAbgelehnt) as fehler:
@@ -212,11 +213,100 @@ def test_abbruch_beim_laden_raeumt_auf(tmp_path: Path) -> None:
 
 def test_zu_gross_beim_laden(tmp_path: Path) -> None:
     lader, _ = _holer(tmp_path, angaben={**ANGABEN, "filesize": None},
-                      laden={"dateien": {}, "ende": 0,
-                             "ausgabe": "[download] File is larger than max-filesize (400.00MiB > 300.00MiB). Aborting."})
+                      laden={"dateien": {}, "ende": 1,
+                             "fehler": "ERROR: File is larger than max-filesize (400.00MiB > 300.00MiB). Aborting."})
     with pytest.raises(HolenEndgueltig) as fehler:
         lader.holen(ADRESSE, _ziel(tmp_path))
     assert fehler.value.art == "zu_gross"
+
+
+def test_ohne_datei_bei_ende_null_ist_abbruch_egal_was_in_der_ausgabe_steht(tmp_path: Path) -> None:
+    lader, _ = _holer(tmp_path, angaben={**ANGABEN, "filesize": None},
+                      laden={"dateien": {}, "ende": 0,
+                             "ausgabe": "[download] File is larger than max-filesize (400.00MiB > 300.00MiB). Aborting."})
+    with pytest.raises(HolenAbgebrochen):
+        lader.holen(ADRESSE, _ziel(tmp_path))
+
+
+@pytest.mark.parametrize("ausgabe, fehler", [
+    ("", "WARNING: [youtube] abc: Video unavailable in some formats; this video is not available in 1080p"),
+    ("", "WARNING: Sign in to confirm you're not a bot for higher quality. Use --cookies for more"),
+    ("[info] copyright notice: private video tutorial has been removed from the playlist", ""),
+    ("", "WARNING: The channel of the uploader was terminated earlier; showing a mirror"),
+], ids=["warnung-weg", "warnung-anmeldung", "stdout-woerter", "warnung-terminated"])
+def test_erfolg_bei_ende_null_und_einer_datei_trotz_ausgabe(tmp_path: Path, ausgabe: str, fehler: str) -> None:
+    """Fund 7: Warnungen und Woerter in der Ausgabe machen aus einem gelungenen Laden keinen endgueltigen Fehler."""
+    lader, _ = _holer(tmp_path, laden={"dateien": {"video.mp4": 1000}, "ende": 0, "ausgabe": ausgabe,
+                                       "fehler": fehler})
+    ziel = _ziel(tmp_path)
+    assert lader.holen(ADRESSE, ziel) == ziel / "video.mp4"
+
+
+def test_bei_fehlschlag_zaehlt_nur_stderr(tmp_path: Path) -> None:
+    lader, _ = _holer(tmp_path, laden={"dateien": {}, "ende": 1, "ausgabe": "Private video Video unavailable",
+                                       "fehler": "ERROR: fragment 3 not found"})
+    with pytest.raises(HolenAbgebrochen):
+        lader.holen(ADRESSE, _ziel(tmp_path))
+
+
+def test_angaben_nur_stderr_eingeordnet(tmp_path: Path) -> None:
+    lader, _ = _holer(tmp_path, angaben_roh="Private video\n", angaben_ende=1, angaben_fehler="ERROR: timed out")
+    with pytest.raises(HolenAbgebrochen):
+        lader.holen(ADRESSE, _ziel(tmp_path))
+
+
+@pytest.mark.parametrize("meldung", [
+    "ERROR: [youtube] abc: The uploader has terminated the live stream early",
+    "ERROR: [youtube] abc: Download terminated by signal",
+], ids=["live-beendet", "signal"])
+def test_terminated_allein_ist_nicht_weg(tmp_path: Path, meldung: str) -> None:
+    lader, _ = _holer(tmp_path, angaben_ende=1, angaben_fehler=meldung)
+    with pytest.raises(HolenAbgebrochen):
+        lader.holen(ADRESSE, _ziel(tmp_path))
+
+
+def test_konto_gesperrt_ist_weg(tmp_path: Path) -> None:
+    meldung = ("ERROR: [youtube] abc: This video is no longer available because the YouTube account associated "
+               "with this video has been terminated.")
+    lader, _ = _holer(tmp_path, angaben_ende=1, angaben_fehler=meldung)
+    with pytest.raises(HolenEndgueltig) as fehler:
+        lader.holen(ADRESSE, _ziel(tmp_path))
+    assert fehler.value.art == "weg"
+
+
+def test_zeitlimit_gilt_fuer_beide_aufrufe_zusammen(tmp_path: Path) -> None:
+    """Fund 12a: je Aufruf unter der Frist, zusammen darueber."""
+    lader, _ = _holer(tmp_path, angaben_schlafen=1.5, laden={"dateien": {"video.mp4": 10}, "schlafen": 1.5})
+    lader.zeitlimit_s = 2.5
+    ziel = _ziel(tmp_path)
+    with pytest.raises(HolenAbgebrochen):
+        lader.holen(ADRESSE, ziel)
+    assert list(ziel.iterdir()) == []
+
+
+def test_programm_laesst_sich_nicht_starten(tmp_path: Path) -> None:
+    """Fund 12b: eine eigene Art, damit der Ablauf wartet statt einen Versuch zu zaehlen."""
+    lader = LadeHoler((str(tmp_path / "gibt-es-nicht.exe"),), erlaubt=True)
+    with pytest.raises(LadeProgrammFehlt) as fehler:
+        lader.holen(ADRESSE, _ziel(tmp_path))
+    assert str(tmp_path) not in str(fehler.value)
+
+
+def test_ohne_programm_in_der_umgebung_dieselbe_art(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv(PROGRAMM_VARIABLE, raising=False)
+    with pytest.raises(LadeProgrammFehlt):
+        LadeHoler(erlaubt=True).holen(ADRESSE, _ziel(tmp_path))
+
+
+@pytest.mark.parametrize("erlaubt", [None, False, 1, "true"], ids=["fehlt", "false", "eins", "text"])
+def test_ohne_ausdrueckliches_erlaubt_kein_aufruf(tmp_path: Path, erlaubt: object) -> None:
+    """Fund 12c: nur ``erlaubt=True`` laedt."""
+    lader, protokoll = _holer(tmp_path)
+    lader = LadeHoler(lader._befehl, **({} if erlaubt is None else {"erlaubt": erlaubt}), zeitlimit_s=30)
+    with pytest.raises(HolenAbgelehnt) as fehler:
+        lader.holen(ADRESSE, _ziel(tmp_path))
+    assert not isinstance(fehler.value, LadeProgrammFehlt)
+    assert _aufrufe(protokoll) == []
 
 
 def test_zeitlimit_raeumt_auf(tmp_path: Path) -> None:
@@ -295,7 +385,7 @@ def test_holer_ruft_genau_einen_prozess_ohne_shell() -> None:
         elif isinstance(knoten, ast.Call):
             aufrufe.append(knoten)
     assert module <= {"__future__", "collections", "json", "logging", "math", "os", "pathlib", "re", "shutil",
-                      "subprocess", "typing", "spaces"}, module
+                      "subprocess", "time", "typing", "spaces"}, module
     prozess = [a for a in aufrufe if isinstance(a.func, ast.Attribute) and isinstance(a.func.value, ast.Name)
                and a.func.value.id == "subprocess"]
     assert [a.func.attr for a in prozess] == ["run"]

@@ -47,6 +47,7 @@ class Welt:
         self.einstellungen = Einstellungen(wissen=self.wissen, ablage=self.ablage, tuer="http://127.0.0.1:8160",
                                            laura_python=tmp_path / "python.exe")
         self.schritte: list[str] = []
+        self.erlaubt: list[object] = []
         self.meldungen: list[str] = []
         self.holen_fehler: list[BaseException | None] = []
         self.laura_fehler: BaseException | None = None
@@ -62,8 +63,9 @@ class Welt:
 
     # --- Gegenstellen
 
-    def holer(self) -> Any:
+    def holer(self, *, erlaubt: object = None) -> Any:
         welt = self
+        welt.erlaubt.append(erlaubt)
 
         class Holer:
             def holen(self, adresse: str, ziel: Path) -> Path:
@@ -240,6 +242,19 @@ def test_glatter_lauf(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
     # Naechster Durchgang: nichts Neues
     welt.lauf(monkeypatch)
     assert welt.schritte.count("laden") == 1 and len(welt.meldungen) == 1
+
+
+def test_holer_bekommt_erlaubt_nur_aus_der_geprueften_datei(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fund 12c."""
+    welt.waehlen()
+    welt.lauf(monkeypatch)
+    assert welt.erlaubt == [True]
+
+
+def test_echte_werkzeuge_bauen_den_holer_mit_erlaubt() -> None:
+    from spaces.video.regie.katalog.holer import LadeHoler
+    werkzeuge = ablauf.werkzeuge_aus_umgebung(lambda _: None)
+    assert werkzeuge.holer is LadeHoler
 
 
 def test_stand_wird_nach_fertig_erneut_gesetzt(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -39,7 +39,8 @@ def test_gueltige_auswahl(tmp_path: Path) -> None:
     gut, liegen = auswahlen(tmp_path)
     assert liegen == []
     assert gut == [Auswahl(marke="muster", nummer=2, adresse=ADRESSE, format="reel",
-                           gewaehlt_am="2026-12-25T08:00:00Z", wunsch="kurz und frech", stand="offen", datei=datei)]
+                           gewaehlt_am="2026-12-25T08:00:00Z", wunsch="kurz und frech", stand="offen", datei=datei,
+                           laden_erlaubt=True)]
     assert gut[0].schluessel == "muster-2@2026-12-25T08:00:00Z"
     assert gut[0].anzeige == "muster Nummer 2"
 
@@ -173,3 +174,18 @@ def test_stand_setzen_nur_erlaubte_werte(tmp_path: Path) -> None:
     auswahl = auswahlen(tmp_path)[0][0]
     with pytest.raises(ValueError):
         stand_setzen(auswahl, "irgendwas")
+
+
+def test_laden_erlaubt_nur_aus_dem_feld(tmp_path: Path) -> None:
+    """Fund 12c: nur eine offene Auswahl mit ``herunterladen_erlaubt: true`` traegt ``laden_erlaubt``."""
+    ordner = tmp_path / "Auswahl"
+    ordner.mkdir()
+    (ordner / "muster-2.json").write_text(json.dumps({
+        "fassung": 1, "marke": "muster", "nummer": 2, "adresse": "https://www.youtube.com/watch?v=abcDEF12_-x",
+        "format": "reel", "gewaehlt_am": "2026-12-25T08:00:00Z", "wunsch": "", "herunterladen_erlaubt": True,
+        "stand": "offen"}), encoding="utf-8")
+    (ordner / "muster-3.json").write_text(json.dumps({
+        "fassung": 1, "marke": "muster", "nummer": 3, "gewaehlt_am": "2026-12-25T08:00:00Z",
+        "stand": "uebernommen"}), encoding="utf-8")
+    gut, _ = auswahlen(ordner)
+    assert [(a.nummer, a.laden_erlaubt) for a in gut] == [(2, True), (3, False)]

@@ -126,7 +126,7 @@ def _speicher_frei_gb() -> float:
 class Werkzeuge:
     """Alles, was nach aussen greift; die Tests geben Attrappen."""
 
-    holer: Callable[[], Any]
+    holer: Callable[..., Any]            # holer(erlaubt=...) baut den Holer
     laura: Callable[[Path, Path], AbstractContextManager[Any]]
     messen: Callable[[Path, Any], Any]
     fragen: Callable[[str, dict], str]
@@ -278,7 +278,8 @@ class _Lauf:
         self._speichern()
         self._notiz()
         try:
-            ordner = aus_adresse(self.a.adresse, rechte=RECHTE, format=FORMAT, holer=self.w.holer(),
+            ordner = aus_adresse(self.a.adresse, rechte=RECHTE, format=FORMAT,
+                                 holer=self.w.holer(erlaubt=self.a.laden_erlaubt),
                                  wurzel=self.e.ablage)
         except HolenEndgueltig as fehler:
             return self._gescheitert(str(fehler))
