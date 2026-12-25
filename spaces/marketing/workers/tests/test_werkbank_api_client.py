@@ -233,6 +233,24 @@ def test_konto_stimmen_meldet_ueber_video_setup():
     assert api.konto_stimmen(stimmen, oeffnen=netz(fehler=OSError("weg"))) is False
 
 
+def test_ordner_meldet_ueber_video_setup(monkeypatch):
+    """Video-Setup-Anschluss, Teil 1: die Namen der Bild- und Code-Ordner gehen ueber video_setup.ordner_melden, mit
+    Adresse und Schluessel dieses Zugangs und dem eingespritzten oeffnen; die Antwort kommt unveraendert zurueck."""
+    from spaces.marketing.claw import video_setup
+
+    gerufen, oeffnen = [], object()
+
+    def melden(api, schluessel, bild, code, oeffnen=None):
+        gerufen.append((api, schluessel, bild, code, oeffnen))
+        return True
+    monkeypatch.setattr(video_setup, "ordner_melden", melden)
+    api = wa.WerkbankApi("https://vm/", "k-arbeiter")
+    assert api.ordner(("bilder_a",), ["code_a"], oeffnen=oeffnen) is True
+    assert gerufen == [("https://vm", "k-arbeiter", ["bilder_a"], ["code_a"], oeffnen)]
+    monkeypatch.setattr(video_setup, "ordner_melden", lambda a, s, b, c, oeffnen=None: False)
+    assert api.ordner([], []) is False
+
+
 def test_api_client_reicht_weiter(monkeypatch):
     """Avatar mit Lippen-Bewegung: figur_bild, figur_clip und personen reichen an video_setup weiter, mit Adresse
     und Schluessel dieses Zugangs und dem eingespritzten oeffnen; die Rueckgabe kommt unveraendert zurueck."""

@@ -75,6 +75,8 @@ STIMMEN_MELDEN_MAX = 20          # so viele Namen nimmt die API an (Brief 9)
 KONTO_ABSTAND_S = 3600           # die Stimmenliste des Kontos hoechstens einmal je Stunde lesen
 KONTO_FEHLER_ABSTAND_S = 600     # nach einem Fehler beim Lesen der naechste Versuch
 KONTO_MELDEN_MAX = 500           # so viele Stimmen des Kontos werden gemeldet (wie konto_stimmen.HOECHSTENS)
+ORDNER_ABSTAND_S = 3600          # unveraenderte Ordner-Namen hoechstens einmal je Stunde erneut melden
+ORDNER_FEHLER_ABSTAND_S = 600    # nach einer gescheiterten Meldung der naechste Versuch
 # welche Arten von Stimmen des Kontos der Arbeiter durchlaesst: die Art, wie die Liste sie im Feld `art` liefert
 KONTO_ARTEN_ENV = "WERKBANK_KONTO_STIMMEN_ARTEN"
 KONTO_ARTEN_VORGABE = ("premade",)
@@ -245,7 +247,7 @@ class _Lauf:
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
                  stimme_bereit=None, tageszaehler=None, stimmen=None, konto_stimmen=None, lippen_bereit=None,
-                 figur_felder=None, personen=None):
+                 figur_felder=None, personen=None, ordner_namen=None):
         self.stimme_bereit = stimme_bereit
         # Figur der Marke (Aufgabe 9): Vorgaben sind die echten Funktionen, Tests spritzen sie ein
         self.lippen_pruefen = lippen_bereit if lippen_bereit is not None else lippen_laufzeit_bereit
@@ -268,6 +270,13 @@ class _Lauf:
             konto_stimmen = konto_liste.liste
         self.konto_quelle = konto_stimmen
         self.konto: frozenset[str] | None = frozenset()
+        # Namen der Bild- und Code-Ordner dieses Rechners (Video-Setup-Anschluss): im Betrieb (echtes szene_sprechen)
+        # aus video_bild und video_code; mit eingespritztem `sprechen` ohne eingespritzte Quelle (Tests) wird nichts
+        # gelesen. ordner_lokal: (bild, code) dieses Durchlaufs, None = nicht gelesen oder nicht lesbar.
+        if ordner_namen is None and sprechen is szene_sprechen:
+            ordner_namen = ordner_namen_lesen
+        self.ordner_quelle = ordner_namen
+        self.ordner_lokal: tuple[tuple[str, ...], tuple[str, ...]] | None = None
         # Tagesgrenze fuers Sprechen ueber ElevenLabs (Brief 5): im Betrieb (echtes szene_sprechen) immer mit dem
         # Zaehler am PC; mit eingespritztem `sprechen` ohne eingespritzten Zaehler (Tests) wird nicht gezaehlt.
         if tageszaehler is None and sprechen is szene_sprechen:
@@ -387,8 +396,10 @@ def _gedaechtnis(api) -> dict:
     der naechste Zeitpunkt, die Personen aufzuraeumen (personen_naechst, None = beim naechsten Durchlauf), Personen,
     deren Clip nicht bereit war, mit dem Zeitpunkt des naechsten Versuchs (person_nicht_bereit, Schluessel Kennung,
     Fassung, Ausschnitt), das Ende der Pause nach einem Zeitlimit der Lippen-Laufzeit (lippen_pause_bis, None =
-    keine) und die Auftraege, deren Vermerk der Personen eine Person fehlen kann, weil das Vermerken scheiterte
-    (vermerk_unvollstaendig; geht mit einem Neustart verloren). Alle Zeitpunkte ueber c.jetzt."""
+    keine), die Auftraege, deren Vermerk der Personen eine Person fehlen kann, weil das Vermerken scheiterte
+    (vermerk_unvollstaendig; geht mit einem Neustart verloren), und der Stand der Ordner-Meldung (ordner_*: zuletzt
+    versuchte Namen, naechster Zeitpunkt zum Melden, letzte Fehler beim Melden und Lesen fuers Log). Alle Zeitpunkte
+    ueber c.jetzt."""
     g = getattr(api, "_werkbank_gedaechtnis", None)
     if g is None:
         g = {"aufgegeben": {}, "budget_bis": 0.0, "budget_gemeldet": set(), "fehler_offen": {},
@@ -399,7 +410,8 @@ def _gedaechtnis(api) -> dict:
              "motive_abgelehnt": set(), "bild_neu_gemeldet": set(), "ton_kaputt": set(), "motiv_weg": set(),
              "motive_abgewiesen": set(), "kurzform_datenbank": set(), "motive_datenbank": set(),
              "personen_naechst": None, "person_nicht_bereit": {}, "lippen_pause_bis": None,
-             "vermerk_unvollstaendig": set()}
+             "vermerk_unvollstaendig": set(), "ordner_stand": None, "ordner_naechst": None,
+             "ordner_fehler": None, "ordner_lesen_fehler": None}
         try:
             api._werkbank_gedaechtnis = g
         except AttributeError:
@@ -1599,6 +1611,55 @@ def _konto_melden(c: _Lauf, jetzt: float) -> None:
             LOG.warning("Stimmen des Kontos melden scheiterte: %s", fehler)
 
 
+# --- Ordner der Marke (Video-Setup-Anschluss, Plan 2026-12-16) -----------------------------------------------------
+
+def ordner_namen_lesen() -> tuple[list[str], list[str]]:
+    """Die Namen der Bild- und Code-Ordner dieses Rechners (nur Namen nach dem Muster, nie Pfade)."""
+    return video_bild.namen(), video_code.namen()
+
+
+def _ordner_feststellen(c: _Lauf) -> None:
+    """Je Durchlauf: die Ordner-Namen lesen (c.ordner_lokal) und der API melden, wenn sie sich seit dem letzten
+    Versuch geaendert haben, beim ersten Mal, und sonst nach ORDNER_ABSTAND_S (nach einer gescheiterten Meldung nach
+    ORDNER_FEHLER_ABSTAND_S). Ohne Quelle nichts. Ein Fehler beim Lesen oder Melden haelt nichts auf: eine Logzeile
+    je Wechsel, nur mit dem Namen der Ausnahmeklasse (ihr Text koennte einen Pfad tragen). Wirft nie."""
+    if c.ordner_quelle is None:
+        return
+    g = c.gedaechtnis
+    try:
+        roh = c.ordner_quelle()
+        if not (isinstance(roh, (tuple, list)) and len(roh) == 2
+                and all(isinstance(teil, (tuple, list)) for teil in roh)):
+            raise TypeError("keine zwei Listen")
+        lokal = (tuple(str(n) for n in roh[0]), tuple(str(n) for n in roh[1]))
+        fehler = None
+    except Exception as e:  # noqa: BLE001 - die Ordner kosten den Durchlauf nie
+        lokal, fehler = None, type(e).__name__
+    if fehler != g["ordner_lesen_fehler"]:
+        g["ordner_lesen_fehler"] = fehler
+        if fehler:
+            LOG.warning("Ordner-Namen nicht lesbar: %s", fehler)
+    c.ordner_lokal = lokal
+    if lokal is None:
+        return
+    try:
+        jetzt = c.jetzt()
+        if lokal == g["ordner_stand"] and g["ordner_naechst"] is not None and jetzt < g["ordner_naechst"]:
+            return
+        g["ordner_stand"] = lokal
+        try:
+            fehler = None if c.api.ordner(list(lokal[0]), list(lokal[1])) else "abgelehnt"
+        except Exception as e:  # noqa: BLE001 - eine alte API ohne die Route oder ein Fehler kostet nichts
+            fehler = type(e).__name__
+        g["ordner_naechst"] = jetzt + (ORDNER_FEHLER_ABSTAND_S if fehler else ORDNER_ABSTAND_S)
+    except Exception as e:  # noqa: BLE001
+        fehler = type(e).__name__
+    if fehler != g["ordner_fehler"]:
+        g["ordner_fehler"] = fehler
+        if fehler:
+            LOG.warning("Ordner melden scheiterte: %s", fehler)
+
+
 def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
     """Die Szene, die szene_nehmen jetzt vergeben wuerde (kleinste nr, wie video_szene_nehmen), oder None."""
     jetzt, offen = datetime.now(timezone.utc), c.gedaechtnis["fehler_offen"]
@@ -2718,7 +2779,8 @@ def _fertig(c: _Lauf, werk: dict) -> str | None:
 def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen=szene_sprechen, rendern=szene_rendern,
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
-                  stimmen=None, konto_stimmen=None, lippen_bereit=None, figur_felder=None, personen=None) -> str:
+                  stimmen=None, konto_stimmen=None, lippen_bereit=None, figur_felder=None, personen=None,
+                  ordner_namen=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, neue Bilder eines Reels einsetzen (_motive), hoechstens eine Szene erzeugen, fertigstellen.
     Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, motiv, clip, video, wartet, deckel, tagesgrenze,
@@ -2729,12 +2791,16 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     Stimmnamen (Brief 9; im Betrieb bekannte_stimmen). `konto_stimmen`: liefert die Stimmen des Kontos (im Betrieb
     konto_stimmen.liste, siehe _konto_feststellen). Figur der Marke (Aufgabe 9), einspritzbar fuer Tests:
     `lippen_bereit()` -> bool (Vorgabe lippen_laufzeit_bereit), `figur_felder(werte, holen_bild, holen_clip)` (Vorgabe
-    lippen.figur_felder) und `personen()` -> frozenset oder None (Vorgabe api.personen, siehe _personen_aufraeumen)."""
+    lippen.figur_felder) und `personen()` -> frozenset oder None (Vorgabe api.personen, siehe _personen_aufraeumen).
+    `ordner_namen()` -> (Bild-Namen, Code-Namen) dieses Rechners (im Betrieb ordner_namen_lesen, siehe
+    _ordner_feststellen)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
-              stimme_bereit, tageszaehler, stimmen, konto_stimmen, lippen_bereit, figur_felder, personen)
+              stimme_bereit, tageszaehler, stimmen, konto_stimmen, lippen_bereit, figur_felder, personen,
+              ordner_namen)
     _personen_aufraeumen(c)          # vor jedem Schritt eines Auftrags; hoechstens stuendlich, wirft nie
     _stimmen_feststellen(c)
     _konto_feststellen(c)
+    _ordner_feststellen(c)           # wirft nie
     _meldungen_nachholen(c)          # N1: vor dem Lesen, damit arbeit() den gemeldeten Grund schon zeigt
     werke = api.arbeit()
     # Selbstlauf (112): Vorschlaege, die ein Absturz offen liess, vor dem ersten Modellaufruf entscheiden
