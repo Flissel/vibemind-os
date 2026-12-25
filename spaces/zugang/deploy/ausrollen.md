@@ -174,10 +174,15 @@ stört sich an den neuen Tabellen nicht, der neue braucht sie.
 
 Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt.
 
-- **Eigenes Ja des Betreibers:** Ergänzung 003 zurücknehmen: erst den Dienst auf den Stand vor 003 setzen, auf dem
-  Mini-PC `ZUGANG_TAG=<Tag-vor-003> docker compose up -d --no-deps zugang`, dann
-  `<psql> < db/rueckweg/003_teams_zurueck.sql`. Das löscht alle Teams, Team-Zuordnungen, Kanäle und Codes und
-  widerruft die Team-Schlüssel.
+- **Eigenes Ja des Betreibers:** Ergänzung 003 zurücknehmen, in dieser Reihenfolge. Zuerst nur die Team-Schlüssel
+  widerrufen:
+  `printf '%s\n' 'UPDATE zugang.schluessel SET widerrufen_am = now() WHERE team_auskunft IS NOT NULL AND widerrufen_am IS NULL;' | <psql>`.
+  Dann den Dienst auf den Stand vor 003 setzen, auf dem Mini-PC
+  `ZUGANG_TAG=<Tag-vor-003> docker compose up -d --no-deps zugang`, dann
+  `<psql> < db/rueckweg/003_teams_zurueck.sql`. Das löscht alle Teams, Team-Zuordnungen, Kanäle und Codes. Das
+  Widerrufen kommt zuerst, weil der alte Dienst die Spalte `team_auskunft` nicht kennt und einen noch gültigen
+  Team-Schlüssel bis zum Rückweg der Datenbank wie einen gewöhnlichen Schlüssel der Organisation an der Auskunft
+  durchließe.
 
 - **Eigenes Ja des Betreibers:** Netzweg schließen, auf dem Mini-PC: `tailscale serve --https=8173 off`. Das nimmt
   nur diese eine Freigabe weg.

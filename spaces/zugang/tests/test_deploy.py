@@ -272,8 +272,15 @@ def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     for punkt, stelle in zip(punkte, folge):
         assert stelle in punkt, stelle
     assert "**alle**" in punkte[4]
-    # Erst der Dienst auf den Stand vor 003, dann der Rueckweg der Datenbank.
-    assert punkte[0].index("docker compose up -d --no-deps zugang") < punkte[0].index("003_teams_zurueck.sql")
+    # Erst nur die Team-Schluessel widerrufen, dann der Dienst auf den Stand vor 003, dann der Rest der
+    # Datenbank. Der Satz zum Widerrufen ist derselbe wie im Rueckweg-SQL.
+    widerrufen = next(z for z in (DIENST / "db/rueckweg/003_teams_zurueck.sql").read_text(encoding="utf-8").splitlines()
+                      if z.startswith("UPDATE zugang.schluessel SET widerrufen_am"))
+    erster = re.sub(r"\s+", " ", punkte[0])
+    assert f"`printf '%s\\n' '{widerrufen}' | <psql>`" in erster
+    assert (erster.index(widerrufen) < erster.index("docker compose up -d --no-deps zugang")
+            < erster.index("<psql> < db/rueckweg/003_teams_zurueck.sql"))
+    assert "weil" in erster
 
 
 def test_runbook_ergaenzung_003_in_der_richtigen_reihenfolge() -> None:
