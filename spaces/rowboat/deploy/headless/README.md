@@ -80,9 +80,10 @@ das Abo auf. Er bindet nur Loopback, ist also weder im LAN noch im Tailnet errei
 
 - Budget-Huelle `shim/rowboat_shim_huelle.py` (Muster `Vibemind_V1/scripts/brain_devops_shim.py`):
   vor jedem CLI-Aufruf `claude_budget.pruefen("rowboat-server")`, danach `buchen`. Lehnt der Waechter
-  ab oder geht er kaputt, kommt eine Fehlermeldung und kein Aufruf (fail-closed). Grenze: 150 Aufrufe
-  am Tag (Klasse `auftrag`, also keine Pause, waehrend der Betreiber am PC arbeitet),
-  `Vibemind_V1/config/agent_budget.yaml`.
+  ab oder geht er kaputt, kommt eine Fehlermeldung und kein Aufruf (fail-closed). Die Tagesgrenze steht
+  in der Budget-Konfiguration `Vibemind_V1/config/agent_budget.yaml` (Eintrag `rowboat-server`, Klasse
+  `auftrag`, also keine Pause, waehrend der Betreiber am PC arbeitet); sie wird im Betrieb angepasst,
+  deshalb steht hier keine Zahl.
 - Das Konto der VM liegt in `~/rowboat-headless/budget/` (0700, legt `bauen.ps1` an) und ist
   **getrennt** vom Konto am PC. Not-Aus: `touch ~/rowboat-headless/budget/STOP`.
 - Anhaenge: Der Shim selbst behaelt von einer Nachricht nur die Text-Teile. Die Huelle reicht darum Bilder
@@ -540,6 +541,83 @@ den Container nicht an.
 | `~/rowboat-data/knowledge/Vorbilder/` | 0755 | Seiten je Marke und der Ordner `Auswahl/`, beides schreibt der Dienst |
 | `~/rowboat-data/knowledge/companys/` | vorhanden | Markenprofile, für den Dienst nur lesend |
 
+### Container-Test am PC
+
+Vor dem ersten Ausrollen lässt sich das Abbild am PC prüfen, ohne den Mini-PC. Netz braucht nur das Bauen (Grundabbild und
+`pip install`). Es läuft nur dieser eine Container, ohne Netz und **ohne veröffentlichten Port** (`--network none`; der Dienst
+bindet im Container nur 127.0.0.1, geprüft wird mit `docker exec`), mit
+Wegwerf-Ordnern, einem Wegwerf-Zugangswert und **leerer** YouTube-Schlüsseldatei, mit denselben Begrenzungen wie der
+Compose-Eintrag. Die Prüfungen macht `vorbilder/probe/container_probe.py`. Es kommt nicht ins Abbild, sondern per
+Standardeingabe in den Container, liest den Zugangswert aus der Datei, zeigt ihn nie an und endet bei einer Abweichung mit einem
+Rückgabewert ungleich 0. Befehle für PowerShell 7, im obersten Ordner von `vibemind-os`.
+
+**Vorher den freien Speicher der Docker-VM ansehen.** Der Container darf bis 256 MB belegen, das Bauen kurz mehr. Bleibt danach
+wenig übrig (unter etwa 1 GB), nicht starten und erst klären, was dort läuft:
+
+```powershell
+$probe = Resolve-Path spaces/rowboat/deploy/headless/vorbilder/probe/container_probe.py
+Get-Content $probe -Raw | docker run --rm -i --network none python:3.12-slim python3 - speicher   # "... MB frei von ... MB"
+```
+
+Bauen, Wegwerf-Ordner anlegen, starten:
+
+```powershell
+docker build -t rowboat-vorbilder:probe spaces/rowboat/deploy/headless/vorbilder
+$p = Join-Path $env:TEMP "vorbilder-probe-$(Get-Date -Format yyyyMMdd-HHmmss)"
+New-Item -ItemType Directory "$p\firmen", "$p\seiten", "$p\ablage" | Out-Null
+[IO.File]::WriteAllText("$p\vorbilder-zugang", [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)))
+New-Item -ItemType File "$p\youtube-schluessel" | Out-Null        # leer: Suche "nicht eingerichtet", kein Aufruf bei YouTube
+function Start-VorbilderProbe([string]$ablage = '') {                # ',readonly' haengt die Ablage nur lesend ein
+  docker run -d --name vorbilder-probe --network none `
+    --user 1000:1000 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true `
+    --memory 256m --cpus 0.5 --pids-limit 64 `
+    -e VORBILDER_PORT=8161 -e FIRMEN_ORDNER=/firmen -e SEITEN_ORDNER=/seiten -e ABLAGE_ORDNER=/ablage `
+    -e VORBILDER_ZUGANG_DATEI=/schluessel/vorbilder-zugang -e YOUTUBE_SCHLUESSEL_DATEI=/schluessel/youtube-schluessel `
+    -e VORBILDER_MARKEN=probe=Probe `
+    --mount "type=bind,source=$p\firmen,target=/firmen,readonly" `
+    --mount "type=bind,source=$p\seiten,target=/seiten" `
+    --mount "type=bind,source=$p\ablage,target=/ablage$ablage" `
+    --mount "type=bind,source=$p\vorbilder-zugang,target=/schluessel/vorbilder-zugang,readonly" `
+    --mount "type=bind,source=$p\youtube-schluessel,target=/schluessel/youtube-schluessel,readonly" `
+    rowboat-vorbilder:probe
+}
+Start-VorbilderProbe
+Get-Content $probe -Raw | docker exec -i vorbilder-probe python3 - grund; "Rückgabe $LASTEXITCODE"
+```
+
+Erwartet, je Zeile mit `ok` und am Ende `Ergebnis: alles wie erwartet` und `Rückgabe 0`: `GET /health` antwortet 200, `/mcp`
+ohne Schlüssel 401, mit Schlüssel fünf Werkzeuge, `vorbilder_suchen` meldet „Die YouTube-Suche ist noch nicht eingerichtet.“,
+`vorbilder_liste` für `probe` ist leer und hat einen Hinweis. `tools/list` und `tools/call` gehen ohne `initialize`, denn der
+Dienst arbeitet zustandslos. Startet der Dienst nicht, zeigt `docker logs vorbilder-probe` den Grund (nie einen Schlüssel).
+
+Die zwei Proben zur beschädigten Ablage. Zuerst eine tief verschachtelte `zustand.json`: Der Dienst legt sie beiseite, meldet
+„Die Datenablage ist beschädigt und wurde beiseitegelegt.“, und auf der Seite steht der Hinweis.
+
+```powershell
+[IO.File]::WriteAllText("$p\ablage\zustand.json", '[' * 200000)
+Get-Content $probe -Raw | docker exec -i vorbilder-probe python3 - verschachtelt; "Rückgabe $LASTEXITCODE"
+```
+
+Dann ein neuer Container mit nur lesend eingehängter Ablage, in der eine verdorbene `zustand.json` liegt: Das Beiseitelegen
+scheitert, der Dienst meldet „Die Datenablage ist beschädigt und ließ sich nicht beiseitelegen.“, lässt die Datei liegen und
+schreibt den Hinweis auf die (vorher gelöschte) Seite.
+
+```powershell
+docker rm -f vorbilder-probe
+Remove-Item "$p\seiten\probe.md"
+[IO.File]::WriteAllText("$p\ablage\zustand.json", 'kaputt')
+Start-VorbilderProbe ',readonly'
+Get-Content $probe -Raw | docker exec -i vorbilder-probe python3 - nicht-beiseite; "Rückgabe $LASTEXITCODE"
+```
+
+Aufräumen; der Container, das Probe-Abbild und die Wegwerf-Ordner samt Zugangswert verschwinden:
+
+```powershell
+docker rm -f vorbilder-probe
+docker image rm rowboat-vorbilder:probe
+Remove-Item -Recurse -Force $p
+```
+
 ### Einrichten
 
 Jeder Schritt nur mit Ja des Betreibers, in dieser Reihenfolge.
@@ -734,7 +812,10 @@ Erwartet: keine Datei und `0 Abschnitte`. Bleibt etwas stehen, die Aufgabe absch
 - **„Die Datenablage ist beschädigt und wurde beiseitegelegt.“** Der Dienst konnte `zustand.json` nicht lesen und hat sie in
   `vorbilder-daten/zustand.json.beschaedigt-<Zeitpunkt>` umbenannt. Bis jemand entscheidet, lehnt er jeden Aufruf ab, auch
   nach einem Neustart, und auf jeder Seite steht oben „Achtung: Die Datenablage ist beschädigt. …“. Der Hinweis verschwindet
-  von selbst, sobald die Ablage wieder lädt. Es gibt zwei Wege, beide bei gestopptem Dienst
+  von selbst, sobald die Ablage wieder lädt. Lässt sich die Datei nicht umbenennen (etwa weil `vorbilder-daten` nicht
+  schreibbar ist), heißt der Satz **„Die Datenablage ist beschädigt und ließ sich nicht beiseitelegen.“**: `zustand.json` bleibt
+  dann liegen, sonst gilt dasselbe, und jeder Aufruf versucht es erneut. Erst Besitzer und Rechte von `vorbilder-daten`
+  prüfen (uid 1000, 0700). Es gibt zwei Wege, beide bei gestopptem Dienst
   (`docker compose --profile vorbilder stop rowboat-vorbilder`, danach `start` statt `stop`):
   - **Zurücklegen:** die Datei reparieren oder eine heile Kopie nehmen und als `vorbilder-daten/zustand.json` ablegen
     (uid 1000, 0600). Nummern und Auswahl bleiben.
@@ -751,7 +832,11 @@ mkdir "$alt" && mv vorbilder-daten/zustand.json.beschaedigt-* "$alt"/
 
 In beiden Fällen gilt: Beiseitegelegte Dateien (`zustand.json.beschaedigt-*` und die Ordner `alt-*`) enthalten Angaben von YouTube,
 und niemand räumt sie auf. **Spätestens 30 Tage nach dem Schaden von Hand löschen.** Solange keine heile `zustand.json` daliegt, ist
-das Löschen von `zustand.json.beschaedigt-*` zugleich der Neuanfang von oben, also auch dann `Auswahl` leeren.
+das Löschen von `zustand.json.beschaedigt-*` zugleich der Neuanfang von oben, also auch dann `Auswahl` leeren. **Solange die
+Ablage beschädigt ist, bleiben auch die alten Seiten mit fremden Videodaten stehen** (Titel, Kanäle, Zahlen; ebenso in der Kopie
+am PC), denn der Dienst schreibt sie erst neu, wenn die Ablage wieder lädt. Die Löschfrist aus dem Entwurf (Angaben von YouTube
+höchstens 30 Tage) muss dann von Hand eingehalten werden: Ist die Ablage 28 Tage nach dem letzten gelungenen Lauf noch nicht heil,
+die Seiten `knowledge/Vorbilder/*.md` am Mini-PC löschen; der Wissens-Spiegel löscht sie am PC.
 
 ### Marke entfernen oder umbenennen
 
