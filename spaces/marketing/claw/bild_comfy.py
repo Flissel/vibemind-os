@@ -64,6 +64,18 @@ def freigeben() -> None:
     _http("POST", "/free", {"unload_models": True, "free_memory": True})
 
 
+def ohne_auftraege() -> bool:
+    """GET /queue: True nur, wenn queue_running und queue_pending beide leere Listen sind (niemand rechnet oder
+    wartet, auch kein anderer Nutzer desselben Dienstes). Jede Stoerung oder unerwartete Form heisst False."""
+    try:
+        status, rumpf = _http("GET", "/queue", zeitlimit=5)
+        daten = json.loads(rumpf or b"")
+    except Exception:  # noqa: BLE001 - jede Stoerung heisst "nicht sicher leer"
+        return False
+    return (status == 200 and isinstance(daten, dict)
+            and daten.get("queue_running") == [] and daten.get("queue_pending") == [])
+
+
 def erzeugen(prompt: str, breite: int, hoehe: int, seed: int, zeitlimit_s: int = 300) -> bytes:
     _masse_pruefen(breite, hoehe)
     ablauf = json.loads(ABLAUF.read_text(encoding="utf-8"))

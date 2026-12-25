@@ -36,11 +36,13 @@ ERZEUGUNG_ZEITLIMIT_S = 1200  # Vorgabe; MARKETING_BILD_ZEITLIMIT_S (.env) setzt
 HALTEN_TAKT_S = 60            # Herzschlag waehrend der Erzeugung: Vergabe (FRIST 10 min) verlaengern
 FREMD = (404, 409, 422)       # Auftrag gehoert uns nicht mehr
 ZULETZT = {"art": None}       # Art des letzten ComfyUI-Auftrags in diesem Prozess: flux1, flux2, freistellen
+ENTLADEN_NACH_S = 300         # Vorgabe; MARKETING_BILD_ENTLADEN_NACH_S (.env) setzt es, 0/negativ/unlesbar = nie
+ENTLADEN = {"auftrag_am": None, "geladen": False}   # uhr() beim letzten eigenen Auftrag; seitdem nicht entladen
 JPEG_ZIEL = 250 * 1024
 _HIER = Path(__file__).resolve()
 REPO_ROOT = next((p for p in _HIER.parents if (p / "vibemind-os").is_dir()), _HIER.parents[3])
 STARTER = _HIER.parents[1] / "claw" / "scripts" / "marketing-dienste-starten.ps1"
-STAND = {"letzter_lauf": None, "letztes_ergebnis": None}
+STAND = {"letzter_lauf": None, "letztes_ergebnis": None, "entladen_am": None}
 START_SCHONFRIST_S = 120      # nach Arbeiterstart: Starter-Skript startet die Dienste gerade selbst
 OLLAMA_WARTE_S = 90           # so lange auf Ollama warten, nachdem es gestartet wurde
 OLLAMA_POLL_S = 3
@@ -55,13 +57,13 @@ class ApiFehler(Exception):
 
 
 def umgebung_laden() -> None:
-    """MARKETING_BILD_URL/KEY, FASTEMBED_CACHE_PATH, MARKETING_BILDMODELL und MARKETING_BILD_ZEITLIMIT_S aus
-    Vibemind_V1/.env, wenn nicht gesetzt (Muster claw/server.py). Ohne FASTEMBED_CACHE_PATH laedt CLIP
-    (bild_messen) sein Modell bei jedem Start neu in ein Temp-Verzeichnis. Ohne MARKETING_BILDMODELL hier
-    erreichte der Schalter flux1 den Arbeiter nie (Schluss-Fix C1)."""
+    """MARKETING_BILD_URL/KEY, FASTEMBED_CACHE_PATH, MARKETING_BILDMODELL, MARKETING_BILD_ZEITLIMIT_S und
+    MARKETING_BILD_ENTLADEN_NACH_S aus Vibemind_V1/.env, wenn nicht gesetzt (Muster claw/server.py). Ohne
+    FASTEMBED_CACHE_PATH laedt CLIP (bild_messen) sein Modell bei jedem Start neu in ein Temp-Verzeichnis. Ohne
+    MARKETING_BILDMODELL hier erreichte der Schalter flux1 den Arbeiter nie (Schluss-Fix C1)."""
     datei = REPO_ROOT / ".env"
     fehlend = [k for k in ("MARKETING_BILD_URL", "MARKETING_BILD_KEY", "FASTEMBED_CACHE_PATH",
-                           "MARKETING_BILDMODELL", "MARKETING_BILD_ZEITLIMIT_S")
+                           "MARKETING_BILDMODELL", "MARKETING_BILD_ZEITLIMIT_S", "MARKETING_BILD_ENTLADEN_NACH_S")
                if not os.environ.get(k)]
     if not fehlend or not datei.exists():
         return
@@ -78,6 +80,50 @@ def zeitlimit_s() -> int:
     except ValueError:
         return ERZEUGUNG_ZEITLIMIT_S
     return wert if wert > 0 else ERZEUGUNG_ZEITLIMIT_S
+
+
+def entladen_nach_s() -> float:
+    """Ruhezeit bis zum Entladen: MARKETING_BILD_ENTLADEN_NACH_S in Sekunden, ungesetzt/leer ENTLADEN_NACH_S.
+    0, negativ oder nicht als Zahl lesbar -> 0 = nie entladen (Verhalten vor dem 25.12.)."""
+    roh = os.environ.get("MARKETING_BILD_ENTLADEN_NACH_S", "").strip()
+    if not roh:
+        return ENTLADEN_NACH_S
+    try:
+        wert = float(roh)
+    except ValueError:
+        return 0
+    return wert if wert > 0 else 0   # nan > 0 ist falsch -> nie
+
+
+def nach_dem_takt(ergebnis: str, comfy=bild_comfy, uhr=time.monotonic) -> bool:
+    """Nach jedem Takt von main() (Betreiber-Entscheid 25.12.): jedes Ergebnis ausser "leer" und "wartet" ist ein
+    eigener Auftrag am Bildmodell - auch ein fehlgeschlagener, das Modell kann dann geladen sein - und merkt sich
+    den Zeitpunkt. Liefert ein Takt "leer", liegt dieser Auftrag mindestens entladen_nach_s() zurueck und wurde
+    seitdem nicht entladen, dann einmal comfy.freigeben() - aber nur, wenn ComfyUI weder rechnet noch etwas
+    wartet (ohne_auftraege); sonst im naechsten Takt wieder pruefen. Danach ZULETZT["art"] = None, damit der
+    naechste Auftrag den Kaltstart richtig einschaetzt. Stoerungen beim Pruefen oder Entladen werden
+    geschluckt (naechster Takt versucht es erneut). True genau dann, wenn in diesem Takt entladen wurde."""
+    jetzt = uhr()
+    if ergebnis not in ("leer", "wartet"):
+        ENTLADEN["auftrag_am"], ENTLADEN["geladen"] = jetzt, True
+        return False
+    if ergebnis != "leer" or not ENTLADEN["geladen"]:
+        return False
+    frist = entladen_nach_s()
+    if frist <= 0 or jetzt - ENTLADEN["auftrag_am"] < frist:
+        return False
+    try:
+        if not comfy.ohne_auftraege():
+            return False
+        comfy.freigeben()
+    except Exception:  # noqa: BLE001 - Entladen darf die Schleife nie stoeren
+        return False
+    ENTLADEN["geladen"] = False
+    ZULETZT["art"] = None
+    STAND["entladen_am"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    print({"entladen_am": STAND["entladen_am"], "ohne_auftrag_s": round(jetzt - ENTLADEN["auftrag_am"])},
+          flush=True)
+    return True
 
 
 @contextlib.contextmanager
@@ -385,7 +431,9 @@ def png_passend(png: bytes, grenze: int | None = None) -> bytes:
 
 def _freistellen(api, aid, auftrag, ziele, comfy):
     """Freistellen eines belegten Bildplatzes (BiRefNet in ComfyUI). Kein Sehmodell,
-    kein Prompt, kein FLUX. Rueckgabe (ergebnis, befunde, {}) wie _erzeugen oder "verworfen"."""
+    kein Prompt, kein FLUX. Rueckgabe (ergebnis, befunde, {}) wie _erzeugen oder "verworfen".
+    ComfyUI-Modelle bleiben geladen (Betreiber 09.10.). Die Modelle bleiben zwischen Auftraegen geladen; seit 25.12.
+    entlaedt der Arbeiter nach MARKETING_BILD_ENTLADEN_NACH_S Sekunden ohne Auftrag (Betreiber-Entscheid)."""
     platz = next((p for p in ziele if p.id == auftrag.get("platz")), None)
     if platz is None or platz.leer:
         return {}, ["Freistellen braucht einen Bildplatz mit Bild"], {}
@@ -487,6 +535,8 @@ def _erzeugen(api, aid, auftrag, ziele, comfy, prompt, sehen, messen, ohne_ersat
     Phase 2: alle Bilder am Stueck mit FLUX. ComfyUI-Modelle bleiben danach geladen
     (Betreiber-Entscheid 09.10.: kalt von der HDD ~400 s); /free kommt nur VOR
     einem Ollama-Schritt - einmal vor Phase 1 und, bei Selbstpruefung, je Bild vor dem Sehmodell. CLIP-Messung je Bild auf der CPU.
+    Die Modelle bleiben zwischen Auftraegen geladen; seit 25.12. entlaedt der Arbeiter nach
+    MARKETING_BILD_ENTLADEN_NACH_S Sekunden ohne Auftrag (Betreiber-Entscheid, nach_dem_takt).
     Ueberarbeiten = "neu mit Motiv" (Betreiber-Entscheid 30.09.): immer
     Text-zu-Bild in Platzmassen, die Quelle dient nur Sehen und Messen.
     ohne_ersatz (Rueckfall flux1 fuer aendern): fehlt das Bild, entsteht KEIN neues, nur "Quellbild fehlt".
@@ -933,6 +983,7 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001 - ein Fehler darf die Schleife nicht toeten
             STAND["letztes_ergebnis"] = f"fehler: {type(e).__name__}: {e}"[:300]
         STAND["letzter_lauf"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        nach_dem_takt(STAND["letztes_ergebnis"])   # schluckt eigene Stoerungen; Ergebnis des Takts bleibt
         print(STAND, flush=True)
         time.sleep(TAKT_S)
 
