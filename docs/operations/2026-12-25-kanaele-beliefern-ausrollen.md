@@ -13,24 +13,29 @@ Der Bau (Plan `docs/superpowers/plans/2026-12-25-kanaele-beliefern-stufe-a.md`, 
 - `spaces/marketing/api/verteiler.py`: Router `/api/verteiler/arbeiter/` (Kopf `X-Bild-Key`, vom globalen
   `X-API-Key` ausgenommen) mit `stuecke`, `abgeben`, `abgeschlossen`, `aufraeumen`, `kalender/faellig`,
   `kalender/{id}/bild`, `kalender/{id}/video`, `kalender/{id}/newsletter`, `kalender/{id}/vermerk`,
-  `kalender/einreichen`. Dazu `pult.newsletter_anlegen` (aus `inhalt_aus_vorlage` herausgelöst, Verhalten gleich).
+  `kalender/einreichen` und `stand` (nur Namen und Zählungen, keine Datenbank). Dazu `pult.newsletter_anlegen` (aus `inhalt_aus_vorlage` herausgelöst, Verhalten gleich).
 - `spaces/marketing/workers/auftrag_arbeiter.py`: neue Schritte je Takt nach dem Auftragsbuch: `verteiler`,
-  `aufraeumen`, `kalender`, `einreichen`.
+  `aufraeumen`, `kalender`, `einreichen`. Dazu `--stand`: fragt mit Adresse und Schlüssel des Arbeiters `GET stand`
+  und druckt die Antwort.
 - Migration 122 (`spaces/marketing/db/122_bildbeitrag.sql`, Rückweg `db/rueckweg/122_bildbeitrag_zurueck.sql`,
   Nachweis `db/verify_122.sql`): nur Datei, auf keiner echten Datenbank gelaufen, nur gegen einen Wegwerf-Postgres
   geprüft.
 
 Das Repo ist öffentlich: Hier stehen keine echten Namen, Adressen, Kennungen oder Schlüssel. Die Platzhalter
-`<mini-pc>`, `<psql>`, `<db-container>`, `<db-name>`, `<marketing-checkout-pc>`, `<marketing-umgebung-pc>`,
-`<marketing-umgebung-vm>`, `<vm>`, `<python>` und `<vorher>` bedeuten dasselbe wie in der Ausroll-Liste von Welle 1b
+`<mini-pc>`, `<psql>`, `<db-container>`, `<db-name>`, `<marketing-checkout-pc>`, `<marketing-umgebung-vm>`, `<vm>`,
+`<python>` und `<vorher>` bedeuten dasselbe wie in der Ausroll-Liste von Welle 1b
 (`docs/operations/2026-12-15-orga-marken-welle-1b-ausrollen.md`). `<psql>` steht für
 `docker exec -i <db-container> psql -X -v ON_ERROR_STOP=1 -U supabase_admin -d <db-name>`, SQL kommt immer über stdin.
 Zusätzlich:
 
 - `<commit>`: der gemergte Stand von vibemind-os mit diesem Zweig auf master.
-- `<api-arbeiter>`: die `marketing-api`, auf die der Auftrags-Arbeiter zeigt (`MARKETING_BILD_URL` in seiner Umgebung).
-  Nur dort werden Schalter und Einstellungen gesetzt (Abschnitt 3). Ihre Umgebungsdatei heißt `<umgebung-arbeiter>`;
-  das ist `<marketing-umgebung-vm>` oder `<marketing-umgebung-pc>`.
+- `<api-arbeiter>`: die `marketing-api` auf der VM (`marketing-api.service`, `WorkingDirectory=~/marketing-os`,
+  `EnvironmentFile=~/marketing-api.env`). Die Arbeiter am PC rufen sie über `MARKETING_BILD_URL`. Alle Schalter
+  (`MARKETING_VERTEILER`, `MARKETING_VERTEILER_MARKEN`, `MARKETING_VERTEILER_AB`, `MARKETING_VERTEILER_TAG_JE_MARKE`,
+  `MARKETING_KALENDER`, `MARKETING_BESTELLEN`) wertet nur die API aus, bei jeder Anfrage aus der Umgebung ihres
+  Prozesses. Der Arbeiter liest keinen davon. Darum werden sie **nur auf der VM** gesetzt, als Zeile in
+  `<marketing-umgebung-vm>`, also in `~/marketing-api.env`, der Datei aus `EnvironmentFile=` von
+  `systemctl cat marketing-api`.
 - `<marke>`: die Firmen-ID der eigenen Marke des Betreibers (Entscheidung 1: die sieben Kanäle gehören ihr), wie
   in `marketing.mandanten.id`.
 - `<link>`: der Link der Marke, nur `https://…`.
@@ -41,7 +46,7 @@ Auftrags-Arbeiter) und im `WORKBOARD.md` setzen und sofort committen. Bei fremde
 nachfragen.
 
 **Reihenfolge in einem Satz** (Entwurf, Abschnitt 9): erst beide APIs mit dem neuen Stand und alle Schalter aus,
-dann der Arbeiter, dann die Marke eintragen und den Verteiler einschalten, einen Tag beobachten, dann der Kalender,
+dann der Arbeiter, dann belegen, dass er die API der VM meint, dann die Marke eintragen und den Verteiler einschalten, einen Tag beobachten, dann der Kalender,
 dann 122 mit Probe und `bild`, zuletzt Kalender-Videos nur mit dem Kosten-Schalter.
 
 **Regel ab jetzt** (Kopf von 122): **080 nie erneut einspielen ohne danach 122.** 080 legt die Hülle
@@ -58,8 +63,9 @@ der Marketing mitzieht, ist darum mit allen Schaltern aus harmlos.
 
 ## 1. `marketing-api` am PC und auf der VM
 
-Je Rechner ein eigenes Wort. Beide Rechner, denn die App kann auf jede der beiden zeigen und der Arbeiter zeigt auf
-eine davon. Keine neue Einstellung nötig, alle Schalter bleiben aus.
+Je Rechner ein eigenes Wort. Keine neue Einstellung nötig, alle Schalter bleiben aus. Die API der VM ist
+`<api-arbeiter>`. Die API am PC bekommt den neuen Stand nur, damit beide gleich sind: Code nachziehen und neu
+starten. Schalter am PC wirken für den Verteiler nicht, denn kein Arbeiter ruft dort die Verteiler-Routen.
 
 **a) PC.**
 
@@ -77,13 +83,15 @@ eine davon. Keine neue Einstellung nötig, alle Schalter bleiben aus.
 
 ```
 curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:5510/api/health
-curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:5510/api/verteiler/arbeiter/stuecke
+curl.exe -s -w " %{http_code}" http://127.0.0.1:5510/api/verteiler/arbeiter/stand
 ```
 
-Erwartung: `200`, dann `401` mit dem Text „Bild-Schluessel fehlt oder falsch“ (die Route gibt es, ohne `X-Bild-Key`
-lehnt sie ab). Der alte Stand antwortet dort anders: `404` oder die Absage des globalen `X-API-Key`. Zusätzlich
-`Select-String -LiteralPath <marketing-checkout-pc>\spaces\marketing\api\server.py -Pattern 'verteiler'`: mindestens
-eine Zeile. Im Log `logs\marketing\marketing_api.err.log` kein Fehler beim Import.
+Erwartung: `200`, dann `{"detail":"Bild-Schluessel fehlt oder falsch"} 401`. Die Route `stand` bringt erst dieser
+Zweig. Der alte Stand antwortet `{"detail":"Not Found"} 404`, oder `{"error":"invalid api key"} 401`, wenn die API
+einen globalen `X-API-Key` hat. Den neuen Stand belegt also nur der Text „Bild-Schluessel“, nicht die `401` allein.
+Zusätzlich
+`Select-String -LiteralPath <marketing-checkout-pc>\spaces\marketing\workers\auftrag_arbeiter.py -Pattern 'def stand_zeigen'`:
+genau eine Zeile. Im Log `logs\marketing\marketing_api.err.log` kein Fehler beim Import.
 
 **Rückweg:** `spaces/marketing` im `<marketing-checkout-pc>` auf `<vorher>`, die API wie in Punkt 2 neu starten.
 
@@ -96,7 +104,8 @@ eine Zeile. Im Log `logs\marketing\marketing_api.err.log` kein Fehler beim Impor
    `sudo systemctl restart marketing-api`.
 
 **Prüfen** (liest nur): `ssh <vm> "systemctl is-active marketing-api; git -C ~/marketing-os rev-parse --short HEAD"`
-zeigt `active` und den Kurz-SHA von `<commit>`; `/api/health` und `/api/verteiler/arbeiter/stuecke` antworten über die Adresse der VM wie am PC (`200`, `401`).
+zeigt `active` und den Kurz-SHA von `<commit>`. `/api/health` und `/api/verteiler/arbeiter/stand` antworten über die
+Adresse der VM wie am PC: `200`, dann der Text „Bild-Schluessel fehlt oder falsch“ mit `401`.
 
 **Rückweg:** `ssh <vm> "git -C ~/marketing-os checkout --detach <vorher> && sudo systemctl restart marketing-api"`.
 Solange der Rückweg gilt, kein `marketing-aktualisieren.sh` und kein `sales-update` auf der VM: Beide zögen den neuen
@@ -104,7 +113,7 @@ Stand wieder nach.
 
 ## 2. Auftrags-Arbeiter am PC
 
-Eigenes Wort. Erst nach Abschnitt 1 auf `<api-arbeiter>`. Ein neuer Arbeiter vor der neuen API bekommt auf jede neue
+Eigenes Wort. Erst nach Abschnitt 1 b), also wenn `<api-arbeiter>` den neuen Stand hat. Ein neuer Arbeiter vor der neuen API bekommt auf jede neue
 Route `404`, das Log zeigt dann je Takt „API-Fehler 404“, und das Auftragsbuch läuft trotzdem weiter.
 
 1. Der Arbeiter läuft aus dem `<marketing-checkout-pc>` (Startskript: Dienst `marketing_auftrag_arbeiter`, Port 8147).
@@ -131,8 +140,35 @@ Auftragsbuch und ist ein eigener Befund für den Betreiber.
 
 ## 3. Marke eintragen und den Verteiler einschalten
 
-Eigenes Wort, und dazu das Wort des Betreibers zu Marke, Kanälen, Link und Stichtag (Entwurf, Abschnitt 10). Nur an
-`<api-arbeiter>`. An der anderen API bleiben die Schalter aus, denn nur der Arbeiter ruft diese Routen.
+Eigenes Wort, und dazu das Wort des Betreibers zu Marke, Kanälen, Link und Stichtag (Entwurf, Abschnitt 10). Nur auf
+der VM, in `<marketing-umgebung-vm>`.
+
+**0) Belegen, dass der Arbeiter die API der VM meint** (liest nur, vor allem anderen in diesem Abschnitt, nach dem
+Neustart des Arbeiters in Abschnitt 2). Auf der VM zählen, ob Anfragen an die Verteiler-Routen ankommen:
+
+```
+ssh <vm> "journalctl -u marketing-api --since '15 min ago' --no-pager | grep -c /api/verteiler/arbeiter/"
+ssh <vm> "journalctl -u marketing-api --since '15 min ago' --no-pager | grep -c /api/auftrag/arbeiter/"
+```
+
+Erwartung: die erste Zahl größer als `0`, nach einigen Takten des Arbeiters. Die Routen antworten bis zum Einschalten
+mit `aus`. Ist auch die zweite Zahl `0` (das Auftragsbuch fragt in jedem Takt), schreibt der Dienst kein Access-Log
+ins Journal; dann gilt nur der Beleg mit `--stand`. Ist nur die erste `0`, ruft der Arbeiter die Verteiler-Routen
+woanders auf: anhalten.
+
+Dann am PC, im Ordner, aus dem der Arbeiter läuft (Startskript, `Cwd` des Dienstes `marketing_auftrag_arbeiter`), und
+nur, wenn die Prüfung aus 1 a) `def stand_zeigen` gefunden hat (ein Stand ohne `--stand` übergeht das Argument und
+startet einen zweiten Arbeiter):
+
+```
+<python> -m spaces.marketing.workers.auftrag_arbeiter --stand
+```
+
+Das fragt `GET /api/verteiler/arbeiter/stand` mit Adresse und Schlüssel, die der Arbeiter aus derselben `.env` liest,
+und druckt nur Namen und Zählungen. Nie Adresse, Schlüssel oder einen Wert aus `MARKETING_VERTEILER_MARKEN`. In der
+Shell dafür kein eigenes `MARKETING_BILD_URL` oder `MARKETING_BILD_KEY` setzen, sonst fragt sie eine andere API.
+Erwartung vor dem Einschalten: `"verteiler": "aus"`, `"kalender": "aus"`, `"marken_gesetzt": false`, `"marken": {}`.
+Ausgabe `API-Fehler 404`: Die API, auf die der Arbeiter zeigt, hat den neuen Stand nicht. Dann anhalten.
 
 **a) Was der Verteiler dann verteilt** (Entscheidung 2): fertige Reels ohne Auftrag, eigene Reel-Aufträge von
 Marketing an Marketing und den Anriss freigegebener Newsletter (immer ohne Bild, nur Text mit Link; Festlegung
@@ -151,20 +187,12 @@ printf '%s\n' "SELECT 'reel' AS art, count(*) FROM marketing.video_auftraege WHE
 Heißen die Spalten von `sales.kanal_status` anders, die Tabelle erst mit `\d sales.kanal_status` lesen. Zu Beginn ist
 die zweite Abfrage meist `0` und `0`, denn der Stichtag liegt beim Einschalten.
 
-**c) Einstellungen setzen.** Die Werte gehören in `<umgebung-arbeiter>`. Den JSON-Wert in **einfache** Anführungszeichen
-setzen: systemd (`EnvironmentFile`) lässt den Inhalt dann wörtlich. Doppelte Anführungszeichen im Wert ohne Hülle
-entfernt systemd.
-
-**Am PC gelesen (Behebungsrunde), nicht am Rechner geprüft:** Die API am PC holt aus der Repo-`.env` nur die
-Schlüssel in `_ENV_KEYS` (`spaces/marketing/api/server.py`, `_load_env_fallback`). Das sind `MARKETING_API_KEY`,
-`MARKETING_PROPOSAL_API_KEY`, `MARKETING_N8N_API_KEY`, `MARKETING_UNSUB_SECRET`, `MARKETING_PULT_KEY` und
-`MARKETING_AGENT_KEY`. `MARKETING_VERTEILER*`, `MARKETING_KALENDER` und `MARKETING_BESTELLEN` sind **nicht** dabei.
-Das Startskript (`claw/scripts/marketing-dienste-starten.ps1`) setzt für `marketing_api` keine Werte (`Env = @{}`).
-Am PC liest die API diese Schalter also nur aus der Umgebung ihres Prozesses, eine Zeile in der `.env` allein wirkt
-dort nicht. Für die Schlüssel, die der Lader holt, schneidet er den Wert mit `.strip().strip('"').strip("'")` zu: Er
-entfernt außen Leerzeichen, dann doppelte, dann einfache Anführungszeichen. Ein Wert in einfachen Anführungszeichen
-käme dort also ohne Hülle an. Wo die Werte am PC hingehören, entscheidet die Anleitung des PC-Betriebs. Gibt es dort
-keinen Weg, gilt am PC `MARKETING_VERTEILER=aus`. Das ist fail-closed, der Verteiler tut dann nichts.
+**c) Einstellungen setzen**, nur in `<marketing-umgebung-vm>`. systemd liest die Datei aus `EnvironmentFile=` Zeile
+für Zeile als `NAME=Wert`. Steht der Wert in **einfachen** Anführungszeichen, entfernt systemd die Hülle und nimmt den
+Inhalt wörtlich: Doppelte Anführungszeichen und Backslashes darin bleiben stehen. Ohne Hülle wertet systemd
+Backslashes aus. Darum den JSON-Wert immer in einfache Anführungszeichen setzen. Im Wert selbst darf dann kein
+einfaches Anführungszeichen stehen. Diese Regel steht in `systemd.exec(5)` unter `EnvironmentFile=`. Beim Bau ist sie
+nur dort gelesen, nicht am Rechner geprüft. Ob der Dienst den Wert so bekommt, zeigt `--stand` nach 3 e).
 
 ```
 MARKETING_VERTEILER_MARKEN='{"<marke>": {"kanaele": ["bluesky_post", "mastodon_post", "telegram_kanal_post", "discord_post", "devto_post", "linkedin_post", "youtube_post"], "link": "<link>", "schlagworte": [], "bild": "", "newsletter_vorlage": ""}}'
@@ -174,36 +202,35 @@ MARKETING_VERTEILER=an
 ```
 
 Die Liste `kanaele` hält nur die Kanäle, die in b) verbunden sind. `bild` bleibt leer bis Abschnitt 5,
-`newsletter_vorlage` leer bis Abschnitt 4. Auf der VM die Zeilen so setzen (mit `sudo`, wenn die Datei dem Dienst
-gehört), je Name zuerst die alte Zeile löschen:
+`newsletter_vorlage` leer bis Abschnitt 4. Die Zeilen so setzen (mit `sudo`, wenn die Datei dem Dienst gehört), je
+Name zuerst die alte Zeile löschen:
 
 ```
 sed -i -e '/^MARKETING_VERTEILER_MARKEN=/d' -e '/^MARKETING_VERTEILER_AB=/d' -e '/^MARKETING_VERTEILER_TAG_JE_MARKE=/d' -e '/^MARKETING_VERTEILER=/d' <marketing-umgebung-vm>
 ```
 
-Danach die vier Zeilen oben mit einem Editor anhängen. Am PC dasselbe nach der Anleitung des PC-Betriebs.
+Danach die vier Zeilen oben mit einem Editor auf der VM anhängen. Am PC wird nichts gesetzt.
 
-**d) Wert prüfen, bevor die API ihn liest** (liest nur). Am PC im `<marketing-checkout-pc>`; den Wert zwischen den
-einfachen Anführungszeichen über stdin geben:
+**d) Wert prüfen, bevor die API ihn liest** (liest nur). In einem Checkout mit `<commit>` den Wert zwischen den
+einfachen Anführungszeichen über stdin geben. Die Ausgabe zeigt nur Namen und Zählungen:
 
 ```
-<python> -c "import sys; from spaces.marketing.claw import kanaele; m = kanaele.marken_lesen(sys.stdin.read()); print({k: (v.kanaele, v.link, v.bild, v.newsletter_vorlage) for k, v in m.items()})"
+<python> -c "import sys; from spaces.marketing.claw import kanaele; m = kanaele.marken_lesen(sys.stdin.read()); print({k: {'kanaele': len(v.kanaele), 'link': bool(v.link), 'bild': bool(v.bild), 'newsletter_vorlage': bool(v.newsletter_vorlage)} for k, v in m.items()})"
 ```
 
-Erwartung: genau `<marke>`, mit allen gewünschten Kanälen und dem Link. Eine leere Ausgabe `{}` oder ein fehlender
-Kanal heißt: unlesbares JSON, unbekannter Kanal oder ein Link ohne `https://`. Der Verteiler täte dann für diese
-Marke nichts.
+Erwartung: genau `<marke>`, `kanaele` gleich der Zahl der in b) verbundenen Kanäle, `link` `True`. Eine leere
+Ausgabe `{}` oder eine kleinere Zahl heißt: unlesbares JSON, unbekannter Kanal oder ein Link ohne `https://`. Der
+Verteiler täte dann für diese Marke nichts.
 
-**Was der Dienst wirklich liest:** ungeprüft, beim Ausrollen am Verhalten prüfen. Es gibt keine Statusroute, die
-nur zählt und keine Werte zeigt. `GET /stuecke` und `GET /kalender/faellig` geben Inhalte aus. Am Verhalten heißt:
-Nach 3 e) zeigt das Log des Arbeiters beim ersten fertigen Stück eine Zeile „Abgegeben: …“ für die eingetragenen
-Kanäle. Bleibt es trotz eines fertigen Stücks nach dem Stichtag bei leeren Runden, hat der Dienst den Wert nicht
-(siehe den Absatz zum PC in 3 c).
+**e) API auf der VM neu starten:** `ssh <vm> "sudo systemctl restart marketing-api"`. Die API am PC und den
+Arbeiter nicht neu starten: Beide brauchen keine neue Einstellung.
 
-**e) API neu starten**, wie in Abschnitt 1 (VM: `sudo systemctl restart marketing-api`; PC: wie 1 a) Punkt 2). Den
-Arbeiter nicht neu starten: Er braucht keine neue Einstellung.
+**Prüfen** (liest nur): zuerst `--stand` wie in 0). Erwartung: `"verteiler": "an"`, `"stichtag": true`,
+`"tag_je_marke": 3`, `"marken_gesetzt": true` und unter `"marken"` genau `<marke>` mit derselben Zahl `kanaele` wie in
+d) und `"link": true`. `"marken_gesetzt": true` mit `"marken": {}` heißt: Die Datei hat die Zeile, aber der Dienst
+kann den Wert nicht lesen, meist wegen der Anführungszeichen (3 c). Dann den Rückweg nehmen.
 
-**Prüfen** (liest nur): Bis zum ersten fertigen Stück nach dem Stichtag geschieht nichts. Im Log des Arbeiters steht
+Danach geschieht bis zum ersten fertigen Stück nach dem Stichtag nichts. Im Log des Arbeiters steht
 je Kanal eine Zeile „Abgegeben: art=… kennung=… kanal=…“ (oder „Abgabe ohne Auftrag (…)“), nie ein Text. Auf dem
 Mini-PC:
 
@@ -215,12 +242,13 @@ printf '%s\n' "SELECT kanal, status, left(quelle, 60) AS quelle, created_at FROM
 (`GET /api/versandauftraege?status=abgelehnt`). Eigene Reel-Aufträge werden `fertig`, sobald Sales jeden ihrer
 Versandaufträge angenommen oder abgelehnt hat (`POST aufraeumen` in jedem Takt).
 
-**Rückweg:** `MARKETING_VERTEILER` löschen oder auf `aus` und die API neu starten. Schon angelegte Versandaufträge
+**Rückweg:** in `<marketing-umgebung-vm>` `MARKETING_VERTEILER` löschen oder auf `aus`, die API auf der VM neu
+starten wie in 3 e), `--stand` zeigt `"verteiler": "aus"`. Schon angelegte Versandaufträge
 bleiben als Entwürfe bei Sales; dort ablehnen, wer sie nicht will.
 
 ## 4. Kalender einschalten
 
-Eigenes Wort. Erst nach dem beobachteten Tag aus Abschnitt 3. Nur an `<api-arbeiter>`.
+Eigenes Wort. Erst nach dem beobachteten Tag aus Abschnitt 3. Nur auf der VM, in `<marketing-umgebung-vm>`.
 
 **Was dann geschieht:** Fällig ist ein bestätigter Eintrag von heute oder den zwei Tagen davor, mit laufender oder
 geplanter Kampagne einer eingetragenen Marke. Was mit ihm geschieht, hängt an seiner Art:
@@ -253,20 +281,21 @@ printf '%s\n' "SELECT p.datum, p.art, p.status, p.inhalt IS NOT NULL AS mit_inha
 Die Liste geht an den Betreiber. Was nicht automatisch hergestellt werden soll, verschiebt er vorher oder setzt es
 auf `vorschlag`.
 
-**b) Setzen:** in `<umgebung-arbeiter>` `MARKETING_KALENDER=an` (alte Zeile vorher löschen wie in 3 c). Wahlweise
+**b) Setzen:** in `<marketing-umgebung-vm>` `MARKETING_KALENDER=an` (alte Zeile vorher löschen wie in 3 c). Wahlweise
 in `MARKETING_VERTEILER_MARKEN` bei der Marke `"newsletter_vorlage": "<name der vorlage>"`: eine freigegebene Vorlage
 aus `marketing.newsletter_vorlagen`, die der Marke gehört oder für alle ist (dieselbe Prüfung wie „Aus Vorlage“ im
-Pult). Dann den Wert wie in 3 d) prüfen und die API neu starten
-wie in 3 e).
+Pult). Dann den Wert wie in 3 d) prüfen und die API auf der VM neu starten wie in 3 e).
 
-**Prüfen** (liest nur): Im Log des Arbeiters Zeilen „Kalender ausgefuehrt: …“ bzw. „Kalender vermerkt (…)“ mit Art
+**Prüfen** (liest nur): `--stand` wie in 3 0) zeigt `"kalender": "an"` und, wenn gesetzt, bei der Marke
+`"newsletter_vorlage": true`. Im Log des Arbeiters Zeilen „Kalender ausgefuehrt: …“ bzw. „Kalender vermerkt (…)“ mit Art
 und Kennung, nie Titel oder Notiz. Auf dem Mini-PC:
 
 ```
 printf '%s\n' "SELECT datum, art, status, inhalt IS NOT NULL AS mit_inhalt, right(notiz, 80) AS notiz_ende FROM marketing.kampagnen_plan WHERE mandant = '<marke>' AND geaendert_am > now() - interval '1 day' ORDER BY geaendert_am DESC;" | <psql>
 ```
 
-**Rückweg:** `MARKETING_KALENDER` löschen oder auf `aus`, API neu starten. Erledigte Einträge, angelegte Entwürfe
+**Rückweg:** in `<marketing-umgebung-vm>` `MARKETING_KALENDER` löschen oder auf `aus`, die API auf der VM neu starten,
+`--stand` zeigt `"kalender": "aus"`. Erledigte Einträge, angelegte Entwürfe
 und Vermerke bleiben. Ein schon eingereichter Newsletter bleibt eingereicht; ein Mensch kann ihn im Pult
 zurückziehen. Danach reicht der Kalender ihn nie wieder ein.
 
@@ -320,14 +349,15 @@ wie vorher. `verify_122` legt in der Probe eine eigene Probe-Marke `probe_122` a
 Erfolg: letzte Zeile von 122 `COMMIT`. `verify_122` endet ohne `ERROR` mit `ROLLBACK`. „Stand lesen“ zeigt
 `ohne_122` `f`. 122 ist wiederholbar (benennt die Hülle aus 080 nur beim ersten Mal um).
 
-**e) `bild` setzen:** in `MARKETING_VERTEILER_MARKEN` bei der Marke `"bild": "1:1"` oder `"4:5"`, Wert prüfen wie in
-3 d), API neu starten wie in 3 e). Ab dann wird aus einem Eintrag `post` ein Bildbeitrag: ein Inhalt `art = 'post'`
+**e) `bild` setzen:** in `<marketing-umgebung-vm>`, in `MARKETING_VERTEILER_MARKEN` bei der Marke `"bild": "1:1"` oder
+`"4:5"`. Den Wert prüfen wie in 3 d), die API auf der VM neu starten wie in 3 e). `--stand` zeigt bei der Marke
+`"bild": true`. Ab dann wird aus einem Eintrag `post` ein Bildbeitrag: ein Inhalt `art = 'post'`
 und ein Bildauftrag für den Bild-Arbeiter. Danach verteilt der Verteiler Bild und Text. Das Bild geht nur mit, wenn
 `marketing.medien_mandant` es der Marke zuordnet oder es gemeinsam ist.
 
 **Rückweg** (eigenes Wort):
 
-- erst `bild` wieder leer, API neu starten;
+- erst `bild` in `<marketing-umgebung-vm>` wieder leer, die API auf der VM neu starten, `--stand` zeigt `"bild": false`;
 - dann `<psql> < spaces/marketing/db/rueckweg/122_bildbeitrag_zurueck.sql`. Die Hülle aus 122 und
   `verteiler_bildbeitrag_anlegen` fallen weg, die Hülle aus 080 heißt wieder `pult_bild_einsetzen`.
   - Noch wartende oder laufende Bildaufträge von Bildbeiträgen werden `verworfen`.
@@ -345,15 +375,17 @@ Schalter legt `kalender/{id}/video` einen eigenen Reel-Auftrag im Auftragsbuch a
 `eingabe.plan` = Eintrag). Es gelten die Tagesgrenzen des Auftragsbuchs. Der Auftrags-Arbeiter macht das Reel,
 danach verteilt der Verteiler es. Nie entsteht dabei ein Werkbank-Auftrag.
 
-**Setzen:** in `<umgebung-arbeiter>` `MARKETING_BESTELLEN=an`, API neu starten.
+**Setzen:** in `<marketing-umgebung-vm>` `MARKETING_BESTELLEN=an`, die API auf der VM neu starten wie in 3 e). Am PC
+nichts setzen: `kalender/{id}/video` ruft der Arbeiter auf der VM.
 
-**Prüfen** (liest nur):
+**Prüfen** (liest nur): `--stand` wie in 3 0) zeigt `"bestellen": "an"`. Auf dem Mini-PC:
 
 ```
 printf '%s\n' "SELECT a.id, a.stand, a.art, a.mandant, a.geaendert FROM auftrag.auftraege a WHERE a.eingabe ? 'plan' ORDER BY a.geaendert DESC LIMIT 10;" | <psql>
 ```
 
-**Rückweg:** `MARKETING_BESTELLEN` löschen oder auf `aus`, API neu starten. Schon angelegte Reel-Aufträge laufen
+**Rückweg:** in `<marketing-umgebung-vm>` `MARKETING_BESTELLEN` löschen oder auf `aus`, die API auf der VM neu
+starten, `--stand` zeigt `"bestellen": "aus"`. Schon angelegte Reel-Aufträge laufen
 im Auftragsbuch zu Ende.
 
 ## 7. Ganz zurück
@@ -369,8 +401,9 @@ Inhalte, Vermerke und erledigte Einträge bleiben stehen.
 - Wie Sales die Entwürfe je Kanal anzeigt und ob jeder Kanal die Längen aus `claw/kanaele.py` annimmt.
 - Die Chat-Runde des Kalenders mit dem echten Chat-Arbeiter und Modell, und ob ihr Ergebnis die Schönheitsprüfung
   besteht.
-- Der Wert `MARKETING_VERTEILER_MARKEN` in der echten Umgebungsdatei (Anführungszeichen, siehe 3 c), und ob der
-  Dienst am PC ihn überhaupt bekommt (3 c, 3 d).
+- Wie systemd die Anführungszeichen in `~/marketing-api.env` behandelt (3 c): aus `systemd.exec(5)`, nicht am
+  Rechner geprüft. Den Beleg liefert `--stand` nach 3 e).
+- Ob `marketing-api` auf der VM ein Access-Log ins Journal schreibt (3 0). Ohne das bleibt nur `--stand` als Beleg.
 - **Offen (Behebungsrunde):** Zwei gleichzeitige Abgaben desselben Stücks auf denselben Kanal können zwei
   Versandaufträge anlegen. Die Sperre der Marke müsste als eigene Anweisung vor der Abgabe in derselben Transaktion
   stehen. Der DB-Helfer (`sync/_db.query_via_docker`) führt aber nur eine Anweisung im Autocommit aus. Belegt ist das

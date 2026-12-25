@@ -81,6 +81,9 @@ class VerteilerApi(_Api):
     """Die Verteiler- und Kalender-Routen der Marketing-API (api/verteiler.py), gleicher Schluessel und Weg."""
     PRAEFIX = "/api/verteiler/arbeiter"
 
+    def stand(self) -> dict:
+        return self._anfrage("GET", "/stand")
+
     def stuecke(self, limit: int = 5) -> list[dict]:
         return self._anfrage("GET", f"/stuecke?limit={int(limit)}").get("stuecke") or []
 
@@ -578,5 +581,23 @@ def main() -> None:
         time.sleep(TAKT_S)
 
 
+def stand_zeigen() -> int:
+    """`--stand`: GET /stand mit Adresse und Schluessel dieses Arbeiters. Belegt, welche API der Arbeiter meint und
+    was sie liest; druckt nur, was die Route liefert (Namen und Zaehlungen), nie Adresse oder Schluessel."""
+    umgebung_laden()
+    basis, schluessel = os.environ.get("MARKETING_BILD_URL", ""), os.environ.get("MARKETING_BILD_KEY", "")
+    if not basis or not schluessel:
+        print("MARKETING_BILD_URL/MARKETING_BILD_KEY fehlen")
+        return 2
+    try:
+        print(json.dumps(VerteilerApi(basis, schluessel).stand(), ensure_ascii=False, sort_keys=True))
+    except ApiFehler as e:
+        print(f"API-Fehler {e.code}")
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--stand"]:
+        raise SystemExit(stand_zeigen())
     main()

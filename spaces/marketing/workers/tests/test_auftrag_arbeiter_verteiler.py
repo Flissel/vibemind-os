@@ -615,3 +615,18 @@ def test_verteiler_runde_ersatz_anderer_arten_bleibt_wie_er_ist():
     vapi = Vapi([st])
     runde(vapi, Claude(Exception("Tuer aus")))
     assert "bluesky_post" in vapi.abgaben()                         # Kalender-Notiz eines Menschen, kein Modelltext
+
+
+def test_stand_fragt_die_api_des_arbeiters(monkeypatch, capsys):
+    """Zweite Behebungsrunde: `python -m spaces.marketing.workers.auftrag_arbeiter --stand` fragt mit Adresse und
+    Schluessel des Arbeiters GET /stand und druckt nur, was die Route liefert (Namen und Zaehlungen)."""
+    gefragt = []
+    monkeypatch.setattr(aa, "umgebung_laden", lambda: None)
+    monkeypatch.setenv("MARKETING_BILD_URL", "https://127.0.0.1:1")
+    monkeypatch.setenv("MARKETING_BILD_KEY", "k")
+    monkeypatch.setattr(aa.VerteilerApi, "_anfrage", lambda self, methode, pfad, rumpf=None:
+                        gefragt.append((self.PRAEFIX + pfad, methode)) or {"verteiler": "aus", "marken": {}})
+    assert aa.stand_zeigen() == 0
+    assert gefragt == [("/api/verteiler/arbeiter/stand", "GET")]
+    aus = capsys.readouterr().out
+    assert '"verteiler": "aus"' in aus and "k" not in aus.replace("marken", "").replace("verteiler", "")

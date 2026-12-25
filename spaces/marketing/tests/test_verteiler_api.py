@@ -783,3 +783,34 @@ def test_stuecke_nur_verworfene_endet_nach_endlich_vielen_abfragen(db, c, nur, m
     db.sql.clear()
     db.antworten = _seiten(_kaputte_teaser(23))                   # kurze letzte Seite: dort ist Schluss
     assert stuecke(c).json() == {"stuecke": []} and len(db.sql) == 3
+
+
+# ---------------------------------------------------------------- Behebungsrunde 2/3: Stand ohne Werte
+
+def test_stand_ohne_schluessel_401(db, c):
+    r = c.get("/api/verteiler/arbeiter/stand")
+    assert r.status_code == 401 and db.sql == []
+
+
+def test_stand_zeigt_nur_namen_und_zaehlungen(db, c, monkeypatch):
+    """Was der Dienst wirklich liest, ohne einen Wert von MARKETING_VERTEILER_MARKEN (Link, Schlagworte, Vorlage)
+    zu zeigen: Schalter an/aus, ob ein Stichtag gilt, die Tagesgrenze, je Marke die Zahl der Kanaele und ja/nein."""
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(
+        {"marke-a": {"kanaele": ["bluesky_post", "mastodon_post"], "link": "https://example.invalid/geheim",
+                     "schlagworte": ["#wort"], "bild": "1:1", "newsletter_vorlage": "vorlage-x"}}))
+    monkeypatch.setenv("MARKETING_VERTEILER_TAG_JE_MARKE", "3")
+    monkeypatch.setenv("MARKETING_KALENDER", "aus")
+    r = c.get("/api/verteiler/arbeiter/stand", headers=B)
+    assert r.status_code == 200 and db.sql == []
+    assert r.json() == {"verteiler": "an", "kalender": "aus", "bestellen": "aus", "stichtag": True,
+                        "tag_je_marke": 3, "marken_gesetzt": True,
+                        "marken": {"marke-a": {"kanaele": 2, "link": True, "schlagworte": 1, "bild": True,
+                                               "newsletter_vorlage": True}}}
+    for wert in ("example.invalid", "#wort", "1:1", "vorlage-x", "bluesky"):
+        assert wert not in r.text
+
+
+def test_stand_unlesbare_marken_gesetzt_aber_leer(db, c, monkeypatch):
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", "{kaputt")
+    j = c.get("/api/verteiler/arbeiter/stand", headers=B).json()
+    assert j["marken_gesetzt"] is True and j["marken"] == {}

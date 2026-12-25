@@ -693,6 +693,21 @@ def _offen(st: dict) -> list[tuple[str, bool]]:
     return [(k, mit) for k, mit in passend if k not in belegt]
 
 
+@router.get("/stand")
+def stand(x_bild_key: str | None = Header(None)):
+    """Was diese API gerade aus ihrer Umgebung liest - nur Namen und Zaehlungen, nie ein Wert aus
+    MARKETING_VERTEILER_MARKEN (kein Link, keine Schlagworte, keine Vorlage, keine Kanalnamen). Fuer die Ausroll-Liste:
+    belegt, dass der Arbeiter diese API meint und welche Marken sie lesbar findet. Liest keine Datenbank."""
+    _bild_schluessel(x_bild_key)
+    return {"verteiler": "an" if verteiler_an() else "aus", "kalender": "an" if kalender_an() else "aus",
+            "bestellen": "an" if kostenschalter.an() else "aus", "stichtag": stichtag() is not None,
+            "tag_je_marke": tag_je_marke(),
+            "marken_gesetzt": bool(os.environ.get("MARKETING_VERTEILER_MARKEN", "").strip()),
+            "marken": {n: {"kanaele": len(m.kanaele), "link": bool(m.link), "schlagworte": len(m.schlagworte),
+                           "bild": bool(m.bild), "newsletter_vorlage": bool(m.newsletter_vorlage)}
+                       for n, m in sorted(marken().items())}}
+
+
 @router.get("/stuecke")
 def stuecke(limit: int = Query(1, ge=1, le=10), x_bild_key: str | None = Header(None)):
     """Hoechstens `limit` fertige Stuecke mit allem, was der Arbeiter braucht, und der Liste der NOCH OFFENEN
