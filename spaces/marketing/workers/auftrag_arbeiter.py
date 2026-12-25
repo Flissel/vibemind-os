@@ -248,7 +248,8 @@ def ein_durchlauf(api, fragen=shim_fragen, warte=time.sleep, jetzt=time.monotoni
 # ---------------------------------------------------------------- Verteiler (Kanaele beliefern, Spec 7.4)
 
 STUECKE_JE_RUNDE = 5          # so viele Stuecke liest eine Runde, um eins mit nicht gemerkten Kanaelen zu finden
-FESTE_GRUENDE = ("aus", "unbekannt", "kanal_nicht_erlaubt", "zu_lang", "schon_da", "tagesgrenze", "offen")
+FESTE_GRUENDE = ("aus", "unbekannt", "kanal_nicht_erlaubt", "zu_lang", "schon_da", "tagesgrenze", "offen",
+                 "fremder_link", "ki_zeile_fehlt")
 # (Tag, Art, Kennung, Kanal): Absagen der API fuer heute gemerkt (7.9) - kein neuer Versuch bis morgen oder bis
 # zum Neustart des Arbeiters. Nur der eine Arbeiter schreibt hier, ein Durchlauf zur Zeit.
 GEMERKT: set[tuple[str, str, str, str]] = set()

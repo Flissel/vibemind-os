@@ -513,14 +513,14 @@ def test_einreichen_runde(antwort, erwartet):
 
 def test_verteiler_runde_fremder_link_im_modelltext_nimmt_ersatz():
     """Behebungsrunde 5: eine Modellantwort mit fremder URL oder @-Erwaehnung geht fuer diesen Kanal nie hinaus."""
-    antwort = json.dumps({"bluesky_post": {"nachricht": "Hier: https://example.invalid/fremd", "betreff": ""},
+    antwort = json.dumps({"bluesky_post": {"nachricht": "Hier: https://fremd.example.invalid/x", "betreff": ""},
                           "devto_post": {"nachricht": "Frag @jemand", "betreff": "Titel"}})
     vapi = Vapi([STUECK])
     assert runde(vapi, Claude(antwort, antwort)) == "verteilt"
     abgaben = vapi.abgaben()
     assert abgaben["bluesky_post"][0].startswith("Kurzer Ausgangstext.")
     assert abgaben["devto_post"][0].startswith("Ein langer Ausgangstext.")
-    assert not any("example.invalid/fremd" in n or "@jemand" in n for n, _ in abgaben.values())
+    assert not any("fremd.example.invalid/x" in n or "@jemand" in n for n, _ in abgaben.values())
 
 
 # ---------------------------------------------------------------- Behebungsrunde 8
@@ -630,3 +630,17 @@ def test_stand_fragt_die_api_des_arbeiters(monkeypatch, capsys):
     assert gefragt == [("/api/verteiler/arbeiter/stand", "GET")]
     aus = capsys.readouterr().out
     assert '"verteiler": "aus"' in aus and "k" not in aus.replace("marken", "").replace("verteiler", "")
+
+
+@pytest.mark.parametrize("grund", ["fremder_link", "ki_zeile_fehlt"])
+def test_verteiler_runde_inhaltsabsage_merkt_den_kanal_ohne_neuen_modellaufruf(grund, caplog):
+    """Haertung 1: die neue Absage der API wie die bestehenden - Kanal fuer heute gemerkt, kein Dauerversuch, kein
+    Modellaufruf je Takt; im Protokoll das feste Wort, nicht "db"."""
+    nein = {"ok": False, "grund": grund}
+    vapi = Vapi([STUECK], antworten={k["kanal"]: nein for k in STUECK["kanaele"]})
+    claude = Claude(MODELL)
+    with caplog.at_level("WARNING"):
+        runde(vapi, claude)
+    assert f"({grund})" in caplog.text
+    fragen = len(claude.fragen)
+    assert runde(vapi, claude) == "leer" and len(claude.fragen) == fragen == 1

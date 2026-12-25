@@ -405,7 +405,8 @@ def _zwei_sitzungen(pg, kennung: str, datei: str, mit_sperre: bool) -> str:
                    "im Autocommit aus; die Sperre als eigene Anweisung in derselben Transaktion geht damit nicht")
 def test_live_zwei_gleichzeitige_abgaben_ein_auftrag(pg):
     """So wie abgeben heute schreibt (eine Anweisung, keine Sperre davor): zwei Sitzungen legen ZWEI Auftraege an.
-    Wird der Helfer erweitert und abgeben nimmt die Sperre, faellt dieser Test um (strict) - dann Markierung weg."""
+    Wird der Helfer erweitert und abgeben nimmt die Sperre, faellt dieser Test um (strict) - dann Markierung weg.
+    Zwilling mit dem Index aus Migration 123: test_migration_123.test_123_zwei_gleichzeitige_abgaben_ein_auftrag."""
     assert _zwei_sitzungen(pg, "0123abcd-9999-9999-9999-99999999aa01", "vid-0123abcd-gleich-a.mp4", False) == "1"
 
 
@@ -434,3 +435,84 @@ def test_live_verworfene_aeltere_reels_halten_das_neue_nicht_auf(pg, api, monkey
     medien_mandant.zuordnen([f"vid-{neu[:8]}-x.mp4"], "marke_a")
     gefunden = [s["kennung"] for s in api.get("/api/verteiler/arbeiter/stuecke?limit=10").json()["stuecke"]]
     assert gefunden == [neu]
+
+
+# ---------------------------------------------------------------- Haertung 3: Einreichen an die gepruefte Fassung
+
+def _kalender_newsletter_bereit(pg, api, monkeypatch, titel: str) -> tuple[str, str]:
+    """Ein Kalender-Newsletter, dessen Chat-Runde mit Fassung 2 (Bild gefuellt) fertig ist: bereit zum Einreichen."""
+    from spaces.marketing.api import verteiler as v
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(
+        {"marke_a": {"kanaele": ["bluesky_post"], "newsletter_vorlage": "probe-vorlage"}}))
+    pg.roh(_eintrag(titel, art="newsletter", notiz="Was drinstehen soll"))
+    pid = _pid(pg, titel)
+    dok = json.dumps(kanaele.bildbeitrag_dokument(titel, "Alles neu.", "1:1")).replace("'", "''")
+    _probe_anlegen(pg, dok)
+    monkeypatch.setattr(v._pult, "newsletter_anlegen", _anlegen_ueber_huelle(v, "probe-vorlage", "marke_a"))
+    i = api.post(f"/api/verteiler/arbeiter/kalender/{pid}/newsletter").json()["inhalt"]
+    gefuellt = json.loads(dok.replace("''", "'"))
+    for b in gefuellt.values():
+        if isinstance(b, dict) and b.get("type") == "Image":
+            b["data"]["props"]["url"] = "medien:nl-0123abcd-bild.jpg"
+    pg.roh(_fassung_sql(v, i, 2, gefuellt))
+    pg.roh(f"UPDATE marketing.chat_auftraege SET status = 'fertig', fassung_vorher = 1, fassung_nachher = 2 "
+           f"WHERE inhalt = '{i}';")
+    return i, pid
+
+
+def _fassung_sql(v, i: str, n: int, dok: dict) -> str:
+    return ("INSERT INTO marketing.inhalt_fassungen (inhalt, fassung, felder, layout, layout_fassung, urheber, format, "
+            f"bloecke) SELECT inhalt, {n}, felder, layout, layout_fassung, 'agent', format, "
+            f"{v.lit(json.dumps(dok))}::jsonb FROM marketing.inhalt_fassungen WHERE inhalt = '{i}' AND fassung = 1;")
+
+
+def test_live_einreichen_neue_fassung_nach_der_pruefung_wird_nicht_eingereicht(pg, api, monkeypatch):
+    """Zwischen Schoenheitspruefung und Einreichen entsteht Fassung 3: eingereicht wird nicht (die gepruefte Fassung
+    ist nicht mehr die hoechste), kein Vermerk, der Inhalt bleibt Entwurf."""
+    from spaces.marketing.api import verteiler as v
+    i, pid = _kalender_newsletter_bereit(pg, api, monkeypatch, "Brief haertung eins")
+    echt = v.schoenheit.bloecke_pruefen
+
+    def pruefen_und_weiterschreiben(dok):
+        befunde = echt(dok)
+        pg.roh(_fassung_sql(v, i, 3, dok))           # ein Mensch schreibt waehrenddessen weiter
+        return befunde
+    monkeypatch.setattr(v.schoenheit, "bloecke_pruefen", pruefen_und_weiterschreiben)
+    r = api.post("/api/verteiler/arbeiter/kalender/einreichen").json()
+    assert r == {"ok": False, "grund": "nicht_faellig"}
+    assert pg.roh(f"SELECT status || '|' || coalesce(eingereichte_fassung::text, '-') FROM marketing.inhalte "
+                  f"WHERE id = '{i}';").strip() == "entwurf|-"
+    assert "Automatisch eingereicht" not in pg.roh(f"SELECT notiz FROM marketing.kampagnen_plan WHERE id = '{pid}';")
+
+
+def test_live_einreichen_neue_fassung_waehrend_der_anweisung_wird_nicht_eingereicht(pg, api, monkeypatch):
+    """Die engere Luecke: eine zweite Sitzung sperrt den Inhalt, schreibt Fassung 3 und gibt erst frei, waehrend die
+    Anweisung des Einreichens schon laeuft (pult_einreichen wartet auf die Sperre und saehe danach Fassung 3). Die
+    Anweisung prueft die Fassung, die pult_einreichen eingereicht haette, und faellt als Ganzes."""
+    import os
+    import subprocess
+    import tempfile
+    import time
+    from spaces.marketing.api import verteiler as v
+    i, pid = _kalender_newsletter_bereit(pg, api, monkeypatch, "Brief haertung zwei")
+    dok = json.loads(pg.roh(f"SELECT bloecke FROM marketing.inhalt_fassungen WHERE inhalt = '{i}' AND fassung = 2;"))
+    fd, name = tempfile.mkstemp(suffix=".sql", prefix="fassung_")
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"BEGIN;\nSELECT 1 FROM marketing.inhalte WHERE id = '{i}' FOR UPDATE;\n{_fassung_sql(v, i, 3, dok)}\n"
+                "SELECT pg_sleep(3);\nCOMMIT;\n")
+    env = {k: w for k, w in os.environ.items() if not k.startswith("PG")}
+    try:
+        zweite = subprocess.Popen([str(pg.p.psql), "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(pg.p.port),
+                                   "-U", "postgres", "-d", "postgres", "-X", "-q", "-tA", "-f", name],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                  env=env)
+        time.sleep(1.0)
+        r = api.post("/api/verteiler/arbeiter/kalender/einreichen").json()
+        zweite.communicate(timeout=60)
+    finally:
+        os.unlink(name)
+    assert r["ok"] is False and v.FASSUNG_GEWECHSELT.strip() in r["grund"]
+    assert pg.roh(f"SELECT max(fassung) FROM marketing.inhalt_fassungen WHERE inhalt = '{i}';").strip() == "3"
+    assert pg.roh(f"SELECT status || '|' || coalesce(eingereichte_fassung::text, '-') FROM marketing.inhalte "
+                  f"WHERE id = '{i}';").strip() == "entwurf|-"
+    assert "Automatisch eingereicht" not in pg.roh(f"SELECT notiz FROM marketing.kampagnen_plan WHERE id = '{pid}';")

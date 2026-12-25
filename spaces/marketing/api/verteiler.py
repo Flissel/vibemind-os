@@ -26,7 +26,7 @@ from spaces.marketing.api import kostenschalter, medien_mandant, seite_mail_dien
 from spaces.marketing.api import pult as _pult
 from spaces.marketing.api.bilder import _bild_schluessel, _bilddatei_name_ok, _im_ordner
 from spaces.marketing.api.pult import _lesen, _lesen_einer, _schreiben, lit, mit_formatsperre
-from spaces.marketing.claw import bildplaetze, bloecke_mjml, kanaele, schoenheit, seite, seite_mail
+from spaces.marketing.claw import auftrag_texte, bildplaetze, bloecke_mjml, kanaele, schoenheit, seite, seite_mail
 
 router = APIRouter(prefix="/api/verteiler/arbeiter")
 
@@ -173,6 +173,20 @@ def _ergebnis(roh) -> dict:
     if roh.get("ok") is True:
         return {"ok": True, "id": str(roh.get("id") or ""), "wiederholung": roh.get("wiederholung") is True}
     return {"ok": False, "grund": str(roh.get("grund") or "abgelehnt")[:300]}
+
+
+def _inhalt_absage(st: dict, nachricht: str, betreff: str) -> str | None:
+    """Inhaltsregeln am Server (Haertung 1): die API ist die Vertrauensgrenze, der Schluessel der Arbeiter ist
+    geteilt. Fuer jede Art, Nachricht und Betreff, gleich ob Modell oder Ersatz: kein fremder Link, keine Mail,
+    keine @-Erwaehnung (verglichen mit dem Link der Marke aus der Einstellung am Server, nie aus dem Rumpf); zeigt
+    das Stueck eine Person, muss die KI-Zeile als eigene Zeile in der Nachricht stehen."""
+    m = marken().get(str(st.get("marke") or ""))
+    link = m.link if m is not None else ""
+    if auftrag_texte.fremd(nachricht, link) or auftrag_texte.fremd(betreff, link):
+        return "fremder_link"
+    if st.get("zeigt_person") is True and kanaele.KI_ZEILE not in (z.strip() for z in nachricht.splitlines()):
+        return "ki_zeile_fehlt"
+    return None
 
 
 def _nein(grund: str) -> dict:
@@ -834,7 +848,7 @@ def abgeschlossen(payload: dict = Body(...), x_bild_key: str | None = Header(Non
 def abgeben(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
     """Rumpf {art, kennung, kanal, nachricht, betreff}. Ein Versandauftrag fuer genau diesen Kanal, wenn alles
     passt. Absagen sind 200 mit ok=false und festem Grund (aus, unbekannt, kanal_nicht_erlaubt, schon_da,
-    tagesgrenze) oder dem Grund der DB-Funktion; zu lange Texte 422, unbekanntes Stueck 404."""
+    tagesgrenze, fremder_link, ki_zeile_fehlt) oder dem Grund der DB-Funktion; zu lange Texte 422, unbekanntes Stueck 404."""
     _bild_schluessel(x_bild_key)
     if not verteiler_an():
         return _nein("aus")
@@ -851,13 +865,26 @@ def abgeben(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
     mit_medium = passend[kanal]
     nachricht = _text(payload, "nachricht", kanaele.grenze(kanal, mit_medium))
     betreff = _text(payload, "betreff", kanaele.KANAELE[kanal].titel_max or kanaele.BETREFF_MAX)
+    absage = _inhalt_absage(st, nachricht, betreff)
+    if absage:
+        return _nein(absage)
     grenze = tag_je_marke()
     if grenze <= 0:
         return _nein("tagesgrenze")
     medium = _medium(st)
     st["_datei"] = medium.name if (mit_medium and medium is not None) else ""
-    zeile = _schreiben(lambda: _abgeben_sql(st, kanal, nachricht, betreff, grenze))
+    try:
+        zeile = _schreiben(lambda: _abgeben_sql(st, kanal, nachricht, betreff, grenze))
+    except HTTPException as e:
+        # Migration 123: eine zweite gleichzeitige Abgabe scheitert am Index - das ist "schon da". Erkannt am Namen
+        # des Index, denn der Text der Meldung haengt an der Sprache des Servers. Ohne den Index aendert sich nichts.
+        if e.status_code == 422 and EINMAL_INDEX in str(e.detail):
+            return _nein("schon_da")
+        raise
     return _ergebnis(zeile.get("r"))
+
+
+EINMAL_INDEX = "versandauftraege_verteiler_einmal"   # db/123_verteiler_einmal.sql
 
 
 # ---------------------------------------------------------------- Kalender-Ausfuehrung (7.5)
@@ -1137,12 +1164,26 @@ def _einreichen_mit_vermerk_sql(i: str, n: int, plan: str, alt: str, neu: str, s
              f"ELSE marketing.pult_seite_einreichen({lit(i)}::uuid, {n}, {lit(KALENDER_VON)}) END AS fassung, "
              "false AS gesperrt) ")
     else:
+        # Haertung 3: pult_einreichen reicht die NEUESTE Fassung ein, nicht eine bestimmte. Darum vorher (Stand der
+        # Anweisung) die hoechste Fassung = n, und danach muss pult_einreichen genau n eingereicht haben - schrieb
+        # jemand waehrend der Anweisung (pult_einreichen wartet auf die Sperre des Inhalts und sieht danach die neue
+        # Fassung), bricht der Cast die ganze Anweisung ab: nichts eingereicht, kein Vermerk.
         fmt = _pult.neuestes_format_sql(i)
+        hoechste = f"(SELECT max(x.fassung) FROM marketing.inhalt_fassungen x WHERE x.inhalt = {lit(i)}::uuid)"
         e = (f"e AS (SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM p) THEN NULL WHEN {fmt} = 'seite' THEN NULL "
-             f"ELSE marketing.pult_einreichen({lit(i)}::uuid, {lit(KALENDER_VON)}) END AS fassung, "
-             f"coalesce({fmt} = 'seite', false) AS gesperrt) ")
+             f"WHEN {hoechste} IS DISTINCT FROM {int(n)} THEN NULL "
+             f"ELSE marketing.pult_einreichen({lit(i)}::uuid, {lit(KALENDER_VON)}) END AS roh, "
+             f"coalesce({fmt} = 'seite', false) AS gesperrt), "
+             f"g AS (SELECT CASE WHEN e.roh IS NULL OR e.roh = {int(n)} THEN e.roh "
+             f"ELSE ({lit(FASSUNG_GEWECHSELT)} || e.roh)::int END AS fassung, e.gesperrt FROM e) ")
+        return (p + e + "SELECT g.fassung, g.gesperrt, CASE WHEN g.fassung IS NOT NULL THEN (SELECT marketing."
+                f"plan_aendern(p.id, NULL, NULL, NULL, {lit(neu)}, NULL) FROM p) END AS s FROM g")
     return (p + e + "SELECT e.fassung, e.gesperrt, CASE WHEN e.fassung IS NOT NULL THEN (SELECT marketing."
             f"plan_aendern(p.id, NULL, NULL, NULL, {lit(neu)}, NULL) FROM p) END AS s FROM e")
+
+
+# Text des absichtlichen Cast-Fehlers (pult._db_grund gibt ihn als Grund weiter): keine eigene DB-Funktion noetig
+FASSUNG_GEWECHSELT = "Inzwischen gibt es eine neuere Fassung, nicht eingereicht: "
 
 
 def _notiz_setzen(plan: str, alt: str, satz: str) -> bool:
