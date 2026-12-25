@@ -585,15 +585,16 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
             if code is None and ueber is not None:
                 # Die Kanaele der Admins der uebergeordneten pflegt die uebergeordnete: dort liegt ihr Code.
                 code = speicher.kanal_code_nach_hash(ueber.id, hash_wert)
-        if code is None:
+        # Erst die Person, dann der Zustand des Codes: Der Schluessel eines anderen Teams erfaehrt so nicht,
+        # ob ein Code einer fremden Person abgelaufen oder verbraucht ist. Ein offener Code bleibt offen.
+        person = None if code is None else next(
+            (m for m in team_personen(o, t) if m.org_id == code.org_id and m.konto_kennung == code.konto_kennung),
+            None)
+        if code is None or person is None:
             raise _fehler(404, "Diesen Code gibt es nicht")
         jetzt = uhr()
         if code.verbraucht or code.gueltig_bis <= jetzt:
             raise _fehler(410, "Dieser Code gilt nicht mehr")
-        person = next((m for m in team_personen(o, t)
-                       if m.org_id == code.org_id and m.konto_kennung == code.konto_kennung), None)
-        if person is None:
-            raise _fehler(404, "Diesen Code gibt es nicht")       # der Code bleibt offen
         try:
             verknuepft = speicher.telegram_verknuepfen(code.org_id, code.id, code.konto_kennung, ein.kennung, jetzt)
         except GibtEsSchon:

@@ -97,6 +97,19 @@ def test_person_ausserhalb_des_teams_404_code_bleibt_offen(w):
     assert antwort.status_code == 200 and antwort.json() == {"konto": dora, "name": "dora@example.invalid"}
 
 
+def test_alter_code_ausserhalb_des_teams_404_wie_ein_frischer(w):
+    # Erst die Person, dann der Zustand des Codes: Der Schluessel eines anderen Teams erfaehrt nicht, ob ein
+    # Code abgelaufen oder verbraucht ist. Ben ist nur in laden1.
+    abgelaufen = code_fuer(w, w.ben)
+    w.zeit[0] += 901
+    verbraucht = code_fuer(w, w.ben)
+    assert einloesen(w, w.laden1, T1, verbraucht).status_code == 200
+    for code in (abgelaufen, verbraucht):
+        antwort = einloesen(w, w.laden2, T2, code, team="laden2")
+        assert antwort.status_code == 404 and antwort.json() == {"detail": "Diesen Code gibt es nicht"}
+    assert einloesen(w, w.laden1, T1, verbraucht).status_code == 410          # im eigenen Team weiter 410
+
+
 def test_admin_code_gilt_in_jedem_team(w):
     code = code_fuer(w, w.ada)
     antwort = einloesen(w, w.laden2, T1, code, team="laden2")
