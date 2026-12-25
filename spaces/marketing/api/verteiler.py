@@ -21,10 +21,12 @@ from typing import Callable
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query
 
-from spaces.marketing.api import medien_mandant
+from spaces.marketing.api import chat as _chat
+from spaces.marketing.api import kostenschalter, medien_mandant, seite_mail_dienst
+from spaces.marketing.api import pult as _pult
 from spaces.marketing.api.bilder import _bild_schluessel, _bilddatei_name_ok, _im_ordner
-from spaces.marketing.api.pult import _lesen, _lesen_einer, _schreiben, lit
-from spaces.marketing.claw import bildplaetze, bloecke_mjml, kanaele, seite, seite_mail
+from spaces.marketing.api.pult import _lesen, _lesen_einer, _schreiben, lit, mit_formatsperre
+from spaces.marketing.claw import bildplaetze, bloecke_mjml, kanaele, schoenheit, seite, seite_mail
 
 router = APIRouter(prefix="/api/verteiler/arbeiter")
 
@@ -38,13 +40,17 @@ TEXT_LANG_MAX = 1300                 # wie api/auftrag.TEXT_LANG_MAX
 KANDIDATEN_MAX = 10                  # so viele Stuecke je Art liest /stuecke hoechstens, um eins mit offenem Kanal
                                      # zu finden
 VERMERK_AUSGEFUEHRT = "Automatisch ausgefuehrt am {datum}"
+VERMERK_EINGEREICHT = "Automatisch eingereicht am {datum}"
 # Feste Saetze der Kalender-Ausfuehrung (7.5); nur diese landen in der Notiz eines Eintrags.
 VERMERKE: dict[str, str] = {
     "kostenschalter": "Wartet auf den Kosten-Schalter (MARKETING_BESTELLEN).",
     "nicht_automatisch": "Wird nicht automatisch ausgefuehrt.",
     "keine_vorlage": "Keine Newsletter-Vorlage fuer die Marke eingerichtet.",
     "bild_nicht_eingerichtet": "Bildbeitrag noch nicht eingerichtet (Migration 122).",
+    "schoenheit": "Schoenheitspruefung nicht bestanden, bitte von Hand einreichen.",
 }
+# Die Saetze, die der Arbeiter ueber POST /kalender/{pid}/vermerk setzen darf.
+VERMERKE_VOM_ARBEITER = ("kostenschalter", "nicht_automatisch", "keine_vorlage", "bild_nicht_eingerichtet")
 
 # Art -> Leser: Kennung -> Stueck aus der Datenbank oder None. Ein Stueck ist ein dict mit
 # art, kennung, marke, titel, texte {titel, text_lang, text_kurz}, medium ({name, art, bytes, dauer_s, hochkant}
@@ -197,8 +203,8 @@ def notiz_mit(notiz: str, satz: str) -> str | None:
 def _ohne_vermerke(notiz: str) -> str:
     """Notiz ohne die eigenen Vermerke - die gehen nie als Beitragstext hinaus."""
     feste = set(VERMERKE.values())
-    vorsatz = VERMERK_AUSGEFUEHRT.split("{", 1)[0]
-    zeilen = [z for z in (notiz or "").splitlines() if z.strip() not in feste and not z.strip().startswith(vorsatz)]
+    vorsaetze = tuple(v.split("{", 1)[0] for v in (VERMERK_AUSGEFUEHRT, VERMERK_EINGEREICHT))
+    zeilen = [z for z in (notiz or "").splitlines() if z.strip() not in feste and not z.strip().startswith(vorsaetze)]
     return "\n".join(zeilen).strip()
 
 
@@ -783,8 +789,10 @@ def _plan_id(pid: str) -> str:
 
 def _kalender_sql(limit: int) -> str:
     """Faellige Eintraege fuer die Kalender-Ausfuehrung: alle Arten ausser post von Marken ohne Bild (das ist der
-    Textbeitrag), nur ohne verknuepften Inhalt."""
-    return _plan_sql(KALENDER_ARTEN, limit, list(marken()), ausser_post_von=_marken_ohne_bild(), ohne_inhalt=True)
+    Textbeitrag), nur ohne verknuepften Inhalt und ohne den Vermerk "nicht automatisch" (die bleiben beim Menschen
+    und sollen die anderen nicht verdraengen)."""
+    sql = _plan_sql(KALENDER_ARTEN, limit, list(marken()), ausser_post_von=_marken_ohne_bild(), ohne_inhalt=True)
+    return sql.replace(" ORDER BY ", f" AND strpos(p.notiz, {lit(VERMERKE['nicht_automatisch'])}) = 0 ORDER BY ", 1)
 
 
 @router.get("/kalender/faellig")
@@ -846,3 +854,220 @@ def kalender_bild(pid: str, x_bild_key: str | None = Header(None)):
     if zeile.get("inhalt"):
         return {"ok": True, "inhalt": str(zeile["inhalt"])}
     return _nein("nicht_faellig")
+
+
+# ---------------------------------------------------------------- Kalender: Video (Task 6)
+
+def _video_sql(pid: str, marke: str, eingabe: dict, alt: str, neu: str | None) -> str:
+    """EINE Anweisung: noch faellig (wie gelesen, ohne Inhalt, Notiz unveraendert) und noch kein Auftrag mit
+    eingabe.plan = pid, dann auftrag.anlegen und plan_aendern(... 'erledigt' ...). `da` sieht den Stand VOR der
+    Anweisung (ein Auftrag aus einem frueheren Lauf), die CTE wird genau einmal ausgewertet."""
+    faellig = _plan_sql(("video",), 1, [marke], pid=pid, ohne_inhalt=True)
+    feld = lit(neu) if neu is not None else "NULL"
+    schon = f"EXISTS (SELECT 1 FROM auftrag.auftraege a WHERE a.eingabe->>'plan' = {lit(pid)})"
+    return (f"WITH n AS (SELECT (SELECT CASE WHEN {schon} THEN NULL ELSE "
+            f"auftrag.anlegen('marketing', 'marketing', {lit(marke)}, {lit(marke)}, 'reel', "
+            f"{lit(json.dumps(eingabe, ensure_ascii=False))}::jsonb) END "
+            f"FROM ({faellig}) f WHERE f.notiz = {lit(alt)}) AS a, {schon} AS da) "
+            "SELECT n.a::text AS auftrag, n.da, CASE WHEN n.a IS NOT NULL THEN "
+            f"marketing.plan_aendern({lit(pid)}::uuid, 'erledigt', NULL, NULL, {feld}, NULL) END AS s FROM n")
+
+
+@router.post("/kalender/{pid}/video")
+def kalender_video(pid: str, x_bild_key: str | None = Header(None)):
+    """Eintrag video -> eigener Reel-Auftrag im Auftragsbuch (Marketing an Marketing), Eintrag erledigt. NUR mit
+    Kosten-Schalter MARKETING_BESTELLEN=an - sonst kein SQL. Marke, Laden und Thema kommen aus dem Eintrag; die
+    Tagesgrenze des Auftragsbuchs kommt als Grund zurueck. Den Rest machen Auftrags-Arbeiter und Verteiler."""
+    _bild_schluessel(x_bild_key)
+    if not kalender_an():
+        return _nein("aus")
+    pid = _plan_id(pid)
+    if not kostenschalter.an():
+        return _nein("kostenschalter")
+    z = _lesen_einer(lambda: _plan_sql(("video",), 1, list(marken()), pid=pid, ohne_inhalt=True))
+    if not isinstance(z, dict) or z.get("mandant") not in marken():
+        return _nein("nicht_faellig")
+    marke, alt = str(z["mandant"]), str(z.get("notiz") or "")
+    titel, notiz = str(z.get("titel") or "").strip(), _ohne_vermerke(alt)
+    thema = kanaele.kuerzen("\n".join(t for t in (titel, notiz) if t), 300)    # auftrag_texte.THEMA_MAX
+    eingabe = {"thema": thema, "notiz": notiz, "plan": pid}
+    neu = notiz_mit(alt, VERMERK_AUSGEFUEHRT.format(datum=_datum_heute()))
+    try:
+        zeile = _schreiben(lambda: _video_sql(pid, marke, eingabe, alt, neu))
+    except HTTPException as e:
+        if e.status_code != 422:
+            raise
+        return _nein(str(e.detail)[:300])                    # etwa die Tagesgrenze des Auftragsbuchs
+    if zeile.get("auftrag"):
+        return {"ok": True, "auftrag": str(zeile["auftrag"])}
+    return _nein("schon_da" if zeile.get("da") is True else "nicht_faellig")
+
+
+# ---------------------------------------------------------------- Kalender: Newsletter (Task 6)
+
+def _newsletter_auftrag(z: dict) -> str:
+    """Fester Satz fuer die eine Chat-Runde; Titel, Kampagne, Kernbotschaft und Notiz kommen aus dem Eintrag."""
+    teile = [f'Schreibe diesen Newsletter fuer den Kampagnen-Eintrag "{str(z.get("titel") or "").strip()}".']
+    for name, wert in (("Kampagne", z.get("kampagne")), ("Kernbotschaft", z.get("kernbotschaft")),
+                       ("Notiz", _ohne_vermerke(str(z.get("notiz") or "")))):
+        if str(wert or "").strip():
+            teile.append(f"{name}: {str(wert).strip()}")
+    teile.append("Behalte Aufbau und Gestaltung der Vorlage bei und fuelle alle Texte passend aus.")
+    return kanaele.kuerzen("\n".join(teile), _chat.NACHRICHT_MAX)
+
+
+@router.post("/kalender/{pid}/newsletter")
+def kalender_newsletter(pid: str, x_bild_key: str | None = Header(None)):
+    """Eintrag newsletter -> neuer Entwurf aus der Vorlage der Marke, Eintrag erledigt und verknuepft, dann eine
+    Chat-Runde. Verknuepft wird VOR der Chat-Runde (Sicherung: kampagnen_plan.inhalt IS NULL), damit ein
+    Neustart nie einen zweiten Entwurf anlegt. Einreichen macht /kalender/einreichen, freigeben nur ein Mensch."""
+    _bild_schluessel(x_bild_key)
+    if not kalender_an():
+        return _nein("aus")
+    pid = _plan_id(pid)
+    z = _lesen_einer(lambda: _plan_sql(("newsletter",), 1, list(marken()), pid=pid))
+    m = marken().get(str((z or {}).get("mandant") or "")) if isinstance(z, dict) else None
+    if m is None:
+        return _nein("nicht_faellig")
+    if z.get("inhalt"):
+        return _nein("schon_da")
+    if not m.newsletter_vorlage:
+        return _nein("keine_vorlage")
+    marke, alt = str(z["mandant"]), str(z.get("notiz") or "")
+    try:
+        i = _pult.newsletter_anlegen(m.newsletter_vorlage, str(z.get("titel") or "").strip(), marke)
+    except HTTPException as e:
+        if e.status_code not in (409, 422):
+            raise
+        return _nein("keine_vorlage")                        # Vorlage fehlt, ist nicht freigegeben oder passt nicht
+    neu = notiz_mit(alt, VERMERK_AUSGEFUEHRT.format(datum=_datum_heute()))
+    feld = lit(neu) if neu is not None else "NULL"
+    zeile = _schreiben(lambda:
+        "SELECT CASE WHEN p.inhalt IS NULL AND p.status IN ('geplant', 'verschoben') "
+        f"AND p.notiz = {lit(alt)} THEN marketing.plan_aendern(p.id, 'erledigt', NULL, NULL, {feld}, "
+        f"{lit(i)}::uuid) END AS s FROM marketing.kampagnen_plan p WHERE p.id = {lit(pid)}::uuid")
+    if not zeile.get("s"):
+        return _nein("schon_da")                             # inzwischen verknuepft; der neue Entwurf bleibt liegen
+    _chat._chat_senden(i, _newsletter_auftrag(z), {"von": "kalender", "plan": pid})
+    return {"ok": True, "inhalt": i}
+
+
+# ---------------------------------------------------------------- Kalender: Vermerk (Task 6)
+
+@router.post("/kalender/{pid}/vermerk")
+def kalender_vermerk(pid: str, payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """Rumpf {satz}: einer der festen Saetze (VERMERKE_VOM_ARBEITER) einmal an die Notiz eines faelligen Eintrags.
+    Freier Text 422. Der Stand bleibt; der Mensch sieht, warum nichts geschah."""
+    _bild_schluessel(x_bild_key)
+    satz = payload.get("satz") if isinstance(payload, dict) else None
+    if not isinstance(satz, str) or satz not in VERMERKE_VOM_ARBEITER:
+        raise HTTPException(422, "Unbekannter Vermerk")
+    if not kalender_an():
+        return _nein("aus")
+    pid = _plan_id(pid)
+    z = _lesen_einer(lambda: _plan_sql(KALENDER_ARTEN, 1, list(marken()), pid=pid, mit_grenze=False,
+                                       ohne_inhalt=True))
+    if not isinstance(z, dict):
+        return _nein("nicht_faellig")
+    alt = str(z.get("notiz") or "")
+    neu = notiz_mit(alt, VERMERKE[satz])
+    if neu is None:
+        return _nein("schon_da")
+    zeile = _schreiben(lambda: _vermerk_sql(pid, alt, neu))
+    return {"ok": True} if zeile.get("s") else _nein("nicht_faellig")
+
+
+def _vermerk_sql(pid: str, alt: str, neu: str) -> str:
+    return ("SELECT CASE WHEN p.status IN ('geplant', 'verschoben') "
+            f"AND p.notiz = {lit(alt)} THEN marketing.plan_aendern(p.id, NULL, NULL, NULL, {lit(neu)}, NULL) END AS s "
+            f"FROM marketing.kampagnen_plan p WHERE p.id = {lit(pid)}::uuid")
+
+
+# ---------------------------------------------------------------- Kalender: Newsletter einreichen (Task 6)
+
+KALENDER_VON = "kalender"         # so steht es als Einreicher in marketing.inhalte - kein Mensch, kein Name
+
+
+def _einreichen_sql() -> str | None:
+    """Hoechstens ein Newsletter, den die Kalender-Ausfuehrung angelegt hat und dessen Chat-Runde fertig ist: noch
+    Entwurf, nie eingereicht, keine Rueckmeldung, keine laufende Runde, und die NEUESTE Fassung ist die der
+    Kalender-Runde (hat ein Mensch weitergeschrieben, reicht der Mensch ein). Der Eintrag traegt noch keinen der
+    Vermerke "eingereicht" oder "Schoenheitspruefung nicht bestanden" (ein Mensch hat vielleicht zurueckgezogen)."""
+    namen = _marken_liste(marken())
+    if not namen:
+        return None
+    vorsatz = VERMERK_EINGEREICHT.split("{", 1)[0].strip()
+    return ("SELECT i.id::text AS id, i.mandant, p.id::text AS plan, p.notiz, f.fassung, f.format, f.bloecke "
+            "FROM marketing.inhalte i JOIN marketing.kampagnen_plan p ON p.inhalt = i.id "
+            "JOIN LATERAL (SELECT x.fassung, x.format, x.bloecke FROM marketing.inhalt_fassungen x "
+            "WHERE x.inhalt = i.id ORDER BY x.fassung DESC LIMIT 1) f ON true "
+            "WHERE i.art = 'newsletter' AND i.status = 'entwurf' AND i.eingereicht_am IS NULL "
+            f"AND p.art = 'newsletter' AND p.status = 'erledigt' AND i.mandant IN {namen} "
+            f"AND strpos(p.notiz, {lit(vorsatz)}) = 0 AND strpos(p.notiz, {lit(VERMERKE['schoenheit'])}) = 0 "
+            f"AND length(p.notiz) <= {NOTIZ_MAX - 80} "
+            "AND EXISTS (SELECT 1 FROM marketing.chat_auftraege a WHERE a.inhalt = i.id "
+            f"AND a.kontext->>'von' = {lit(KALENDER_VON)} AND a.kontext->>'plan' = p.id::text "
+            "AND a.status = 'fertig' AND a.fassung_nachher = f.fassung) "
+            "AND NOT EXISTS (SELECT 1 FROM marketing.chat_auftraege a WHERE a.inhalt = i.id "
+            "AND a.status IN ('offen', 'in_arbeit', 'wartet')) "
+            "AND NOT EXISTS (SELECT 1 FROM marketing.rueckmeldungen r WHERE r.inhalt = i.id) "
+            "ORDER BY i.erstellt_am, i.id LIMIT 1")
+
+
+def _notiz_setzen(plan: str, alt: str, satz: str) -> bool:
+    """Vermerk an den (erledigten) Eintrag, nur wenn die Notiz seit dem Lesen gleich blieb."""
+    neu = notiz_mit(alt, satz)
+    if neu is None:
+        return False
+    zeile = _schreiben(lambda:
+        f"SELECT CASE WHEN p.notiz = {lit(alt)} THEN marketing.plan_aendern(p.id, NULL, NULL, NULL, {lit(neu)}, "
+        f"NULL) END AS s FROM marketing.kampagnen_plan p WHERE p.id = {lit(plan)}::uuid")
+    return bool(zeile.get("s"))
+
+
+@router.post("/kalender/einreichen")
+def kalender_einreichen(x_bild_key: str | None = Header(None)):
+    """Entscheidung 5 der Koordination: ein Newsletter aus dem Kalender wird nach bestandener Schoenheitspruefung
+    selbst eingereicht (Einreicher "kalender"). Bloecke: claw/schoenheit.bloecke_pruefen ohne harten Befund;
+    Collagen: seite_mail_dienst.einreichen_vorbereiten (dieselbe Pruefung wie beim Einreichen von Hand). Erst der
+    Vermerk am Eintrag, dann das Einreichen - so reicht der Kalender nie zweimal ein. Freigeben bleibt beim
+    Menschen, ebenso das Senden der Mail."""
+    _bild_schluessel(x_bild_key)
+    if not kalender_an():
+        return _nein("aus")
+    sql = _einreichen_sql()
+    z = _lesen_einer(lambda: sql) if sql is not None else None
+    if not isinstance(z, dict) or not z.get("id"):
+        return _nein("nicht_faellig")
+    i, plan, alt = str(z["id"]), str(z.get("plan") or ""), str(z.get("notiz") or "")
+    try:
+        n = int(z.get("fassung"))
+    except (TypeError, ValueError):
+        return _nein("nicht_faellig")
+    bestanden = True
+    if z.get("format") == "seite":
+        try:
+            seite_mail_dienst.einreichen_vorbereiten(i, n)
+        except HTTPException as e:
+            if e.status_code != 422:
+                raise
+            bestanden = False
+    else:
+        dok = _json(z.get("bloecke"))
+        befunde = schoenheit.bloecke_pruefen(dok) if isinstance(dok, dict) else [{"schwere": "hart"}]
+        bestanden = not any(b.get("schwere") == "hart" for b in befunde)
+    if not bestanden:
+        return _nein("schoenheit") if _notiz_setzen(plan, alt, VERMERKE["schoenheit"]) else _nein("nicht_faellig")
+    if not _notiz_setzen(plan, alt, VERMERK_EINGEREICHT.format(datum=_datum_heute())):
+        return _nein("nicht_faellig")
+    try:
+        if z.get("format") == "seite":
+            zeile = _schreiben(lambda:
+                f"SELECT marketing.pult_seite_einreichen({lit(i)}::uuid, {n}, {lit(KALENDER_VON)}) AS fassung")
+        else:
+            zeile = mit_formatsperre(i, lambda: f"marketing.pult_einreichen({lit(i)}::uuid, {lit(KALENDER_VON)})")
+    except HTTPException as e:
+        if e.status_code not in (409, 422):
+            raise
+        return _nein(str(e.detail)[:300])                    # bleibt beim Menschen (der Vermerk steht schon)
+    return {"ok": True, "inhalt": i, "fassung": int(zeile.get("fassung") or n)}

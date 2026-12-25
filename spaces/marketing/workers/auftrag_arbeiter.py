@@ -92,11 +92,23 @@ class VerteilerApi(_Api):
     def aufraeumen(self) -> dict:
         return self._anfrage("POST", "/aufraeumen")
 
-    def faellig(self, limit: int = 5) -> list[dict]:
+    def faellig(self, limit: int = 10) -> list[dict]:          # = EINTRAEGE_JE_RUNDE
         return self._anfrage("GET", f"/kalender/faellig?limit={int(limit)}").get("eintraege") or []
 
     def bild(self, pid: str) -> dict:
         return self._anfrage("POST", f"/kalender/{pid}/bild")
+
+    def video(self, pid: str) -> dict:
+        return self._anfrage("POST", f"/kalender/{pid}/video")
+
+    def newsletter(self, pid: str) -> dict:
+        return self._anfrage("POST", f"/kalender/{pid}/newsletter")
+
+    def vermerk(self, pid: str, satz: str) -> dict:
+        return self._anfrage("POST", f"/kalender/{pid}/vermerk", {"satz": satz})
+
+    def einreichen(self) -> dict:
+        return self._anfrage("POST", "/kalender/einreichen")
 
 
 def shim_fragen(system: str, nachricht: str) -> str:
@@ -370,9 +382,15 @@ def aufraeumen_runde(vapi) -> str:
 
 # ---------------------------------------------------------------- Kalender-Ausfuehrung (Spec 7.5)
 
-EINTRAEGE_JE_RUNDE = 5        # so viele faellige Eintraege liest eine Runde, um einen nicht gemerkten zu finden
+EINTRAEGE_JE_RUNDE = 10       # so viele faellige Eintraege liest eine Runde, um einen nicht gemerkten zu finden
 KALENDER_GRUENDE = ("aus", "nicht_eingerichtet", "nicht_faellig", "kostenschalter", "keine_vorlage", "schon_da",
-                    "tagesgrenze")
+                    "tagesgrenze", "schoenheit")
+# Art -> (Methode der VerteilerApi, Ergebnis, {Grund der Absage: Vermerk am Eintrag})
+KALENDER_SCHRITTE = {
+    "video": ("video", "video", {"kostenschalter": "kostenschalter"}),
+    "newsletter": ("newsletter", "newsletter", {"keine_vorlage": "keine_vorlage"}),
+}
+NICHT_AUTOMATISCH = ("podcast", "aktion", "sales", "sonstiges")
 
 
 def _kalender_log(grund) -> str:
@@ -380,9 +398,11 @@ def _kalender_log(grund) -> str:
 
 
 def kalender_runde(vapi) -> str:
-    """Hoechstens ein faelliger Eintrag je Takt. post einer Marke mit Bild -> Bildbeitrag. Eine Absage merkt sich
-    der Arbeiter fuer heute (kein neuer Versuch, der naechste Eintrag kommt dran). Rueckgabe leer | bild | fehler.
-    Protokolliert nie Titel oder Notizen, nur Art, Kennung und feste Woerter."""
+    """Hoechstens ein faelliger Eintrag je Takt: post einer Marke mit Bild -> Bildbeitrag, video -> eigener
+    Reel-Auftrag (nur mit Kosten-Schalter, sonst Vermerk), newsletter -> Entwurf mit Chat-Runde (ohne Vorlage
+    Vermerk), podcast/aktion/sales/sonstiges -> Vermerk "nicht automatisch". Jeden Eintrag versucht der Arbeiter
+    hoechstens einmal am Tag (gemerkt), damit einer mit Absage die anderen nicht verdraengt.
+    Rueckgabe leer | bild | video | newsletter | vermerk | fehler. Protokolliert nie Titel oder Notizen."""
     try:
         for e in vapi.faellig(EINTRAEGE_JE_RUNDE):
             if not isinstance(e, dict) or not isinstance(e.get("id"), str):
@@ -390,8 +410,16 @@ def kalender_runde(vapi) -> str:
             art, pid = str(e.get("art") or ""), e["id"]
             if _gemerkt("kalender:" + art, pid, ""):
                 continue
-            if art == "post" and e.get("bild"):
-                return _kalender_schritt(vapi.bild, "bild", art, pid)
+            if art == "post":
+                if e.get("bild"):
+                    return _kalender_schritt(vapi, vapi.bild, "bild", art, pid,
+                                             {"nicht_eingerichtet": "bild_nicht_eingerichtet"})
+                continue                                    # Textbeitrag: macht der Verteiler
+            if art in KALENDER_SCHRITTE:
+                methode, ergebnis, vermerke = KALENDER_SCHRITTE[art]
+                return _kalender_schritt(vapi, getattr(vapi, methode), ergebnis, art, pid, vermerke)
+            if art in NICHT_AUTOMATISCH:
+                return _vermerken(vapi, art, pid, "nicht_automatisch")
         return "leer"
     except ApiFehler as e:
         LOG.warning("Kalender: API-Fehler %s", e.code)
@@ -401,7 +429,18 @@ def kalender_runde(vapi) -> str:
         return "fehler"
 
 
-def _kalender_schritt(aufruf, ergebnis: str, art: str, pid: str) -> str:
+def _vermerken(vapi, art: str, pid: str, satz: str) -> str:
+    """Festen Satz an den Eintrag; schon da zaehlt wie geschrieben. Fuer heute gemerkt."""
+    _merken("kalender:" + art, pid, "")
+    r = vapi.vermerk(pid, satz)
+    if r.get("ok") is True or r.get("grund") == "schon_da":
+        LOG.info("Kalender vermerkt (%s): art=%s kennung=%s", satz, art, pid)
+        return "vermerk"
+    LOG.info("Kalender ohne Vermerk (%s): art=%s kennung=%s", _kalender_log(r.get("grund")), art, pid)
+    return "leer"
+
+
+def _kalender_schritt(vapi, aufruf, ergebnis: str, art: str, pid: str, vermerke: dict[str, str]) -> str:
     try:
         r = aufruf(pid)
     except ApiFehler as e:
@@ -409,12 +448,35 @@ def _kalender_schritt(aufruf, ergebnis: str, art: str, pid: str) -> str:
             _merken("kalender:" + art, pid, "")
         raise
     if r.get("ok") is True:
+        _merken("kalender:" + art, pid, "")
         LOG.info("Kalender ausgefuehrt: %s art=%s kennung=%s", ergebnis, art, pid)
         return ergebnis
     grund = r.get("grund")
+    if grund in vermerke:
+        return _vermerken(vapi, art, pid, vermerke[grund])
     LOG.info("Kalender ohne Ausfuehrung (%s): art=%s kennung=%s", _kalender_log(grund), art, pid)
     if grund != "aus":
         _merken("kalender:" + art, pid, "")
+    return "leer"
+
+
+def einreichen_runde(vapi) -> str:
+    """Einen fertig geschriebenen Newsletter aus dem Kalender einreichen lassen (die API prueft Schoenheit und alles
+    Uebrige; freigeben bleibt beim Menschen). Rueckgabe leer | eingereicht | fehler."""
+    try:
+        r = vapi.einreichen()
+    except ApiFehler as e:
+        LOG.warning("Einreichen: API-Fehler %s", e.code)
+        return "fehler"
+    except Exception as e:  # noqa: BLE001 - Typname genuegt
+        LOG.warning("Einreichen: %s", type(e).__name__)
+        return "fehler"
+    if isinstance(r, dict) and r.get("ok") is True:
+        LOG.info("Newsletter aus dem Kalender eingereicht: kennung=%s", r.get("inhalt"))
+        return "eingereicht"
+    grund = r.get("grund") if isinstance(r, dict) else None
+    if grund not in ("nicht_faellig", "aus"):
+        LOG.info("Einreichen ohne Erfolg (%s)", _kalender_log(grund))
     return "leer"
 
 
@@ -425,7 +487,8 @@ def takt(api, vapi, fragen=shim_fragen, marke=marke_laden, warte=time.sleep) -> 
     schritte = (("auftrag", lambda: ein_durchlauf(api, fragen, warte, marke=marke)),
                 ("verteiler", lambda: verteiler_runde(vapi, fragen, marke, warte)),
                 ("aufraeumen", lambda: aufraeumen_runde(vapi)),
-                ("kalender", lambda: kalender_runde(vapi)))
+                ("kalender", lambda: kalender_runde(vapi)),
+                ("einreichen", lambda: einreichen_runde(vapi)))
     for name, schritt in schritte:
         try:
             ergebnis[name] = schritt()

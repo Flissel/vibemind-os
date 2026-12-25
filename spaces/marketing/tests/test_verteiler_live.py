@@ -4,7 +4,7 @@ import json
 
 from spaces.marketing.api import medien_mandant, verteiler
 from spaces.marketing.claw import kanaele
-from spaces.marketing.tests.test_migration_122 import api, pg  # noqa: F401 - Fixtures
+from spaces.marketing.tests.test_migration_122 import _eintrag, api, pg  # noqa: F401 - Fixtures
 
 VID = "0123abcd-5555-5555-5555-555555555555"
 VID2 = "0123abce-5555-5555-5555-555555555555"
@@ -120,3 +120,87 @@ def test_live_newsletter_anriss(pg, api, monkeypatch):
     r = api.post("/api/verteiler/arbeiter/abgeben", json={"art": "teaser", "kennung": iid, "kanal": "bluesky_post",
                                                          "nachricht": "Neu im Winter", "betreff": "Neu im Winter"})
     assert r.json()["ok"] is True
+
+
+# ---------------------------------------------------------------- Task 6 gegen die echte Kette
+
+def _pid(pg, titel):
+    return pg.roh(f"SELECT id FROM marketing.kampagnen_plan WHERE titel = '{titel}';").strip()
+
+
+def test_live_kalender_video_mit_und_ohne_kostenschalter(pg, api, monkeypatch):
+    pg.roh(_eintrag("Video live", art="video", notiz="Worum es geht"))
+    pid = _pid(pg, "Video live")
+    monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    assert api.post(f"/api/verteiler/arbeiter/kalender/{pid}/video").json() == {"ok": False, "grund": "kostenschalter"}
+    assert pg.roh(f"SELECT count(*) FROM auftrag.auftraege WHERE eingabe->>'plan' = '{pid}';").strip() == "0"
+    monkeypatch.setenv("MARKETING_BESTELLEN", "an")
+    r = api.post(f"/api/verteiler/arbeiter/kalender/{pid}/video").json()
+    assert r["ok"] is True
+    zeile = pg.roh(f"SELECT von || '|' || an || '|' || laden || '|' || mandant || '|' || art || '|' || stand || '|' || "
+                   f"(eingabe->>'thema') FROM auftrag.auftraege WHERE id = '{r['auftrag']}';").strip()
+    assert zeile == "marketing|marketing|marke_a|marke_a|reel|offen|Video live\nWorum es geht"
+    stand = pg.roh(f"SELECT status || '|' || (strpos(notiz, 'Automatisch ausgefuehrt am') > 0)::text "
+                   f"FROM marketing.kampagnen_plan WHERE id = '{pid}';").strip()
+    assert stand == "erledigt|true"
+    assert api.post(f"/api/verteiler/arbeiter/kalender/{pid}/video").json()["ok"] is False      # nie zweimal
+    assert pg.roh(f"SELECT count(*) FROM auftrag.auftraege WHERE eingabe->>'plan' = '{pid}';").strip() == "1"
+
+
+def test_live_kalender_vermerk_und_faellig(pg, api):
+    pg.roh(_eintrag("Podcast live", art="podcast", notiz="Folge"))
+    pid = _pid(pg, "Podcast live")
+    ids = [e["id"] for e in api.get("/api/verteiler/arbeiter/kalender/faellig?limit=10").json()["eintraege"]]
+    assert pid in ids
+    assert api.post(f"/api/verteiler/arbeiter/kalender/{pid}/vermerk", json={"satz": "nicht_automatisch"}).json() == {
+        "ok": True}
+    assert api.post(f"/api/verteiler/arbeiter/kalender/{pid}/vermerk", json={"satz": "nicht_automatisch"}).json() == {
+        "ok": False, "grund": "schon_da"}
+    assert pg.roh(f"SELECT status FROM marketing.kampagnen_plan WHERE id = '{pid}';").strip() == "geplant"
+    ids = [e["id"] for e in api.get("/api/verteiler/arbeiter/kalender/faellig?limit=10").json()["eintraege"]]
+    assert pid not in ids                                       # nicht automatisch: verdraengt niemanden mehr
+
+
+def test_live_kalender_newsletter_verknuepft_und_reicht_nach_der_runde_ein(pg, api, monkeypatch):
+    from spaces.marketing.api import verteiler as v
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(
+        {"marke_a": {"kanaele": ["bluesky_post"], "newsletter_vorlage": "probe-vorlage"}}))
+    pg.roh(_eintrag("Brief live", art="newsletter", notiz="Was drinstehen soll"))
+    pid = _pid(pg, "Brief live")
+    dok = json.dumps(kanaele.bildbeitrag_dokument("Brief live", "Alles neu.", "1:1")).replace("'", "''")
+
+    def anlegen(vorlage, titel, mandant):                       # wie pult_inhalt_aus_vorlage: Inhalt + Fassung 1
+        assert (vorlage, mandant) == ("probe-vorlage", "marke_a")
+        pg.roh(f"INSERT INTO marketing.inhalte (mandant, art, titel) VALUES ('{mandant}', 'newsletter', '{titel}');")
+        i = pg.roh(f"SELECT id FROM marketing.inhalte WHERE titel = '{titel}' AND art = 'newsletter';").strip()
+        pg.roh("INSERT INTO marketing.inhalt_fassungen (inhalt, fassung, felder, layout, layout_fassung, urheber, "
+               f"format, bloecke) VALUES ('{i}', 1, '{{\"betreff\":\"Brief\",\"vorschautext\":\"\"}}', 'dunkel', "
+               "(SELECT fassung FROM marketing.layout_vorlagen WHERE name = 'dunkel'), 'agent', 'bloecke', "
+               f"'{dok}'::jsonb);")
+        return i
+    monkeypatch.setattr(v._pult, "newsletter_anlegen", anlegen)
+    r = api.post(f"/api/verteiler/arbeiter/kalender/{pid}/newsletter").json()
+    assert r["ok"] is True
+    i = r["inhalt"]
+    assert pg.roh(f"SELECT status || '|' || inhalt FROM marketing.kampagnen_plan WHERE id = '{pid}';").strip() == \
+        f"erledigt|{i}"
+    assert pg.roh(f"SELECT kontext->>'von' || '|' || (kontext->>'plan') || '|' || status FROM marketing.chat_auftraege "
+                  f"WHERE inhalt = '{i}';").strip() in (f"kalender|{pid}|offen", f"kalender|{pid}|wartet")
+    assert api.post(f"/api/verteiler/arbeiter/kalender/{pid}/newsletter").json() == {"ok": False,
+                                                                              "grund": "nicht_faellig"}  # erledigt
+    # solange die Runde laeuft, wird nichts eingereicht
+    assert api.post("/api/verteiler/arbeiter/kalender/einreichen").json() == {"ok": False, "grund": "nicht_faellig"}
+    # der Chat-Arbeiter schreibt Fassung 2 und beendet die Runde
+    pg.roh("INSERT INTO marketing.inhalt_fassungen (inhalt, fassung, felder, layout, layout_fassung, urheber, format, "
+           f"bloecke) SELECT inhalt, 2, felder, layout, layout_fassung, 'agent', format, bloecke "
+           f"FROM marketing.inhalt_fassungen WHERE inhalt = '{i}' AND fassung = 1;")
+    pg.roh(f"UPDATE marketing.chat_auftraege SET status = 'fertig', fassung_vorher = 1, fassung_nachher = 2 "
+           f"WHERE inhalt = '{i}';")
+    r = api.post("/api/verteiler/arbeiter/kalender/einreichen").json()
+    assert r == {"ok": True, "inhalt": i, "fassung": 2}
+    assert pg.roh(f"SELECT status || '|' || eingereicht_von || '|' || eingereichte_fassung "
+                  f"FROM marketing.inhalte WHERE id = '{i}';").strip() == "eingereicht|kalender|2"
+    # ein Mensch zieht zurueck: der Kalender reicht nie wieder ein
+    pg.roh(f"SELECT marketing.pult_zurueckziehen('{i}'::uuid, 'betreiber');")
+    assert api.post("/api/verteiler/arbeiter/kalender/einreichen").json() == {"ok": False, "grund": "nicht_faellig"}
+    assert pg.roh(f"SELECT status FROM marketing.inhalte WHERE id = '{i}';").strip() == "entwurf"

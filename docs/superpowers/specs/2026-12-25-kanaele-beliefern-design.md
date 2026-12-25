@@ -310,7 +310,7 @@ Marke eingerichtet ist (7.6). Einträge ohne Kampagne und Einträge im Stand `vo
 | `post` (Marke ohne Bild) | Der Arbeiter baut daraus einen `textbeitrag` und gibt ihn an den Verteiler (7.4). Danach `plan_aendern(status = 'erledigt')`. | `quelle` des Textbeitrags je Kanal; danach `erledigt` |
 | `post` (Marke mit Bild `1:1` oder `4:5`) | `marketing.verteiler_bildbeitrag_anlegen` (Migration 122) legt einen Inhalt `art = 'post'` mit einem Bildplatz und einen Bildauftrag an und setzt `kampagnen_plan.inhalt`; danach `plan_aendern(status = 'erledigt')`. Der Bild-Arbeiter macht das Bild wie bei Newslettern; danach verteilt der Verteiler den `bildbeitrag`. | `kampagnen_plan.inhalt` gesetzt |
 | `video` | Nur bei `MARKETING_BESTELLEN=an`: `auftrag.anlegen('marketing', 'marketing', <marke>, <marke>, 'reel', {"thema": …, "plan": <eintrag>})`, dann `erledigt`. Der Auftrags-Arbeiter macht das Reel, der Verteiler verteilt den `auftrag`. Ist der Schalter aus: Vermerk „wartet auf den Kosten-Schalter", Stand bleibt. | ein Auftrag mit `eingabe->>'plan'` = Eintrag; die Tagesgrenzen des Auftragsbuchs gelten |
-| `newsletter` | Neuer Entwurf aus der Vorlage der Marke (derselbe Weg wie `POST /api/pult/inhalte/aus_vorlage`, `api/pult.py:503-530`), danach eine Chat-Runde „schreibe den Newsletter zu …" (`marketing.pult_chat_senden`, `api/chat.py:134-141`), `plan_aendern(p_inhalt = …, status = 'erledigt')`. Einreichen und Freigabe bleiben wie heute; nach der Freigabe macht der Verteiler den Anriss. Ohne Vorlage der Marke: Vermerk, Stand bleibt. | `kampagnen_plan.inhalt` gesetzt |
+| `newsletter` | Neuer Entwurf aus der Vorlage der Marke (`pult.newsletter_anlegen`, derselbe Weg wie `POST /api/pult/inhalte/aus_vorlage`), dann `plan_aendern(p_inhalt = …, status = 'erledigt')` unter der Bedingung `kampagnen_plan.inhalt IS NULL`, danach eine Chat-Runde „schreibe den Newsletter zu …" (`chat._chat_senden`, Kontext `{"von": "kalender", "plan": <eintrag>}`). Verknüpft wird vor der Runde, damit ein Neustart nie einen zweiten Entwurf anlegt. Nach der Runde reicht `POST /kalender/einreichen` ein (Abschnitt 11, Frage 5). Freigeben bleibt beim Menschen; danach macht der Verteiler den Anriss. Ohne Vorlage der Marke: Vermerk, Stand bleibt. | `kampagnen_plan.inhalt` gesetzt |
 | `podcast`, `aktion`, `sales`, `sonstiges` | Vermerk „wird nicht automatisch ausgeführt", Stand bleibt `geplant` (es sind Aufgaben für Menschen oder kein Kanal nimmt sie). | Vermerk nur, wenn er noch nicht in der Notiz steht |
 
 **Warum Reel und nicht Werkbank-Video:** ein Werkbank-Auftrag wartet zwischen seinen Toren auf den Betreiber
@@ -393,7 +393,10 @@ Einträge (bei drei Videos ≤ 18 Aufrufe `marketing-chat` und 6 `marketing-vide
 
 - Das Ja auf der Freigabeseite von Sales – für jeden Kanal-Entwurf.
 - Das Ja zur Kampagne (`kampagne_entscheiden`); Vorschläge des Agenten werden nie ausgeführt.
-- Einreichen und Freigeben eines Newsletters (E-Mail an die Kontakte bleibt, wie sie ist).
+- Das Freigeben eines Newsletters im Pult und das Senden der E-Mail an die Kontakte (das startet und bestätigt ein
+  Mensch bei Sales). Einreichen bleibt von Hand, außer bei einem Newsletter aus dem Kalender: den reicht
+  `POST /kalender/einreichen` nach der Chat-Runde und bestandener Schönheitsprüfung selbst ein (Einreicher
+  `kalender`, Entscheidung 5 in Abschnitt 11).
 - „An Sales" für Werkbank-Videos und alles auf dem Weg des Auftragsbuchs von Sales.
 - Teilen von Hand bleibt möglich; der Verteiler legt danach auf demselben Kanal nichts mehr an.
 - Schalter, Stichtag, Kanäle je Marke, Kosten-Schalter.
@@ -418,6 +421,11 @@ Einträge (bei drei Videos ≤ 18 Aufrufe `marketing-chat` und 6 `marketing-vide
 - `MARKETING_BESTELLEN=an` für Kalender-Videos;
 - jede Tagesgrenze über 3.
 
+**Entscheidung 6 der Koordination (25.12.):** Ausrollen, Schalter und die Einstellung der Marke übernimmt die
+Koordination nach dem Review, mit dem Wort des Betreibers. Die Ausroll-Liste
+(`docs/operations/2026-12-25-kanaele-beliefern-ausrollen.md`) ist eine Prüfliste mit Befehlen; beim Bau wurde
+davon nichts ausgeführt.
+
 ## 11. Offene Fragen an den Betreiber
 
 1. Gehören die sieben verbundenen Kanäle bei Sales einer einzigen Marke? Der Entwurf lässt nur Marken zu, die in
@@ -435,8 +443,27 @@ Einträge (bei drei Videos ≤ 18 Aufrufe `marketing-chat` und 6 `marketing-vide
    Pflicht-Fuß und lässt Absätze mit `{vorname}` oder `{abmeldelink}` weg. Eine Collage geht ohne Bild.
 3. Kalender-Videos als Reel hinter dem Kosten-Schalter – oder soll der Kalender auch ohne `MARKETING_BESTELLEN=an`
    Reels über das Auftragsbuch anlegen dürfen?
+   **Entschieden (Koordination, 25.12.):** Hinter dem Kosten-Schalter, wie geplant. `POST /kalender/{id}/video`
+   schickt ohne `MARKETING_BESTELLEN=an` kein SQL und legt nichts an; einen Weg daran vorbei gibt es nicht. Der
+   Arbeiter vermerkt dann „Wartet auf den Kosten-Schalter" und versucht es am nächsten Tag wieder.
 4. Bild zum Post je Marke fest (`bild`) statt je Kampagne – reicht das, bis eine Kampagne ein eigenes Feld bekommt?
    **Entschieden (Koordination, 25.12.):** Ja, fest je Marke (`bild` in der Einstellung der Marke, `1:1` oder
    `4:5`). Der Bildplatz misst 552 × 552 bzw. 480 × 600, weil die Blockprüfung höchstens 600 hoch zulässt.
 5. Soll ein Newsletter aus dem Kalender nach bestandener Schönheitsprüfung selbst eingereicht werden? Heute reicht
    ihn ein Mensch ein; der Entwurf lässt das so.
+   **Entschieden (Koordination, 25.12.):** Einreichen ja, Freigeben nein.
+   - **Einreichen:** `POST /kalender/einreichen` nimmt höchstens einen Newsletter, den der Kalender angelegt hat
+     (Chat-Runde mit `kontext.von = "kalender"` und `kontext.plan` = Eintrag). Die Runde muss fertig sein, und ihre
+     Fassung muss die neueste sein. Der Newsletter ist noch Entwurf und war nie eingereicht. Es gibt keine
+     Rückmeldung und keine laufende Runde. Hat ein Mensch weitergeschrieben, zurückgezogen oder zurückgegeben,
+     reicht der Kalender nie (wieder) ein.
+   - **Prüfung:** Blöcke gehen durch `claw/schoenheit.bloecke_pruefen`, ohne harten Befund. Collagen gehen durch
+     `seite_mail_dienst.einreichen_vorbereiten`, dieselbe Prüfung wie beim Einreichen von Hand.
+   - **Reihenfolge:** Erst kommt der Vermerk „Automatisch eingereicht am …" an den Eintrag, dann
+     `pult_einreichen(…, 'kalender')`. Scheitert die Prüfung, steht „Schoenheitspruefung nicht bestanden, bitte von
+     Hand einreichen." in der Notiz.
+   - **Freigeben bleibt von Hand.** `pult_entscheiden` könnte zwar „kalender" als Entscheider eintragen, ohne sich
+     als Mensch auszugeben. Die Freigabe im Pult ist aber die einzige Stelle, an der ein Mensch den Newsletter
+     liest, bevor der Anriss auf die Freigabeseite geht. Abschnitt 4 sagt: keine Freigabe in Marketing. Eine Freigabe durch den
+     Kalender würde diese Prüfung aushebeln; darum gibt es sie nicht.
+   - Das Senden der Mail bleibt unberührt.

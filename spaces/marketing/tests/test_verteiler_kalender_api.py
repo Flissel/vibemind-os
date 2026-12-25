@@ -294,3 +294,264 @@ def test_kennung_mit_zeilenende_404(db, c):
         "art": "bildbeitrag", "kennung": IID + "\n", "kanal": "bluesky_post", "nachricht": "x", "betreff": "y"})
     assert r.status_code == 404 and db.sql == []
 
+
+
+# ---------------------------------------------------------------- Task 6: Video, Newsletter, Vermerke, Einreichen
+
+AID = "0123abcd-4444-4444-4444-444444444444"
+VIDEO_ZEILE = {**PLAN_ZEILE, "art": "video", "titel": "Reel zum Herbst"}
+NL_ZEILE = {**PLAN_ZEILE, "art": "newsletter", "titel": "Herbstbrief"}
+MARKEN6 = {**MARKEN, "marke-a": {**MARKEN["marke-a"], "newsletter_vorlage": "herbst-vorlage"}}
+NL_DOK = dict(kanaele.bildbeitrag_dokument("Herbstbrief", "Alles neu.", "1:1"))
+KANDIDAT = {"id": IID, "mandant": "marke-a", "plan": PID, "notiz": "Notiz zum Beitrag", "fassung": 2,
+            "format": "bloecke", "bloecke": NL_DOK}
+
+
+def kal(c, art, pid=PID, **kw):
+    return c.post(f"/api/verteiler/arbeiter/kalender/{pid}/{art}", headers=B, **kw)
+
+
+@pytest.fixture
+def bestellen(monkeypatch):
+    monkeypatch.setenv("MARKETING_BESTELLEN", "an")
+
+
+@pytest.mark.parametrize("pfad, rumpf", [(f"/kalender/{PID}/video", None), (f"/kalender/{PID}/newsletter", None),
+                                         (f"/kalender/{PID}/vermerk", {"satz": "nicht_automatisch"}),
+                                         ("/kalender/einreichen", None)])
+def test_kalender_task6_ohne_bild_key_401(db, c, pfad, rumpf):
+    kw = {"json": rumpf} if rumpf is not None else {}
+    assert c.post("/api/verteiler/arbeiter" + pfad, **kw).status_code == 401
+    assert db.sql == []
+
+
+@pytest.mark.parametrize("art", ["video", "newsletter"])
+def test_kalender_task6_schalter_aus(db, c, monkeypatch, bestellen, art):
+    monkeypatch.setenv("MARKETING_KALENDER", "aus")
+    assert kal(c, art).json() == {"ok": False, "grund": "aus"} and db.sql == []
+    assert c.post("/api/verteiler/arbeiter/kalender/einreichen", headers=B).json() == {"ok": False, "grund": "aus"}
+    assert kal(c, "vermerk", json={"satz": "nicht_automatisch"}).json() == {"ok": False, "grund": "aus"}
+    assert db.sql == []
+
+
+@pytest.mark.parametrize("wert", [None, "aus", "ja", ""])
+def test_kalender_video_ohne_kostenschalter_legt_nichts_an(db, c, monkeypatch, wert):
+    if wert is None:
+        monkeypatch.delenv("MARKETING_BESTELLEN", raising=False)
+    else:
+        monkeypatch.setenv("MARKETING_BESTELLEN", wert)
+    db.antworten = [[VIDEO_ZEILE], [{"auftrag": AID, "da": False, "s": "erledigt"}]]
+    assert kal(c, "video").json() == {"ok": False, "grund": "kostenschalter"}
+    assert db.sql == []                                        # kein SQL, also auch kein auftrag.anlegen
+
+
+def test_kalender_video_ein_sql_mit_plan_sicherung(db, c, bestellen):
+    db.antworten = [[VIDEO_ZEILE], [{"auftrag": AID, "da": False, "s": "erledigt"}]]
+    r = kal(c, "video")
+    assert r.status_code == 200 and r.json() == {"ok": True, "auftrag": AID}
+    assert len(db.sql) == 2 and "p.art IN ('video')" in db.sql[0] and "p.inhalt IS NULL" in db.sql[0]
+    sql = db.sql[1]
+    assert sql.startswith("WITH n AS")
+    assert sql.count("auftrag.anlegen(") == 1 and sql.count("marketing.plan_aendern(") == 1
+    assert "auftrag.anlegen('marketing', 'marketing', 'marke-a', 'marke-a', 'reel', " in sql
+    assert f"a.eingabe->>'plan' = '{PID}'" in sql
+    assert f"marketing.plan_aendern('{PID}'::uuid, 'erledigt', NULL, NULL, " in sql
+    assert "f.notiz = 'Notiz zum Beitrag'" in sql and "p.inhalt IS NULL" in sql and "e.status = 'erledigt'" in sql
+    assert "Automatisch ausgefuehrt am" in sql
+    eingabe = {"thema": "Reel zum Herbst\nNotiz zum Beitrag", "notiz": "Notiz zum Beitrag", "plan": PID}
+    assert "'reel', " + lit(json.dumps(eingabe, ensure_ascii=False)) + "::jsonb" in sql
+    assert "video_werke" not in sql and "werkbank" not in sql
+
+
+def test_kalender_video_schon_da_und_nicht_faellig(db, c, bestellen):
+    db.antworten = [[VIDEO_ZEILE], [{"auftrag": None, "da": True, "s": None}]]
+    assert kal(c, "video").json() == {"ok": False, "grund": "schon_da"}
+    db.sql.clear()
+    db.antworten = [[VIDEO_ZEILE], [{"auftrag": None, "da": False, "s": None}]]
+    assert kal(c, "video").json() == {"ok": False, "grund": "nicht_faellig"}
+    db.sql.clear()
+    db.antworten = [[]]
+    assert kal(c, "video").json() == {"ok": False, "grund": "nicht_faellig"} and len(db.sql) == 1
+
+
+def test_kalender_video_laden_und_mandant_aus_eintrag(db, c, bestellen):
+    db.antworten = [[VIDEO_ZEILE], [{"auftrag": AID, "da": False, "s": "erledigt"}]]
+    kal(c, "video", json={"marke": "marke-b", "laden": "fremd", "eingabe": {"plan": "x"}})
+    assert "marke-b" not in db.sql[1] and "fremd" not in db.sql[1]
+
+
+def test_kalender_video_reicht_tagesgrenze_des_auftragsbuchs_durch(db, c, bestellen):
+    db.antworten = [[VIDEO_ZEILE]]
+    db.fehler = [None, RuntimeError("psql failed: ERROR:  Tagesgrenze erreicht: hoechstens 5 Auftraege je Absender "
+                                    "und Laden pro Tag")]
+    r = kal(c, "video")
+    assert r.status_code == 200 and r.json()["ok"] is False and r.json()["grund"].startswith("Tagesgrenze erreicht")
+
+
+def test_kalender_video_unbekannte_kennung_404(db, c, bestellen):
+    assert kal(c, "video", pid="kein-uuid").status_code == 404 and db.sql == []
+
+
+@pytest.fixture
+def nl(monkeypatch):
+    """newsletter_anlegen und _chat_senden ohne DB; merkt sich die Aufrufe."""
+    aufrufe = []
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(MARKEN6))
+    monkeypatch.setattr(verteiler._pult, "newsletter_anlegen",
+                        lambda vorlage, titel, mandant: aufrufe.append(("anlegen", vorlage, titel, mandant)) or IID)
+    monkeypatch.setattr(verteiler._chat, "_chat_senden",
+                        lambda i, nachricht, kontext: aufrufe.append(("chat", i, nachricht, kontext)) or
+                        {"auftrag": "x", "status": "offen"})
+    return aufrufe
+
+
+def test_kalender_newsletter_ohne_vorlage(db, c, nl, monkeypatch):
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(MARKEN))
+    db.antworten = [[NL_ZEILE]]
+    assert kal(c, "newsletter").json() == {"ok": False, "grund": "keine_vorlage"}
+    assert nl == [] and len(db.sql) == 1
+
+
+def test_kalender_newsletter_vorlage_fehlt_in_der_db(db, c, monkeypatch, nl):
+    def kaputt(*a):
+        raise verteiler.HTTPException(422, "Vorlage herbst-vorlage gibt es nicht oder sie ist nicht freigegeben")
+    monkeypatch.setattr(verteiler._pult, "newsletter_anlegen", kaputt)
+    db.antworten = [[NL_ZEILE]]
+    assert kal(c, "newsletter").json() == {"ok": False, "grund": "keine_vorlage"}
+
+
+def test_kalender_newsletter_legt_an_chattet_und_erledigt(db, c, nl):
+    db.antworten = [[NL_ZEILE], [{"s": "erledigt"}]]
+    r = kal(c, "newsletter")
+    assert r.status_code == 200 and r.json() == {"ok": True, "inhalt": IID}
+    assert nl[0] == ("anlegen", "herbst-vorlage", "Herbstbrief", "marke-a")
+    (_, i, nachricht, kontext) = nl[1]
+    assert i == IID and kontext == {"von": "kalender", "plan": PID}
+    assert "Herbstbrief" in nachricht and "Notiz zum Beitrag" in nachricht and "Kern" in nachricht
+    assert len(nachricht) <= 2000
+    sql = db.sql[1]                                            # verknuepfen VOR der Chat-Runde
+    assert f"marketing.plan_aendern(p.id, 'erledigt', NULL, NULL, " in sql and f"'{IID}'::uuid" in sql
+    assert "p.inhalt IS NULL" in sql and "p.notiz = 'Notiz zum Beitrag'" in sql
+    assert "p.status IN ('geplant', 'verschoben')" in sql
+
+
+def test_kalender_newsletter_zweimal_schon_da(db, c, nl):
+    db.antworten = [[{**NL_ZEILE, "inhalt": IID}]]
+    assert kal(c, "newsletter").json() == {"ok": False, "grund": "schon_da"} and nl == []
+    db.antworten = [[NL_ZEILE], [{"s": None}]]               # inzwischen verknuepft: nichts gechattet
+    assert kal(c, "newsletter").json() == {"ok": False, "grund": "schon_da"}
+    assert [a[0] for a in nl] == ["anlegen"]
+
+
+def test_kalender_newsletter_marke_aus_eintrag(db, c, nl):
+    db.antworten = [[NL_ZEILE], [{"s": "erledigt"}]]
+    kal(c, "newsletter", json={"marke": "marke-b", "vorlage": "boese"})
+    assert nl[0][1:] == ("herbst-vorlage", "Herbstbrief", "marke-a")
+
+
+@pytest.mark.parametrize("satz", ["frei erfunden", "", None, 5, "schoenheit"])
+def test_kalender_vermerk_nur_feste_saetze(db, c, satz):
+    r = kal(c, "vermerk", json={"satz": satz})
+    assert r.status_code == 422 and db.sql == []
+
+
+def test_kalender_vermerk_schreibt_festen_satz(db, c):
+    db.antworten = [[PLAN_ZEILE], [{"s": "geplant"}]]
+    r = kal(c, "vermerk", json={"satz": "kostenschalter"})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    sql = db.sql[1]
+    assert f"marketing.plan_aendern(p.id, NULL, NULL, NULL, 'Notiz zum Beitrag\n{verteiler.VERMERKE['kostenschalter']}'" \
+        in sql
+    assert "p.notiz = 'Notiz zum Beitrag'" in sql and "p.status IN ('geplant', 'verschoben')" in sql
+
+
+def test_kalender_vermerk_nur_einmal(db, c):
+    notiz = "Notiz zum Beitrag\n" + verteiler.VERMERKE["kostenschalter"]
+    db.antworten = [[{**PLAN_ZEILE, "notiz": notiz}]]
+    assert kal(c, "vermerk", json={"satz": "kostenschalter"}).json() == {"ok": False, "grund": "schon_da"}
+    assert len(db.sql) == 1
+
+
+def test_kalender_vermerk_unbekannter_eintrag(db, c):
+    db.antworten = [[]]
+    assert kal(c, "vermerk", json={"satz": "kostenschalter"}).json() == {"ok": False, "grund": "nicht_faellig"}
+
+
+def test_kalender_faellig_laesst_nicht_automatische_weg(db, c):
+    db.antworten = [[]]
+    c.get("/api/verteiler/arbeiter/kalender/faellig?limit=10", headers=B)
+    assert f"strpos(p.notiz, {lit(verteiler.VERMERKE['nicht_automatisch'])}) = 0" in db.sql[0]
+
+
+def einreichen(c):
+    return c.post("/api/verteiler/arbeiter/kalender/einreichen", headers=B)
+
+
+def test_kalender_einreichen_kandidat_nur_aus_dem_kalender(db, c):
+    db.antworten = [[]]
+    assert einreichen(c).json() == {"ok": False, "grund": "nicht_faellig"}
+    sql = db.sql[0]
+    for teil in ("i.art = 'newsletter'", "i.status = 'entwurf'", "i.eingereicht_am IS NULL",
+                 "p.status = 'erledigt'", "p.art = 'newsletter'", "a.kontext->>'von' = 'kalender'",
+                 "a.kontext->>'plan' = p.id::text", "a.status = 'fertig'", "a.fassung_nachher = f.fassung",
+                 "a.status IN ('offen', 'in_arbeit', 'wartet')", "marketing.rueckmeldungen",
+                 "i.mandant IN ('marke-a', 'marke-b')", "LIMIT 1"):
+        assert teil in sql, teil
+    assert "strpos(p.notiz, 'Automatisch eingereicht am') = 0" in sql
+    assert f"strpos(p.notiz, {lit(verteiler.VERMERKE['schoenheit'])}) = 0" in sql
+
+
+def test_kalender_einreichen_bloecke_nach_schoenheitspruefung(db, c):
+    db.antworten = [[KANDIDAT], [{"s": "erledigt"}], [{"fassung": 2, "gesperrt": False}]]
+    r = einreichen(c)
+    assert r.status_code == 200 and r.json() == {"ok": True, "inhalt": IID, "fassung": 2}
+    assert "Automatisch eingereicht am" in db.sql[1] and "p.notiz = 'Notiz zum Beitrag'" in db.sql[1]
+    assert f"marketing.pult_einreichen('{IID}'::uuid, 'kalender')" in db.sql[2]
+    assert not any("pult_entscheiden" in s for s in db.sql)               # freigeben bleibt beim Menschen
+
+
+def test_kalender_einreichen_schoenheit_nicht_bestanden(db, c, monkeypatch):
+    monkeypatch.setattr(verteiler.schoenheit, "bloecke_pruefen",
+                        lambda dok: [{"schwere": "hart", "punkt": "kontrast", "satz": "t: zu blass"}])
+    db.antworten = [[KANDIDAT], [{"s": "erledigt"}]]
+    assert einreichen(c).json() == {"ok": False, "grund": "schoenheit"}
+    assert verteiler.VERMERKE["schoenheit"] in db.sql[1]
+    assert not any("pult_einreichen" in s for s in db.sql)
+
+
+def test_kalender_einreichen_weich_reicht(db, c, monkeypatch):
+    monkeypatch.setattr(verteiler.schoenheit, "bloecke_pruefen",
+                        lambda dok: [{"schwere": "weich", "punkt": "x", "satz": "y"}])
+    db.antworten = [[KANDIDAT], [{"s": "erledigt"}], [{"fassung": 2, "gesperrt": False}]]
+    assert einreichen(c).json()["ok"] is True
+
+
+def test_kalender_einreichen_collage_ueber_ihre_pruefung(db, c, monkeypatch):
+    gesehen = []
+    monkeypatch.setattr(verteiler.seite_mail_dienst, "einreichen_vorbereiten", lambda i, n: gesehen.append((i, n)))
+    db.antworten = [[{**KANDIDAT, "format": "seite", "bloecke": None}], [{"s": "erledigt"}], [{"fassung": 2}]]
+    assert einreichen(c).json() == {"ok": True, "inhalt": IID, "fassung": 2}
+    assert gesehen == [(IID, 2)]
+    assert f"marketing.pult_seite_einreichen('{IID}'::uuid, 2, 'kalender')" in db.sql[2]
+
+
+def test_kalender_einreichen_collage_harter_befund(db, c, monkeypatch):
+    def hart(i, n):
+        raise verteiler.HTTPException(422, "Kontrast zu schwach")
+    monkeypatch.setattr(verteiler.seite_mail_dienst, "einreichen_vorbereiten", hart)
+    db.antworten = [[{**KANDIDAT, "format": "seite", "bloecke": None}], [{"s": "erledigt"}]]
+    assert einreichen(c).json() == {"ok": False, "grund": "schoenheit"}
+    assert not any("pult_seite_einreichen" in s for s in db.sql)
+
+
+def test_kalender_einreichen_notiz_inzwischen_geaendert(db, c):
+    db.antworten = [[KANDIDAT], [{"s": None}]]
+    assert einreichen(c).json() == {"ok": False, "grund": "nicht_faellig"}
+    assert not any("pult_einreichen" in s for s in db.sql)
+
+
+def test_verteiler_schreibt_nie_werkbank():
+    import inspect
+    quelle = inspect.getsource(verteiler)
+    assert "video_werke" not in quelle and "werkbank" not in quelle.lower()
+    assert "pult_entscheiden" not in quelle and "versand_beauftragen" not in quelle

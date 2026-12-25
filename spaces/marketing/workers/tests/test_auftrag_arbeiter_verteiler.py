@@ -78,6 +78,12 @@ class Vapi:
     def vermerk(self, pid, satz):
         return self._kal("vermerk", pid, satz)
 
+    def einreichen(self):
+        return self._kal("einreichen")
+
+    def aufraeumen(self):
+        return self._kal("aufraeumen")
+
     def namen(self):
         return [a[0] for a in self.aufrufe]
 
@@ -289,10 +295,11 @@ def test_kalender_runde_marke_ohne_bild_ruft_nichts():
     assert aa.kalender_runde(vapi) == "leer" and vapi.namen() == ["faellig"]
 
 
-def test_kalender_runde_nicht_eingerichtet_bleibt_ruhig(caplog):
+def test_kalender_runde_nicht_eingerichtet_vermerkt_und_bleibt_ruhig(caplog):
     vapi = Vapi(eintraege=[POST_BILD], kalender={"bild": {"ok": False, "grund": "nicht_eingerichtet"}})
     with caplog.at_level(logging.INFO, logger="auftrag_arbeiter"):
-        assert aa.kalender_runde(vapi) == "leer"
+        assert aa.kalender_runde(vapi) == "vermerk"
+    assert ("vermerk", PID, "bild_nicht_eingerichtet") in vapi.aufrufe
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     # fuer heute gemerkt: der naechste Takt fragt nicht noch einmal
     assert aa.kalender_runde(vapi) == "leer" and vapi.namen().count("bild") == 1
@@ -331,7 +338,9 @@ def test_takt_ruft_kalender_nach_verteiler(monkeypatch):
     monkeypatch.setattr(aa, "verteiler_runde", lambda *a, **kw: folge.append("verteiler") or "leer")
     monkeypatch.setattr(aa, "aufraeumen_runde", lambda *a, **kw: "leer")
     monkeypatch.setattr(aa, "kalender_runde", lambda *a, **kw: folge.append("kalender") or "bild")
-    assert aa.takt(None, Vapi()) == {"auftrag": "leer", "verteiler": "leer", "aufraeumen": "leer", "kalender": "bild"}
+    monkeypatch.setattr(aa, "einreichen_runde", lambda *a, **kw: "leer")
+    assert aa.takt(None, Vapi()) == {"auftrag": "leer", "verteiler": "leer", "aufraeumen": "leer", "kalender": "bild",
+                                     "einreichen": "leer"}
     assert folge == ["auftrag", "verteiler", "kalender"]
 
 
@@ -341,7 +350,14 @@ def test_verteiler_api_kalender_pfade(monkeypatch):
     monkeypatch.setattr(v, "_anfrage", lambda m, p, d=None: gesehen.append((m, p, d)) or {"eintraege": [1]})
     assert v.faellig() == [1]
     v.bild(PID)
-    assert gesehen == [("GET", "/kalender/faellig?limit=5", None), ("POST", f"/kalender/{PID}/bild", None)]
+    v.video(PID)
+    v.newsletter(PID)
+    v.vermerk(PID, "kostenschalter")
+    v.einreichen()
+    assert gesehen == [("GET", "/kalender/faellig?limit=10", None), ("POST", f"/kalender/{PID}/bild", None),
+                       ("POST", f"/kalender/{PID}/video", None), ("POST", f"/kalender/{PID}/newsletter", None),
+                       ("POST", f"/kalender/{PID}/vermerk", {"satz": "kostenschalter"}),
+                       ("POST", "/kalender/einreichen", None)]
 
 
 # ---------------------------------------------------------------- Task 5: eigene Reel-Auftraege aufraeumen
@@ -352,8 +368,9 @@ def test_takt_raeumt_nach_dem_verteiler_auf(monkeypatch):
     monkeypatch.setattr(aa, "verteiler_runde", lambda *a, **kw: folge.append("verteiler") or "leer")
     monkeypatch.setattr(aa, "aufraeumen_runde", lambda *a, **kw: folge.append("aufraeumen") or "leer")
     monkeypatch.setattr(aa, "kalender_runde", lambda *a, **kw: folge.append("kalender") or "leer")
-    assert list(aa.takt(None, Vapi())) == ["auftrag", "verteiler", "aufraeumen", "kalender"]
-    assert folge == ["auftrag", "verteiler", "aufraeumen", "kalender"]
+    monkeypatch.setattr(aa, "einreichen_runde", lambda *a, **kw: folge.append("einreichen") or "leer")
+    assert list(aa.takt(None, Vapi())) == ["auftrag", "verteiler", "aufraeumen", "kalender", "einreichen"]
+    assert folge == ["auftrag", "verteiler", "aufraeumen", "kalender", "einreichen"]
 
 
 @pytest.mark.parametrize("antwort, erwartet", [({"ok": True, "fertig": 2}, "fertig"), ({"ok": True, "fertig": 0}, "leer"),
@@ -378,3 +395,80 @@ def test_verteiler_api_aufraeumen_pfad(monkeypatch):
     monkeypatch.setattr(v, "_anfrage", lambda m, p, d=None: gesehen.append((m, p, d)) or {"ok": True})
     v.aufraeumen()
     assert gesehen == [("POST", "/aufraeumen", None)]
+
+
+# ---------------------------------------------------------------- Task 6: Video, Newsletter, Vermerke, Einreichen
+
+VIDEO_E = {**POST_BILD, "id": "0123abcd-6666-6666-6666-000000000011", "art": "video", "bild": "4:5"}
+NL_E = {**POST_BILD, "id": "0123abcd-6666-6666-6666-000000000012", "art": "newsletter"}
+PODCAST_E = {**POST_BILD, "id": "0123abcd-6666-6666-6666-000000000013", "art": "podcast"}
+
+
+def test_kalender_runde_video():
+    vapi = Vapi(eintraege=[VIDEO_E], kalender={"video": {"ok": True, "auftrag": "a"}})
+    assert aa.kalender_runde(vapi) == "video" and ("video", VIDEO_E["id"]) in vapi.aufrufe
+
+
+def test_kalender_runde_video_kostenschalter_vermerkt():
+    vapi = Vapi(eintraege=[VIDEO_E], kalender={"video": {"ok": False, "grund": "kostenschalter"}})
+    assert aa.kalender_runde(vapi) == "vermerk"
+    assert ("vermerk", VIDEO_E["id"], "kostenschalter") in vapi.aufrufe
+    assert aa.kalender_runde(vapi) == "leer" and vapi.namen().count("video") == 1     # heute gemerkt
+
+
+def test_kalender_runde_newsletter():
+    vapi = Vapi(eintraege=[NL_E], kalender={"newsletter": {"ok": True, "inhalt": "i"}})
+    assert aa.kalender_runde(vapi) == "newsletter"
+
+
+def test_kalender_runde_newsletter_ohne_vorlage_vermerkt():
+    vapi = Vapi(eintraege=[NL_E], kalender={"newsletter": {"ok": False, "grund": "keine_vorlage"}})
+    assert aa.kalender_runde(vapi) == "vermerk"
+    assert ("vermerk", NL_E["id"], "keine_vorlage") in vapi.aufrufe
+
+
+@pytest.mark.parametrize("art", ["podcast", "aktion", "sales", "sonstiges"])
+def test_kalender_runde_podcast_nur_vermerk(art):
+    vapi = Vapi(eintraege=[{**PODCAST_E, "art": art}])
+    assert aa.kalender_runde(vapi) == "vermerk"
+    assert vapi.namen() == ["faellig", "vermerk"] and vapi.aufrufe[1][2] == "nicht_automatisch"
+
+
+def test_kalender_runde_vermerk_schon_da_gilt_als_vermerkt():
+    vapi = Vapi(eintraege=[PODCAST_E], kalender={"vermerk": {"ok": False, "grund": "schon_da"}})
+    assert aa.kalender_runde(vapi) == "vermerk"
+    assert aa.kalender_runde(vapi) == "leer" and vapi.namen().count("vermerk") == 1
+
+
+def test_kalender_runde_hoechstens_ein_eintrag_ueber_arten():
+    vapi = Vapi(eintraege=[PODCAST_E, VIDEO_E, NL_E], kalender={"video": {"ok": True, "auftrag": "a"}})
+    assert aa.kalender_runde(vapi) == "vermerk" and vapi.namen() == ["faellig", "vermerk"]
+    assert aa.kalender_runde(vapi) == "video" and vapi.namen().count("newsletter") == 0
+    assert aa.kalender_runde(vapi) == "newsletter"
+
+
+def test_kalender_runde_unbekannter_grund_merkt_ohne_vermerk(caplog):
+    vapi = Vapi(eintraege=[VIDEO_E], kalender={"video": {"ok": False, "grund": "Tagesgrenze erreicht: geheim"}})
+    with caplog.at_level(logging.INFO, logger="auftrag_arbeiter"):
+        assert aa.kalender_runde(vapi) == "leer"
+    assert "vermerk" not in vapi.namen() and "geheim" not in caplog.text
+    assert aa.kalender_runde(vapi) == "leer" and vapi.namen().count("video") == 1
+
+
+def test_kalender_runde_aus_merkt_nicht():
+    vapi = Vapi(eintraege=[VIDEO_E], kalender={"video": {"ok": False, "grund": "aus"}})
+    assert aa.kalender_runde(vapi) == "leer"
+    assert aa.kalender_runde(vapi) == "leer" and vapi.namen().count("video") == 2
+
+
+def test_kalender_runde_api_fehler_beim_vermerk_gibt_fehler():
+    vapi = Vapi(eintraege=[PODCAST_E], kalender={"vermerk": ApiFehler(503, "weg")})
+    assert aa.kalender_runde(vapi) == "fehler"
+
+
+@pytest.mark.parametrize("antwort, erwartet", [
+    ({"ok": True, "inhalt": "i", "fassung": 2}, "eingereicht"), ({"ok": False, "grund": "nicht_faellig"}, "leer"),
+    ({"ok": False, "grund": "schoenheit"}, "leer"), ({"ok": False, "grund": "aus"}, "leer"),
+    (ApiFehler(503, "weg"), "fehler")])
+def test_einreichen_runde(antwort, erwartet):
+    assert aa.einreichen_runde(Vapi(kalender={"einreichen": antwort})) == erwartet

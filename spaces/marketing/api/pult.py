@@ -503,13 +503,22 @@ def _schriftpaar(gestalt) -> dict | None:
 @router.post("/inhalte/aus_vorlage")
 def inhalt_aus_vorlage(payload: dict = Body(...), x_pult_key: str | None = Header(None)):
     _schluessel(x_pult_key)
-    vorlage = payload.get("vorlage")
+    return _newsletter_aus_vorlage(payload.get("vorlage"), payload.get("titel"), payload.get("mandant"))
+
+
+def newsletter_anlegen(vorlage: str, titel: str, mandant: str) -> str:
+    """Neuer Newsletter-Entwurf aus einer freigegebenen Vorlage - derselbe Weg wie POST /inhalte/aus_vorlage
+    (Vorlage pruefen, Collage oder Bloecke, HTTPException wie dort). Liefert die Kennung des Inhalts. Genutzt von
+    der Kalender-Ausfuehrung (api/verteiler.py)."""
+    return str(_newsletter_aus_vorlage(vorlage, titel, mandant)["id"])
+
+
+def _newsletter_aus_vorlage(vorlage, titel, mandant) -> dict:
     if not isinstance(vorlage, str) or not _VORLAGE.match(vorlage):
         raise HTTPException(422, "Unbekannte Vorlage")
-    titel = payload.get("titel")
     if not isinstance(titel, str) or not titel.strip() or len(titel.strip()) > 200:
         raise HTTPException(422, "titel fehlt oder ist laenger als 200 Zeichen")
-    m = _mandant(payload.get("mandant"))
+    m = _mandant(mandant)
     # Format der Vorlage und "nur noch Collagen" (gibt es eine freigegebene Collage-Vorlage fuer die Firma?) in
     # derselben Leseabfrage
     v = _lesen_einer(lambda:
