@@ -334,6 +334,46 @@ def test_speichern_ersetzt_und_laedt_gleich(ablage: Ablage, tmp_path: Path, monk
     assert [p.name for p in tmp_path.iterdir()] == ["zustand.json"] and rechte == [0o600]
 
 
+def test_ersetzen_legt_die_temporaerdatei_neu_an(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    arten = []
+    oeffnen = os.open
+    monkeypatch.setattr(vorbilder_ablage.os, "open", lambda pfad, art, recht: arten.append(art) or oeffnen(pfad, art,
+                                                                                                          recht))
+    vorbilder_ablage.ersetzen(tmp_path / "zustand.json", b"neu", 0o600)
+    assert arten and all(art & os.O_CREAT and art & os.O_EXCL for art in arten)
+    assert all(art & getattr(os, "O_NOFOLLOW", 0) == getattr(os, "O_NOFOLLOW", 0) for art in arten)
+
+
+def test_liegengebliebene_temporaerdatei_stoert_nicht(ablage: Ablage, tmp_path: Path):
+    """Ein ``.tmp`` von einem abgebrochenen Schreiben wird ersetzt, samt seiner Rechte."""
+    rest = tmp_path / "zustand.json.tmp"
+    rest.write_bytes(b"halb geschrieben" * 1000)
+    os.chmod(rest, 0o644)
+    ablage.nimm_auf("radhaus", videos("a"), JETZT)
+    ablage.speichern()
+    neu = Ablage(tmp_path / "zustand.json")
+    neu.laden()
+    assert list(neu.funde["radhaus"]) == ["a"] and [p.name for p in tmp_path.iterdir()] == ["zustand.json"]
+    if os.name != "nt":                              # unter Windows gibt es diese Rechte nicht
+        assert (tmp_path / "zustand.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_ersetzen_folgt_keiner_verknuepfung(ablage: Ablage, tmp_path: Path):
+    """Liegt an der Stelle der Temporaerdatei eine Verknuepfung, bleibt ihr Ziel unberuehrt."""
+    ziel = tmp_path / "fremd.txt"
+    ziel.write_bytes(b"fremd")
+    try:
+        (tmp_path / "zustand.json.tmp").symlink_to(ziel)
+    except OSError:
+        pytest.skip("Verknuepfungen brauchen hier besondere Rechte")
+    ablage.nimm_auf("radhaus", videos("a"), JETZT)
+    ablage.speichern()
+    assert ziel.read_bytes() == b"fremd"
+    datei = tmp_path / "zustand.json"
+    assert not datei.is_symlink() and json.loads(datei.read_bytes())["funde"]["radhaus"]["a"]["id"] == "a"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fremd.txt", "zustand.json"]
+
+
 def _daten() -> dict:
     """Kleinste gueltige Datei mit einem offenen Fund."""
     a = Ablage(Path("ungenutzt"))

@@ -290,9 +290,15 @@ class Ablage:
 # --- Datei und Zeit ---------------------------------------------------------------------------------------------
 
 def ersetzen(datei: Path, roh: bytes, rechte: int) -> None:
-    """Schreibt ueber eine Temporaerdatei daneben; wer liest, sieht immer eine ganze Fassung."""
+    """Schreibt ueber eine Temporaerdatei daneben; wer liest, sieht immer eine ganze Fassung.
+
+    Die Temporaerdatei entsteht immer neu: Ein Rest von einem abgebrochenen Schreiben wird vorher entfernt, und liegt
+    trotzdem etwas an der Stelle (auch eine Verknuepfung), scheitert das Oeffnen, statt dem Rest oder Ziel zu folgen.
+    """
     neu = Path(f"{datei}.tmp")
-    with open(neu, "wb", opener=lambda pfad, art: os.open(pfad, art, rechte)) as ziel:
+    neu.unlink(missing_ok=True)                      # entfernt eine Verknuepfung selbst, nicht ihr Ziel
+    neu_anlegen = os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    with open(neu, "wb", opener=lambda pfad, art: os.open(pfad, art | neu_anlegen, rechte)) as ziel:
         ziel.write(roh)
         ziel.flush()
         os.fsync(ziel.fileno())                      # sonst kann nach einem Stromausfall eine leere Datei daliegen
