@@ -18,7 +18,8 @@ ENDUNGEN = frozenset(z.strip() for z in ENDUNGSDATEI.read_text(encoding="ascii")
 _ERWAEHNUNG = re.compile(r"\B@[A-Za-z0-9_]")     # @name, nicht die Mitte einer Mail-Adresse
 _MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _ZEICHEN = r"[^\s<>\"'()\[\]]"
-_SCHEMA = re.compile(rf"\b[a-z][a-z0-9+.-]*://{_ZEICHEN}*", re.IGNORECASE)
+# Schema ueberall, auch direkt hinter einem Wortzeichen ("unterhttps://", "Mehr_https://") - Haertung 2/2
+_SCHEMA = re.compile(rf"[a-z][a-z0-9+.-]*://{_ZEICHEN}*", re.IGNORECASE)
 _SCHEMA_OHNE = re.compile(r"\b(?:mailto|tel):", re.IGNORECASE)
 _RELATIV = re.compile(rf"(?<![\w:/])//{_ZEICHEN}+")
 _WWW = re.compile(rf"\bwww\.{_ZEICHEN}+", re.IGNORECASE)
@@ -99,7 +100,12 @@ def fremd(text: str, link: str = "") -> bool:
     if any(anders(ziel) for ziel in _MD_ZIEL.findall(text)):
         return True
     rest = text
-    for muster in (_SCHEMA, _RELATIV, _WWW):
+    if any(u.split(":", 1)[0].lower() != "https" or anders(u) for u in _SCHEMA.findall(rest)):
+        return True
+    rest = _SCHEMA.sub(" ", rest)
+    if "://" in rest:              # fail-closed: jedes :// ausserhalb eines Treffers mit dem eigenen Host ist fremd
+        return True
+    for muster in (_RELATIV, _WWW):
         if any(anders(u) for u in muster.findall(rest)):
             return True
         rest = muster.sub(" ", rest)

@@ -64,3 +64,21 @@ SAETZE_EN = [
 @pytest.mark.parametrize("text", SAETZE_DE + SAETZE_EN)
 def test_gewoehnliche_beitragssaetze_schlagen_nicht_an(text):
     assert fa.fremd(text, MARKE) is False
+
+
+# ---------------------------------------------------------------- Haertung 2/2: Schema ueberall, :// fail-closed
+
+@pytest.mark.parametrize("text", [
+    "Mehr unterhttps://fremd.example.invalid/x",                  # Schema direkt hinter einem Wortzeichen
+    "Mehr_https://fremd.example.invalid/x",
+    "Linkhttps://example.invalid/a",                              # auch vor dem eigenen Host: Schema unklar
+    "Siehe ://fremd.example.invalid",                             # :// ohne Schema
+    "Siehe hxxp ://fremd",
+    "Kaputt: https://[::1/x",                                     # nicht lesbar
+])
+def test_schema_ueberall_und_jedes_fremde_doppelpunkt_schraegstriche(text):
+    assert fa.fremd(text, MARKE) is True
+
+
+def test_eigener_link_mit_schema_bleibt_erlaubt():
+    assert fa.fremd("Mehr: https://example.invalid/a und (https://example.invalid/a).", MARKE) is False
