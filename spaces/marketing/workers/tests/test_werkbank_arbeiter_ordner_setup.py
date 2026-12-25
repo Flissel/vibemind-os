@@ -1,9 +1,11 @@
 """Werkbank-Arbeiter: die Ordner der Marke gelten (Video-Setup-Anschluss, Plan 2026-12-16, Teil 2).
 
 Mit WERKBANK_ORDNER_AUS_SETUP=1 gelten nur die Ordner, die der Marke zugeteilt sind (Pruefen, Prompt, Rendern,
-Kurzform). Wurde der Marke nie etwas zugeteilt (ordner_zugeteilt nicht True) und meldet dieser Rechner Ordner (oder
-liessen sie sich nicht lesen), wartet das Werk vor Texten und Sprechen mit einem Hinweis. Zugeteilt, aber leer, heisst
-bewusst keine: kein Warten. Ohne Schalter und ohne Setup alles wie bisher."""
+Kurzform, und vor dem Sprechen einer gespeicherten Szene fuer Bild und Code). Wurde der Marke nie etwas zugeteilt
+(ordner_zugeteilt nicht True), gilt geschlossen die leere Menge, nie "alle Ordner"; hat dieser Rechner Ordner (dieselben
+Funktionen wie Pruefen und Rendern: video_bild.wurzeln, video_code.wurzeln; oder liessen sie sich nicht lesen), wartet
+das Werk vor Texten und Sprechen mit einem Hinweis. Zugeteilt, aber leer, heisst bewusst keine: kein Warten. Ohne
+Schalter und ohne Setup alles wie bisher."""
 from __future__ import annotations
 
 from datetime import date
@@ -66,6 +68,13 @@ def _hinweise(api):
 ORDNER_HINWEIS = (f"ordner_nicht_zugeteilt_{TAG}", SATZ_ORDNER_NICHT_ZUGETEILT)
 
 
+@pytest.fixture
+def bilder_am_rechner(tmp_path, monkeypatch):
+    """Dieser Rechner hat einen Bildordner (WERKBANK_BILD_WURZELN, wie Pruefen und Rendern ihn lesen)."""
+    (tmp_path / "am_rechner").mkdir()
+    monkeypatch.setenv("WERKBANK_BILD_WURZELN", f"am_rechner={tmp_path / 'am_rechner'}")
+
+
 def test_schalter_werte(monkeypatch):
     assert wa.ordner_aus_setup() is False
     for wert, an in (("1", True), (" 1 ", True), ("0", False), ("", False), ("ja", False), ("true", False)):
@@ -97,7 +106,7 @@ def test_schalter_ohne_setup_wie_bisher(F, monkeypatch):
     assert "bild_ordner" not in render.aufrufe[0].szene and not _hinweise(api)
 
 
-def test_schalter_nie_zugeteilt_wartet_vor_dem_sprechen(F, monkeypatch):
+def test_schalter_nie_zugeteilt_wartet_vor_dem_sprechen(F, monkeypatch, bilder_am_rechner):
     monkeypatch.setenv(SCHALTER, "1")
     api = _szenen_api(NIE_ZUGETEILT)
     kw = dict(ordner_namen=Quelle((BILD_NAMEN, CODE_NAMEN)), **F)
@@ -108,7 +117,7 @@ def test_schalter_nie_zugeteilt_wartet_vor_dem_sprechen(F, monkeypatch):
     assert len(api.rufe("hinweis")) == 1 and not sprechen_fake.gerufen
 
 
-def test_schalter_nie_zugeteilt_wartet_nach_dem_nehmen(F, monkeypatch):
+def test_schalter_nie_zugeteilt_wartet_nach_dem_nehmen(F, monkeypatch, bilder_am_rechner):
     """Ohne Kandidat vor dem Nehmen (die Szene steht im Werk noch nicht offen): auch danach nie gesprochen."""
     monkeypatch.setenv(SCHALTER, "1")
     api = _szenen_api(NIE_ZUGETEILT)
@@ -118,7 +127,7 @@ def test_schalter_nie_zugeteilt_wartet_nach_dem_nehmen(F, monkeypatch):
     assert _hinweise(api) == [ORDNER_HINWEIS]
 
 
-def test_schalter_nie_zugeteilt_wartet_vor_den_texten(F, monkeypatch):
+def test_schalter_nie_zugeteilt_wartet_vor_den_texten(F, monkeypatch, bilder_am_rechner):
     monkeypatch.setenv(SCHALTER, "1")
     api, fragen = _texte_api(NIE_ZUGETEILT), Fragen()
     assert ein_durchlauf(api, fragen=fragen, ordner_namen=Quelle((BILD_NAMEN, CODE_NAMEN)), **F) == "wartet"
@@ -126,19 +135,59 @@ def test_schalter_nie_zugeteilt_wartet_vor_den_texten(F, monkeypatch):
     assert _hinweise(api) == [ORDNER_HINWEIS]
 
 
-def test_schalter_nie_zugeteilt_ordner_nicht_lesbar_wartet(F, monkeypatch):
+@pytest.mark.parametrize("art", ["bild", "code"])
+def test_schalter_nie_zugeteilt_ordner_nicht_lesbar_wartet(F, monkeypatch, art):
     """Lassen sich die Ordner dieses Rechners nicht lesen, ist offen, ob es welche gibt: das Werk wartet."""
     monkeypatch.setenv(SCHALTER, "1")
+
+    def kaputt(*a, **kw):
+        raise OSError("x")
+    monkeypatch.setattr(getattr(wa, f"video_{art}"), "wurzeln", kaputt)
     api = _szenen_api(NIE_ZUGETEILT)
-    assert ein_durchlauf(api, ordner_namen=Quelle(OSError("x")), **F) == "wartet"
+    assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **F) == "wartet"
     assert not sprechen_fake.gerufen and _hinweise(api) == [ORDNER_HINWEIS]
 
 
-def test_schalter_nie_zugeteilt_ohne_ordner_am_rechner_wartet_nicht(F, monkeypatch):
+def test_schalter_nie_zugeteilt_nur_code_am_rechner_wartet(F, tmp_path, monkeypatch):
+    monkeypatch.setenv(SCHALTER, "1")
+    (tmp_path / "code_a").mkdir()
+    monkeypatch.setenv("WERKBANK_CODE_WURZELN", f"code_a={tmp_path / 'code_a'}")
+    api = _szenen_api(NIE_ZUGETEILT)
+    assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **F) == "wartet"
+    assert not sprechen_fake.gerufen and _hinweise(api) == [ORDNER_HINWEIS]
+
+
+def test_schalter_nie_zugeteilt_entscheidet_nach_den_ordnern_von_pruefen_und_rendern(F, monkeypatch,
+                                                                                       bilder_am_rechner):
+    """Die Meldung der Ordner (ordner_lokal) sagt leer, Pruefen und Rendern saehen aber einen Ordner: das Werk
+    wartet. Die Entscheidung kommt aus derselben Quelle wie die Stellen, die die Ordner benutzen."""
+    monkeypatch.setenv(SCHALTER, "1")
+    api = _szenen_api(NIE_ZUGETEILT)
+    assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **F) == "wartet"
+    assert not sprechen_fake.gerufen and _hinweise(api) == [ORDNER_HINWEIS]
+
+
+def test_schalter_nie_zugeteilt_ohne_ordner_am_rechner_geschlossen(F, monkeypatch):
+    """Ohne Ordner an diesem Rechner wartet das Werk nicht; es gilt trotzdem geschlossen die leere Menge, nie alle
+    Ordner (auch wenn die Meldung der Ordner etwas anderes sagte)."""
     monkeypatch.setenv(SCHALTER, "1")
     api, render = _szenen_api(NIE_ZUGETEILT), Render()
-    assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **{**F, "rendern": render}) == "clip"
+    assert ein_durchlauf(api, ordner_namen=Quelle((BILD_NAMEN, CODE_NAMEN)), **{**F, "rendern": render}) == "clip"
     assert not _hinweise(api) and len(sprechen_fake.gerufen) == 1
+    assert render.aufrufe[0].szene["bild_ordner"] == []
+    assert wa._ordner_der_marke(api.werke[0]) == (frozenset(), frozenset())
+
+
+def test_schalter_nie_zugeteilt_nie_alle_ordner():
+    """Mit Schalter, Setup und ohne Zuteilung nie None (= alle Ordner), auch ohne das Feld ordner_zugeteilt."""
+    import os
+    os.environ["WERKBANK_ORDNER_AUS_SETUP"] = "1"
+    try:
+        for setup in (NIE_ZUGETEILT, {k: v for k, v in NIE_ZUGETEILT.items() if k != "ordner_zugeteilt"},
+                      {**NIE_ZUGETEILT, "ordner_zugeteilt": None}, {**NIE_ZUGETEILT, "bild_ordner": ["bilder_a"]}):
+            assert wa._ordner_der_marke(werk(setup=setup)) == (frozenset(), frozenset()), setup
+    finally:
+        del os.environ["WERKBANK_ORDNER_AUS_SETUP"]
 
 
 def test_schalter_zugeteilt_leer_heisst_keine(F, monkeypatch):
@@ -230,11 +279,11 @@ def test_kurzform_nie_zugeteilt_wartet(F, tmp_path, monkeypatch):
     bilder_anlegen(tmp_path, monkeypatch)
     monkeypatch.setenv(SCHALTER, "1")
     api = KurzApi([werk(eingabe=REEL, setup=NIE_ZUGETEILT)])
-    assert ein_durchlauf(api, fragen=wirft(AssertionError()), ordner_namen=Quelle((["probe"], [])), **F) == "wartet"
+    assert ein_durchlauf(api, fragen=wirft(AssertionError()), ordner_namen=Quelle(([], [])), **F) == "wartet"
     assert not api.rufe("kurzform") and _hinweise(api) == [ORDNER_HINWEIS]
 
 
-def test_behaltener_ton_nie_zugeteilt_wartet(bild_neu, tmp_path, monkeypatch):
+def test_behaltener_ton_nie_zugeteilt_wartet(bild_neu, tmp_path, monkeypatch, bilder_am_rechner):
     """Eine Szene aus dem behaltenen Ton (Bild neu eines Reels) wartet mit Schalter ebenso, solange nie zugeteilt
     ist: nichts genommen, nichts gesprochen; zugeteilt entsteht sie aus dem behaltenen Ton."""
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
@@ -251,3 +300,63 @@ def test_behaltener_ton_nie_zugeteilt_wartet(bild_neu, tmp_path, monkeypatch):
     assert _hinweise(api) == [ORDNER_HINWEIS]
     assert erzeugt(z2, {**SETUP_PERSON, "ordner_zugeteilt": True}) == "clip"
     assert len(F["sprechen"].gerufen) == 1 and render.aufrufe[1].szene["bild_ordner"] == []
+
+
+# --- vor dem Sprechen: eine gespeicherte Szene passt nicht mehr zu den Ordnern der Marke ----------------------------
+# Eine Szene, die vor der Zuteilung (oder vor dem Einschalten) geschrieben wurde, kann ein Bild oder Code aus einem
+# Ordner nennen, der der Marke nicht zugeteilt ist. Mit Schalter scheitert sie vor dem Sprechen mit klarem Satz (wie
+# andere Fehler vor dem Sprechen: szene_fehler, "Nochmal versuchen" auf der Pruefseite); nichts wird gesprochen,
+# gebucht oder gerendert. Ohne Schalter rendert sie wie bisher.
+
+def _code_ordner(tmp_path, monkeypatch):
+    for name in ("code_a", "code_b"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "x.py").write_text("".join(f"zeile_{i} = {i}\n" for i in range(1, 9)), encoding="utf-8")
+    monkeypatch.setenv("WERKBANK_CODE_WURZELN", f"code_a={tmp_path / 'code_a'};code_b={tmp_path / 'code_b'}")
+
+
+BILD_B = {"schritte": [{"vorlage": "bildschirm", "ab_satz": 0, "datei": "bilder_b/x.png"}]}
+BILD_A = {"schritte": [{"vorlage": "bildschirm", "ab_satz": 0, "datei": "bilder_a/x.png"}]}
+CODE_B = {"schritte": [{"vorlage": "code", "ab_satz": 0, "quelle": {"datei": "code_b/x.py", "von": 1, "bis": 4},
+                        "zeilen": ["zeile_1 = 1"], "ab_zeile": 1, "datei": "x.py:1-4"}]}
+CODE_A = {"schritte": [{"vorlage": "code", "ab_satz": 0, "quelle": {"datei": "code_a/x.py", "von": 1, "bis": 4},
+                        "zeilen": ["zeile_1 = 1"], "ab_zeile": 1, "datei": "x.py:1-4"}]}
+ZUGETEILT_A_CODE_A = {**ZUGETEILT_A, "code_ordner": ["code_a"]}
+
+
+def _gespeicherte_szene_api(setup, bild):
+    z = zeile(3, stand="wird_erzeugt", sprechtext=SATZ, bild=bild)
+    w = werk(szenen=[{**z, "stand": "text_ok"}], stand="text_ok", setup=setup)
+    return OrdnerSzenenApi([w], nehmen={AID_A: z})
+
+
+@pytest.mark.parametrize("bild", [BILD_B, CODE_B])
+def test_gespeicherte_szene_aus_fremdem_ordner_scheitert_vor_dem_sprechen(F, tmp_path, monkeypatch, bild):
+    _zwei_bildordner(tmp_path, monkeypatch)
+    _code_ordner(tmp_path, monkeypatch)
+    monkeypatch.setenv(SCHALTER, "1")
+    api, render = _gespeicherte_szene_api(ZUGETEILT_A_CODE_A, bild), Render()
+    assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **{**F, "rendern": render}) == "fehler"
+    assert not sprechen_fake.gerufen and not render.aufrufe and not api.rufe("szene_clip")
+    assert [a["grund"] for a in api.rufe("szene_fehler")] == [wa.SATZ_SZENE_ORDNER]
+
+
+@pytest.mark.parametrize("bild", [BILD_B, CODE_B])
+def test_gespeicherte_szene_aus_fremdem_ordner_ohne_schalter_wie_bisher(F, tmp_path, monkeypatch, bild):
+    """Oberste Regel: ohne Schalter keine neue Pruefung vor dem Sprechen."""
+    _zwei_bildordner(tmp_path, monkeypatch)
+    _code_ordner(tmp_path, monkeypatch)
+    api, render = _gespeicherte_szene_api(ZUGETEILT_A_CODE_A, bild), Render()
+    assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **{**F, "rendern": render}) == "clip"
+    assert not api.rufe("szene_fehler") and len(sprechen_fake.gerufen) == 1
+
+
+@pytest.mark.parametrize("bild", [BILD_A, CODE_A])
+def test_gespeicherte_szene_aus_zugeteiltem_ordner_rendert(F, tmp_path, monkeypatch, bild):
+    _zwei_bildordner(tmp_path, monkeypatch)
+    _code_ordner(tmp_path, monkeypatch)
+    monkeypatch.setenv(SCHALTER, "1")
+    api, render = _gespeicherte_szene_api(ZUGETEILT_A_CODE_A, bild), Render()
+    assert ein_durchlauf(api, ordner_namen=Quelle(([], [])), **{**F, "rendern": render}) == "clip"
+    assert not api.rufe("szene_fehler") and render.aufrufe[0].szene["bild_ordner"] == ["bilder_a"]
+    assert render.aufrufe[0].szene["bild"] == bild                # die Pruefung aendert die Szene nicht

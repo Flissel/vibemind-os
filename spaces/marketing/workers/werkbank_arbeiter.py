@@ -14,6 +14,7 @@ Regeln, die hier gelten:
   nur a-z, 0-9 und _ enthalten."""
 from __future__ import annotations
 
+import copy
 import fnmatch
 import json
 import logging
@@ -81,6 +82,9 @@ ORDNER_FEHLER_ABSTAND_S = 600    # nach einer gescheiterten Meldung der naechste
 ORDNER_AUS_SETUP_ENV = "WERKBANK_ORDNER_AUS_SETUP"
 SATZ_ORDNER_NICHT_ZUGETEILT = ("Der Marke sind noch keine Bild- und Code-Ordner zugeteilt. Das Video wartet, bis der "
                                "Betreiber sie an der Marke zuteilt (auch „keine“ ist eine Zuteilung).")
+SATZ_SZENE_ORDNER = ("Die Szene nennt ein Bild oder Code aus einem Ordner, der der Marke nicht zugeteilt ist. Sie wurde "
+                     "nicht gesprochen. Schreibe die Szene neu oder teile der Marke den Ordner zu, dann „Nochmal "
+                     "versuchen“.")
 # welche Arten von Stimmen des Kontos der Arbeiter durchlaesst: die Art, wie die Liste sie im Feld `art` liefert
 KONTO_ARTEN_ENV = "WERKBANK_KONTO_STIMMEN_ARTEN"
 KONTO_ARTEN_VORGABE = ("premade",)
@@ -1320,6 +1324,8 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
 def _satz_fuer(phase: str, e: Exception) -> str:
     """Kurzer deutscher Satz nach Phase und Fehlerklasse; nie der Ausnahmetext (kann Text oder Pfade enthalten)."""
     art = type(e).__name__
+    if isinstance(e, OrdnerPasstNicht):
+        return SATZ_SZENE_ORDNER
     if phase == "sprechen" and _bezahlt_trotz_schalter(e):
         return SATZ_BEZAHLT_TROTZ_SCHALTER
     if isinstance(e, TimeoutError) or art == "TimeoutExpired":
@@ -1679,33 +1685,64 @@ def ordner_aus_setup() -> bool:
 
 
 def _ordner_der_marke(werk: dict | None) -> tuple[frozenset[str] | None, frozenset[str] | None]:
-    """(Bild-Ordner, Code-Ordner) fuer Pruefen, Prompt, Rendern und Kurzform: None = alle wie bisher. Ohne Schalter,
-    ohne Setup am Werk (117 fehlt) und fuer eine Marke, der nie Ordner zugeteilt wurden (dann wartet das Werk,
-    _ordner_wartet, ausser dieser Rechner hat keine), None. Sonst die zugeteilten Namen (video_setup.werte), leer =
-    keine; ein nicht lesbares Setup gibt keine."""
+    """(Bild-Ordner, Code-Ordner) fuer Pruefen, Prompt, Rendern, Kurzform und die Pruefung vor dem Sprechen
+    (_szene_ordner_pruefen): None = alle wie bisher, nur ohne Schalter und ohne Setup am Werk (117 fehlt). Mit Schalter
+    und Setup geschlossen, nie alle: die zugeteilten Namen (video_setup.werte), leer = keine; ein nicht lesbares Setup
+    und eine Marke, der nie Ordner zugeteilt wurden, keine (hat dieser Rechner Ordner, wartet das Werk ohnehin,
+    _ordner_wartet)."""
     setup = werk.get("setup") if isinstance(werk, dict) else None
     if not ordner_aus_setup() or not isinstance(setup, dict):
         return None, None
     if setup.get("nicht_lesbar") is not True and setup.get("ordner_zugeteilt") is not True:
-        return None, None
+        return frozenset(), frozenset()
     w = video_setup.werte(werk)
-    return w.bild_ordner, w.code_ordner
+    leer: frozenset[str] = frozenset()
+    return (w.bild_ordner if w.bild_ordner is not None else leer,
+            w.code_ordner if w.code_ordner is not None else leer)
+
+
+def _rechner_hat_ordner() -> bool:
+    """Hat dieser Rechner Bild- oder Code-Ordner? Dieselben Funktionen, die Pruefen und Rendern benutzen
+    (video_bild.wurzeln, video_code.wurzeln). Lassen sie sich nicht lesen, ist es offen: True (fail-closed)."""
+    try:
+        return bool(video_bild.wurzeln()) or bool(video_code.wurzeln())
+    except Exception:  # noqa: BLE001
+        return True
 
 
 def _ordner_wartet(c: _Lauf, werk: dict) -> bool:
     """Mit Schalter: wurden der Marke nie Ordner zugeteilt (ordner_zugeteilt nicht True) und hat dieser Rechner
     welche (oder liessen sie sich nicht lesen), wartet das Werk vor Texten und Sprechen: Hinweis
     ordner_nicht_zugeteilt_<Tag> (einmal je Werk und Tag), True. Zugeteilt, auch leer, wartet nie. Ohne Schalter, ohne
-    Setup und mit einem nicht lesbaren Setup (eigener Hinweis) False."""
+    Setup und mit einem nicht lesbaren Setup (eigener Hinweis) False. Ob der Rechner Ordner hat, sagt
+    _rechner_hat_ordner (nicht die Meldung der Ordner), also dieselbe Quelle wie Pruefen und Rendern."""
     setup = werk.get("setup")
     if not (ordner_aus_setup() and isinstance(setup, dict)) or setup.get("nicht_lesbar") is True:
         return False
     if setup.get("ordner_zugeteilt") is True:
         return False
-    if c.ordner_lokal is not None and not any(c.ordner_lokal):
-        return False                      # dieser Rechner hat keine Ordner: es gibt nichts zuzuteilen
+    if not _rechner_hat_ordner():
+        return False                      # dieser Rechner hat keine Ordner: es gilt die leere Menge (_ordner_der_marke)
     _tag_hinweis(c, str(werk["auftrag"]), f"ordner_nicht_zugeteilt_{c.heute():%Y_%m_%d}", SATZ_ORDNER_NICHT_ZUGETEILT)
     return True
+
+
+class OrdnerPasstNicht(Exception):
+    """Eine gespeicherte Szene nennt ein Bild oder Code ausserhalb der Ordner der Marke (_szene_ordner_pruefen)."""
+
+
+def _szene_ordner_pruefen(werk: dict, zeile: dict, auftrag_ordner: Path | None) -> None:
+    """Mit Schalter, vor dem Sprechen und Rendern einer genommenen Szene: Bild und Code der gespeicherten Szene
+    muessen in denselben Ordnern liegen, die jetzt fuer die Marke gelten (_ordner_der_marke). Eine Szene, die vor der
+    Zuteilung oder vor dem Einschalten geschrieben wurde, kann das verfehlen; dann OrdnerPasstNicht (die Szene
+    scheitert mit SATZ_SZENE_ORDNER wie andere Fehler vor dem Sprechen). Die Szene selbst bleibt unveraendert (Code
+    wird an einer Kopie geprueft). Ohne Schalter oder ohne Setup nichts (None = alle wie bisher)."""
+    bild_ordner, code_ordner = _ordner_der_marke(werk)
+    if bild_ordner is None and code_ordner is None:
+        return
+    if (video_code.aufloesen(copy.deepcopy(zeile), code_ordner)
+            or video_bild.aufloesen(zeile, bild_ordner, auftrag_ordner)):
+        raise OrdnerPasstNicht()
 
 
 def _naechste_szene(c: _Lauf, werk: dict) -> dict | None:
@@ -2598,6 +2635,8 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         _ton_nicht_nutzbar(c, aid, zeile)
         return None
     try:
+        # mit Schalter: passt die gespeicherte Szene nicht mehr zu den Ordnern der Marke, endet sie hier, ohne Sprechen
+        _szene_ordner_pruefen(werk, zeile, werkbank_ablage.auftrag_ordner(aid) if motiv_reel else None)
         # eine Person: die Marke liegt, bevor irgendetwas bezahlt oder gebucht wird. Laesst sie sich nicht schreiben,
         # endet die Szene hier, ohne Sprechen (wie andere Fehler vor dem Sprechen)
         figur = _figur(c, werk)
