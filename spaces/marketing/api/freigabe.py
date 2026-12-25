@@ -28,6 +28,7 @@ KOMMENTAR_LEER = "Bitte sag kurz, was fehlt"
 KOMMENTAR_ZU_LANG = "Der Kommentar ist zu lang (höchstens 2000 Zeichen)"
 EXPORT_GENERISCH = "Export fehlgeschlagen"
 _FREIGABEN_STATUS = ("eingereicht", "entschieden")
+KEIN_NEWSLETTER = "Ein Bildbeitrag ist kein Newsletter"
 
 
 def _von(payload) -> str:
@@ -42,13 +43,18 @@ def einreichen(iid: str, payload: dict = Body(default={}), x_pult_key: str | Non
     von = _von(payload)
     # Block-Newsletter wie bisher: Formatsperre und pult_einreichen in EINER Abfrage. Ist die neueste Fassung eine
     # Collage (format 'seite'), laeuft pult_einreichen dort nicht (409 aus mit_formatsperre) - dann der Collage-Weg.
+    # Ein Bildbeitrag (art 'post', Migration 122) ist kein Newsletter (Entwurf kanaele-beliefern 7.7): die Pruefung
+    # steht in derselben Abfrage, pult_einreichen laeuft dann nicht (-1 statt einer Fassung).
     try:
-        zeile = mit_formatsperre(i, lambda: f"marketing.pult_einreichen({lit(i)}::uuid, {lit(von)})",
-                                 grund=COLLAGE_IST)
+        zeile = mit_formatsperre(i, lambda:
+            f"CASE WHEN (SELECT x.art FROM marketing.inhalte x WHERE x.id = {lit(i)}::uuid) = 'post' THEN -1 "
+            f"ELSE marketing.pult_einreichen({lit(i)}::uuid, {lit(von)}) END", grund=COLLAGE_IST)
     except HTTPException as e:
         if e.status_code != 409:
             raise
         return _collage_einreichen(i, von)
+    if int(zeile["fassung"]) < 0:
+        raise HTTPException(422, KEIN_NEWSLETTER)
     return {"status": "eingereicht", "fassung": int(zeile["fassung"])}
 
 
@@ -70,7 +76,12 @@ def _collage_einreichen(i: str, von: str) -> dict:
     Rendering; harte Befunde blockieren mit einer 422 (Anrede/Link im Bild zuerst, dann Kontraste)."""
     if not von:
         raise HTTPException(422, "Ohne Namen kein Einreichen")
-    n = _neueste_fassung(i)
+    zeile = _lesen_einer(lambda:
+        f"SELECT max(f.fassung) AS n, (SELECT x.art FROM marketing.inhalte x WHERE x.id = {lit(i)}::uuid) AS art "
+        f"FROM marketing.inhalt_fassungen f WHERE f.inhalt = {lit(i)}::uuid") or {}
+    if zeile.get("art") == "post":
+        raise HTTPException(422, KEIN_NEWSLETTER)
+    n = None if zeile.get("n") is None else int(zeile["n"])
     if n is None:
         raise HTTPException(422, "Ohne Fassung gibt es nichts einzureichen")
     seite_mail_dienst.einreichen_vorbereiten(i, n)

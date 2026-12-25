@@ -1415,8 +1415,8 @@ def test_einreichen_bloecke_unveraendert_eine_abfrage(db, c):
     db.antworten = [[{"fassung": 4, "gesperrt": False}]]
     r = c.post(f"/api/pult/inhalte/{IID}/einreichen", headers=H, json={"von": "Anna"})
     assert r.status_code == 200 and r.json() == {"status": "eingereicht", "fassung": 4} and len(db.sql) == 1
-    assert re.search(r"CASE WHEN \(SELECT f\.format .*\) = 'seite' THEN NULL ELSE marketing\.pult_einreichen\(",
-                     db.sql[0])
+    assert re.search(r"CASE WHEN \(SELECT f\.format .*\) = 'seite' THEN NULL ELSE "
+                     r"CASE WHEN \(SELECT x\.art .*\) = 'post' THEN -1 ELSE marketing\.pult_einreichen\(", db.sql[0])
     assert not hasattr(pult, "COLLAGE_EINREICHEN")
 
 
@@ -1946,3 +1946,28 @@ def test_vorschau_seiten_vorlage_kaputte_rollen_ist_200(db, c, monkeypatch, tmp_
     r = c.get("/api/pult/vorlagen/herbst-split/vorschau?format=seite&mandant=radhaus", headers=H)
     assert r.status_code == 200, r.text
 
+
+
+def test_versand_bildbeitrag_nie(db, c):
+    """Behebungsrunde 7: ein Bildbeitrag (art 'post') taucht nie im Newsletter-Versand auf (Entwurf 7.7)."""
+    db.antworten = [[{"status": "freigegeben", "art": "post", "fassung": 2, "format": "bloecke", "bloecke": {},
+                      "mandant": "v", "felder": {}, "pflichtteil": {}}]]
+    r = c.get(f"/api/pult/inhalte/{IID}/versand", headers=H)
+    assert r.status_code == 422 and r.json()["detail"] == "Versand gibt es nur fuer Newsletter"
+    assert "i.art" in db.sql[0]
+
+
+
+def test_newsletter_anlegen_mit_verknuepfen_eine_anweisung(db, monkeypatch):
+    """Behebungsrunde 6: newsletter_anlegen nimmt eine Huelle, die das Anlegen und das Verknuepfen zu EINER Anweisung
+    macht; legt sie nichts an (id NULL), liefert es None."""
+    monkeypatch.setattr(pult, "_vorlage_fuellen", lambda b, m, laden: ({"root": {}}, None))
+    monkeypatch.setattr(pult, "_laden_lesen", lambda m: {})
+    monkeypatch.setattr(pult, "_mandant", lambda m: m)
+    db.antworten = [[{"format": "bloecke", "bloecke": {}, "nur_collagen": False}], [{"id": None}]]
+    huelle = lambda ausdruck: f"SELECT (SELECT {ausdruck} WHERE false) AS id"         # noqa: E731
+    assert pult.newsletter_anlegen("herbst-vorlage", "Brief", "marke-a", verknuepfen=huelle) is None
+    assert db.sql[1].startswith("SELECT (SELECT marketing.pult_inhalt_aus_vorlage('herbst-vorlage', 'Brief'")
+    assert len(db.sql) == 2
+    db.antworten = [[{"format": "bloecke", "bloecke": {}, "nur_collagen": False}], [{"id": IID}]]
+    assert pult.newsletter_anlegen("herbst-vorlage", "Brief", "marke-a", verknuepfen=huelle) == IID

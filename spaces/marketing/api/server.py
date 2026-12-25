@@ -132,6 +132,7 @@ async def _api_key_check(request: Request, call_next):
             and not path.startswith("/api/ton/arbeiter/")
             and not path.startswith("/api/video/arbeiter/")
             and not path.startswith("/api/auftrag/arbeiter/")
+            and not path.startswith("/api/verteiler/arbeiter/")
             and not path.startswith("/api/werkbank/arbeiter/")
             # Signierter Kurzzeit-Link fuer Lauras Bild-Import (HMAC ist die Berechtigung).
             and not path.startswith("/api/video/medien/")):
@@ -3528,6 +3529,8 @@ app.include_router(_reel_bilder.router)       # Bild-Arbeiter (X-Bild-Key, /api/
 app.include_router(_reel_bilder.pult_router)
 from spaces.marketing.api import auftrag as _auftrag  # noqa: E402
 app.include_router(_auftrag.router)           # Auftrags-Arbeiter (X-Bild-Key, /api/auftrag/arbeiter/ ohne X-API-Key)
+from spaces.marketing.api import verteiler as _verteiler  # noqa: E402
+app.include_router(_verteiler.router)         # Verteiler und Kalender (X-Bild-Key, /api/verteiler/arbeiter/ ohne X-API-Key)
 from spaces.marketing.api import werkbank as _werkbank  # noqa: E402
 app.include_router(_werkbank.arbeiter_router) # Werkbank-Arbeiter (X-Bild-Key, /api/werkbank/arbeiter/ ohne X-API-Key)
 app.include_router(_werkbank.pult_router)     # Szenenseite der Sales-UI (X-Pult-Key, /api/pult/ ohne X-API-Key)

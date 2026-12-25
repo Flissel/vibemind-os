@@ -77,6 +77,15 @@ global `X-API-Key` (`MARKETING_API_KEY`); `/api/pult/*` zusaetzlich `X-Pult-Key`
 mutierende Vorschlags-Routen `MARKETING_PROPOSAL_API_KEY`. Die vollstaendige
 Liste steht im Code (`grep` auf `@router.` und `@app.` in `api/`), nicht hier.
 
+Nachtrag 2026-12-25 (Kanaele beliefern, Stufe A; gebaut, nicht ausgerollt): Router
+`api/verteiler.py` unter `/api/verteiler/arbeiter/` (`X-Bild-Key`, vom
+`X-API-Key` ausgenommen) mit `GET stuecke`, `POST abgeben`, `POST abgeschlossen`,
+`POST aufraeumen`, `GET kalender/faellig`, `POST kalender/{id}/bild`,
+`POST kalender/{id}/video`, `POST kalender/{id}/newsletter`,
+`POST kalender/{id}/vermerk`, `POST kalender/einreichen`. Schalter
+`MARKETING_VERTEILER`, `MARKETING_KALENDER` (beide nur bei genau `an`),
+Einstellungen siehe README, Abschnitt "Verteiler und Kalender-Ausfuehrung".
+
 ## Migrations
 
 62 nummerierte Dateien `001`-`062` in `db/`; `039` fehlt; zwei Dateien tragen
@@ -86,6 +95,11 @@ Crowdfunding; 041-043 Bruecke zu sales-claw (`versandauftraege`); 044-049
 Layout- und Formularvorlagen; 050-052 Pult; 053-055 Newsletter-Bloecke;
 056-059 Bildauftraege, Ueberarbeiten, Profi-Vorlagen, Freistellen; 060
 Gestaltung und `chat_auftraege`; 061 Chat live; 062 `medien_mandant`.
+
+Nachtrag 2026-12-25: `122_bildbeitrag.sql` ist eine Datei, nicht eingespielt
+(nur gegen einen Wegwerf-Postgres geprueft). Rueckweg
+`rueckweg/122_bildbeitrag_zurueck.sql`, Nachweis `verify_122.sql`. Regel:
+080 nie ohne danach 122.
 
 ## Bekannte Luecken
 

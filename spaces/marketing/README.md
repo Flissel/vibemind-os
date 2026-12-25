@@ -188,6 +188,40 @@ noch erlaubt). Die alten Versender `tools/_send_paranoid.py`,
 `MARKETING_VERSAND_TROTZDEM=1` ist moeglich und schreibt eine Warnung ins Log.
 Der Gateway-Agent hat keine Kanaele; seine Persona sagt "Du versendest NICHTS".
 
+### Verteiler und Kalender-Ausfuehrung (Stufe A, gebaut 25.12.2026, nicht ausgerollt)
+
+Spec `docs/superpowers/specs/2026-12-25-kanaele-beliefern-design.md`, Ausroll-Liste
+`docs/operations/2026-12-25-kanaele-beliefern-ausrollen.md`.
+
+- **Verteiler**: Der Auftrags-Arbeiter (`workers/auftrag_arbeiter.py`) holt fertige Stuecke
+  (`GET /api/verteiler/arbeiter/stuecke`). Das sind Textbeitrag, Bildbeitrag, Newsletter-Anriss, Reel ohne
+  Auftrag und eigener Reel-Auftrag. Er schreibt je passendem Kanal einen Text (`claw/kanaele.py`, eine Tabelle
+  Art -> Kanaele) und gibt je Kanal genau einen Versandauftrag ab (`POST .../abgeben` ->
+  `marketing.versandauftrag_anlegen`). Freigeben und Senden liegen weiter bei Sales.
+- **Kalender**: faellige, bestaetigte Kampagnen-Eintraege (`GET .../kalender/faellig`) werden an ihrem Tag
+  hergestellt. Je nach Art des Eintrags geschieht Folgendes:
+  - `post` wird Textbeitrag oder, mit `bild`, Bildbeitrag (`POST .../kalender/{id}/bild`, Migration 122).
+  - `video` wird ein eigener Reel-Auftrag, nur mit `MARKETING_BESTELLEN=an`.
+  - `newsletter` wird ein Entwurf aus der Vorlage der Marke mit einer Chat-Runde. Nach der Runde und bestandener
+    Schoenheitspruefung reicht `POST .../kalender/einreichen` ihn ein (Einreicher `kalender`). Freigeben bleibt von
+    Hand.
+  - Alle anderen Arten bekommen einen festen Vermerk (`POST .../kalender/{id}/vermerk`).
+- Alle Routen unter `/api/verteiler/arbeiter/` verlangen `X-Bild-Key` (vom globalen `X-API-Key` ausgenommen).
+  Dazu kommt `POST .../aufraeumen`: eigene Reel-Auftraege werden `fertig`, sobald Sales jeden Versandauftrag
+  beantwortet hat.
+
+| Einstellung (Marketing-API) | Werte | Vorgabe | Wirkung |
+|---|---|---|---|
+| `MARKETING_VERTEILER` | genau `an` | aus | ohne: `stuecke` leer, `abgeben` lehnt ab |
+| `MARKETING_KALENDER` | genau `an` | aus | ohne: `kalender/faellig` leer, Ausfuehrung lehnt ab; Textbeitraege nur mit beiden Schaltern |
+| `MARKETING_VERTEILER_AB` | ISO 8601 mit Zone | leer = nichts | Stichtag: nur Stuecke, die danach fertig wurden |
+| `MARKETING_VERTEILER_MARKEN` | JSON je Firmen-ID: `kanaele`, `link` (nur `https://`), `schlagworte`, `bild` (`""`, `1:1`, `4:5`), `newsletter_vorlage` | `{}` = keine Marke | welche Marke auf welche Kanaele darf |
+| `MARKETING_VERTEILER_TAG_JE_MARKE` | 0 bis 20 | 3 | Tagesgrenze je Marke in jedem Baustein |
+| `MARKETING_BESTELLEN` | genau `an` (Kosten-Schalter, besteht schon) | aus | ohne: keine Kalender-Videos |
+
+Ein Bild oder Video geht nur mit, wenn `marketing.medien_mandant` es der Marke zuordnet oder es gemeinsam ist.
+Der Arbeiter braucht keine neue Einstellung.
+
 ## Pult, Gestaltung, Bilder, Chat, Mandanten
 
 - **Pult** (`api/pult.py`, `/api/pult/*`, Header `X-Pult-Key`): Uebersicht,
@@ -227,6 +261,9 @@ Supabase-Schema `marketing`. 62 Migrationsdateien `db/001` bis `db/062`
   060 Gestaltung und `chat_auftraege`; 061 Chat live; 062 `medien_mandant`.
 - 104 Marke loeschen raeumt auch die Video-Werkbank (`pult_mandant_loeschen`); Waechter
   `tests/test_marke_loeschen_waechter.py`.
+- 122 Bildbeitrag (`verteiler_bildbeitrag_anlegen`, Huelle um `pult_bild_einsetzen`): nur Datei, nicht
+  eingespielt; Rueckweg `db/rueckweg/122_bildbeitrag_zurueck.sql`, Nachweis `db/verify_122.sql`.
+  Regel: 080 nie ohne danach 122.
 
 Ob eine Migration angewendet wurde, sagen die Dateien nicht; dafuer die
 `verify_*.sql` gegen die Datenbank laufen lassen.

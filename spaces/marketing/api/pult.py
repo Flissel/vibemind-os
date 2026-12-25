@@ -503,13 +503,26 @@ def _schriftpaar(gestalt) -> dict | None:
 @router.post("/inhalte/aus_vorlage")
 def inhalt_aus_vorlage(payload: dict = Body(...), x_pult_key: str | None = Header(None)):
     _schluessel(x_pult_key)
-    vorlage = payload.get("vorlage")
+    return _newsletter_aus_vorlage(payload.get("vorlage"), payload.get("titel"), payload.get("mandant"))
+
+
+def newsletter_anlegen(vorlage: str, titel: str, mandant: str,
+                       verknuepfen: Callable[[str], str] | None = None) -> str | None:
+    """Neuer Newsletter-Entwurf aus einer freigegebenen Vorlage - derselbe Weg wie POST /inhalte/aus_vorlage
+    (Vorlage pruefen, Collage oder Bloecke, HTTPException wie dort). Liefert die Kennung des Inhalts. Genutzt von
+    der Kalender-Ausfuehrung (api/verteiler.py).
+    verknuepfen(ausdruck) baut aus dem anlegenden SQL-Ausdruck EINE Anweisung mit der Spalte id (etwa: anlegen und
+    im selben Zug den Kalender-Eintrag verknuepfen). Liefert sie id NULL, wurde nichts angelegt -> None."""
+    i = _newsletter_aus_vorlage(vorlage, titel, mandant, verknuepfen)["id"]
+    return None if i is None else str(i)
+
+
+def _newsletter_aus_vorlage(vorlage, titel, mandant, verknuepfen: Callable[[str], str] | None = None) -> dict:
     if not isinstance(vorlage, str) or not _VORLAGE.match(vorlage):
         raise HTTPException(422, "Unbekannte Vorlage")
-    titel = payload.get("titel")
     if not isinstance(titel, str) or not titel.strip() or len(titel.strip()) > 200:
         raise HTTPException(422, "titel fehlt oder ist laenger als 200 Zeichen")
-    m = _mandant(payload.get("mandant"))
+    m = _mandant(mandant)
     # Format der Vorlage und "nur noch Collagen" (gibt es eine freigegebene Collage-Vorlage fuer die Firma?) in
     # derselben Leseabfrage
     v = _lesen_einer(lambda:
@@ -519,14 +532,18 @@ def inhalt_aus_vorlage(payload: dict = Body(...), x_pult_key: str | None = Heade
     if not v:
         raise HTTPException(422, f"Vorlage {vorlage} gibt es nicht oder sie ist nicht freigegeben")
     if v.get("format") == "seite":
-        return _collage_aus_vorlage(vorlage, titel.strip(), m, v)
+        return _collage_aus_vorlage(vorlage, titel.strip(), m, v, verknuepfen)
     if v.get("nur_collagen") is True:
         raise HTTPException(409, NUR_COLLAGEN)
     fertig, layout = _vorlage_fuellen(v["bloecke"], m, _laden_lesen(m))
-    zeile = _schreiben(lambda:
-        f"SELECT marketing.pult_inhalt_aus_vorlage({lit(vorlage)}, {lit(titel.strip())}, {lit(m)}, "
-        f"{lit(json.dumps(fertig, ensure_ascii=False))}::jsonb, {lit(layout) if layout else 'NULL'}) AS id")
-    return {"id": str(zeile["id"])}
+    zeile = _schreiben(lambda: _anlegen_sql(
+        f"marketing.pult_inhalt_aus_vorlage({lit(vorlage)}, {lit(titel.strip())}, {lit(m)}, "
+        f"{lit(json.dumps(fertig, ensure_ascii=False))}::jsonb, {lit(layout) if layout else 'NULL'})", verknuepfen))
+    return {"id": None if zeile.get("id") is None else str(zeile["id"])}
+
+
+def _anlegen_sql(ausdruck: str, verknuepfen: Callable[[str], str] | None) -> str:
+    return verknuepfen(ausdruck) if verknuepfen is not None else f"SELECT {ausdruck} AS id"
 
 
 def _marke_fuer_vorlage(m: str, laden: dict, ordner: str) -> dict:
@@ -588,16 +605,19 @@ def _seiten_vorlage_fuellen(v: dict, m: str) -> tuple[dict, list[dict], list[str
     return _seite_pflicht(s), auftraege, warnungen
 
 
-def _collage_aus_vorlage(vorlage: str, titel: str, m: str, v: dict) -> dict:
+def _collage_aus_vorlage(vorlage: str, titel: str, m: str, v: dict,
+                         verknuepfen: Callable[[str], str] | None = None) -> dict:
     """Neuer Collage-Newsletter aus einer Seiten-Vorlage: fuellen (seite_vorlagen.fuellen), anlegen ueber
     marketing.pult_collage_aus_vorlage (082, prueft Freigabe und Firma noch einmal unter Sperre), danach fuer
     jede Motiv-Ebene ein Bildauftrag ueber die bestehende Bildkette (bilder._anlegen, modus neu). Ein Auftrag,
     der nicht angelegt werden kann, macht den Newsletter nicht ungueltig - er steht in den Warnungen."""
     from spaces.marketing.api import bilder      # im Rumpf: bilder importiert pult
     s, auftraege, warnungen = _seiten_vorlage_fuellen(v, m)
-    zeile = _schreiben(lambda:
-        f"SELECT marketing.pult_collage_aus_vorlage({lit(vorlage)}, {lit(titel)}, {lit(m)}, "
-        f"{lit(json.dumps(s, ensure_ascii=False))}::jsonb, 'betreiber') AS id")
+    zeile = _schreiben(lambda: _anlegen_sql(
+        f"marketing.pult_collage_aus_vorlage({lit(vorlage)}, {lit(titel)}, {lit(m)}, "
+        f"{lit(json.dumps(s, ensure_ascii=False))}::jsonb, 'betreiber')", verknuepfen))
+    if zeile.get("id") is None:
+        return {"id": None, "warnungen": warnungen}
     iid = str(zeile["id"])
     for a in auftraege:
         try:
@@ -940,13 +960,15 @@ def versand(iid: str, x_pult_key: str | None = Header(None)):
     _schluessel(x_pult_key)
     i = _uuid_oder_404(iid)
     zeile = _lesen_einer(lambda:
-        "SELECT i.status, i.mandant, f.fassung, f.format, f.bloecke, f.felder, m.pflichtteil "
+        "SELECT i.status, i.art, i.mandant, f.fassung, f.format, f.bloecke, f.felder, m.pflichtteil "
         "FROM marketing.inhalte i "
         "JOIN marketing.mandanten m ON m.id = i.mandant "
         "LEFT JOIN marketing.inhalt_fassungen f ON f.inhalt = i.id AND f.fassung = i.freigegebene_fassung "
         f"WHERE i.id = {lit(i)}::uuid")
     if not zeile:
         raise HTTPException(404, "Unbekannter Inhalt")
+    if zeile.get("art") == "post":           # ein Bildbeitrag (Migration 122) ist kein Newsletter
+        raise HTTPException(422, "Versand gibt es nur fuer Newsletter")
     if zeile.get("status") != "freigegeben" or zeile.get("fassung") is None:
         raise HTTPException(409, "Nur freigegebene Newsletter lassen sich versenden")
     felder = zeile.get("felder") or {}
