@@ -2,6 +2,8 @@
 (Wegwerf-Postgres, Task 5). Ohne MARKETING_TEST_PG_BIN uebersprungen wie die Nachbarn; nie gegen eine echte DB."""
 import json
 
+import pytest
+
 from spaces.marketing.api import medien_mandant, verteiler
 from spaces.marketing.claw import kanaele
 from spaces.marketing.tests.test_migration_122 import _eintrag, api, pg  # noqa: F401 - Fixtures
@@ -357,3 +359,57 @@ def test_live_tagesgrenze_schon_beim_anbieten(pg, api, monkeypatch):
     assert api.get("/api/verteiler/arbeiter/stuecke?limit=10").json() == {"stuecke": []}
     monkeypatch.setenv("MARKETING_VERTEILER_TAG_JE_MARKE", str(heute + 2))
     assert [s["kennung"] for s in api.get("/api/verteiler/arbeiter/stuecke?limit=10").json()["stuecke"]] == [ids[1]]
+
+
+# ---------------------------------------------------------------- Behebungsrunde 3: zwei Sitzungen gleichzeitig
+
+def _zwei_sitzungen(pg, kennung: str, datei: str, mit_sperre: bool) -> str:
+    """Zwei psql-Sitzungen geben dasselbe Stueck auf denselben Kanal ab; die erste haelt ihre Transaktion 3 s offen.
+    mit_sperre: jede Sitzung nimmt vorher in DERSELBEN Transaktion, als eigene Anweisung, die Sperre der Marke.
+    Liefert die Zahl der Auftraege mit der quelle."""
+    import os
+    import subprocess
+    import tempfile
+    import time
+    st = {"marke": "marke_a", "art": "reel", "kennung": kennung, "_datei": datei, "kampagne": ""}
+    # je Test ein eigener Text: derselbe Text auf demselben Kanal waere sonst ein Treffer der 24-h-Wiederholung
+    sql = verteiler._abgeben_sql(st, "mastodon_post", f"Gleicher Text {kennung[-4:]}", "Thema", 20)
+    sperre = "SELECT pg_advisory_xact_lock(hashtext('verteiler:' || 'marke_a'));\n" if mit_sperre else ""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+
+    def datei_mit(inhalt: str) -> str:
+        fd, name = tempfile.mkstemp(suffix=".sql", prefix="gleichzeitig_")
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(inhalt)
+        return name
+
+    def argv(name: str) -> list[str]:
+        return [str(pg.p.psql), "-v", "ON_ERROR_STOP=1", "-h", "127.0.0.1", "-p", str(pg.p.port), "-U", "postgres",
+                "-d", "postgres", "-X", "-q", "-tA", "-f", name]
+    a = datei_mit(f"BEGIN;\n{sperre}{sql};\nSELECT pg_sleep(3);\nCOMMIT;\n")
+    b = datei_mit(f"BEGIN;\n{sperre}{sql};\nCOMMIT;\n")
+    try:
+        erster = subprocess.Popen(argv(a), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, env=env)
+        time.sleep(1.0)
+        subprocess.run(argv(b), stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=60)
+        erster.communicate(timeout=60)
+    finally:
+        os.unlink(a)
+        os.unlink(b)
+    return pg.roh(f"SELECT count(*) FROM marketing.versandauftraege WHERE quelle = 'verteiler:marke_a:reel:{kennung}' "
+                  "AND kanal = 'mastodon_post';").strip()
+
+
+@pytest.mark.xfail(strict=True, reason="offen: der DB-Helfer (sync/_db.query_via_docker) fuehrt nur EINE Anweisung "
+                   "im Autocommit aus; die Sperre als eigene Anweisung in derselben Transaktion geht damit nicht")
+def test_live_zwei_gleichzeitige_abgaben_ein_auftrag(pg):
+    """So wie abgeben heute schreibt (eine Anweisung, keine Sperre davor): zwei Sitzungen legen ZWEI Auftraege an.
+    Wird der Helfer erweitert und abgeben nimmt die Sperre, faellt dieser Test um (strict) - dann Markierung weg."""
+    assert _zwei_sitzungen(pg, "0123abcd-9999-9999-9999-99999999aa01", "vid-0123abcd-gleich-a.mp4", False) == "1"
+
+
+def test_live_sperre_als_eigene_anweisung_haelt_zwei_sitzungen_auseinander(pg):
+    """Nachweis fuer den Weg, den die Koordination vorgibt: SELECT pg_advisory_xact_lock(...) als eigene Anweisung
+    vor der Abgabe, in derselben Transaktion -> genau ein Auftrag (die zweite Abgabe sieht die erste: schon_da)."""
+    assert _zwei_sitzungen(pg, "0123abcd-9999-9999-9999-99999999aa02", "vid-0123abcd-gleich-b.mp4", True) == "1"

@@ -542,3 +542,57 @@ def test_verteiler_runde_wiederholung_gilt_als_erledigt_bis_zum_tageswechsel(mon
     vapi.aufrufe.clear()
     runde(vapi, claude)
     assert "bluesky_post" in vapi.abgaben()
+
+
+# ---------------------------------------------------------------- Behebungsrunde 3: Gesundheitsport exklusiv
+
+def _freier_port() -> int:
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+@pytest.mark.skipif(__import__("sys").platform != "win32", reason="nur unter Windows bindet SO_REUSEADDR doppelt")
+def test_zweiter_arbeiter_bekommt_den_gesundheitsport_unter_windows_nicht():
+    """Unter Windows laesst SO_REUSEADDR einen zweiten Prozess denselben Port binden - zwei Arbeiter liefen dann
+    still nebeneinander. Der Gesundheitsserver bindet exklusiv; ein zweiter scheitert (hier im selben Prozess, ein
+    echter zweiter Prozess bindet ueber denselben Socket-Aufruf)."""
+    port = _freier_port()
+    erster = aa.Gesundheitsserver(("127.0.0.1", port), aa._Gesundheit)
+    try:
+        with pytest.raises(OSError):
+            aa.Gesundheitsserver(("127.0.0.1", port), aa._Gesundheit).server_close()
+        from http.server import HTTPServer             # auch ein gewoehnlicher Server kommt nicht mehr dazwischen
+        with pytest.raises(OSError):
+            HTTPServer(("127.0.0.1", port), aa._Gesundheit).server_close()
+    finally:
+        erster.server_close()
+
+
+def test_gesundheitsserver_nur_unter_windows_anders(monkeypatch):
+    from http.server import HTTPServer
+    assert issubclass(aa.Gesundheitsserver, HTTPServer)
+    if __import__("sys").platform == "win32":
+        assert aa.Gesundheitsserver.allow_reuse_address is False
+    else:
+        assert aa.Gesundheitsserver.allow_reuse_address == HTTPServer.allow_reuse_address
+
+
+def test_main_startet_den_exklusiven_gesundheitsserver(monkeypatch):
+    gebaut = []
+
+    class Halt(Exception):
+        pass
+    monkeypatch.setattr(aa, "umgebung_laden", lambda: None)
+    monkeypatch.setenv("MARKETING_BILD_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("MARKETING_BILD_KEY", "k")
+    monkeypatch.setattr(aa, "Gesundheitsserver", lambda adresse, h: gebaut.append(adresse) or
+                        type("S", (), {"serve_forever": lambda self: None})())
+    monkeypatch.setattr(aa, "takt", lambda api, vapi: (_ for _ in ()).throw(Halt()))
+    monkeypatch.setattr(aa.time, "sleep", lambda s: (_ for _ in ()).throw(Halt()))
+    with pytest.raises(Halt):
+        aa.main()
+    assert gebaut == [("127.0.0.1", aa.PORT)]

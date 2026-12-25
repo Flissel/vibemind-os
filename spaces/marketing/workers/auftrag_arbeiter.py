@@ -11,6 +11,8 @@ import datetime as _dt
 import json
 import logging
 import os
+import socket
+import sys
 import threading
 import time
 import urllib.error
@@ -538,13 +540,26 @@ class _Gesundheit(BaseHTTPRequestHandler):
         pass
 
 
+class Gesundheitsserver(HTTPServer):
+    """Der Gesundheitsport ist zugleich die Sperre gegen einen zweiten Arbeiter. Unter Windows laesst SO_REUSEADDR
+    (HTTPServer setzt es) einen zweiten Prozess denselben Port binden - dann liefen zwei Arbeiter still
+    nebeneinander. Darum dort ohne SO_REUSEADDR und mit SO_EXCLUSIVEADDRUSE; andere Systeme unveraendert."""
+    allow_reuse_address = False if sys.platform == "win32" else HTTPServer.allow_reuse_address
+
+    def server_bind(self) -> None:
+        exklusiv = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if sys.platform == "win32" and exklusiv is not None:
+            self.socket.setsockopt(socket.SOL_SOCKET, exklusiv, 1)
+        super().server_bind()
+
+
 def main() -> None:
     umgebung_laden()
     basis, schluessel = os.environ.get("MARKETING_BILD_URL", ""), os.environ.get("MARKETING_BILD_KEY", "")
     if not basis or not schluessel:
         raise SystemExit("MARKETING_BILD_URL/MARKETING_BILD_KEY fehlen in Vibemind_V1/.env")
     api, vapi = AuftragApi(basis, schluessel), VerteilerApi(basis, schluessel)
-    threading.Thread(target=HTTPServer(("127.0.0.1", PORT), _Gesundheit).serve_forever, daemon=True).start()
+    threading.Thread(target=Gesundheitsserver(("127.0.0.1", PORT), _Gesundheit).serve_forever, daemon=True).start()
     while True:
         try:
             STAND["letztes_ergebnis"] = takt(api, vapi)
