@@ -242,3 +242,34 @@ def test_zeitueberschreitung_kann_gesendet_sein(fehler: Exception) -> None:
     with pytest.raises(ModellWartet) as gefangen:
         fragen(TUER, {}, senden=senden)
     assert not isinstance(gefangen.value, (modell.ModellNichtGesendet, modell.ModellBudget))
+
+
+# --- Nachpruefung A: billige Vorpruefung der Tuer ------------------------------------------------
+
+
+def test_tuer_erreichbar_ungueltig_ohne_verbindung() -> None:
+    def nie(*_: object, **__: object) -> object:
+        pytest.fail("eine ungueltige Tuer wird nie angerufen")
+
+    for tuer in ("", "http://example.invalid:8160", "https://127.0.0.1:8160", "http://127.0.0.1:0"):
+        assert modell.tuer_erreichbar(tuer, verbinden=nie) == modell.SATZ_TUER_FEHLT
+
+
+def test_tuer_erreichbar_verbindet_nur_mit_der_eigenen_adresse() -> None:
+    gesehen: list[tuple[object, float]] = []
+
+    class Verbindung:
+        def close(self) -> None:
+            gesehen.append(("zu", 0.0))
+
+    def verbinden(adresse: tuple[str, int], timeout: float) -> Verbindung:
+        gesehen.append((adresse, timeout))
+        return Verbindung()
+
+    assert modell.tuer_erreichbar("http://127.0.0.1:8160", verbinden=verbinden) is None
+    assert gesehen[0][0] == ("127.0.0.1", 8160) and gesehen[0][1] <= 5 and gesehen[-1] == ("zu", 0.0)
+
+    def abgewiesen(adresse: tuple[str, int], timeout: float) -> Verbindung:
+        raise ConnectionRefusedError()
+
+    assert modell.tuer_erreichbar("http://127.0.0.1:8160", verbinden=abgewiesen) == modell.SATZ_TUER_WEG

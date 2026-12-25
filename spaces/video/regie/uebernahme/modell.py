@@ -23,12 +23,14 @@ import math
 import os
 import re
 import shutil
+import socket
 import subprocess
 import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from .anleitung import ABSCHNITTE, TEXT_MAX
 from .kontaktbogen import BOEGEN_MAX
@@ -226,6 +228,27 @@ def tuer_aus_umgebung() -> str:
 def tuer_gueltig(tuer: object) -> bool:
     treffer = _TUER.fullmatch(tuer) if isinstance(tuer, str) else None
     return treffer is not None and 0 < int(treffer.group(1)) < 65536
+
+
+VORPRUEFUNG_S = 2.0
+
+
+def tuer_erreichbar(tuer: str, *, verbinden: Callable[..., Any] = socket.create_connection) -> str | None:
+    """Nachpruefung A: billige Vorpruefung vor dem Anlegen einer Fassung. ``None``, wenn die Tuer gueltig ist und
+    eine Verbindung annimmt (sie wird sofort geschlossen, nichts gesendet); sonst ein fester Satz. Eine ungueltige
+    Adresse wird nie angerufen; verbunden wird nur mit ``127.0.0.1`` und dem geprueften Port."""
+    treffer = _TUER.fullmatch(tuer) if isinstance(tuer, str) else None
+    if treffer is None or not 0 < int(treffer.group(1)) < 65536:
+        return SATZ_TUER_FEHLT
+    try:
+        verbindung = verbinden(("127.0.0.1", int(treffer.group(1))), timeout=VORPRUEFUNG_S)
+    except (OSError, ValueError):
+        return SATZ_TUER_WEG
+    try:
+        verbindung.close()
+    except OSError:
+        pass
+    return None
 
 
 def fragen(tuer: str, anfrage: dict, *, senden: Callable[[str, bytes, float], tuple[int, bytes]] = senden_urllib,

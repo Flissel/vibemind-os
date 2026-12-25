@@ -229,6 +229,7 @@ class Werkzeuge:
     jetzt: Callable[[], datetime]
     voraussetzungen: Callable[[Einstellungen], str | None]
     schlafen: Callable[[float], None] = time.sleep
+    tuer_pruefen: Callable[[str], str | None] = modell.tuer_erreichbar   # Nachpruefung A
 
 
 def werkzeuge_aus_umgebung(melden: Callable[[str], None]) -> Werkzeuge:
@@ -640,6 +641,8 @@ class _Lauf:
             return self._wartet(modell.SATZ_BUDGET)
         if (warten := self._bereit()) is not None:
             return warten
+        if (satz := self.w.tuer_pruefen(self.e.tuer)) is not None:   # Nachpruefung A: ohne Tuer entsteht nichts
+            return self._wartet(satz)
         try:
             _fassungen_ort(self.e, self.s)
         except WissenUnsicher:
@@ -649,12 +652,16 @@ class _Lauf:
         self.zustand.entfernen(self.s, "warten_bis")
         self._speichern()
         self._notiz()
+        self._offen_behalten = False
         try:
             return self._ansehen_versuch(ordner, transkript, messung)
         except Exception as fehler:
             satz = self._satz(fehler)
             self._ergebnis(WARTET, satz, _grund(fehler))
             return self._ansehen_gescheitert(satz)
+        finally:
+            if not self._offen_behalten:                 # nur nach „nicht gesendet“ wird die Fassung weiter genutzt
+                self.zustand.entfernen(self.s, "offen_fassung")
 
     def _ansehen_gescheitert(self, satz: str) -> str:
         if _zahl(self.zustand.eintrag(self.s).get("ansehen")) >= ANSEHEN_MAX:
@@ -671,6 +678,9 @@ class _Lauf:
         """Die Anfrage hat das Modell nicht erreicht (nicht gesendet oder Tagesgrenze): sie zaehlt nicht, und war es
         die erste Runde, zaehlt auch der Versuch nicht."""
         self._anfrage_zaehlen(-1)
+        if runde == 1 and self.fassung is not None:      # Nachpruefung A: der naechste Durchgang nimmt dieselbe
+            self.zustand.setzen(self.s, offen_fassung=self.fassung.name)
+            self._offen_behalten = True
         if runde == 1:
             self.zustand.setzen(self.s, ansehen=max(0, _zahl(self.zustand.eintrag(self.s).get("ansehen")) - 1))
         satz = self._satz(fehler)
@@ -707,21 +717,41 @@ class _Lauf:
             return None
         return (fassung, antwort) if not pruefen(antwort, transkript) else None
 
+    def _offene_fassung(self) -> Path | None:
+        """Die Fassung, deren erste Anfrage nicht gesendet wurde (Ort im Zustand), wenn sie noch sicher da ist."""
+        eintrag = self.zustand.eintrag(self.s)
+        name = eintrag.get("offen_fassung")
+        if (not isinstance(name, str) or not name or name.startswith(".") or "/" in name or "\\" in name
+                or name not in (eintrag.get("fassungen") or [])):
+            return None
+        try:
+            fassung = _fassungen_ort(self.e, self.s) / name
+        except WissenUnsicher:
+            return None
+        return fassung if fassung.is_dir() and not umweg(fassung) else None
+
     def _ansehen_versuch(self, ordner: Path, transkript: str, messung: dict) -> str:
         gemerkt = self._gemerkte_antwort(transkript)
         if gemerkt is not None:
             self.fassung, antwort = gemerkt
             return self._schreiben(antwort, messung)
         _fassungen_ort(self.e, self.s)                   # Nachpruefung B; wirft WissenUnsicher
-        self.fassung = fassung_anlegen(uebernahme_ordner(self.e.ablage), _fassungs_name(self.s), self.w.jetzt())
-        fassungen = self.zustand.eintrag(self.s).get("fassungen") or []
-        self.zustand.setzen(self.s, fassungen=[*fassungen, self.fassung.name])
-        self._speichern()
-        _json_schreiben(self.fassung / "messwerte.json", {k: v for k, v in messung.items() if k != "bilder"})
-        try:
-            boegen = [b.datei for b in boegen_bauen(ordner, messung.get("bilder", []), self.fassung)]
-        except KontaktbogenFehler as fehler:
-            return self._gescheitert(self._satz(fehler))
+        offen = self._offene_fassung()
+        boegen: list[Path] = []
+        if offen is not None:                            # Nachpruefung A: angelegt, aber nie gesendet
+            self.fassung = offen
+            boegen = sorted(offen.glob("bogen-*.jpg"), key=lambda p: int(p.stem.split("-")[1]))
+        else:
+            self.fassung = fassung_anlegen(uebernahme_ordner(self.e.ablage), _fassungs_name(self.s), self.w.jetzt())
+            fassungen = self.zustand.eintrag(self.s).get("fassungen") or []
+            self.zustand.setzen(self.s, fassungen=[*fassungen, self.fassung.name])
+            self._speichern()
+            _json_schreiben(self.fassung / "messwerte.json", {k: v for k, v in messung.items() if k != "bilder"})
+        if not boegen:
+            try:
+                boegen = [b.datei for b in boegen_bauen(ordner, messung.get("bilder", []), self.fassung)]
+            except KontaktbogenFehler as fehler:
+                return self._gescheitert(self._satz(fehler))
 
         saetze: list[str] | None = None
         antwort = ""

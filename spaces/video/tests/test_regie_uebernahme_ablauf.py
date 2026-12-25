@@ -66,6 +66,7 @@ class Welt:
         self.nach_holen: Any = None
         self.nach_messen: Any = None
         self.nach_fragen: Any = None
+        self.tuer_satz: str | None = None                  # Vorpruefung der Tuer: None heisst erreichbar
         self.beim_schlafen: Any = None
         self.pausen: list[float] = []
 
@@ -155,7 +156,8 @@ class Welt:
         return Werkzeuge(holer=self.holer, laura=self.laura, messen=self.messen, fragen=self.fragen,
                          cli_des_arbeiters_ohne_server=lambda: self.werkzeug_satz, speicher_frei_gb=lambda: self.speicher,
                          melden=self.meldungen.append, jetzt=lambda: self.jetzt,
-                         voraussetzungen=lambda e: self.voraussetzung, schlafen=self.schlafen)
+                         voraussetzungen=lambda e: self.voraussetzung, schlafen=self.schlafen,
+                         tuer_pruefen=lambda tuer: self.tuer_satz)
 
     # --- Hilfen
 
@@ -1449,3 +1451,49 @@ def test_kopie_weg_auch_bei_ausnahme_zwischen_laden_und_messen(welt: Welt, monke
     monkeypatch.setattr(ablauf._Lauf, "_noch_gueltig", noch_gueltig)
     welt.lauf(monkeypatch)
     assert welt.videos() == []
+
+
+# --- Nachpruefung A: ohne erreichbare Tuer entsteht nichts ---------------------------------------
+
+
+def _dateien(welt: Welt) -> set[str]:
+    return {str(p) for wurzel in (welt.ablage, welt.wissen) for p in wurzel.rglob("*")}
+
+
+@pytest.mark.parametrize("satz", [modell.SATZ_TUER_WEG, modell.SATZ_TUER_FEHLT])
+def test_ohne_tuer_entsteht_in_50_durchgaengen_nichts(welt: Welt, monkeypatch: pytest.MonkeyPatch, satz: str) -> None:
+    welt.waehlen()
+    welt.tuer_satz = satz
+    welt.lauf(monkeypatch)                                    # laedt und misst, dann wartet es vor dem Ansehen
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["satz"] == satz and not z.get("fassungen") and not z.get("ansehen")
+    vorher = _dateien(welt)
+    notiz = welt.wissen / "Vorbilder" / "Uebernahme-Stand.md"
+    inhalte, zeiten = [notiz.read_text(encoding="utf-8")], [notiz.stat().st_mtime_ns]
+    for _ in range(49):
+        welt.lauf(monkeypatch)
+        inhalte.append(notiz.read_text(encoding="utf-8"))
+        zeiten.append(notiz.stat().st_mtime_ns)
+    assert _dateien(welt) == vorher                           # keine einzige neue Datei
+    assert not (uebernahme_ordner(welt.ablage) / "muster-2").exists()
+    assert sum(a != b for a, b in zip(inhalte, inhalte[1:])) <= 1
+    assert sum(a != b for a, b in zip(zeiten, zeiten[1:])) <= 1
+    assert "fragen" not in welt.schritte and not welt.zustand().get("fassungen")
+    welt.tuer_satz = None                                     # die Tuer ist wieder da
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and len(_fassungen(welt)) == 1
+
+
+def test_senden_scheitert_trotz_vorpruefung_die_fassung_bleibt(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.antworten = [modell.ModellNichtGesendet(modell.SATZ_TUER_WEG)] * 3 + [_antwort()]
+    for _ in range(3):
+        welt.lauf(monkeypatch)
+        assert welt.zustand()["stand"] == "wartet"
+        assert len(_fassungen(welt)) == 1 and len(welt.zustand()["fassungen"]) == 1
+    (fassung,) = _fassungen(welt)
+    boegen = sorted(p.name for p in fassung.glob("bogen-*.jpg"))
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and _fassungen(welt) == [fassung]
+    assert sorted(p.name for p in fassung.glob("bogen-*.jpg")) == boegen
+    assert "offen_fassung" not in welt.zustand()
