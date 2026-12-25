@@ -18,6 +18,7 @@ from pathlib import Path
 from spaces.video.regie.katalog.holer import ADRESSE
 
 from .grenzen import AUSWAHL_MAX_BYTES, AUSWAHLDATEI, FORMAT, WUNSCH_MAX, ZEITPUNKT
+from .wissen import umweg
 
 LOG = logging.getLogger("regie.uebernahme.auswahl")
 
@@ -84,7 +85,8 @@ def _keine_konstante(_: str) -> float:
 
 def _echte_datei(datei: Path) -> bool:
     try:
-        return datei.is_file() and not datei.is_symlink() and datei.resolve() == datei.parent.resolve() / datei.name
+        return (datei.is_file() and not datei.is_symlink() and not umweg(datei)
+                and datei.resolve() == datei.parent.resolve() / datei.name)
     except (OSError, ValueError):
         return False
 
@@ -159,7 +161,7 @@ def auswahlen(ordner: Path) -> tuple[list[Auswahl], list[Liegen]]:
     die liegen bleiben. Fehlt der Ordner oder ist er eine Verknuepfung, gibt es nichts."""
     ordner = Path(ordner)
     try:
-        if not ordner.is_dir() or ordner.is_symlink():
+        if not ordner.is_dir() or ordner.is_symlink() or umweg(ordner):
             return [], []
         namen = sorted(eintrag.name for eintrag in ordner.iterdir())
     except OSError:

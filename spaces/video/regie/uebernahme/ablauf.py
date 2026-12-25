@@ -51,7 +51,8 @@ from .auswahl import OFFEN, UEBERNOMMEN, Auswahl, Liegen, auswahlen, stand_setze
 from .grenzen import AUFBEWAHRUNG_TAGE, FORMAT, RECHTE, SPEICHER_MIN_GB, TAG_MAX, VERSUCHE_MAX
 from .kontaktbogen import KontaktbogenFehler, boegen_bauen
 from .laura_lauf import PYTHON_VARIABLE, LauraLauf, LauraStartFehler, verwaist_beenden
-from .notiz import Zeile, notiz_schreiben
+from .notiz import NOTIZ, Zeile, notiz_schreiben
+from .wissen import WissenUnsicher, im_wissen
 from .zustand import Sperre, SperreBelegt, Zustand, fassung_anlegen, uebernahme_ordner
 
 LOG = logging.getLogger("regie.uebernahme.ablauf")
@@ -147,7 +148,15 @@ def werkzeuge_aus_umgebung(melden: Callable[[str], None]) -> Werkzeuge:
 
 
 def _auswahl_ordner(einstellungen: Einstellungen) -> Path:
-    return einstellungen.wissen / "Vorbilder" / "Auswahl"
+    """``Vorbilder/Auswahl`` im Wissen, geprueft (``wissen.im_wissen``); sonst ``WissenUnsicher``."""
+    return im_wissen(einstellungen.wissen, "Vorbilder", "Auswahl")
+
+
+def _wissen_pruefen(einstellungen: Einstellungen) -> None:
+    """Alle Orte, die die Uebernahme im Wissen liest oder schreibt; ``WissenUnsicher``, wenn einer nicht sicher ist."""
+    im_wissen(einstellungen.wissen, "Vorbilder", "Auswahl")
+    im_wissen(einstellungen.wissen, "Vorbilder", NOTIZ)
+    im_wissen(einstellungen.wissen, "Bauanleitungen")
 
 
 def _videos_weg(eintrag: Path) -> None:
@@ -249,7 +258,7 @@ class _Lauf:
 
     def ausfuehren(self) -> str:
         ordner = _eintrag_ordner(self.e, self.zustand.eintrag(self.s).get("eintrag"))
-        if (self.e.wissen / "Bauanleitungen" / dateiname(self.a.marke, self.a.nummer)).exists():
+        if im_wissen(self.e.wissen, "Bauanleitungen", dateiname(self.a.marke, self.a.nummer)).exists():
             return self._gescheitert(SATZ_LIEGT_SCHON)
         if not _gemessen(ordner):
             ordner_oder_ende = self._laden_und_messen()
@@ -366,7 +375,8 @@ class _Lauf:
         name = dateiname(self.a.marke, self.a.nummer)
         text = bauen(antwort, marke=self.a.marke, nummer=self.a.nummer, messung=messung, heute=self.w.jetzt().date())
         try:
-            schreiben(self.e.wissen / "Bauanleitungen", name, text)
+            im_wissen(self.e.wissen, "Bauanleitungen", name)
+            schreiben(im_wissen(self.e.wissen, "Bauanleitungen"), name, text)
         except AnleitungLiegtSchon as fehler:
             return self._gescheitert(str(fehler))
         stand_setzen(self.a, UEBERNOMMEN)
@@ -404,12 +414,20 @@ def durchgang(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> str:
     """Ein Durchgang; Rueckgabe ein kurzer Satz fuer das Log (ohne fremden Text)."""
     if not schalter_an():
         return "aus"
+    try:
+        _wissen_pruefen(einstellungen)
+    except WissenUnsicher as fehler:
+        LOG.warning("Wissensordner nicht sicher: %s", fehler)
+        return f"wartet: {fehler}"
     ordner = uebernahme_ordner(einstellungen.ablage)
     try:
         with Sperre(ordner):
             return _durchgang(einstellungen, werkzeuge, ordner)
     except SperreBelegt as fehler:
         return str(fehler)
+    except WissenUnsicher as fehler:                 # waehrend des Durchgangs entstanden
+        LOG.warning("Wissensordner nicht sicher: %s", fehler)
+        return f"wartet: {fehler}"
 
 
 def _durchgang(einstellungen: Einstellungen, werkzeuge: Werkzeuge, ordner: Path) -> str:
@@ -419,9 +437,10 @@ def _durchgang(einstellungen: Einstellungen, werkzeuge: Werkzeuge, ordner: Path)
     def notiz() -> None:
         aktuell, liegend = auswahlen(_auswahl_ordner(einstellungen))
         try:
-            notiz_schreiben(einstellungen.wissen / "Vorbilder", _zeilen(aktuell, liegend, zustand),
+            im_wissen(einstellungen.wissen, "Vorbilder", NOTIZ)
+            notiz_schreiben(im_wissen(einstellungen.wissen, "Vorbilder"), _zeilen(aktuell, liegend, zustand),
                             werkzeuge.jetzt())
-        except (OSError, ValueError) as fehler:
+        except (OSError, ValueError, WissenUnsicher) as fehler:
             LOG.warning("Stand-Notiz nicht geschrieben (%s)", type(fehler).__name__)
 
     for auswahl in gut:                  # Schritt 7 nachziehen, falls die Zentrale die Datei zurueckgesetzt hat

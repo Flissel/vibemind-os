@@ -563,3 +563,42 @@ def test_aufraeumen_nach_28_tagen(welt: Welt, monkeypatch: pytest.MonkeyPatch) -
     assert [p.name for p in fassung.iterdir()] == ["messwerte.json"]
     assert welt.anleitung().exists()
     assert aufraeumen(welt.einstellungen, ZEIT + timedelta(days=30)) == 0
+
+
+# --- Pruefung, Fund 11: Junctions im Wissen ---------------------------------------------------
+
+
+def _junction(link: Path, ziel: Path) -> None:
+    try:
+        import _winapi
+    except ImportError:
+        pytest.skip("Junctions gibt es nur unter Windows")
+    ziel.mkdir(parents=True, exist_ok=True)
+    try:
+        _winapi.CreateJunction(str(ziel), str(link))
+    except OSError as fehler:
+        pytest.skip(f"Junction nicht anlegbar ({type(fehler).__name__})")
+
+
+def test_junction_vorbilder_nichts_lesen_nichts_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                         tmp_path: Path) -> None:
+    draussen = tmp_path / "draussen"
+    welt.wissen.mkdir(parents=True)
+    _junction(welt.wissen / "Vorbilder", draussen)
+    welt.waehlen()                                     # liegt jetzt in draussen/Auswahl
+    vorher = sorted(p.name for p in draussen.rglob("*"))
+    welt.lauf(monkeypatch)
+    assert welt.schritte == []
+    assert sorted(p.name for p in draussen.rglob("*")) == vorher
+
+
+def test_junction_bauanleitungen_nichts_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                  tmp_path: Path) -> None:
+    draussen = tmp_path / "draussen"
+    welt.wissen.mkdir(parents=True)
+    _junction(welt.wissen / "Bauanleitungen", draussen)
+    welt.waehlen()
+    welt.lauf(monkeypatch)
+    assert list(draussen.iterdir()) == []
+    assert welt.schritte == []
+    assert welt.stand_der_datei() == "offen"
