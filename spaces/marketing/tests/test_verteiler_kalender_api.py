@@ -550,8 +550,12 @@ def test_kalender_einreichen_bloecke_nach_schoenheitspruefung(db, c):
     assert f"marketing.pult_einreichen('{IID}'::uuid, 'kalender')" in sql
     assert "Automatisch eingereicht am" in sql
     # der Vermerk haengt am Ergebnis des Einreichens: ohne Fassung kein Vermerk
-    assert "CASE WHEN e.fassung IS NOT NULL THEN (SELECT marketing.plan_aendern(p.id, NULL, NULL, NULL, " in sql
+    assert "CASE WHEN g.fassung IS NOT NULL THEN (SELECT marketing.plan_aendern(p.id, NULL, NULL, NULL, " in sql
     assert sql.index("pult_einreichen") < sql.index("plan_aendern")
+    # Haertung 3: nur die gepruefte Fassung (2): vorher die hoechste, danach das Ergebnis von pult_einreichen
+    assert f"WHEN (SELECT max(x.fassung) FROM marketing.inhalt_fassungen x WHERE x.inhalt = '{IID}'::uuid) " \
+           "IS DISTINCT FROM 2 THEN NULL" in sql
+    assert "WHEN e.roh IS NULL OR e.roh = 2 THEN e.roh" in sql and "::int END AS fassung" in sql
     assert not any("pult_entscheiden" in s for s in db.sql)               # freigeben bleibt beim Menschen
 
 

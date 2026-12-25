@@ -1154,12 +1154,26 @@ def _einreichen_mit_vermerk_sql(i: str, n: int, plan: str, alt: str, neu: str, s
              f"ELSE marketing.pult_seite_einreichen({lit(i)}::uuid, {n}, {lit(KALENDER_VON)}) END AS fassung, "
              "false AS gesperrt) ")
     else:
+        # Haertung 3: pult_einreichen reicht die NEUESTE Fassung ein, nicht eine bestimmte. Darum vorher (Stand der
+        # Anweisung) die hoechste Fassung = n, und danach muss pult_einreichen genau n eingereicht haben - schrieb
+        # jemand waehrend der Anweisung (pult_einreichen wartet auf die Sperre des Inhalts und sieht danach die neue
+        # Fassung), bricht der Cast die ganze Anweisung ab: nichts eingereicht, kein Vermerk.
         fmt = _pult.neuestes_format_sql(i)
+        hoechste = f"(SELECT max(x.fassung) FROM marketing.inhalt_fassungen x WHERE x.inhalt = {lit(i)}::uuid)"
         e = (f"e AS (SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM p) THEN NULL WHEN {fmt} = 'seite' THEN NULL "
-             f"ELSE marketing.pult_einreichen({lit(i)}::uuid, {lit(KALENDER_VON)}) END AS fassung, "
-             f"coalesce({fmt} = 'seite', false) AS gesperrt) ")
+             f"WHEN {hoechste} IS DISTINCT FROM {int(n)} THEN NULL "
+             f"ELSE marketing.pult_einreichen({lit(i)}::uuid, {lit(KALENDER_VON)}) END AS roh, "
+             f"coalesce({fmt} = 'seite', false) AS gesperrt), "
+             f"g AS (SELECT CASE WHEN e.roh IS NULL OR e.roh = {int(n)} THEN e.roh "
+             f"ELSE ({lit(FASSUNG_GEWECHSELT)} || e.roh)::int END AS fassung, e.gesperrt FROM e) ")
+        return (p + e + "SELECT g.fassung, g.gesperrt, CASE WHEN g.fassung IS NOT NULL THEN (SELECT marketing."
+                f"plan_aendern(p.id, NULL, NULL, NULL, {lit(neu)}, NULL) FROM p) END AS s FROM g")
     return (p + e + "SELECT e.fassung, e.gesperrt, CASE WHEN e.fassung IS NOT NULL THEN (SELECT marketing."
             f"plan_aendern(p.id, NULL, NULL, NULL, {lit(neu)}, NULL) FROM p) END AS s FROM e")
+
+
+# Text des absichtlichen Cast-Fehlers (pult._db_grund gibt ihn als Grund weiter): keine eigene DB-Funktion noetig
+FASSUNG_GEWECHSELT = "Inzwischen gibt es eine neuere Fassung, nicht eingereicht: "
 
 
 def _notiz_setzen(plan: str, alt: str, satz: str) -> bool:
