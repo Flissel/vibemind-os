@@ -49,6 +49,10 @@ def _laden(modell_datei: str, tokenizer_datei: str, faeden: int, max_tokens: int
     wahl = ort.SessionOptions()
     wahl.intra_op_num_threads = max(1, faeden)
     wahl.inter_op_num_threads = 1
+    # Ohne Speicher-Vorrat der Laufzeit: mit ihm wuchs der Prozess am 25.12. auf rund 1,3 GB, ohne auf
+    # rund 0,7 GB (beide Modelle samt Tokenizern), bei etwa einem Viertel mehr Rechenzeit.
+    wahl.enable_cpu_mem_arena = False
+    wahl.enable_mem_pattern = False
     sitzung = ort.InferenceSession(str(modell_datei), sess_options=wahl, providers=["CPUExecutionProvider"])
     tokenizer = Tokenizer.from_file(str(tokenizer_datei))
     tokenizer.enable_truncation(max_length=max_tokens)
