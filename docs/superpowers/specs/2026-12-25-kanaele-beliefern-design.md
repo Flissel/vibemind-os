@@ -467,9 +467,14 @@ davon nichts ausgeführt.
      reicht der Kalender nie (wieder) ein.
    - **Prüfung:** Blöcke gehen durch `claw/schoenheit.bloecke_pruefen`, ohne harten Befund. Collagen gehen durch
      `seite_mail_dienst.einreichen_vorbereiten`, dieselbe Prüfung wie beim Einreichen von Hand.
-   - **Reihenfolge:** Erst kommt der Vermerk „Automatisch eingereicht am …" an den Eintrag, dann
-     `pult_einreichen(…, 'kalender')`. Scheitert die Prüfung, steht „Schoenheitspruefung nicht bestanden, bitte von
-     Hand einreichen." in der Notiz.
+   - **Warten auf Bilder (Behebungsrunde):** Solange für den Newsletter ein Bildauftrag `offen` oder `in_arbeit`
+     ist oder ein Bildplatz der neuesten Fassung leer ist, wartet das Einreichen. Sonst würde `pult_einreichen`
+     offene Bildaufträge verwerfen.
+   - **Reihenfolge (Behebungsrunde):** `pult_einreichen(…, 'kalender')` und der Vermerk „Automatisch eingereicht am
+     …" sind **eine** Anweisung. Der Vermerk hängt am Ergebnis des Einreichens. Lehnt die Datenbank ab, gibt es
+     keinen Vermerk, und der nächste Takt versucht es wieder; derselbe Takt nimmt dann den nächsten bereiten
+     Newsletter, damit ein abgelehnter die anderen nicht aufhält. Scheitert die Prüfung, steht „Schoenheitspruefung
+     nicht bestanden, bitte von Hand einreichen." in der Notiz.
    - **Freigeben bleibt von Hand.** `pult_entscheiden` könnte zwar „kalender" als Entscheider eintragen, ohne sich
      als Mensch auszugeben. Die Freigabe im Pult ist aber die einzige Stelle, an der ein Mensch den Newsletter
      liest, bevor der Anriss auf die Freigabeseite geht. Abschnitt 4 sagt: keine Freigabe in Marketing. Eine Freigabe durch den

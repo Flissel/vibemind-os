@@ -996,17 +996,19 @@ KALENDER_VON = "kalender"         # so steht es als Einreicher in marketing.inha
 
 
 def _einreichen_sql() -> str | None:
-    """Hoechstens ein Newsletter, den die Kalender-Ausfuehrung angelegt hat und dessen Chat-Runde fertig ist: noch
-    Entwurf, nie eingereicht, keine Rueckmeldung, keine laufende Runde, und die NEUESTE Fassung ist die der
-    Kalender-Runde (hat ein Mensch weitergeschrieben, reicht der Mensch ein). Der Eintrag traegt noch keinen der
-    Vermerke "eingereicht" oder "Schoenheitspruefung nicht bestanden" (ein Mensch hat vielleicht zurueckgezogen)."""
+    """Bis zu EINREICHEN_KANDIDATEN Newsletter, die die Kalender-Ausfuehrung angelegt hat und deren Chat-Runde
+    fertig ist: noch Entwurf, nie eingereicht, keine Rueckmeldung, keine laufende Runde, kein offener oder laufender
+    Bildauftrag (pult_einreichen wuerde offene verwerfen), und die NEUESTE Fassung ist die der Kalender-Runde (hat
+    ein Mensch weitergeschrieben, reicht der Mensch ein). Der Eintrag traegt noch keinen der Vermerke "eingereicht"
+    oder "Schoenheitspruefung nicht bestanden" (ein Mensch hat vielleicht zurueckgezogen). Leere Bildplaetze prueft
+    kalender_einreichen am Dokument."""
     namen = _marken_liste(marken())
     if not namen:
         return None
     vorsatz = VERMERK_EINGEREICHT.split("{", 1)[0].strip()
-    return ("SELECT i.id::text AS id, i.mandant, p.id::text AS plan, p.notiz, f.fassung, f.format, f.bloecke "
-            "FROM marketing.inhalte i JOIN marketing.kampagnen_plan p ON p.inhalt = i.id "
-            "JOIN LATERAL (SELECT x.fassung, x.format, x.bloecke FROM marketing.inhalt_fassungen x "
+    return ("SELECT i.id::text AS id, i.mandant, p.id::text AS plan, p.notiz, f.fassung, f.format, f.bloecke, "
+            "f.seite FROM marketing.inhalte i JOIN marketing.kampagnen_plan p ON p.inhalt = i.id "
+            "JOIN LATERAL (SELECT x.fassung, x.format, x.bloecke, x.seite FROM marketing.inhalt_fassungen x "
             "WHERE x.inhalt = i.id ORDER BY x.fassung DESC LIMIT 1) f ON true "
             "WHERE i.art = 'newsletter' AND i.status = 'entwurf' AND i.eingereicht_am IS NULL "
             f"AND p.art = 'newsletter' AND p.status = 'erledigt' AND i.mandant IN {namen} "
@@ -1018,7 +1020,42 @@ def _einreichen_sql() -> str | None:
             "AND NOT EXISTS (SELECT 1 FROM marketing.chat_auftraege a WHERE a.inhalt = i.id "
             "AND a.status IN ('offen', 'in_arbeit', 'wartet')) "
             "AND NOT EXISTS (SELECT 1 FROM marketing.rueckmeldungen r WHERE r.inhalt = i.id) "
-            "ORDER BY i.erstellt_am, i.id LIMIT 1")
+            "AND NOT EXISTS (SELECT 1 FROM marketing.bild_auftraege b WHERE b.inhalt = i.id "
+            "AND b.status IN ('offen', 'in_arbeit')) "
+            f"ORDER BY i.erstellt_am, i.id LIMIT {EINREICHEN_KANDIDATEN}")
+
+
+EINREICHEN_KANDIDATEN = 5
+
+
+def _plaetze_gefuellt(z: dict) -> bool:
+    """Kein leerer Bildplatz in der neuesten Fassung (Bloecke oder Collage) - sonst wartet das Einreichen."""
+    if z.get("format") == "seite":
+        doc = _json(z.get("seite"))
+        plaetze = bildplaetze.finde_seite(doc) if isinstance(doc, dict) else []
+    else:
+        doc = _json(z.get("bloecke"))
+        plaetze = bildplaetze.finde(doc) if isinstance(doc, dict) else []
+    return not any(p.leer for p in plaetze)
+
+
+def _einreichen_mit_vermerk_sql(i: str, n: int, plan: str, alt: str, neu: str, seite_: bool) -> str:
+    """Einreichen und Vermerk in EINER Anweisung: der Eintrag wird gesperrt (Notiz unveraendert), dann reicht
+    pult_einreichen bzw. pult_seite_einreichen ein; nur mit einer Fassung als Ergebnis kommt der Vermerk an den
+    Eintrag. Lehnt die Datenbank ab, faellt die ganze Anweisung - kein Vermerk, der naechste Takt versucht es neu."""
+    p = (f"WITH p AS (SELECT p.id FROM marketing.kampagnen_plan p WHERE p.id = {lit(plan)}::uuid "
+         f"AND p.notiz = {lit(alt)} FOR UPDATE), ")
+    if seite_:
+        e = (f"e AS (SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM p) THEN NULL "
+             f"ELSE marketing.pult_seite_einreichen({lit(i)}::uuid, {n}, {lit(KALENDER_VON)}) END AS fassung, "
+             "false AS gesperrt) ")
+    else:
+        fmt = _pult.neuestes_format_sql(i)
+        e = (f"e AS (SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM p) THEN NULL WHEN {fmt} = 'seite' THEN NULL "
+             f"ELSE marketing.pult_einreichen({lit(i)}::uuid, {lit(KALENDER_VON)}) END AS fassung, "
+             f"coalesce({fmt} = 'seite', false) AS gesperrt) ")
+    return (p + e + "SELECT e.fassung, e.gesperrt, CASE WHEN e.fassung IS NOT NULL THEN (SELECT marketing."
+            f"plan_aendern(p.id, NULL, NULL, NULL, {lit(neu)}, NULL) FROM p) END AS s FROM e")
 
 
 def _notiz_setzen(plan: str, alt: str, satz: str) -> bool:
@@ -1036,16 +1073,28 @@ def _notiz_setzen(plan: str, alt: str, satz: str) -> bool:
 def kalender_einreichen(x_bild_key: str | None = Header(None)):
     """Entscheidung 5 der Koordination: ein Newsletter aus dem Kalender wird nach bestandener Schoenheitspruefung
     selbst eingereicht (Einreicher "kalender"). Bloecke: claw/schoenheit.bloecke_pruefen ohne harten Befund;
-    Collagen: seite_mail_dienst.einreichen_vorbereiten (dieselbe Pruefung wie beim Einreichen von Hand). Erst der
-    Vermerk am Eintrag, dann das Einreichen - so reicht der Kalender nie zweimal ein. Freigeben bleibt beim
-    Menschen, ebenso das Senden der Mail."""
+    Collagen: seite_mail_dienst.einreichen_vorbereiten (dieselbe Pruefung wie beim Einreichen von Hand). Vorher
+    wartet es, solange ein Bildauftrag offen ist oder ein Bildplatz leer. Einreichen und Vermerk sind EINE Anweisung:
+    scheitert das Einreichen, steht kein Vermerk, und der naechste Takt versucht es wieder; der Vermerk schliesst
+    den Newsletter danach aus, so reicht der Kalender nie zweimal ein. Freigeben bleibt beim Menschen, ebenso das
+    Senden der Mail."""
     _bild_schluessel(x_bild_key)
     if not kalender_an():
         return _nein("aus")
     sql = _einreichen_sql()
-    z = _lesen_einer(lambda: sql) if sql is not None else None
-    if not isinstance(z, dict) or not z.get("id"):
-        return _nein("nicht_faellig")
+    kandidaten = _lesen(lambda: sql) if sql is not None else []
+    abgelehnt = None
+    for z in kandidaten:
+        if not isinstance(z, dict) or not z.get("id") or not _plaetze_gefuellt(z):
+            continue                                         # leerer Bildplatz: warten
+        ergebnis = _kalender_einreichen_einer(z)
+        if ergebnis.get("ok") or ergebnis.get("grund") in ("schoenheit", "nicht_faellig"):
+            return ergebnis
+        abgelehnt = ergebnis                                 # die DB lehnt ab: der naechste bereite Kandidat
+    return abgelehnt or _nein("nicht_faellig")
+
+
+def _kalender_einreichen_einer(z: dict) -> dict:
     i, plan, alt = str(z["id"]), str(z.get("plan") or ""), str(z.get("notiz") or "")
     try:
         n = int(z.get("fassung"))
@@ -1065,16 +1114,15 @@ def kalender_einreichen(x_bild_key: str | None = Header(None)):
         bestanden = not any(b.get("schwere") == "hart" for b in befunde)
     if not bestanden:
         return _nein("schoenheit") if _notiz_setzen(plan, alt, VERMERKE["schoenheit"]) else _nein("nicht_faellig")
-    if not _notiz_setzen(plan, alt, VERMERK_EINGEREICHT.format(datum=_datum_heute())):
+    neu = notiz_mit(alt, VERMERK_EINGEREICHT.format(datum=_datum_heute()))
+    if neu is None:
         return _nein("nicht_faellig")
     try:
-        if z.get("format") == "seite":
-            zeile = _schreiben(lambda:
-                f"SELECT marketing.pult_seite_einreichen({lit(i)}::uuid, {n}, {lit(KALENDER_VON)}) AS fassung")
-        else:
-            zeile = mit_formatsperre(i, lambda: f"marketing.pult_einreichen({lit(i)}::uuid, {lit(KALENDER_VON)})")
+        zeile = _schreiben(lambda: _einreichen_mit_vermerk_sql(i, n, plan, alt, neu, z.get("format") == "seite"))
     except HTTPException as e:
         if e.status_code not in (409, 422):
             raise
-        return _nein(str(e.detail)[:300])                    # bleibt beim Menschen (der Vermerk steht schon)
-    return {"ok": True, "inhalt": i, "fassung": int(zeile.get("fassung") or n)}
+        return _nein(str(e.detail)[:300])                    # kein Vermerk: der naechste Takt versucht es wieder
+    if zeile.get("fassung") is None:
+        return _nein("nicht_faellig")                        # Eintrag inzwischen geaendert oder Format gewechselt
+    return {"ok": True, "inhalt": i, "fassung": int(zeile["fassung"])}

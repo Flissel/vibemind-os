@@ -303,8 +303,20 @@ VIDEO_ZEILE = {**PLAN_ZEILE, "art": "video", "titel": "Reel zum Herbst"}
 NL_ZEILE = {**PLAN_ZEILE, "art": "newsletter", "titel": "Herbstbrief"}
 MARKEN6 = {**MARKEN, "marke-a": {**MARKEN["marke-a"], "newsletter_vorlage": "herbst-vorlage"}}
 NL_DOK = dict(kanaele.bildbeitrag_dokument("Herbstbrief", "Alles neu.", "1:1"))
+
+
+def _gefuellt(dok: dict) -> dict:
+    """Dasselbe Dokument mit eingesetztem Bild (kein leerer Bildplatz)."""
+    import copy
+    d = copy.deepcopy(dok)
+    for b in d.values():
+        if isinstance(b, dict) and b.get("type") == "Image":
+            b["data"]["props"]["url"] = "medien:nl-0123abcd-bild.jpg"
+    return d
+
+
 KANDIDAT = {"id": IID, "mandant": "marke-a", "plan": PID, "notiz": "Notiz zum Beitrag", "fassung": 2,
-            "format": "bloecke", "bloecke": NL_DOK}
+            "format": "bloecke", "bloecke": _gefuellt(NL_DOK)}
 
 
 def kal(c, art, pid=PID, **kw):
@@ -516,19 +528,62 @@ def test_kalender_einreichen_kandidat_nur_aus_dem_kalender(db, c):
                  "p.status = 'erledigt'", "p.art = 'newsletter'", "a.kontext->>'von' = 'kalender'",
                  "a.kontext->>'plan' = p.id::text", "a.status = 'fertig'", "a.fassung_nachher = f.fassung",
                  "a.status IN ('offen', 'in_arbeit', 'wartet')", "marketing.rueckmeldungen",
-                 "i.mandant IN ('marke-a', 'marke-b')", "LIMIT 1"):
+                 "i.mandant IN ('marke-a', 'marke-b')", "LIMIT 5", "x.seite",
+                 "NOT EXISTS (SELECT 1 FROM marketing.bild_auftraege b WHERE b.inhalt = i.id "
+                 "AND b.status IN ('offen', 'in_arbeit'))"):
         assert teil in sql, teil
     assert "strpos(p.notiz, 'Automatisch eingereicht am') = 0" in sql
     assert f"strpos(p.notiz, {lit(verteiler.VERMERKE['schoenheit'])}) = 0" in sql
 
 
+EINGEREICHT = {"fassung": 2, "gesperrt": False, "s": "erledigt"}
+
+
 def test_kalender_einreichen_bloecke_nach_schoenheitspruefung(db, c):
-    db.antworten = [[KANDIDAT], [{"s": "erledigt"}], [{"fassung": 2, "gesperrt": False}]]
+    db.antworten = [[KANDIDAT], [EINGEREICHT]]
     r = einreichen(c)
     assert r.status_code == 200 and r.json() == {"ok": True, "inhalt": IID, "fassung": 2}
-    assert "Automatisch eingereicht am" in db.sql[1] and "p.notiz = 'Notiz zum Beitrag'" in db.sql[1]
-    assert f"marketing.pult_einreichen('{IID}'::uuid, 'kalender')" in db.sql[2]
+    assert len(db.sql) == 2
+    sql = db.sql[1]                       # Behebungsrunde 4a: Einreichen und Vermerk in EINER Anweisung
+    assert sql.startswith("WITH p AS (SELECT p.id FROM marketing.kampagnen_plan p WHERE ")
+    assert "p.notiz = 'Notiz zum Beitrag' FOR UPDATE" in sql
+    assert f"marketing.pult_einreichen('{IID}'::uuid, 'kalender')" in sql
+    assert "Automatisch eingereicht am" in sql
+    # der Vermerk haengt am Ergebnis des Einreichens: ohne Fassung kein Vermerk
+    assert "CASE WHEN e.fassung IS NOT NULL THEN (SELECT marketing.plan_aendern(p.id, NULL, NULL, NULL, " in sql
+    assert sql.index("pult_einreichen") < sql.index("plan_aendern")
     assert not any("pult_entscheiden" in s for s in db.sql)               # freigeben bleibt beim Menschen
+
+
+def test_kalender_einreichen_scheitert_ohne_vermerk(db, c):
+    """Behebungsrunde 4a: lehnt pult_einreichen ab, faellt die ganze Anweisung - es gibt keinen Vermerk, und der
+    naechste Takt versucht es wieder."""
+    db.antworten = [[KANDIDAT]]
+    db.fehler = [None, RuntimeError("psql failed: ERROR:  Der Assistent arbeitet gerade")]
+    assert einreichen(c).json() == {"ok": False, "grund": "Der Assistent arbeitet gerade"}
+    assert len(db.sql) == 2 and not any("plan_aendern" in s and "pult_einreichen" not in s for s in db.sql)
+
+
+def test_kalender_einreichen_wartet_auf_leere_bildplaetze(db, c):
+    """Behebungsrunde 4b: ein leerer Bildplatz -> warten (kein Vermerk, kein Einreichen); ein Kandidat ohne leeren
+    Platz dahinter wird genommen."""
+    leer = {"root": {"type": "EmailLayout", "data": {"childrenIds": ["b"]}},
+            "b": {"type": "Image", "data": {"style": {}, "props": {"url": "", "width": 600, "height": 300}}}}
+    andere = "0123abcd-7777-7777-7777-777777777777"
+    db.antworten = [[{**KANDIDAT, "bloecke": leer}]]
+    assert einreichen(c).json() == {"ok": False, "grund": "nicht_faellig"} and len(db.sql) == 1
+    db.sql.clear()
+    db.antworten = [[{**KANDIDAT, "bloecke": leer}, {**KANDIDAT, "id": andere}], [EINGEREICHT]]
+    assert einreichen(c).json() == {"ok": True, "inhalt": andere, "fassung": 2}
+    assert f"pult_einreichen('{andere}'::uuid" in db.sql[1] and IID not in db.sql[1]
+
+
+def test_kalender_einreichen_collage_wartet_auf_leere_ebene(db, c, monkeypatch):
+    monkeypatch.setattr(verteiler.seite_mail_dienst, "einreichen_vorbereiten",
+                        lambda i, n: pytest.fail("geprueft wird erst, wenn alle Plaetze gefuellt sind"))
+    s = {"breite": 600, "hoehe": 800, "ebenen": [{"id": "m", "art": "bild", "breite": 600, "hoehe": 400, "url": ""}]}
+    db.antworten = [[{**KANDIDAT, "format": "seite", "bloecke": None, "seite": s}]]
+    assert einreichen(c).json() == {"ok": False, "grund": "nicht_faellig"} and len(db.sql) == 1
 
 
 def test_kalender_einreichen_schoenheit_nicht_bestanden(db, c, monkeypatch):
@@ -543,17 +598,18 @@ def test_kalender_einreichen_schoenheit_nicht_bestanden(db, c, monkeypatch):
 def test_kalender_einreichen_weich_reicht(db, c, monkeypatch):
     monkeypatch.setattr(verteiler.schoenheit, "bloecke_pruefen",
                         lambda dok: [{"schwere": "weich", "punkt": "x", "satz": "y"}])
-    db.antworten = [[KANDIDAT], [{"s": "erledigt"}], [{"fassung": 2, "gesperrt": False}]]
+    db.antworten = [[KANDIDAT], [EINGEREICHT]]
     assert einreichen(c).json()["ok"] is True
 
 
 def test_kalender_einreichen_collage_ueber_ihre_pruefung(db, c, monkeypatch):
     gesehen = []
     monkeypatch.setattr(verteiler.seite_mail_dienst, "einreichen_vorbereiten", lambda i, n: gesehen.append((i, n)))
-    db.antworten = [[{**KANDIDAT, "format": "seite", "bloecke": None}], [{"s": "erledigt"}], [{"fassung": 2}]]
+    db.antworten = [[{**KANDIDAT, "format": "seite", "bloecke": None}], [EINGEREICHT]]
     assert einreichen(c).json() == {"ok": True, "inhalt": IID, "fassung": 2}
     assert gesehen == [(IID, 2)]
-    assert f"marketing.pult_seite_einreichen('{IID}'::uuid, 2, 'kalender')" in db.sql[2]
+    assert f"marketing.pult_seite_einreichen('{IID}'::uuid, 2, 'kalender')" in db.sql[1]
+    assert "Automatisch eingereicht am" in db.sql[1] and len(db.sql) == 2
 
 
 def test_kalender_einreichen_collage_harter_befund(db, c, monkeypatch):
@@ -566,9 +622,10 @@ def test_kalender_einreichen_collage_harter_befund(db, c, monkeypatch):
 
 
 def test_kalender_einreichen_notiz_inzwischen_geaendert(db, c):
-    db.antworten = [[KANDIDAT], [{"s": None}]]
+    db.antworten = [[KANDIDAT], [{"fassung": None, "gesperrt": False, "s": None}]]
     assert einreichen(c).json() == {"ok": False, "grund": "nicht_faellig"}
-    assert not any("pult_einreichen" in s for s in db.sql)
+    # pult_einreichen steht nur hinter der Bedingung "Eintrag noch unveraendert" in derselben Anweisung
+    assert "WHEN NOT EXISTS (SELECT 1 FROM p) THEN NULL" in db.sql[1]
 
 
 def test_verteiler_schreibt_nie_werkbank():
@@ -576,3 +633,13 @@ def test_verteiler_schreibt_nie_werkbank():
     quelle = inspect.getsource(verteiler)
     assert "video_werke" not in quelle and "werkbank" not in quelle.lower()
     assert "pult_entscheiden" not in quelle and "versand_beauftragen" not in quelle
+
+
+def test_kalender_einreichen_abgelehnter_kandidat_blockiert_die_naechsten_nicht(db, c):
+    """Behebungsrunde 4a: ohne Vermerk bleibt ein abgelehnter Newsletter Kandidat. Damit er die naechsten nicht auf
+    Dauer aufhaelt, versucht derselbe Takt den naechsten bereiten Kandidaten."""
+    andere = "0123abcd-7777-7777-7777-777777777777"
+    db.antworten = [[KANDIDAT, {**KANDIDAT, "id": andere}], [EINGEREICHT]]
+    db.fehler = [None, RuntimeError("psql failed: ERROR:  Der Assistent arbeitet gerade")]
+    assert einreichen(c).json() == {"ok": True, "inhalt": andere, "fassung": 2}
+    assert len(db.sql) == 3 and f"pult_einreichen('{andere}'::uuid" in db.sql[2]

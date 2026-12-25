@@ -247,14 +247,37 @@ def test_live_kalender_newsletter_verknuepft_und_reicht_nach_der_runde_ein(pg, a
                                                                               "grund": "nicht_faellig"}  # erledigt
     # solange die Runde laeuft, wird nichts eingereicht
     assert api.post("/api/verteiler/arbeiter/kalender/einreichen").json() == {"ok": False, "grund": "nicht_faellig"}
-    # der Chat-Arbeiter schreibt Fassung 2 und beendet die Runde
+    # der Chat-Arbeiter schreibt Fassung 2 (Bild eingesetzt) und beendet die Runde
+    gefuellt = json.loads(dok.replace("''", "'"))
+    for b in gefuellt.values():
+        if isinstance(b, dict) and b.get("type") == "Image":
+            b["data"]["props"]["url"] = "medien:nl-0123abcd-bild.jpg"
     pg.roh("INSERT INTO marketing.inhalt_fassungen (inhalt, fassung, felder, layout, layout_fassung, urheber, format, "
-           f"bloecke) SELECT inhalt, 2, felder, layout, layout_fassung, 'agent', format, bloecke "
-           f"FROM marketing.inhalt_fassungen WHERE inhalt = '{i}' AND fassung = 1;")
+           f"bloecke) SELECT inhalt, 2, felder, layout, layout_fassung, 'agent', format, "
+           f"{v.lit(json.dumps(gefuellt))}::jsonb FROM marketing.inhalt_fassungen WHERE inhalt = '{i}' AND fassung = 1;")
     pg.roh(f"UPDATE marketing.chat_auftraege SET status = 'fertig', fassung_vorher = 1, fassung_nachher = 2 "
            f"WHERE inhalt = '{i}';")
+    notiz = f"SELECT notiz FROM marketing.kampagnen_plan WHERE id = '{pid}';"
+    # Behebungsrunde 4b: ein offener Bildauftrag -> warten, ohne Vermerk (pult_einreichen wuerde ihn verwerfen)
+    pg.roh("INSERT INTO marketing.bild_auftraege (inhalt, platz, grund_fassung, urheber) "
+           f"VALUES ('{i}', NULL, 2, 'system');")
+    assert api.post("/api/verteiler/arbeiter/kalender/einreichen").json() == {"ok": False, "grund": "nicht_faellig"}
+    assert "Automatisch eingereicht" not in pg.roh(notiz)
+    pg.roh(f"UPDATE marketing.bild_auftraege SET status = 'fertig' WHERE inhalt = '{i}';")
+    # Behebungsrunde 4a: scheitert das Einreichen in der Datenbank, steht kein Vermerk - der naechste Takt versucht es
+    pg.roh("CREATE OR REPLACE FUNCTION public.probe_einreichen_kaputt(uuid, text) RETURNS int "
+           "LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'Einreichen gescheitert'; END $f$;")
+    echt = v._einreichen_mit_vermerk_sql
+    monkeypatch.setattr(v, "_einreichen_mit_vermerk_sql", lambda *a: echt(*a).replace(
+        "marketing.pult_einreichen(", "public.probe_einreichen_kaputt("))
+    assert api.post("/api/verteiler/arbeiter/kalender/einreichen").json() == {"ok": False,
+                                                                           "grund": "Einreichen gescheitert"}
+    assert "Automatisch eingereicht" not in pg.roh(notiz)
+    assert pg.roh(f"SELECT status FROM marketing.inhalte WHERE id = '{i}';").strip() == "entwurf"
+    monkeypatch.setattr(v, "_einreichen_mit_vermerk_sql", echt)
     r = api.post("/api/verteiler/arbeiter/kalender/einreichen").json()
     assert r == {"ok": True, "inhalt": i, "fassung": 2}
+    assert "Automatisch eingereicht am" in pg.roh(notiz)
     assert pg.roh(f"SELECT status || '|' || eingereicht_von || '|' || eingereichte_fassung "
                   f"FROM marketing.inhalte WHERE id = '{i}';").strip() == "eingereicht|kalender|2"
     # ein Mensch zieht zurueck: der Kalender reicht nie wieder ein
