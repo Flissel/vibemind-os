@@ -1,0 +1,163 @@
+"""Fremde Adressen in Texten erkennen, die nach aussen gehen (Kanaele beliefern). Ohne I/O ausser dem Lesen der
+Endungsliste beim Import, ohne Netz.
+
+Fremd ist alles, was eine Plattform verlinken oder als Kontakt deuten koennte und nicht der Link der Marke ist:
+Adressen mit Schema, protokoll-relativ, mit www., ohne Schema (nackter Host), Markdown-Linkziele, mailto:/tel:,
+E-Mail-Adressen und @-Erwaehnungen. Ohne Link der Marke ist jede Adresse fremd."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ENDUNGSDATEI = Path(__file__).with_name("endungen.txt")
+# Vollstaendige Liste der Endungen (Haertung 2/3), internationalisierte in Punycode
+ENDUNGEN = frozenset(z.strip() for z in ENDUNGSDATEI.read_text(encoding="ascii").splitlines()
+                     if z.strip() and not z.startswith("#"))
+
+_ERWAEHNUNG = re.compile(r"\B@[A-Za-z0-9_]")     # @name, nicht die Mitte einer Mail-Adresse
+_MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_ZEICHEN = r"[^\s<>\"'()\[\]]"
+# Schema ueberall, auch direkt hinter einem Wortzeichen ("unterhttps://", "Mehr_https://") - Haertung 2/2
+_SCHEMA = re.compile(rf"[a-z][a-z0-9+.-]*://{_ZEICHEN}*", re.IGNORECASE)
+_SCHEMA_OHNE = re.compile(r"\b(?:mailto|tel):", re.IGNORECASE)
+_RELATIV = re.compile(rf"(?<![\w:/])//{_ZEICHEN}+")
+_WWW = re.compile(rf"\bwww\.{_ZEICHEN}+", re.IGNORECASE)
+_MD_ZIEL = re.compile(r"\]\(\s*<?([^)\s>]*)")
+# Nackter Host: Stufen mit Punkt, danach wahlweise :Port und ein Rest ab /, ? oder #
+_NACKT = re.compile(rf"(?<![\w.@/-])((?:[\w-]+\.)+[\w-]+)((?::\d+)?(?:[/?#]{_ZEICHEN}*)?)")
+# Namen mit Punkt, die wie ein Host aussehen; Abkuerzungen ("Co.KG")
+AUSNAHMEN = frozenset({"asp.net", "vb.net", "ado.net", "co.kg", "z.b.", "u.a.", "d.h."})
+# Dateiendungen, die zugleich Endungen sind: als Dateiname nur ohne Port und Rest. Bewusst NICHT darunter: zip und
+# mov (beliebte Taeuschung), ai, pl, so, cc (viele echte Adressen).
+DATEI_ENDUNGEN = frozenset({"md", "py", "rs", "sh", "java"})
+_VERSION = re.compile(r"v?\d+(?:\.\d+)+(?:\.[a-z][\w-]*)?", re.IGNORECASE)    # 2.1.0, v3.2.final
+_RAND = ".,;:!?)]}"
+
+
+def ist_endung(stufe: str) -> bool:
+    """Die letzte Stufe eines Hosts ist eine bekannte Endung (Gross/Klein egal, Unicode ueber Punycode)."""
+    s = stufe.lower()
+    if s in ENDUNGEN:
+        return True
+    if s.isascii():
+        return False
+    try:
+        return s.encode("idna").decode("ascii") in ENDUNGEN
+    except UnicodeError:
+        return False
+
+
+def _zerlegen(adresse: str) -> tuple[str, str, int, str] | None:
+    """(schema, host, port, pfad) einer Adresse mit oder ohne Schema; Host klein und ohne www., Port bei https und
+    ohne Schema 443, wenn keiner dasteht. None, wenn sie sich nicht lesen laesst."""
+    adresse = adresse.strip().rstrip(_RAND)
+    m = re.match(r"([a-z][a-z0-9+.-]*)://", adresse, re.IGNORECASE)
+    schema = m.group(1).lower() if m else ""
+    if not m and not adresse.startswith("//"):
+        adresse = "//" + adresse
+    try:
+        teile = urlsplit(adresse)
+        host, port = (teile.hostname or "").rstrip(".").lower(), teile.port
+    except ValueError:
+        return None
+    host = host[4:] if host.startswith("www.") else host
+    if port is None and schema in ("", "https"):
+        port = 443
+    return schema, host, port or 0, teile.path
+
+
+def _erlaubt(adresse: str, eigen: tuple[str, str, int, str] | None) -> bool:
+    """Haertung 2/4: Schema https oder keines, Host gleich, Port gleich. Hat der Link der Marke einen Pfad ausser /,
+    muss die Adresse mit diesem Pfad beginnen (Grenze am Pfadsegment), der nackte Host allein ist dann fremd. Ohne
+    Pfad sind alle Pfade des Hosts erlaubt."""
+    z = _zerlegen(adresse)
+    if z is None or eigen is None or not eigen[1]:
+        return False
+    schema, host, port, pfad = z
+    if schema not in ("", "https") or host != eigen[1] or port != eigen[2]:
+        return False
+    basis = eigen[3].rstrip("/")
+    return not basis or pfad == basis or pfad.startswith(basis + "/")
+
+
+def _nackter_host(host: str, rest: str) -> bool:
+    """Ist das Wort mit Punkt ein Host? Mit Port oder Rest (/, ?, #) genuegt eine Endung aus Buchstaben, ohne nur
+    eine bekannte Endung. Keine Hosts: Stufen mit _ oder Bindestrich am Rand, Namen auf .js, Ausnahmen, Versionen,
+    Dateinamen mit einer der DATEI_ENDUNGEN (nur ohne Port und Rest)."""
+    stufen = host.split(".")
+    endung = stufen[-1]
+    if any(not s or "_" in s or s.startswith("-") or s.endswith("-") for s in stufen):
+        return False
+    klein = host.lower()
+    if klein in AUSNAHMEN or klein.endswith(".js") or _VERSION.fullmatch(host):
+        return False
+    if rest:
+        return ist_endung(endung) or bool(re.fullmatch(r"[^\W\d_]{2,}|xn--[a-z0-9-]+", endung, re.IGNORECASE))
+    if endung.lower() in DATEI_ENDUNGEN:
+        return False
+    # Haertung 2/1: die Schreibweise der Endung ist keine Ausnahme ("fremd.Com"); "es.Info" trennt der Arbeiter
+    return ist_endung(endung)
+
+
+_PUNKT_VOR_WORT = re.compile(r"(?<=[^\s.])\.(?=[A-Z\u00c4\u00d6\u00dc][a-z\u00e4\u00f6\u00fc\u00df])")
+
+
+def punkt_trennen(text: str, link: str = "") -> str:
+    """Fuer den Arbeiter vor der Abgabe (Haertung 2/1): ein Leerzeichen nach einem Punkt, auf den ohne Leerraum ein
+    gross geschriebenes Wort folgt ("es.Info" -> "es. Info") - ausser in der eigenen Adresse. Was so hinausgeht,
+    kann keine Plattform mehr als Adresse verlinken, und der Server, der streng prueft, laesst es durch. Namen ganz
+    in Grossbuchstaben ("ASP.NET", "Co.KG") und "Node.js" bleiben, wie sie sind."""
+    if not text:
+        return text
+    eigen = _zerlegen(link) if link else None
+    if eigen is not None and eigen[0] != "https":
+        eigen = None
+    geschuetzt: list[tuple[int, int]] = []
+    for muster, gruppe in ((_MD_ZIEL, 1), (_SCHEMA, 0), (_RELATIV, 0), (_WWW, 0), (_NACKT, 0)):
+        for m in muster.finditer(text):
+            if _erlaubt(m.group(gruppe), eigen):
+                geschuetzt.append(m.span(gruppe))
+    teile, pos = [], 0
+    for anfang, ende in sorted(geschuetzt):
+        if anfang < pos:
+            continue
+        teile.append(_PUNKT_VOR_WORT.sub(". ", text[pos:anfang]))
+        teile.append(text[anfang:ende])
+        pos = ende
+    teile.append(_PUNKT_VOR_WORT.sub(". ", text[pos:]))
+    return "".join(teile)
+
+
+def fremd(text: str, link: str = "") -> bool:
+    """Wahr, wenn der Text eine Adresse enthaelt, deren Host nicht der des Marken-Links ist, mailto:/tel:, eine
+    E-Mail-Adresse oder eine @-Erwaehnung. So etwas schleust das Modell nie ein."""
+    if not text:
+        return False
+    if _ERWAEHNUNG.search(text) or _MAIL.search(text) or _SCHEMA_OHNE.search(text):
+        return True
+    eigen = _zerlegen(link) if link else None
+    if eigen is not None and eigen[0] != "https":
+        eigen = None
+
+    def anders(adresse: str) -> bool:
+        return not _erlaubt(adresse, eigen)
+
+    if any(anders(ziel) for ziel in _MD_ZIEL.findall(text)):
+        return True
+    rest = text
+    if any(anders(u) for u in _SCHEMA.findall(rest)):
+        return True
+    rest = _SCHEMA.sub(" ", rest)
+    if "://" in rest:              # fail-closed: jedes :// ausserhalb eines Treffers mit dem eigenen Host ist fremd
+        return True
+    for muster in (_RELATIV, _WWW):
+        if any(anders(u) for u in muster.findall(rest)):
+            return True
+        rest = muster.sub(" ", rest)
+    for m in _NACKT.finditer(rest):
+        host, schwanz = m.group(1), m.group(2).rstrip(_RAND)
+        gleich = eigen is not None and _zerlegen(host) is not None and _zerlegen(host)[1] == eigen[1]
+        if (gleich or _nackter_host(host, schwanz)) and anders(host + schwanz):
+            return True
+    return False

@@ -24,6 +24,12 @@ Der Bau (Plan `docs/superpowers/plans/2026-12-25-kanaele-beliefern-stufe-a.md`, 
   `ki_zeile_fehlt`), das Kalender-Einreichen reicht nur die geprüfte Fassung ein, und Migration 123
   (`db/123_verteiler_einmal.sql`, Rückweg `db/rueckweg/123_verteiler_einmal_zurueck.sql`, Nachweis
   `db/verify_123.sql`) ist nur Datei, wie 122. Sie wird in Abschnitt 9 eingespielt.
+- Härtung 2 (Zweig `cc/kanaele-beliefern-haertung-2`): Die Prüfung auf fremde Adressen liegt in
+  `spaces/marketing/claw/fremde_adressen.py` und liest die vollständige Liste der Endungen aus
+  `spaces/marketing/claw/endungen.txt` (im Repo, ohne Netzabfrage). Erlaubt ist nur der Link der Marke: Schema `https`
+  oder keines, derselbe Host, derselbe Port und, wenn der Link einen Pfad hat, nur Adressen unter diesem Pfad. Der
+  Arbeiter trennt vor der Abgabe „es.Info“ zu „es. Info“ und versucht nach einer Absage wegen des Inhalts einmal den
+  festen Ersatztext. Keine neue Migration, keine neue Einstellung.
 
 Das Repo ist öffentlich: Hier stehen keine echten Namen, Adressen, Kennungen oder Schlüssel. Die Platzhalter
 `<mini-pc>`, `<psql>`, `<db-container>`, `<db-name>`, `<marketing-checkout-pc>`, `<marketing-umgebung-vm>`, `<vm>`,
@@ -235,7 +241,7 @@ d) und `"link": true`. `"marken_gesetzt": true` mit `"marken": {}` heißt: Die D
 kann den Wert nicht lesen, meist wegen der Anführungszeichen (3 c). Dann den Rückweg nehmen.
 
 Danach geschieht bis zum ersten fertigen Stück nach dem Stichtag nichts. Im Log des Arbeiters steht
-je Kanal eine Zeile „Abgegeben: art=… kennung=… kanal=…“ (oder „Abgabe ohne Auftrag (…)“; `fremder_link` und `ki_zeile_fehlt` heißen: Die API hat den Text abgelehnt, und der Arbeiter versucht den Kanal erst morgen wieder), nie ein Text. Auf dem
+je Kanal eine Zeile „Abgegeben: art=… kennung=… kanal=…“ (oder „Abgabe ohne Auftrag (…)“; `fremder_link` und `ki_zeile_fehlt` heißen: Die API hat den Text abgelehnt; steht dahinter „Ersatztext“, folgt gleich ein zweiter Versuch mit dem festen Ersatztext, sonst versucht der Arbeiter den Kanal erst morgen wieder), nie ein Text. Auf dem
 Mini-PC:
 
 ```

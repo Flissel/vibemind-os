@@ -185,16 +185,19 @@ def test_fremd_erkennt_weitere_formen(text):
     assert t.fremd(text, MARKE) is True
 
 
-@pytest.mark.parametrize("endung", t.ENDUNGEN)
+@pytest.mark.parametrize("endung", sorted(t.ENDUNGEN))
 def test_fremd_erkennt_jede_endung_der_liste(endung):
-    assert t.fremd(f"Mehr auf example.{endung} lesen", MARKE) is True
+    """Haertung 2/3: die vollstaendige Liste. Die wenigen Dateiendungen gelten nackt als Dateiname, mit Pfad als Host."""
+    from spaces.marketing.claw.fremde_adressen import DATEI_ENDUNGEN
+    assert t.fremd(f"Mehr auf example.{endung} lesen", MARKE) is (endung not in DATEI_ENDUNGEN)
+    assert t.fremd(f"Mehr auf example.{endung}/x lesen", MARKE) is True
 
 
 @pytest.mark.parametrize("text", [
-    "Mehr unter https://example.invalid/b",                    # gleicher Host, anderer Pfad
+    "Mehr unter https://example.invalid/a/b",                  # unter dem Pfad der Marke (Haertung 2/4)
     "Mehr unter HTTPS://Example.Invalid/a",
     "Mehr unter https://www.example.invalid/a",
-    "Alles unter www.example.invalid.",
+    "Alles unter www.example.invalid/a.",
     "Alles unter example.invalid/a.",
     "Mehr [im Beitrag](https://example.invalid/a) lesen.",    # dev.to: Markdown auf den Marken-Link
     "Mehr [im Beitrag](example.invalid/a) lesen.",
@@ -222,8 +225,16 @@ def test_fremd_laesst_den_host_der_marke_zu(text):
     "Lies die notes.md und die setup.cfg zuerst.",
     "Unser Team (drei Leute) baut weiter // bald mehr.",
     "Tempo 30 km/h vor der Schule.",
-    "Das war es.Info folgt morgen.",                           # Satzende ohne Leerzeichen vor einer Endung
-    "Neu ist die App.Link und Anleitung folgen.",
 ])
 def test_fremd_gewoehnliche_saetze_schlagen_nicht_an(text):
     assert t.fremd(text, MARKE) is False
+
+
+@pytest.mark.parametrize("text", ["Das war es.Info folgt morgen.", "Neu ist die App.Link und Anleitung folgen."])
+def test_satzende_ohne_leerzeichen_ist_am_server_fremd_und_der_arbeiter_trennt(text):
+    """Haertung 2/1 (vorher eine Ausnahme in fremd): am Server streng, der Arbeiter setzt das Leerzeichen."""
+    assert t.fremd(text, MARKE) is True
+    assert t.fremd(t.punkt_trennen(text, MARKE), MARKE) is False
+    kan = [{"kanal": "mastodon_post", "grenze": 500, "titel_max": 0}]
+    texte = t.kanaltexte_lesen(json.dumps({"mastodon_post": {"nachricht": text, "betreff": ""}}), kan, link=MARKE)
+    assert texte["mastodon_post"]["nachricht"] == t.punkt_trennen(text, MARKE)
