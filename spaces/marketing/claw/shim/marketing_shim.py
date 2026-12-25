@@ -471,7 +471,9 @@ def _build_command(
         "CAPTAIN_ARTIFACT_MCP",
         str(pathlib.Path(__file__).resolve().parent / "captain_artifact_mcp.py"),
     )
-    if store_root and os.path.isfile(mcp_script) and chat is None:
+    # ohne_werkzeuge (marketing_ohne_werkzeuge) heisst: kein Server, gleich was die Umgebung sagt -- auch Captain
+    # nicht, wenn dieser Prozess CAPTAIN_ARTIFACT_ROOT erbt (Vorbild-Uebernahme, Pruefung Fund 9a).
+    if store_root and os.path.isfile(mcp_script) and chat is None and not ohne_werkzeuge:
         # get_contract_schema imports Captain's Pydantic contracts, so the server
         # needs an interpreter that has them -- usually the repo venv, not this
         # process's own interpreter.
@@ -592,6 +594,8 @@ def _build_command(
     environment.pop("ANTHROPIC_AUTH_TOKEN", None)
     if chat is not None:
         environment["MCP_TIMEOUT"] = str(_CHAT_STARTFRIST_MS)
+    if ohne_werkzeuge and chat is None:
+        environment["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"    # auch keine Konto-Konnektoren
     return argv, system_prompt_file, environment
 
 

@@ -982,10 +982,11 @@ def test_ohne_feld_bleibt_der_befehl_wie_bisher(tmp_path, monkeypatch):
     captain_tools = ["mcp__captain__write_artifact", "mcp__captain__read_artifact", "mcp__captain__get_contract_schema"]
     kopf = ["cli", "-p", "--output-format", "json", "--strict-mcp-config", "--mcp-config"]
     for kw in ({"ohne_werkzeuge": True}, {"ohne_werkzeuge": True, "chat": None}):
+        # Pruefung der Vorbild-Uebernahme, Fund 9a: ohne_werkzeuge heisst kein Server, auch nicht Captain.
         argv, system = _bauen_mit_system(**kw)
-        assert argv[:-1] == kopf + [json.dumps({"mcpServers": captain_cfg}), "--setting-sources", "",
-                                    "--tools", "", "--allowedTools", *captain_tools, "--system-prompt-file"]
-        assert system.startswith("S\n\nTooling for this backend.")
+        assert argv[:-1] == kopf + ['{"mcpServers": {}}', "--setting-sources", "", "--tools", "",
+                                    "--system-prompt-file"]
+        assert system == "S"
     argv, _ = _bauen_mit_system(chat=None)
     alles = {**captain_cfg, "marketing": {"command": "x"}, "zweiter": {"command": "y"}}
     assert argv[:-1] == kopf + [json.dumps({"mcpServers": alles}), "--setting-sources", "", "--allowedTools",
@@ -1308,3 +1309,33 @@ def test_chat_runde_nachricht_liegt_beim_start_bereit(chat_cli, protokoll):
                     chat=shim.chat_runde({"marketing_chat": _chat()}))
     p = _geladen(protokoll)
     assert p["stdin_datei"] is True and p["stdin"].endswith("\nzweite Zeile")
+
+
+@pytest.mark.parametrize("bilder", [False, True], ids=["ohne-bilder", "mit-bildern"])
+def test_ohne_werkzeuge_kein_server_gleich_was_die_umgebung_sagt(tmp_path, monkeypatch, bilder):
+    """Pruefung der Vorbild-Uebernahme, Fund 9a: mit marketing_ohne_werkzeuge bekommt die CLI keinen Server, auch
+    wenn CAPTAIN_ARTIFACT_ROOT und SHIM_EXTRA_MCP_CONFIG gesetzt sind, und keine Konto-Konnektoren."""
+    _volle_umgebung(tmp_path, monkeypatch)
+    monkeypatch.setenv("ENABLE_CLAUDEAI_MCP_SERVERS", "true")
+    kw = {"bilder_ordner": str(tmp_path)} if bilder else {}
+    argv, datei, umgebung = shim._build_command(system_prompt="S", model=None, response_format=None,
+                                                streaming=False, ohne_werkzeuge=True, **kw)
+    if datei:
+        os.unlink(datei)
+    assert json.loads(argv[argv.index("--mcp-config") + 1]) == {"mcpServers": {}}
+    assert "--strict-mcp-config" in argv
+    assert not any("mcp__" in a for a in argv)
+    assert umgebung["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
+
+
+def test_ohne_flag_bleibt_captain(tmp_path, monkeypatch):
+    """Nur das eine Verhalten aendert sich: ohne marketing_ohne_werkzeuge bleibt Captain wie bisher."""
+    _volle_umgebung(tmp_path, monkeypatch)
+    monkeypatch.delenv("SHIM_EXTRA_MCP_CONFIG")
+    monkeypatch.delenv("ENABLE_CLAUDEAI_MCP_SERVERS", raising=False)
+    argv, datei, umgebung = shim._build_command(system_prompt="S", model=None, response_format=None,
+                                                streaming=False)
+    if datei:
+        os.unlink(datei)
+    assert "captain" in json.loads(argv[argv.index("--mcp-config") + 1])["mcpServers"]
+    assert "ENABLE_CLAUDEAI_MCP_SERVERS" not in umgebung
