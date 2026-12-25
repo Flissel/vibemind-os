@@ -116,8 +116,11 @@ Sie baut den Befehl mit dem Code der Tür, setzt dabei absichtlich `CAPTAIN_ARTI
 Grün heißt: Die CLI bietet in diesem Aufbau kein Werkzeug außer `Read` an. Nicht grün: nicht einschalten.
 
 Dazu prüft der Arbeiter vor jedem Laden und vor jedem Ansehen selbst `claude mcp list` aus einem leeren Ordner, in
-seiner eigenen Umgebung, ohne etwas zu erzwingen. Erwartet: „No MCP servers configured“; sonst wartet die Übernahme
-mit einer Meldung. Diese Vorprüfung sieht nur die CLI des Arbeiters, nicht die Tür.
+seiner eigenen Umgebung, mit den Einstellungen der Tür (`ENABLE_CLAUDEAI_MCP_SERVERS=false` und dieselbe strenge leere
+Liste; nimmt `mcp list` die Liste nicht an, nur mit der Variable). Erwartet: „No MCP servers configured“; sonst wartet
+die Übernahme mit einer Meldung. Das belegt nur, dass in der Umgebung des Arbeiters mit diesen Einstellungen nichts
+übrig bleibt; ob `mcp list` die strenge Liste annimmt, zeigt erst die CLI-Probe. Den bindenden Beleg für die Tür liefern
+ihr Test und die CLI-Probe oben.
 
 ### 6. Vorbilder-Dienst an der Zentrale neu bauen
 

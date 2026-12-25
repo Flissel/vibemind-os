@@ -154,7 +154,7 @@ class Welt:
 
     def werkzeuge(self) -> Werkzeuge:
         return Werkzeuge(holer=self.holer, laura=self.laura, messen=self.messen, fragen=self.fragen,
-                         cli_des_arbeiters_ohne_server=lambda: self.werkzeug_satz, speicher_frei_gb=lambda: self.speicher,
+                         cli_ohne_server=lambda: self.werkzeug_satz, speicher_frei_gb=lambda: self.speicher,
                          melden=self.meldungen.append, jetzt=lambda: self.jetzt,
                          voraussetzungen=lambda e: self.voraussetzung, schlafen=self.schlafen,
                          tuer_pruefen=lambda tuer: self.tuer_satz)
@@ -211,7 +211,7 @@ def test_schalter_aus_heisst_kein_dateizugriff(tmp_path: Path, monkeypatch: pyte
     def nie(*_: object, **__: object) -> Any:
         pytest.fail("bei ausgeschaltetem Schalter darf nichts gerufen werden")
 
-    werkzeuge = Werkzeuge(holer=nie, laura=nie, messen=nie, fragen=nie, cli_des_arbeiters_ohne_server=nie, speicher_frei_gb=nie,
+    werkzeuge = Werkzeuge(holer=nie, laura=nie, messen=nie, fragen=nie, cli_ohne_server=nie, speicher_frei_gb=nie,
                           melden=nie, jetzt=nie, voraussetzungen=nie)
     assert durchgang(einstellungen, werkzeuge) == "aus"
     nach_neustart(einstellungen, werkzeuge)
@@ -965,7 +965,7 @@ def test_neustart_raeumt_auch_bei_schalter_aus(welt: Welt, monkeypatch: pytest.M
     def nie(*_: object, **__: object) -> Any:
         pytest.fail("bei Schalter aus wird weder gelesen noch geladen")
 
-    werkzeuge = Werkzeuge(holer=nie, laura=nie, messen=nie, fragen=nie, cli_des_arbeiters_ohne_server=nie,
+    werkzeuge = Werkzeuge(holer=nie, laura=nie, messen=nie, fragen=nie, cli_ohne_server=nie,
                           speicher_frei_gb=nie, melden=nie, jetzt=nie, voraussetzungen=nie)
     nach_neustart(welt.einstellungen, werkzeuge)
     assert beendet == [(4242, 1.0)]

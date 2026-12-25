@@ -1,9 +1,11 @@
 """Das Modell sieht das Vorbild an (Schritt 5): Anfrage bauen, an die Modell-Tuer senden, Antwort lesen; dazu eine
-Vorpruefung der CLI in der Umgebung des Arbeiters (``cli_des_arbeiters_ohne_server``).
+Vorpruefung der CLI in der Umgebung des Arbeiters mit den Einstellungen der Tuer
+(``cli_mit_tuer_einstellungen_ohne_server``).
 
 Was wirklich verhindert, dass das Modell ein Werkzeug erreicht, steht in der Tuer: Mit ``marketing_ohne_werkzeuge``
 bekommt die CLI dort keinen Server und keine Konto-Konnektoren, gleich was die Umgebung der Tuer sagt. Die
-Vorpruefung hier sieht die Tuer nicht; dass die Tuer so laeuft, belegt erst die CLI-Probe aus der Ausroll-Anleitung.
+Vorpruefung hier nimmt dieselben Einstellungen, sieht die Tuer aber nicht; dass die Tuer so laeuft, belegen ihr Test
+und die CLI-Probe aus der Ausroll-Anleitung.
 
 Die Tuer ist eine eigene Instanz des Marketing-Shims auf ``127.0.0.1`` (Format ``/v1/chat/completions``). Sie legt die Bildteile als
 Dateien ab, die die CLI nur mit dem Lese-Werkzeug oeffnen darf; mit ``marketing_ohne_werkzeuge`` laeuft die CLI mit
@@ -304,27 +306,39 @@ SATZ_SERVER = ("In der Claude-CLI sind MCP-Server oder Konto-Konnektoren eingetr
 SATZ_PRUEFUNG = "Die Prüfung der Claude-CLI auf MCP-Server ist nicht gelungen; die Übernahme wartet."
 
 
-def cli_des_arbeiters_ohne_server(*, cli: str | None = None,
-                                  ausfuehren: Callable[..., subprocess.CompletedProcess] = subprocess.run) -> str | None:
-    """Vorpruefung: ``None``, wenn ``<cli> mcp list`` in der Umgebung des Arbeiters, in einem leeren Ordner, genau
-    „keine Server“ meldet; sonst ein Satz. Ein unbekanntes Ausgabeformat zaehlt wie gefundene Server.
+STRENGE_LISTE = ("--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {}}))
 
-    Belegt ist damit nur: Die CLI, wie der Arbeiter sie sieht, bringt keine Server und keine Konto-Konnektoren mit.
-    Sie belegt nicht die Tuer: Die laeuft als eigener Prozess mit eigener Umgebung. Fuer sie gilt die Sperre in der
-    Tuer selbst und die CLI-Probe aus der Ausroll-Anleitung."""
+
+def cli_mit_tuer_einstellungen_ohne_server(*, cli: str | None = None,
+                                           ausfuehren: Callable[..., subprocess.CompletedProcess] = subprocess.run
+                                           ) -> str | None:
+    """Vorpruefung im Arbeiter (Nachpruefung D): ``<cli> mcp list`` in der Umgebung des Arbeiters, in einem leeren
+    Ordner, mit genau den Einstellungen, die die Tuer der CLI fuer ``marketing_ohne_werkzeuge`` gibt: die Variable
+    ``ENABLE_CLAUDEAI_MCP_SERVERS=false`` und dieselbe strenge leere Server-Liste. Nimmt ``mcp list`` die Liste nicht
+    an (Ende ungleich 0), laeuft dieselbe Pruefung noch einmal nur mit der Variable. ``None``, wenn dann genau „keine
+    Server“ gemeldet ist; sonst ein Satz. Ein unbekanntes Ausgabeformat zaehlt wie gefundene Server.
+
+    Belegt ist damit nur: In der Umgebung des Arbeiters bleibt mit den Einstellungen der Tuer nichts uebrig. Die Tuer
+    selbst laeuft als eigener Prozess mit eigener Umgebung; den bindenden Beleg liefern der Test der Tuer
+    (``test_marketing_shim``) und die CLI-Probe beim Ausrollen."""
     cli = cli or cli_finden()
     if not cli:
         return SATZ_KEINE_CLI
     umgebung = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
+    umgebung["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"           # wie die Tuer: auch keine Konto-Konnektoren
     with tempfile.TemporaryDirectory(prefix="vorbild-mcp-") as leer:
-        try:
-            ergebnis = ausfuehren([cli, "mcp", "list"], cwd=leer, env=umgebung, stdin=subprocess.DEVNULL,
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                  timeout=CLI_ZEITLIMIT_S, check=False,
-                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except (OSError, subprocess.SubprocessError):
-            return SATZ_PRUEFUNG
-    if ergebnis.returncode != 0:
+        ergebnis = None
+        for argv in ([cli, *STRENGE_LISTE, "mcp", "list"], [cli, "mcp", "list"]):
+            try:
+                ergebnis = ausfuehren(argv, cwd=leer, env=umgebung, stdin=subprocess.DEVNULL,
+                                      capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                      timeout=CLI_ZEITLIMIT_S, check=False,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except (OSError, subprocess.SubprocessError):
+                return SATZ_PRUEFUNG
+            if ergebnis.returncode == 0:
+                break
+    if ergebnis is None or ergebnis.returncode != 0:
         return SATZ_PRUEFUNG
     if KEINE_SERVER not in (ergebnis.stdout or ""):
         return SATZ_SERVER
