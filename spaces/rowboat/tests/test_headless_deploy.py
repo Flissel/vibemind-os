@@ -294,13 +294,22 @@ def test_wissen_dockerfile():
     zeilen = (WISSEN / "requirements.txt").read_text(encoding="utf-8").splitlines()
     anforderungen = [z for z in zeilen if z.strip() and not z.startswith("#")]
     # pydantic gepinnt: mcp 1.9.4 importiert nicht mehr mit pydantic >= 2.12
-    assert anforderungen == ["mcp==1.9.4", "numpy==2.1.3", "pydantic==2.11.7"]
+    # onnxruntime und tokenizers: Laufzeit fuer die lokalen Modelle (wissen_suche/lokal.py). Die Modelle
+    # selbst kommen nie ins Image.
+    assert anforderungen == ["mcp==1.9.4", "numpy==2.1.3", "pydantic==2.11.7",
+                             "onnxruntime==1.24.4", "tokenizers==0.21.4"]
 
 
 def test_kein_modell_im_image():
-    verboten = re.compile(r"torch|onnx|sentence-transformers|transformers|llama|ollama/ollama|vllm", re.IGNORECASE)
+    # Betreiber 25.12.2026: die zwei kleinen Hilfsmodelle (Einbetter, Nachsortierer) duerfen auf dem Mini-PC
+    # rechnen. Ins Image kommt dafuer nur die Laufzeit onnxruntime; Modell-Dateien und Sprachmodelle nie.
+    verboten = re.compile(r"torch|sentence-transformers|transformers|llama|ollama/ollama|vllm|\.onnx|huggingface",
+                          re.IGNORECASE)
     for datei in ("requirements.txt", "Dockerfile"):
-        assert not verboten.search((WISSEN / datei).read_text(encoding="utf-8")), datei
+        text = (WISSEN / datei).read_text(encoding="utf-8")
+        assert not verboten.search(text), datei
+        zeilen = [z for z in text.splitlines() if "onnx" in z.lower() and not z.lstrip().startswith("#")]
+        assert zeilen == (["onnxruntime==1.24.4"] if datei == "requirements.txt" else []), datei
 
 
 def test_bauen_kopiert_wissen_kontext():
