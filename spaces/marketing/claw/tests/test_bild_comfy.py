@@ -74,6 +74,44 @@ def test_freigeben_und_laeuft(monkeypatch):
     assert bild_comfy.laeuft() is False
 
 
+def test_ohne_auftraege_leer_liest_get_queue(monkeypatch):
+    http = FalschesHttp([(200, b'{"queue_running": [], "queue_pending": []}')])
+    monkeypatch.setattr(bild_comfy, "_http", http)
+    assert bild_comfy.ohne_auftraege() is True
+    assert http.anfragen == [("GET", "/queue", None)]
+
+
+@pytest.mark.parametrize("rumpf", [
+    b'{"queue_running": [[0, "pid", {}, {}, []]], "queue_pending": []}',   # laeuft gerade
+    b'{"queue_running": [], "queue_pending": [[1, "pid", {}, {}, []]]}',   # wartet
+])
+def test_ohne_auftraege_falsch_wenn_etwas_laeuft_oder_wartet(monkeypatch, rumpf):
+    monkeypatch.setattr(bild_comfy, "_http", FalschesHttp([(200, rumpf)]))
+    assert bild_comfy.ohne_auftraege() is False
+
+
+def test_ohne_auftraege_falsch_bei_stoerung(monkeypatch):
+    monkeypatch.setattr(bild_comfy, "_http", lambda *a, **k: (_ for _ in ()).throw(OSError("weg")))
+    assert bild_comfy.ohne_auftraege() is False
+    monkeypatch.setattr(bild_comfy, "_http", lambda *a, **k: (_ for _ in ()).throw(TimeoutError("timed out")))
+    assert bild_comfy.ohne_auftraege() is False
+
+
+@pytest.mark.parametrize("status,rumpf", [
+    (200, b""),                                                   # leerer Rumpf
+    (200, b"kein json"),
+    (200, b"[]"),                                                 # Liste statt Objekt
+    (200, b'{"queue_running": []}'),                              # Schluessel fehlt
+    (200, b'{"queue_running": null, "queue_pending": []}'),
+    (200, b'{"queue_running": {}, "queue_pending": {}}'),         # keine Listen
+    (200, b'{"queue_running": "", "queue_pending": ""}'),
+    (204, b'{"queue_running": [], "queue_pending": []}'),         # unerwarteter Status
+])
+def test_ohne_auftraege_falsch_bei_unerwarteter_form(monkeypatch, status, rumpf):
+    monkeypatch.setattr(bild_comfy, "_http", FalschesHttp([(status, rumpf)]))
+    assert bild_comfy.ohne_auftraege() is False
+
+
 def test_ueberarbeiten_laedt_hoch_und_setzt_denoise(monkeypatch):
     hochgeladen = []
     monkeypatch.setattr(bild_comfy, "_hochladen", lambda name, daten: hochgeladen.append((name, daten)) or name)
