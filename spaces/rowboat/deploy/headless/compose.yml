@@ -68,6 +68,7 @@ services:
   # Bedeutungssuche (Teil C): MCP-Dienst nur auf 127.0.0.1:3240/mcp/, Rowboat traegt ihn in
   # config/mcp.json ein. Liest knowledge/ nur, schreibt nur ./wissen-index. Kein Modell hier:
   # Vektoren rechnet Ollama am PC (tailscale serve 11435); ist der PC aus, sucht er per Stichwort.
+  # Gebaut, nicht eingeschaltet: eigene Modelle und Werkzeug erinnern, siehe README "Lokale Modelle".
   rowboat-wissen:
     build: ./wissen
     image: rowboat-wissen:local

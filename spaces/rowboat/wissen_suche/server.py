@@ -16,9 +16,11 @@ from mcp.server.fastmcp import FastMCP
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .einbetten import Einbetter, OllamaEinbetter
+from .einbetten import Einbetter, OllamaEinbetter, PcNichtErreichbar
+from .erinnern import erinnern, ordner_liste
 from .index import WissensIndex
 from .indexer import Indexer
+from .lokal import ModellFehlt, Nachsortierer, OnnxEinbetter, OnnxNachsortierer
 from .suche import wissen_stand, wissen_suchen
 
 log = logging.getLogger(__name__)
@@ -29,6 +31,11 @@ WERKZEUG_BESCHREIBUNG = (
     "Durchsucht das Rowboat-Wissen (Notizen, Kontakt-Steckbriefe, Newsletter, Wochenbild) nach "
     "BEDEUTUNG, auch ohne exakte Wörter. Liefert Pfade unter knowledge/, die mit file-readText "
     "geöffnet werden können. Ist der PC aus, kommen Stichwort-Treffer mit Hinweis.")
+
+ERINNERN_BESCHREIBUNG = (
+    "Vor Beginn einer Arbeit aufrufen: liefert die passenden Abschnitte aus dem freigegebenen Wissen "
+    "(was es gibt, was schon gemacht und gelernt wurde), jeden mit Quelle (pfad unter knowledge/). "
+    "frage = die Aufgabe in eigenen Worten; bereich grenzt auf einen Ordner ein, z. B. Doku/Spaces.")
 
 STAND_BESCHREIBUNG = ("Stand der Bedeutungssuche: wie viele Notizen eingebettet, offen oder fehlerhaft "
                       "sind, welches Modell, ob Ollama am PC erreichbar ist und wann die letzte Runde lief.")
@@ -44,11 +51,26 @@ class Einstellungen:
     num_ctx: int = 2048
     intervall_s: int = 600
     port: int = 3240
+    # "ollama" = Vektoren vom PC (Vorgabe); "onnx" = der Dienst bettet selbst ein (Dateien unten).
+    einbetter_art: str = "ollama"
+    onnx_modell: str = ""
+    onnx_tokenizer: str = ""
+    # Nachsortierer: nur aktiv, wenn beide Dateien angegeben sind.
+    sortier_modell: str = ""
+    sortier_tokenizer: str = ""
+    sortier_kandidaten: int = 20
+    faeden: int = 1
+    # Kommagetrennte Ordner unter knowledge/, aus denen ``erinnern`` liefern darf. Leer = kein Werkzeug.
+    erinnern_ordner: str = ""
 
 
 _ENV = {"wissen_ordner": "WISSEN_ORDNER", "index_datei": "WISSEN_INDEX", "ollama_url": "OLLAMA_URL",
         "modell": "EMBED_MODELL", "dim": "EMBED_DIM", "num_ctx": "EMBED_NUM_CTX",
-        "intervall_s": "INDEX_INTERVALL_S", "port": "WISSEN_PORT"}
+        "intervall_s": "INDEX_INTERVALL_S", "port": "WISSEN_PORT",
+        "einbetter_art": "EINBETTER_ART", "onnx_modell": "ONNX_EMBED_MODELL",
+        "onnx_tokenizer": "ONNX_EMBED_TOKENIZER", "sortier_modell": "SORTIER_MODELL",
+        "sortier_tokenizer": "SORTIER_TOKENIZER", "sortier_kandidaten": "SORTIER_KANDIDATEN",
+        "faeden": "MODELL_FAEDEN", "erinnern_ordner": "ERINNERN_ORDNER"}
 
 
 def einstellungen_laden(env: Mapping[str, str]) -> Einstellungen:
@@ -60,16 +82,37 @@ def einstellungen_laden(env: Mapping[str, str]) -> Einstellungen:
         if not roh:
             continue
         werte[feld] = int(roh) if isinstance(getattr(vorgabe, feld), int) else roh
+    if "einbetter_art" in werte:
+        werte["einbetter_art"] = str(werte["einbetter_art"]).lower()
     return Einstellungen(**{**vorgabe.__dict__, **werte})
 
 
 def _bauteile(e: Einstellungen, einbetter: Einbetter | None) -> tuple[WissensIndex, Einbetter]:
-    einbetter = einbetter or OllamaEinbetter(e.ollama_url, e.modell, e.dim, num_ctx=e.num_ctx)
+    if einbetter is None:
+        if e.einbetter_art == "ollama":
+            einbetter = OllamaEinbetter(e.ollama_url, e.modell, e.dim, num_ctx=e.num_ctx)
+        elif e.einbetter_art == "onnx":
+            einbetter = OnnxEinbetter(e.onnx_modell, e.onnx_tokenizer, e.modell, e.dim, faeden=e.faeden)
+            try:
+                einbetter.frage("Probe")
+            except PcNichtErreichbar as exc:
+                # Sonst suchte der Dienst still nur noch per Stichwort (z. B. EMBED_DIM passt nicht zum Modell).
+                raise ModellFehlt(f"lokales Einbett-Modell antwortet nicht brauchbar: {exc}") from None
+        else:
+            raise ValueError(f"EINBETTER_ART {e.einbetter_art!r} unbekannt (ollama oder onnx)")
     return WissensIndex(Path(e.index_datei), einbetter.modell, einbetter.dim), einbetter
 
 
+def baue_nachsortierer(e: Einstellungen) -> Nachsortierer | None:
+    if not e.sortier_modell and not e.sortier_tokenizer:
+        return None
+    if not (e.sortier_modell and e.sortier_tokenizer):
+        raise ValueError("SORTIER_MODELL und SORTIER_TOKENIZER gehoeren zusammen; nur eines ist gesetzt")
+    return OnnxNachsortierer(e.sortier_modell, e.sortier_tokenizer, faeden=e.faeden)
+
+
 def baue_server(e: Einstellungen, einbetter: Einbetter | None = None,
-                index: WissensIndex | None = None) -> FastMCP:
+                index: WissensIndex | None = None, nachsortierer: Nachsortierer | None = None) -> FastMCP:
     if index is None:
         index, einbetter = _bauteile(e, einbetter)
     if einbetter is None:
@@ -81,13 +124,27 @@ def baue_server(e: Einstellungen, einbetter: Einbetter | None = None,
     @mcp.tool(name="wissen_suchen", description=WERKZEUG_BESCHREIBUNG)
     async def _wissen_suchen(frage: str, anzahl: int = 8) -> str:
         # Im Hilfsfaden: das Einbetten der Frage darf die Ereignisschleife nicht blockieren.
-        ergebnis = await anyio.to_thread.run_sync(lambda: wissen_suchen(frage, anzahl, index, wurzel, einbetter))
+        ergebnis = await anyio.to_thread.run_sync(lambda: wissen_suchen(
+            frage, anzahl, index, wurzel, einbetter, nachsortierer, e.sortier_kandidaten))
         return json.dumps(ergebnis, ensure_ascii=False)
 
     @mcp.tool(name="wissen_stand", description=STAND_BESCHREIBUNG)
     async def _wissen_stand() -> str:
-        ergebnis = await anyio.to_thread.run_sync(lambda: wissen_stand(index, e.ollama_url))
+        url = e.ollama_url if e.einbetter_art == "ollama" else None
+        ergebnis = await anyio.to_thread.run_sync(lambda: wissen_stand(index, url))
         return json.dumps(ergebnis, ensure_ascii=False)
+
+    freigegeben = ordner_liste(e.erinnern_ordner)
+    for ordner in freigegeben:
+        if not (wurzel / ordner).is_dir():
+            log.warning("erinnern: freigegebener Ordner %s fehlt unter %s (Schreibweise?)", ordner, wurzel)
+    if freigegeben:
+        @mcp.tool(name="erinnern", description=ERINNERN_BESCHREIBUNG)
+        async def _erinnern(frage: str, anzahl: int = 3, bereich: str = "") -> str:
+            ergebnis = await anyio.to_thread.run_sync(lambda: erinnern(
+                frage, anzahl, index, wurzel, einbetter, nachsortierer, freigegeben, bereich,
+                kandidaten=e.sortier_kandidaten))
+            return json.dumps(ergebnis, ensure_ascii=False)
 
     @mcp.custom_route("/gesund", methods=["GET"])
     async def _gesund(_: Request) -> JSONResponse:
@@ -101,10 +158,15 @@ def main() -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     e = einstellungen_laden(os.environ)
+    # Erst alle Modelle laden: scheitert eines, endet der Start, bevor der Index angefasst wird
+    # (ein geaendertes Einbett-Modell leert ihn).
+    nachsortierer = baue_nachsortierer(e)
     index, einbetter = _bauteile(e, None)
-    log.info("rowboat-wissen: Wissen %s, Index %s, Ollama %s (%s, %d Dim.), %s:%d/mcp",
-             e.wissen_ordner, e.index_datei, e.ollama_url, e.modell, e.dim, HOST, e.port)
-    mcp = baue_server(e, einbetter, index=index)
+    log.info("rowboat-wissen: Wissen %s, Index %s, Einbetter %s (%s, %d Dim.), Nachsortierer %s, erinnern %s, %s:%d/mcp",
+             e.wissen_ordner, e.index_datei, e.ollama_url if e.einbetter_art == "ollama" else "lokal",
+             e.modell, e.dim, "an" if nachsortierer else "aus",
+             ", ".join(ordner_liste(e.erinnern_ordner)) or "aus", HOST, e.port)
+    mcp = baue_server(e, einbetter, index=index, nachsortierer=nachsortierer)
     Indexer(index, Path(e.wissen_ordner), einbetter, intervall_s=e.intervall_s).start()
     mcp.run(transport="streamable-http")
 

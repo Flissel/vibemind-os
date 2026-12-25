@@ -158,6 +158,88 @@ curl -s http://127.0.0.1:3240/gesund                                   # {"ok":t
 docker compose logs -f rowboat-wissen                                  # Runden: eingebettet / offen / PC erreichbar
 ```
 
+### Lokale Modelle und Werkzeug `erinnern` (gebaut, NICHT eingeschaltet)
+
+Stand 25.12.2026. Ohne die Einstellungen unten verhaelt sich der Dienst wie bisher (Vektoren vom PC,
+Werkzeuge `wissen_suchen` und `wissen_stand`). Einschalten ist ein Ausrollen und braucht das Ja des
+Betreibers.
+
+**Wozu:** Der Dienst kann selbst einbetten und nachsortieren, damit die Suche auch laeuft, wenn der PC
+aus ist, und er bekommt das Werkzeug `erinnern(frage, anzahl=3, bereich="")` fuer Agenten, die vor
+einer Arbeit nachsehen wollen, was es schon gibt. `erinnern` liefert den Text der passenden Abschnitte
+mit Quelle, mehrere Abschnitte je Notiz, und NUR aus freigegebenen Ordnern.
+
+**Einstellungen (Env des Dienstes):**
+
+| Name | Bedeutung |
+|---|---|
+| `EINBETTER_ART` | `ollama` (Vorgabe) oder `onnx` (der Dienst bettet selbst ein) |
+| `ONNX_EMBED_MODELL`, `ONNX_EMBED_TOKENIZER` | Dateien des Einbett-Modells; bei `onnx` Pflicht |
+| `EMBED_MODELL`, `EMBED_DIM` | bei `onnx`: ein eigener Name fuer das Modell und `384` |
+| `SORTIER_MODELL`, `SORTIER_TOKENIZER` | Dateien des Nachsortierers; nur beide zusammen, sonst endet der Start |
+| `SORTIER_KANDIDATEN` | wie viele Treffer nachsortiert werden (Vorgabe 20) |
+| `MODELL_FAEDEN` | Rechenfaeden je Modell (Vorgabe 1, passend zu `cpus: "1.0"`) |
+| `ERINNERN_ORDNER` | kommagetrennte Ordner unter `knowledge/`, z. B. `Doku/`. Leer = kein Werkzeug `erinnern` |
+
+**Modell-Dateien** (nie im Image; als eigener Ordner nur lesend einhaengen, z. B.
+`~/rowboat-headless/wissen-modelle` nach `/modelle`):
+
+| Datei | Quelle | sha256 |
+|---|---|---|
+| `e5/model_qint8_avx512_vnni.onnx` (118 MB) | `intfloat/multilingual-e5-small`, Revision `614241f622f53c4eeff9890bdc4f31cfecc418b3`, `onnx/` | `dd476dd0c2514e9b9be83aeb3853fac0763e0bdf4a71645407587d77c48a2d88` |
+| `e5/tokenizer.json` (17 MB) | dieselbe Revision | `0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39` |
+| `sortierer/model.onnx` (161 MB) | `hindsight-ai/hs-rerank-1`, Revision `6bc7caf42bfcd5873ed76309cd0785cb1f550f51`, `onnx/` | `c866580692c6bf274b11ca622db4329f4cbfd6f08f96af964badc31d748ef243` |
+| `sortierer/tokenizer.json` (34 MB) | dieselbe Revision | `609d8f4c067cd3950f88594c5a802616cea245823836ef5848ee4fc40aab5b6f` |
+
+Beide Modelle stehen unter der MIT-Lizenz.
+
+**Was beim Einschalten zu aendern ist** (`compose.yml`, Dienst `rowboat-wissen`, und der Vertragstest
+`test_wissen_dienst_vertrag`): den Modell-Ordner einhaengen, die Env-Zeilen oben setzen und
+`mem_limit` von `512m` auf mindestens `1g` heben.
+
+**Gemessen am PC (25.12., ein Rechenfaden, 212 Notizen ohne Kundendaten, 50 Aufgaben):**
+
+- Arbeitsspeicher mit beiden Modellen rund 0,7 GB (die Tokenizer allein rund 0,3 GB). Deshalb reicht
+  `512m` nicht.
+- Einbetten: 703 Abschnitte in 68 s. Fuer den ganzen Bestand ist das auf dem Mini-PC eine Sache von
+  Stunden; solange antwortet die Suche fuer noch offene Notizen per Stichwort.
+- `erinnern` mit 5 Abschnitten: ohne Nachsortieren 25 von 50 Aufgaben, mit Nachsortieren 35 bis 36
+  (20 bzw. 30 Kandidaten). Mit dem kleinen Einbett-Modell gehoert der Nachsortierer also dazu. Er
+  kostet je Anfrage im Mittel 3 bis 4 s, im laengsten Fall 7 s.
+- Eine Vorab-Messung mit eigener Zerlegung kam auf 40 von 50. Der Abstand ist nicht erklaert: kleinere
+  Abschnitte (1200, 900 Zeichen) und Einbetten ohne Kopfzeile aendern das Ergebnis nicht merklich
+  (33 bis 37). Der Testsatz ist klein; zwei bis drei Aufgaben Unterschied sind Rauschen.
+- `wissen_suchen` mit 5 Notizen: ohne Nachsortieren 27 von 50, mit 37 von 50.
+
+**Vor dem Einschalten zu pruefen (nicht gemessen):**
+
+- Speicher und Zeiten im Container auf dem Mini-PC.
+- Ob die verkleinerte Modell-Fassung (`qint8_avx512_vnni`) auf dem Prozessor des Mini-PC gleich gut
+  rechnet. Sonst `onnx/model.onnx` derselben Revision nehmen (470 MB) und neu messen.
+- Der Neubau des Images holt neue Staende der Folge-Pakete von `mcp` (z. B. `starlette`, `uvicorn`).
+  Erst bauen und `GET /gesund` sowie einen Werkzeug-Aufruf pruefen, dann umschalten.
+
+**Was sich mit `EINBETTER_ART=onnx` aendert:**
+
+- Der Index baut sich einmal ganz neu auf (anderes Modell, andere Dimension). Wird spaeter nur die
+  Modell-Datei getauscht, muss auch `EMBED_MODELL` einen neuen Namen bekommen, sonst mischen sich die
+  Vektoren zweier Modelle.
+- Ist ein Nachsortierer gesetzt, sortiert auch `wissen_suchen` nach; jede Suche wird dadurch um
+  Sekunden langsamer und deutlich treffsicherer.
+- Eine Notiz, an der das Modell scheitert, wird nach drei Versuchen als fehlerhaft gefuehrt; der
+  Indexer bleibt nicht an ihr haengen.
+- Fehlt eine Modell-Datei oder passt `EMBED_DIM` nicht, endet der Start mit einer Meldung, bevor der
+  Index angefasst wird.
+
+**Schutz der Kundennotizen in `erinnern`:**
+
+- Geliefert wird nur aus `ERINNERN_ORDNER`; das gilt auch fuer den Stichwort-Rueckfall, fuer noch
+  nicht eingebettete Notizen und fuer die Zahlen in `stand`.
+- Ein Verweis (Symlink) aus einem freigegebenen Ordner auf eine Notiz ausserhalb liefert nichts.
+- **Offen:** Der MCP-Endpunkt `127.0.0.1:3240/mcp` traegt auch `wissen_suchen` ohne Filter. Wer den
+  Endpunkt erreicht, kann beides aufrufen. Fremde Agenten (Gehirn, Hermes) duerfen deshalb nur ueber
+  ein Zwischenstueck angeschlossen werden, das allein `erinnern` durchlaesst. Das ist nicht gebaut.
+
 ### Diagnose im Container
 
 Am 2026-10-26 lief eine Ad-hoc-Probe (`docker exec -i rowboat-headless-rowboat-wissen-1 python -`, Skript

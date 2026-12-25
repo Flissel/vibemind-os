@@ -2,3 +2,7 @@ mcp==1.9.4
 numpy==2.1.3
 # mcp 1.9.4 bricht mit pydantic >= 2.12 (eval_type_backport fehlt); am 26.10. geprueft
 pydantic==2.11.7
+# Laufzeit fuer die lokalen Modelle (wissen_suche/lokal.py); die Modell-Dateien liegen ausserhalb des Images.
+# Am 25.12. fuer python 3.11 / manylinux x86_64 aufgeloest geprueft (pip --dry-run), nicht gebaut.
+onnxruntime==1.24.4
+tokenizers==0.21.4
