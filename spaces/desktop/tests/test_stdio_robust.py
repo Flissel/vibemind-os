@@ -8,6 +8,7 @@ Aufrufe berühren nur das Aufgabenbuch in einem Wegwerf-Ordner.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -20,6 +21,14 @@ SERVER_PATH = Path(__file__).resolve().parents[1] / "mcp_server.py"
 SCHWIERIG = "Preise prüfen → ✅ 🚀 „Zitat“   Zeile"
 LANG = "Bericht " + ("äöü → 🚀 " * 9000)  # deutlich über 64 KB in einer Antwortzeile
 ALTE_AUFGABE = "dt-20260101-000000-abcdef"
+
+
+def _namen_der_werkzeuge() -> list[str]:
+    """Die Namen aus der Liste des Dienstes selbst, damit hier keine Zahl von Hand mitzieht."""
+    spec = importlib.util.spec_from_file_location("spaces_desktop_mcp_server_stdio", SERVER_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return [werkzeug["name"] for werkzeug in module.TOOLS]
 
 
 class StdioRobustTests(unittest.TestCase):
@@ -82,7 +91,8 @@ class StdioRobustTests(unittest.TestCase):
         for antwort in antworten[:2]:
             self.assertTrue(antwort["result"]["isError"])
             self.assertTrue(self._inhalt(antwort)["error"].startswith("konfiguration:"))
-        self.assertEqual(len(antworten[2]["result"]["tools"]), 11)
+        # Der Dienst lebt weiter und meldet seine ganze Liste, in ihrer Reihenfolge.
+        self.assertEqual([t["name"] for t in antworten[2]["result"]["tools"]], _namen_der_werkzeuge())
         # Nichts wurde irgendwo unter dem Benutzerordner angelegt, weil kein Ort bekannt war.
         self.assertEqual(list(Path(self.ordner.name).iterdir()), [])
 
