@@ -118,10 +118,10 @@ def test_kanaltexte_lesen_verwirft_fremde_links_und_erwaehnungen():
     fuer diesen Kanal unbrauchbar (dann nimmt der Arbeiter den festen Ersatz)."""
     link = "https://example.invalid/a"
     antwort = json.dumps({
-        "bluesky_post": {"nachricht": "Jetzt ansehen: https://boese.example/x", "betreff": ""},
-        "mastodon_post": {"nachricht": "Danke @fremder@inst.example fuer den Tipp", "betreff": ""},
+        "bluesky_post": {"nachricht": "Jetzt ansehen: https://example.invalid/fremd", "betreff": ""},
+        "mastodon_post": {"nachricht": "Danke @fremder@example.invalid fuer den Tipp", "betreff": ""},
         "telegram_kanal_post": {"nachricht": "Mehr unter https://example.invalid/a.", "betreff": ""},
-        "discord_post": {"nachricht": "Schreib an info@example.invalid, www.boese.example hilft", "betreff": ""},
+        "discord_post": {"nachricht": "Schreib an info@example.invalid, www.example.invalid hilft", "betreff": ""},
         "linkedin_post": {"nachricht": "Ganz normaler Text.", "betreff": ""}})
     kan = [{"kanal": k, "grenze": 500, "titel_max": 0} for k in
            ("bluesky_post", "mastodon_post", "telegram_kanal_post", "discord_post", "linkedin_post")]
