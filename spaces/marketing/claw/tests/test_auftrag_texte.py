@@ -194,10 +194,10 @@ def test_fremd_erkennt_jede_endung_der_liste(endung):
 
 
 @pytest.mark.parametrize("text", [
-    "Mehr unter https://example.invalid/b",                    # gleicher Host, anderer Pfad
+    "Mehr unter https://example.invalid/a/b",                  # unter dem Pfad der Marke (Haertung 2/4)
     "Mehr unter HTTPS://Example.Invalid/a",
     "Mehr unter https://www.example.invalid/a",
-    "Alles unter www.example.invalid.",
+    "Alles unter www.example.invalid/a.",
     "Alles unter example.invalid/a.",
     "Mehr [im Beitrag](https://example.invalid/a) lesen.",    # dev.to: Markdown auf den Marken-Link
     "Mehr [im Beitrag](example.invalid/a) lesen.",

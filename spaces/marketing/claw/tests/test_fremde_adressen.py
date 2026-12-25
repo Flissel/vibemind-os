@@ -82,3 +82,40 @@ def test_schema_ueberall_und_jedes_fremde_doppelpunkt_schraegstriche(text):
 
 def test_eigener_link_mit_schema_bleibt_erlaubt():
     assert fa.fremd("Mehr: https://example.invalid/a und (https://example.invalid/a).", MARKE) is False
+
+
+# ---------------------------------------------------------------- Haertung 2/4: Schema, Host, Port und Pfad
+
+@pytest.mark.parametrize("text", [
+    "https://example.invalid/a", "https://example.invalid/a/", "https://example.invalid/a/b",
+    "https://example.invalid/a?x=1", "https://example.invalid/a#y", "Mehr: example.invalid/a.",
+    "www.example.invalid/a", "HTTPS://Example.Invalid/a", "https://example.invalid:443/a",
+    "[Beitrag](https://example.invalid/a/b)", "//example.invalid/a/b",
+])
+def test_marke_mit_pfad_erlaubt_nur_adressen_unter_dem_pfad(text):
+    assert fa.fremd(text, MARKE) is False
+
+
+@pytest.mark.parametrize("text", [
+    "https://example.invalid/b", "https://example.invalid/ab", "https://example.invalid/", "https://example.invalid",
+    "Mehr: example.invalid/b", "http://example.invalid/a", "https://example.invalid:8443/a", "//example.invalid/b",
+    "www.example.invalid", "Mehr auf example.invalid.", "https://example.invalid/A",
+    "https://example.invalid/b/a",
+])
+def test_marke_mit_pfad_alles_andere_ist_fremd(text):
+    assert fa.fremd(text, MARKE) is True
+
+
+@pytest.mark.parametrize("link", ["https://example.invalid", "https://example.invalid/"])
+def test_marke_ohne_pfad_erlaubt_jeden_pfad_des_hosts(link):
+    for text in ("https://example.invalid/b", "Mehr auf example.invalid.", "example.invalid/irgendwas",
+                 "https://www.example.invalid/x?y=1", "[Seite](example.invalid/z)"):
+        assert fa.fremd(text, link) is False, text
+    for text in ("https://fremd.example.invalid", "https://example.invalid:8443/x", "http://example.invalid/x"):
+        assert fa.fremd(text, link) is True, text
+
+
+def test_marke_mit_port_und_schraegstrich_am_ende():
+    link = "https://example.invalid:8443/a/"
+    assert fa.fremd("https://example.invalid:8443/a/b", link) is False
+    assert fa.fremd("https://example.invalid/a/b", link) is True

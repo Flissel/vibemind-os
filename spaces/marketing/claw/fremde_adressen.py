@@ -48,17 +48,37 @@ def ist_endung(stufe: str) -> bool:
         return False
 
 
-def _host(adresse: str) -> str:
-    """Host einer Adresse mit oder ohne Schema, klein und ohne www.; "" wenn keiner da ist (relativ, Anker)."""
+def _zerlegen(adresse: str) -> tuple[str, str, int, str] | None:
+    """(schema, host, port, pfad) einer Adresse mit oder ohne Schema; Host klein und ohne www., Port bei https und
+    ohne Schema 443, wenn keiner dasteht. None, wenn sie sich nicht lesen laesst."""
     adresse = adresse.strip().rstrip(_RAND)
-    if not re.match(r"[a-z][a-z0-9+.-]*://|//", adresse, re.IGNORECASE):
+    m = re.match(r"([a-z][a-z0-9+.-]*)://", adresse, re.IGNORECASE)
+    schema = m.group(1).lower() if m else ""
+    if not m and not adresse.startswith("//"):
         adresse = "//" + adresse
     try:
-        host = urlsplit(adresse).hostname or ""
+        teile = urlsplit(adresse)
+        host, port = (teile.hostname or "").rstrip(".").lower(), teile.port
     except ValueError:
-        return ""
-    host = host.rstrip(".").lower()
-    return host[4:] if host.startswith("www.") else host
+        return None
+    host = host[4:] if host.startswith("www.") else host
+    if port is None and schema in ("", "https"):
+        port = 443
+    return schema, host, port or 0, teile.path
+
+
+def _erlaubt(adresse: str, eigen: tuple[str, str, int, str] | None) -> bool:
+    """Haertung 2/4: Schema https oder keines, Host gleich, Port gleich. Hat der Link der Marke einen Pfad ausser /,
+    muss die Adresse mit diesem Pfad beginnen (Grenze am Pfadsegment), der nackte Host allein ist dann fremd. Ohne
+    Pfad sind alle Pfade des Hosts erlaubt."""
+    z = _zerlegen(adresse)
+    if z is None or eigen is None or not eigen[1]:
+        return False
+    schema, host, port, pfad = z
+    if schema not in ("", "https") or host != eigen[1] or port != eigen[2]:
+        return False
+    basis = eigen[3].rstrip("/")
+    return not basis or pfad == basis or pfad.startswith(basis + "/")
 
 
 def _nackter_host(host: str, rest: str) -> bool:
@@ -91,16 +111,17 @@ def fremd(text: str, link: str = "") -> bool:
         return False
     if _ERWAEHNUNG.search(text) or _MAIL.search(text) or _SCHEMA_OHNE.search(text):
         return True
-    eigen = _host(link) if link else ""
+    eigen = _zerlegen(link) if link else None
+    if eigen is not None and eigen[0] != "https":
+        eigen = None
 
     def anders(adresse: str) -> bool:
-        host = _host(adresse)
-        return not host or host != eigen
+        return not _erlaubt(adresse, eigen)
 
     if any(anders(ziel) for ziel in _MD_ZIEL.findall(text)):
         return True
     rest = text
-    if any(u.split(":", 1)[0].lower() != "https" or anders(u) for u in _SCHEMA.findall(rest)):
+    if any(anders(u) for u in _SCHEMA.findall(rest)):
         return True
     rest = _SCHEMA.sub(" ", rest)
     if "://" in rest:              # fail-closed: jedes :// ausserhalb eines Treffers mit dem eigenen Host ist fremd
@@ -111,6 +132,7 @@ def fremd(text: str, link: str = "") -> bool:
         rest = muster.sub(" ", rest)
     for m in _NACKT.finditer(rest):
         host, schwanz = m.group(1), m.group(2).rstrip(_RAND)
-        if _nackter_host(host, schwanz) and anders(host + schwanz):
+        gleich = eigen is not None and _zerlegen(host) is not None and _zerlegen(host)[1] == eigen[1]
+        if (gleich or _nackter_host(host, schwanz)) and anders(host + schwanz):
             return True
     return False
