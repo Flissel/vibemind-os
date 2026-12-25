@@ -257,7 +257,8 @@ def ersatz(kanal: str, texte: Mapping[str, str], mit_medium: bool) -> dict | Non
 
 
 # Breite 552 = 600 minus Standardabstand 2 x 24 (claw/bildplaetze), Name wie bildplaetze.platzhalter_name
-_PLATZ_MASSE = {"1:1": (552, 552, "platzhalter-1x1.png"), "4:5": (552, 690, "platzhalter-4x5.png")}
+# Masse innerhalb der Blockpruefung (db/058: width 1-600, height 0-600)
+_PLATZ_MASSE = {"1:1": (552, 552, "platzhalter-1x1.png"), "4:5": (480, 600, "platzhalter-4x5.png")}
 
 
 def bildbeitrag_dokument(titel: str, text: str, verhaeltnis: str) -> dict:

@@ -263,3 +263,81 @@ def test_takt_fehler_im_auftrag_laesst_verteiler_laufen():
     vapi = Vapi([STUECK])
     ergebnis = aa.takt(Api(), vapi, Claude(MODELL), marke=lambda m, t: "", warte=lambda s: None)
     assert ergebnis["auftrag"] == "fehler: ValueError" and ergebnis["verteiler"] == "verteilt"
+
+
+# ---------------------------------------------------------------- Kalender (Task 4: Bildbeitrag)
+
+POST_BILD = {"id": PID, "marke": "marke-a", "datum": "2026-12-25", "art": "post", "titel": "Titel", "notiz": "",
+             "kampagne": "Winter", "bild": "1:1"}
+POST_OHNE = {**POST_BILD, "id": "0123abcd-6666-6666-6666-000000000002", "bild": ""}
+
+
+def test_kalender_runde_leer():
+    vapi = Vapi()
+    assert aa.kalender_runde(vapi) == "leer" and vapi.namen() == ["faellig"]
+
+
+def test_kalender_runde_marke_mit_bild_ruft_bild():
+    vapi = Vapi(eintraege=[POST_BILD], kalender={"bild": {"ok": True, "inhalt": "x"}})
+    assert aa.kalender_runde(vapi) == "bild"
+    assert vapi.aufrufe == [("faellig",), ("bild", PID)]
+
+
+def test_kalender_runde_marke_ohne_bild_ruft_nichts():
+    """Dort wirkt der Textbeitrag aus Task 3 (die API liefert solche Eintraege gar nicht, der Arbeiter prueft mit)."""
+    vapi = Vapi(eintraege=[POST_OHNE])
+    assert aa.kalender_runde(vapi) == "leer" and vapi.namen() == ["faellig"]
+
+
+def test_kalender_runde_nicht_eingerichtet_bleibt_ruhig(caplog):
+    vapi = Vapi(eintraege=[POST_BILD], kalender={"bild": {"ok": False, "grund": "nicht_eingerichtet"}})
+    with caplog.at_level(logging.INFO, logger="auftrag_arbeiter"):
+        assert aa.kalender_runde(vapi) == "leer"
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    # fuer heute gemerkt: der naechste Takt fragt nicht noch einmal
+    assert aa.kalender_runde(vapi) == "leer" and vapi.namen().count("bild") == 1
+
+
+def test_kalender_runde_hoechstens_ein_eintrag():
+    zwei = {**POST_BILD, "id": "0123abcd-6666-6666-6666-000000000003"}
+    vapi = Vapi(eintraege=[POST_BILD, zwei], kalender={"bild": {"ok": True, "inhalt": "x"}})
+    assert aa.kalender_runde(vapi) == "bild" and vapi.namen().count("bild") == 1
+
+
+def test_kalender_runde_abgelehnter_eintrag_laesst_den_naechsten_dran():
+    zwei = {**POST_BILD, "id": "0123abcd-6666-6666-6666-000000000003"}
+    vapi = Vapi(eintraege=[POST_BILD, zwei], kalender={"bild": ApiFehler(422, "Bildbeitrag: kaputt")})
+    assert aa.kalender_runde(vapi) == "fehler"
+    assert aa.kalender_runde(vapi) == "fehler"
+    assert [a for a in vapi.aufrufe if a[0] == "bild"] == [("bild", PID), ("bild", zwei["id"])]
+
+
+def test_kalender_runde_api_fehler_gibt_fehler():
+    assert aa.kalender_runde(Vapi(fehler=ApiFehler(503, "weg"))) == "fehler"
+    assert aa.kalender_runde(Vapi(eintraege=[POST_BILD], kalender={"bild": ApiFehler(503, "weg")})) == "fehler"
+
+
+def test_kalender_runde_loggt_keine_titel(caplog):
+    vapi = Vapi(eintraege=[{**POST_BILD, "titel": "Geheimer Titel", "notiz": "Geheime Notiz"}],
+                kalender={"bild": {"ok": False, "grund": "Bildbeitrag: Geheimer Titel"}})
+    with caplog.at_level(logging.INFO, logger="auftrag_arbeiter"):
+        aa.kalender_runde(vapi)
+    assert "Geheim" not in caplog.text
+
+
+def test_takt_ruft_kalender_nach_verteiler(monkeypatch):
+    folge = []
+    monkeypatch.setattr(aa, "ein_durchlauf", lambda *a, **kw: folge.append("auftrag") or "leer")
+    monkeypatch.setattr(aa, "verteiler_runde", lambda *a, **kw: folge.append("verteiler") or "leer")
+    monkeypatch.setattr(aa, "kalender_runde", lambda *a, **kw: folge.append("kalender") or "bild")
+    assert aa.takt(None, Vapi()) == {"auftrag": "leer", "verteiler": "leer", "kalender": "bild"}
+    assert folge == ["auftrag", "verteiler", "kalender"]
+
+
+def test_verteiler_api_kalender_pfade(monkeypatch):
+    gesehen = []
+    v = aa.VerteilerApi("https://example.invalid", "k")
+    monkeypatch.setattr(v, "_anfrage", lambda m, p, d=None: gesehen.append((m, p, d)) or {"eintraege": [1]})
+    assert v.faellig() == [1]
+    v.bild(PID)
+    assert gesehen == [("GET", "/kalender/faellig?limit=5", None), ("POST", f"/kalender/{PID}/bild", None)]

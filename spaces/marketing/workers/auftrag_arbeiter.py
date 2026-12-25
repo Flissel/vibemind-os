@@ -89,6 +89,12 @@ class VerteilerApi(_Api):
     def abgeschlossen(self, art: str, kennung: str) -> dict:
         return self._anfrage("POST", "/abgeschlossen", {"art": art, "kennung": kennung})
 
+    def faellig(self, limit: int = 5) -> list[dict]:
+        return self._anfrage("GET", f"/kalender/faellig?limit={int(limit)}").get("eintraege") or []
+
+    def bild(self, pid: str) -> dict:
+        return self._anfrage("POST", f"/kalender/{pid}/bild")
+
 
 def shim_fragen(system: str, nachricht: str) -> str:
     """Eine Frage an Claude ueber den Shim (ohne Werkzeuge, nicht streamend)."""
@@ -341,11 +347,63 @@ def verteiler_runde(vapi, fragen=shim_fragen, marke=marke_laden, warte=time.slee
         return "fehler"
 
 
+# ---------------------------------------------------------------- Kalender-Ausfuehrung (Spec 7.5)
+
+EINTRAEGE_JE_RUNDE = 5        # so viele faellige Eintraege liest eine Runde, um einen nicht gemerkten zu finden
+KALENDER_GRUENDE = ("aus", "nicht_eingerichtet", "nicht_faellig", "kostenschalter", "keine_vorlage", "schon_da",
+                    "tagesgrenze")
+
+
+def _kalender_log(grund) -> str:
+    return grund if grund in KALENDER_GRUENDE else "db"
+
+
+def kalender_runde(vapi) -> str:
+    """Hoechstens ein faelliger Eintrag je Takt. post einer Marke mit Bild -> Bildbeitrag. Eine Absage merkt sich
+    der Arbeiter fuer heute (kein neuer Versuch, der naechste Eintrag kommt dran). Rueckgabe leer | bild | fehler.
+    Protokolliert nie Titel oder Notizen, nur Art, Kennung und feste Woerter."""
+    try:
+        for e in vapi.faellig(EINTRAEGE_JE_RUNDE):
+            if not isinstance(e, dict) or not isinstance(e.get("id"), str):
+                continue
+            art, pid = str(e.get("art") or ""), e["id"]
+            if _gemerkt("kalender:" + art, pid, ""):
+                continue
+            if art == "post" and e.get("bild"):
+                return _kalender_schritt(vapi.bild, "bild", art, pid)
+        return "leer"
+    except ApiFehler as e:
+        LOG.warning("Kalender: API-Fehler %s", e.code)
+        return "fehler"
+    except Exception as e:  # noqa: BLE001 - Typname genuegt
+        LOG.warning("Kalender: %s", type(e).__name__)
+        return "fehler"
+
+
+def _kalender_schritt(aufruf, ergebnis: str, art: str, pid: str) -> str:
+    try:
+        r = aufruf(pid)
+    except ApiFehler as e:
+        if 400 <= e.code < 500 and e.code not in (401, 403):
+            _merken("kalender:" + art, pid, "")
+        raise
+    if r.get("ok") is True:
+        LOG.info("Kalender ausgefuehrt: %s art=%s kennung=%s", ergebnis, art, pid)
+        return ergebnis
+    grund = r.get("grund")
+    LOG.info("Kalender ohne Ausfuehrung (%s): art=%s kennung=%s", _kalender_log(grund), art, pid)
+    if grund != "aus":
+        _merken("kalender:" + art, pid, "")
+    return "leer"
+
+
 def takt(api, vapi, fragen=shim_fragen, marke=marke_laden, warte=time.sleep) -> dict[str, str]:
-    """Ein Takt: Auftraege, dann Verteiler - jeder Schritt in eigenem try, ein Fehler haelt die anderen nicht auf."""
+    """Ein Takt: Auftraege, Verteiler, Kalender - jeder Schritt in eigenem try, ein Fehler haelt die anderen nicht
+    auf."""
     ergebnis: dict[str, str] = {}
     schritte = (("auftrag", lambda: ein_durchlauf(api, fragen, warte, marke=marke)),
-                ("verteiler", lambda: verteiler_runde(vapi, fragen, marke, warte)))
+                ("verteiler", lambda: verteiler_runde(vapi, fragen, marke, warte)),
+                ("kalender", lambda: kalender_runde(vapi)))
     for name, schritt in schritte:
         try:
             ergebnis[name] = schritt()

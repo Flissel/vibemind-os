@@ -251,5 +251,12 @@ def test_bildbeitrag_dokument_hat_genau_einen_leeren_platz(verhaeltnis):
     assert "Titel" in texte and "Text des Beitrags." in texte
 
 
+@pytest.mark.parametrize("verhaeltnis", kanaele.BILD_VERHAELTNISSE)
+def test_bildbeitrag_dokument_haelt_die_masse_der_blockpruefung(verhaeltnis):
+    """pult_bloecke_fehler (db/058) laesst width 1-600 und height 0-600 zu; sonst lehnt die Migration 122 ab."""
+    props = bildbeitrag_dokument("T", "x", verhaeltnis)["bild"]["data"]["props"]
+    assert 1 <= props["width"] <= 600 and 0 < props["height"] <= 600
+
+
 def test_bildbeitrag_dokument_unbekanntes_verhaeltnis_ist_quadrat():
     assert bildplaetze.finde(bildbeitrag_dokument("T", "x", "16:9"))[0].verhaeltnis == "1:1"

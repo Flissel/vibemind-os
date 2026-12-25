@@ -422,10 +422,15 @@ Einträge (bei drei Videos ≤ 18 Aufrufe `marketing-chat` und 6 `marketing-vide
 
 1. Gehören die sieben verbundenen Kanäle bei Sales einer einzigen Marke? Der Entwurf lässt nur Marken zu, die in
    `MARKETING_VERTEILER_MARKEN` stehen.
+   **Entschieden (Koordination, 25.12.):** Ja, sie gehören einer Marke, der eigenen des Betreibers. Der Code bleibt
+   so: Marken kommen nur aus `MARKETING_VERTEILER_MARKEN`, eine Vorgabe-Marke gibt es nicht. Die Marke ist die
+   Firmen-ID (`marketing.mandanten.id`, darf Unterstriche enthalten).
 2. Sollen fertige Reels ohne Auftrag (Pult, Agent) automatisch verteilt werden? Sie stehen an der Stelle des
    „Werkbank-Videos ohne Auftrag", das es nicht gibt.
 3. Kalender-Videos als Reel hinter dem Kosten-Schalter – oder soll der Kalender auch ohne `MARKETING_BESTELLEN=an`
    Reels über das Auftragsbuch anlegen dürfen?
 4. Bild zum Post je Marke fest (`bild`) statt je Kampagne – reicht das, bis eine Kampagne ein eigenes Feld bekommt?
+   **Entschieden (Koordination, 25.12.):** Ja, fest je Marke (`bild` in der Einstellung der Marke, `1:1` oder
+   `4:5`). Der Bildplatz misst 552 × 552 bzw. 480 × 600, weil die Blockprüfung höchstens 600 hoch zulässt.
 5. Soll ein Newsletter aus dem Kalender nach bestandener Schönheitsprüfung selbst eingereicht werden? Heute reicht
    ihn ein Mensch ein; der Entwurf lässt das so.

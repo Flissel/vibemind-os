@@ -15,14 +15,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import uuid as _uuid
 from datetime import datetime
 from typing import Callable
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query
 
-from spaces.marketing.api.bilder import _bild_schluessel
+from spaces.marketing.api import medien_mandant
+from spaces.marketing.api.bilder import _bild_schluessel, _bilddatei_name_ok, _im_ordner
 from spaces.marketing.api.pult import _lesen, _lesen_einer, _schreiben, lit
-from spaces.marketing.claw import kanaele
+from spaces.marketing.claw import bildplaetze, kanaele
 
 router = APIRouter(prefix="/api/verteiler/arbeiter")
 
@@ -178,7 +180,7 @@ def _text(payload: dict, feld: str, maximal: int) -> str:
 
 
 def _kennung(wert) -> str:
-    if not isinstance(wert, str) or not _KENNUNG.match(wert):
+    if not isinstance(wert, str) or not _KENNUNG.fullmatch(wert):
         raise HTTPException(404, "Unbekanntes Stueck")
     return wert
 
@@ -206,10 +208,11 @@ def _marken_liste(namen) -> str:
 
 
 def _plan_sql(arten, limit: int, marken_namen, pid: str | None = None, mit_grenze: bool = True,
-              ausser_post_von=()) -> str:
+              ausser_post_von=(), ohne_inhalt: bool = False) -> str:
     """Faellige Eintraege: Stand geplant/verschoben, Datum heute bis zwei Tage zurueck (Europe/Berlin), Kampagne
     bestaetigt (geplant/laeuft), Marke eingerichtet; mit Tagesgrenze: die Marke hat heute weniger als
-    tag_je_marke() Eintraege erledigt. Aelteste zuerst. Eintraege ohne Kampagne fallen durch den JOIN weg."""
+    tag_je_marke() Eintraege erledigt; ohne_inhalt: noch kein Inhalt verknuepft (sonst war schon jemand dran).
+    Aelteste zuerst. Eintraege ohne Kampagne fallen durch den JOIN weg."""
     bedingungen = [
         "p.status IN ('geplant', 'verschoben')",
         f"p.datum BETWEEN {HEUTE} - 2 AND {HEUTE}",
@@ -223,6 +226,8 @@ def _plan_sql(arten, limit: int, marken_namen, pid: str | None = None, mit_grenz
         bedingungen.append(f"NOT (p.art = 'post' AND p.mandant IN {ausser})")
     if pid is not None:
         bedingungen.append(f"p.id = {lit(pid)}::uuid")
+    if ohne_inhalt:
+        bedingungen.append("p.inhalt IS NULL")
     if mit_grenze:
         bedingungen.append(
             "(SELECT count(*) FROM marketing.kampagnen_plan e WHERE e.mandant = p.mandant AND e.status = 'erledigt' "
@@ -269,6 +274,86 @@ def _textbeitrag_lesen(kennung: str) -> dict | None:
 
 LESER["textbeitrag"] = _textbeitrag_lesen
 LISTEN["textbeitrag"] = _textbeitraege
+
+
+# ---------------------------------------------------------------- Bildbeitrag (Task 4, Migration 122)
+
+def _bild_ordner() -> list[str]:
+    """Wo der Bild-Arbeiter ablegt (MARKETING_BILD_ORDNER) und die Medien liegen - wie pult._datei_existiert."""
+    return [o.strip() for o in (os.environ.get("MARKETING_BILD_ORDNER", ""),
+                                os.environ.get("MARKETING_MEDIEN_ORDNER", "")) if o.strip()]
+
+
+def _bildmedium(name: str, marke: str) -> dict | None:
+    """Das eingesetzte Bild als Medium {name, art, bytes} - nur mit gueltigem Namen und Bild-Endung, wenn GENAU
+    diese Datei in einem Ordner liegt und sie fuer die Marke nicht fremd ist (medien_mandant). Sonst None."""
+    if not _bilddatei_name_ok(name) or not name.lower().endswith(kanaele.BILD_ENDUNGEN):
+        return None
+    pfad = next((p for p in (_im_ordner(o, name) for o in _bild_ordner()) if p), None)
+    if pfad is None:
+        return None
+    try:
+        groesse = os.path.getsize(pfad)
+        sicht = medien_mandant.sicht(marke)
+    except (OSError, HTTPException):
+        return None
+    if groesse <= 0 or medien_mandant.ist_fremd(name, marke, sicht):
+        return None
+    return {"name": name, "art": "bild", "bytes": groesse}
+
+
+def _bildbeitrag_sql(limit: int, kennung: str | None = None) -> str | None:
+    """Bildbeitraege, deren LETZTER Bildauftrag fertig ist (Bild eingesetzt, Bildpruefung durch) und das nach dem
+    Stichtag wurde; Marke eingerichtet, Eintrag nicht abgesagt, Kampagne bestaetigt. None ohne Stichtag."""
+    ab, namen = stichtag(), _marken_liste(marken())
+    if ab is None or not namen:
+        return None
+    nur = f" AND i.id = {lit(kennung)}::uuid" if kennung is not None else ""
+    return ("SELECT i.id::text AS id, i.mandant, p.titel, p.notiz, k.name AS kampagne, k.kernbotschaft, "
+            "(SELECT f.bloecke FROM marketing.inhalt_fassungen f WHERE f.inhalt = i.id "
+            "ORDER BY f.fassung DESC LIMIT 1) AS bloecke "
+            "FROM marketing.inhalte i JOIN marketing.kampagnen_plan p ON p.inhalt = i.id "
+            "JOIN marketing.kampagnen k ON k.id = p.kampagne "
+            "JOIN LATERAL (SELECT b.status, b.geaendert_am FROM marketing.bild_auftraege b WHERE b.inhalt = i.id "
+            "ORDER BY b.erstellt_am DESC LIMIT 1) b ON true "
+            "WHERE i.art = 'post' AND i.status <> 'abgelehnt' AND p.status <> 'abgesagt' "
+            "AND k.status IN ('geplant', 'laeuft') AND b.status = 'fertig' "
+            f"AND b.geaendert_am > {lit(ab)}::timestamptz AND i.mandant IN {namen}{nur} "
+            f"ORDER BY b.geaendert_am, i.id LIMIT {int(limit)}")
+
+
+def _bildbeitrag(z: dict) -> dict | None:
+    bloecke = z.get("bloecke")
+    if isinstance(bloecke, str):
+        try:
+            bloecke = json.loads(bloecke)
+        except ValueError:
+            return None
+    plaetze = bildplaetze.finde(bloecke) if isinstance(bloecke, dict) else []
+    if len(plaetze) != 1 or plaetze[0].leer or not plaetze[0].url.startswith("medien:"):
+        return None
+    marke = str(z.get("mandant") or "")
+    medium = _bildmedium(plaetze[0].url[len("medien:"):], marke)
+    if medium is None:
+        return None
+    st = _textbeitrag(z)
+    return {**st, "art": "bildbeitrag", "kennung": str(z.get("id")), "medium": medium}
+
+
+def _bildbeitraege(limit: int, kennung: str | None = None) -> list[dict]:
+    sql = _bildbeitrag_sql(limit, kennung)
+    if sql is None:
+        return []
+    return [st for z in _lesen(lambda: sql) if isinstance(z, dict) and z.get("id") and (st := _bildbeitrag(z))]
+
+
+def _bildbeitrag_lesen(kennung: str) -> dict | None:
+    gefunden = _bildbeitraege(1, kennung)
+    return gefunden[0] if gefunden else None
+
+
+LESER["bildbeitrag"] = _bildbeitrag_lesen
+LISTEN["bildbeitrag"] = _bildbeitraege
 
 
 def _belegte_kanaele(st: dict, kanaele_mit: dict[str, bool]) -> set[str]:
@@ -415,3 +500,83 @@ def abgeben(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
     st["_datei"] = medium.name if (mit_medium and medium is not None) else ""
     zeile = _schreiben(lambda: _abgeben_sql(st, kanal, nachricht, betreff, grenze))
     return _ergebnis(zeile.get("r"))
+
+
+# ---------------------------------------------------------------- Kalender-Ausfuehrung (7.5)
+
+KALENDER_ARTEN = ("newsletter", "post", "podcast", "video", "aktion", "sales", "sonstiges")   # wie db/103
+BILD_FUNKTION = "marketing.verteiler_bildbeitrag_anlegen(text, text, jsonb, uuid)"           # Migration 122
+
+
+def _plan_id(pid: str) -> str:
+    try:
+        return str(_uuid.UUID(pid))
+    except ValueError:
+        raise HTTPException(404, "Unbekannter Eintrag")
+
+
+def _kalender_sql(limit: int) -> str:
+    """Faellige Eintraege fuer die Kalender-Ausfuehrung: alle Arten ausser post von Marken ohne Bild (das ist der
+    Textbeitrag), nur ohne verknuepften Inhalt."""
+    return _plan_sql(KALENDER_ARTEN, limit, list(marken()), ausser_post_von=_marken_ohne_bild(), ohne_inhalt=True)
+
+
+@router.get("/kalender/faellig")
+def kalender_faellig(limit: int = Query(1, ge=1, le=10), x_bild_key: str | None = Header(None)):
+    """Hoechstens `limit` faellige Eintraege, aelteste zuerst. Leer, wenn die Kalender-Ausfuehrung aus ist oder
+    keine Marke eingerichtet ist."""
+    _bild_schluessel(x_bild_key)
+    alle = marken()
+    if not kalender_an() or not alle:
+        return {"eintraege": []}
+    eintraege = []
+    for z in _lesen(lambda: _kalender_sql(limit)):
+        if not isinstance(z, dict) or z.get("mandant") not in alle:
+            continue
+        eintraege.append({"id": str(z.get("id")), "marke": z["mandant"], "datum": str(z.get("datum") or ""),
+                          "art": str(z.get("art") or ""), "titel": str(z.get("titel") or ""),
+                          "notiz": str(z.get("notiz") or ""), "kampagne": str(z.get("kampagne") or ""),
+                          "bild": alle[z["mandant"]].bild})
+    return {"eintraege": eintraege}
+
+
+def _bild_sql(pid: str, marke: str, titel: str, dok: dict, alt: str, neu: str | None) -> str:
+    """EINE Anweisung: noch faellig (wie gelesen, mit Tagesgrenze, ohne Inhalt, Notiz unveraendert), dann
+    verteiler_bildbeitrag_anlegen und plan_aendern(... 'erledigt' ...). Die CTE mit der volatilen Funktion wird
+    genau einmal ausgewertet; sie liefert immer eine Zeile (inhalt NULL = nicht mehr faellig)."""
+    faellig = _plan_sql(("post",), 1, [marke], pid=pid, ohne_inhalt=True)
+    feld = lit(neu) if neu is not None else "NULL"
+    return (f"WITH n AS (SELECT (SELECT marketing.verteiler_bildbeitrag_anlegen({lit(marke)}, {lit(titel)}, "
+            f"{lit(json.dumps(dok, ensure_ascii=False))}::jsonb, {lit(pid)}::uuid) "
+            f"FROM ({faellig}) f WHERE f.notiz = {lit(alt)}) AS i) "
+            "SELECT n.i::text AS inhalt, CASE WHEN n.i IS NOT NULL THEN "
+            f"marketing.plan_aendern({lit(pid)}::uuid, 'erledigt', NULL, NULL, {feld}, n.i) END AS s FROM n")
+
+
+@router.post("/kalender/{pid}/bild")
+def kalender_bild(pid: str, x_bild_key: str | None = Header(None)):
+    """Eintrag post einer Marke mit Bild -> Bildbeitrag (Inhalt art = 'post' mit einem leeren Bildplatz und einem
+    Bildauftrag), Eintrag erledigt. Den Rest macht der Bild-Arbeiter; danach verteilt der Verteiler. Marke, Titel und
+    Text kommen aus dem Eintrag. Ohne Migration 122: nicht_eingerichtet (eigene Lesung davor - in derselben
+    Anweisung loeste Postgres den Funktionsnamen schon beim Planen auf und schluege fehl)."""
+    _bild_schluessel(x_bild_key)
+    if not kalender_an():
+        return _nein("aus")
+    pid = _plan_id(pid)
+    da = _lesen_einer(lambda: f"SELECT to_regprocedure({lit(BILD_FUNKTION)}) IS NOT NULL AS da")
+    if not (isinstance(da, dict) and da.get("da") is True):
+        return _nein("nicht_eingerichtet")
+    mit_bild = {n: m for n, m in marken().items() if m.bild}
+    if not mit_bild:
+        return _nein("nicht_faellig")
+    z = _lesen_einer(lambda: _plan_sql(("post",), 1, list(mit_bild), pid=pid, ohne_inhalt=True))
+    if not isinstance(z, dict) or z.get("mandant") not in mit_bild:
+        return _nein("nicht_faellig")
+    marke, st = str(z["mandant"]), _textbeitrag(z)
+    dok = kanaele.bildbeitrag_dokument(st["titel"], st["texte"]["text_lang"], mit_bild[marke].bild)
+    alt = str(z.get("notiz") or "")
+    neu = notiz_mit(alt, VERMERK_AUSGEFUEHRT.format(datum=_datum_heute()))
+    zeile = _schreiben(lambda: _bild_sql(pid, marke, st["titel"], dok, alt, neu))
+    if zeile.get("inhalt"):
+        return {"ok": True, "inhalt": str(zeile["inhalt"])}
+    return _nein("nicht_faellig")
