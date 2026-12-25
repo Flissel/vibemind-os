@@ -391,7 +391,8 @@ def test_falsche_form_gilt_als_beschaedigt(tmp_path: Path, verderben):
     assert not datei.exists()
 
 
-@pytest.mark.parametrize("roh", [b'{"fassung": 1, "fun', b"", b"[]", b"\xff\xfe\x00"])
+@pytest.mark.parametrize("roh", [b'{"fassung": 1, "fun', b"", b"[]", b"\xff\xfe\x00", b"[" * 200_000],
+                         ids=["abgebrochen", "leer", "liste", "kein-utf8", "tief-verschachtelt"])
 def test_beschaedigt(tmp_path: Path, roh: bytes):
     datei = tmp_path / "zustand.json"
     datei.write_bytes(roh)
@@ -405,6 +406,37 @@ def test_beschaedigt(tmp_path: Path, roh: bytes):
             versuch()
     beiseite = tmp_path / "zustand.json.beschaedigt-20261221-160509"
     assert list(tmp_path.iterdir()) == [beiseite] and beiseite.read_bytes() == roh
+
+
+def _scheitert_bei(monkeypatch, name: str, trifft) -> None:
+    """``os.<name>`` wirft fuer Pfade, auf die ``trifft`` zutrifft; alles andere geht an das Original."""
+    original = getattr(os, name)
+
+    def ersatz(*args, **kwargs):
+        if trifft(*(str(a) for a in args[:2])):
+            raise PermissionError(13, "verweigert")
+        return original(*args, **kwargs)
+    monkeypatch.setattr(os, name, ersatz)
+
+
+@pytest.mark.parametrize("name,trifft", [
+    ("replace", lambda quelle, ziel="": ".beschaedigt-" in ziel),
+    ("stat", lambda pfad, *_: pfad.endswith("zustand.json"))], ids=["umbenennen", "stat"])
+def test_beiseitelegen_scheitert(tmp_path: Path, monkeypatch, name, trifft):
+    """Die Datei bleibt, wo sie ist, und die Ablage haelt an wie bei jeder beschaedigten."""
+    datei = tmp_path / "zustand.json"
+    datei.write_bytes(b"kaputt")
+    a = Ablage(datei)
+    with monkeypatch.context() as m:
+        _scheitert_bei(m, name, trifft)
+        with pytest.raises(AblageFehler, match="^Die Datenablage ist beschädigt und ließ sich nicht beiseitelegen.$"):
+            a.laden()
+        with pytest.raises(AblageFehler):
+            a.speichern()
+    assert os.listdir(tmp_path) == ["zustand.json"] and datei.read_bytes() == b"kaputt"
+    with pytest.raises(AblageFehler, match="^Die Datenablage ist beschädigt und wurde beiseitegelegt.$"):
+        a.laden()                                    # gelingt es spaeter, kommt die Datei beiseite
+    assert [p.name.split("-")[0] for p in tmp_path.iterdir()] == ["zustand.json.beschaedigt"]
 
 
 def test_nach_schaden_beginnt_auch_ein_neustart_nicht_leer(tmp_path: Path):

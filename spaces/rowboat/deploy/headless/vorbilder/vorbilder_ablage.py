@@ -44,6 +44,7 @@ UEBERNOMMEN = "uebernommen"
 STAENDE = frozenset({OFFEN, VORGESCHLAGEN, ABGELEHNT, WEGGEFALLEN, AUSGEWAEHLT, UEBERNOMMEN})
 
 SATZ_BESCHAEDIGT = "Die Datenablage ist beschädigt und wurde beiseitegelegt."
+SATZ_NICHT_BEISEITE = "Die Datenablage ist beschädigt und ließ sich nicht beiseitelegen."
 
 _ZEITFORM = "%Y-%m-%dT%H:%M:%SZ"
 _T = TypeVar("_T")
@@ -125,7 +126,8 @@ class Ablage:
 
         Solange eine beiseitegelegte Datei daliegt und keine brauchbare, scheitert jedes Laden, auch nach einem
         Neustart. Sonst finge die Ablage still von vorn an und vergaebe Nummern ein zweites Mal. Neu anfangen heisst:
-        die beiseitegelegten Dateien wegraeumen.
+        die beiseitegelegten Dateien wegraeumen. Laesst sich eine beschaedigte Datei nicht beiseitelegen, bleibt sie
+        liegen, die Ablage haelt ebenso an, und der naechste Aufruf versucht es erneut.
         """
         self._gesperrt = True
         try:
@@ -139,15 +141,18 @@ class Ablage:
         else:
             try:
                 self.funde, self.nummern, self.laeufe, self.suchstaende, self.verschwunden = _lesen(roh)
-            except ValueError as fehler:
+            except (ValueError, RecursionError) as fehler:      # RecursionError: zu tief verschachteltes JSON
                 self._beiseitelegen()
                 raise AblageFehler(SATZ_BESCHAEDIGT) from fehler
         self._gesperrt = False
 
     def _beiseitelegen(self) -> None:
         """Der Name traegt den Zeitpunkt der letzten Aenderung an der Datei (UTC)."""
-        geaendert = datetime.fromtimestamp(self._datei.stat().st_mtime, UTC)
-        os.replace(self._datei, f"{self._datei}.beschaedigt-{geaendert:%Y%m%d-%H%M%S}")
+        try:
+            geaendert = datetime.fromtimestamp(self._datei.stat().st_mtime, UTC)
+            os.replace(self._datei, f"{self._datei}.beschaedigt-{geaendert:%Y%m%d-%H%M%S}")
+        except OSError as fehler:
+            raise AblageFehler(SATZ_NICHT_BEISEITE) from fehler
 
     def speichern(self) -> None:
         if self._gesperrt:

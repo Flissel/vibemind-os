@@ -39,6 +39,7 @@ NICHT_NEU = "Nicht neu gesucht: letzte Suche 22.12., 17:03, wieder möglich ab 2
 MARKE_UNBEKANNT = {"fehler": "Diese Marke kenne ich nicht."}
 NICHT_EINGERICHTET = {"fehler": "Die YouTube-Suche ist noch nicht eingerichtet."}
 BESCHAEDIGT = {"fehler": "Die Datenablage ist beschädigt und wurde beiseitegelegt."}
+NICHT_BEISEITE = {"fehler": "Die Datenablage ist beschädigt und ließ sich nicht beiseitelegen."}
 UNVOLLSTAENDIG = "Dieses Urteil ist unvollständig."
 
 
@@ -1179,6 +1180,35 @@ def test_schaden_steht_auf_jeder_seite(d, aufruf):
     d.dienst.nachsehen()
     assert d.seite() == vorher and SCHADEN not in d.seite("kaffeeeck")
     assert sorted(p.name for p in d.seiten.iterdir()) == ["kaffeeeck.md", "radhaus.md"]
+
+
+def test_schaden_tief_verschachtelt(d):
+    """Auch was ``json`` mit RecursionError abweist, gilt als beschaedigt, nicht als Fehler im Dienst."""
+    (d.daten / "zustand.json").write_bytes(b"[" * 200_000)
+    assert d.liste("radhaus") == BESCHAEDIGT and d.suchen() == BESCHAEDIGT
+    assert d.seite() == d.seite("kaffeeeck") == f"# Vorbilder\n\n{SCHADEN}\n"
+    assert d.netz.gesucht == [] and [p.name.split("-")[0] for p in d.daten.iterdir()] == ["zustand.json.beschaedigt"]
+
+
+def test_schaden_nicht_beiseitezulegen(d, monkeypatch, caplog):
+    """Laesst sich die Datei nicht umbenennen, sagt der Dienst das, zeigt den Hinweis und ueberschreibt nichts."""
+    d.vorschlagen("a")
+    vorher = d.seite()
+    (d.daten / "zustand.json").write_text("kaputt", "utf-8")
+    original = os.replace
+
+    def replace(quelle, ziel):
+        if ".beschaedigt-" in str(ziel):
+            raise PermissionError(13, "geheimer Text")
+        original(quelle, ziel)
+    monkeypatch.setattr(os, "replace", replace)
+    for antwort in (d.liste("radhaus"), d.suchen(), d.eintragen([]), d.waehlen("radhaus", 1)):
+        assert antwort == NICHT_BEISEITE
+    d.dienst.nachsehen()
+    assert d.seite() == vorher.replace("# Vorbilder\n\n", f"# Vorbilder\n\n{SCHADEN}\n\n", 1)
+    assert SCHADEN in d.seite("kaffeeeck") and "geheimer Text" not in caplog.text
+    assert os.listdir(d.daten) == ["zustand.json"] and (d.daten / "zustand.json").read_text("utf-8") == "kaputt"
+    assert d.netz.gesucht == ["Rad im Winter", "bike repair"]          # nur die Suche aus d.vorschlagen
 
 
 def test_schaden_nicht_schreibbar_aendert_die_antwort_nicht(d, monkeypatch, caplog):
