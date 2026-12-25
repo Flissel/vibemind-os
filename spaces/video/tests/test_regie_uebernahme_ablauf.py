@@ -15,7 +15,7 @@ import pytest
 from PIL import Image
 
 from spaces.video.regie.katalog.eintrag import KatalogFehler, eintrag_lesen, quelle_schreiben
-from spaces.video.regie.katalog.holer import HolenAbgebrochen, HolenEndgueltig
+from spaces.video.regie.katalog.holer import SATZ_START, HolenAbgebrochen, HolenEndgueltig, LadeProgrammFehlt
 from spaces.video.regie.katalog.messen import MessFehler
 from spaces.video.regie.skills.ablage import katalog_ordner
 from spaces.video.regie.uebernahme import ablauf
@@ -670,3 +670,23 @@ def test_kontaktbogen_fehler_eigener_satz(welt: Welt, monkeypatch: pytest.Monkey
     monkeypatch.setattr(ablauf, "boegen_bauen", kaputt)
     welt.lauf(monkeypatch)
     assert welt.zustand()["satz"] == ablauf.SATZ_BOGEN and "FREMD" not in _sperrgut(welt)
+
+
+# --- Pruefung, Fund 12b: Lade-Programm fehlt ----------------------------------------------------
+
+
+def test_lade_programm_fehlt_wartet_ohne_versuch_und_ohne_tagesgrenze(welt: Welt,
+                                                                      monkeypatch: pytest.MonkeyPatch) -> None:
+    for nummer in range(1, 4):
+        welt.waehlen(nummer, f"2026-12-25T0{nummer}:00:00Z")
+    welt.holen_fehler = [LadeProgrammFehlt(SATZ_START)] * 3
+    for _ in range(3):
+        welt.lauf(monkeypatch)
+    z = welt.zustand(1, "2026-12-25T01:00:00Z")
+    assert z["stand"] == "wartet" and z["satz"] == ablauf.SATZ_LADEPROGRAMM and z.get("versuche", 0) == 0
+    assert Zustand.laden(uebernahme_ordner(welt.ablage)).heute_begonnen(ZEIT.date()) == 0
+    assert welt.meldungen == []
+    welt.antworten = [_antwort()] * 3
+    for _ in range(3):                                    # danach gehen alle drei Ladevorgaenge des Tages noch
+        welt.lauf(monkeypatch)
+    assert all(welt.anleitung(n).exists() for n in range(1, 4))

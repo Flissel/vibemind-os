@@ -121,6 +121,14 @@ class Zustand:
         grenze = (heute - timedelta(days=TAGE_BEHALTEN)).isoformat()
         self._tage = {t: n for t, n in self._tage.items() if t >= grenze}
 
+    def versuch_zuruecknehmen(self, schluessel: str, heute: date) -> None:
+        """Der eben begonnene Ladevorgang hat nie geladen (Lade-Programm fehlt): zaehlt weder als Versuch noch fuer den
+        Tag (Pruefung, Fund 12b)."""
+        self.setzen(schluessel, versuche=max(0, self.versuche(schluessel) - 1))
+        tag = heute.isoformat()
+        if self._tage.get(tag, 0) > 0:
+            self._tage[tag] -= 1
+
     def heute_begonnen(self, heute: date) -> int:
         return self._tage.get(heute.isoformat(), 0)
 

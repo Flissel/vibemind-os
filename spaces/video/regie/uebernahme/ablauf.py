@@ -363,6 +363,9 @@ class _Lauf:
                                  wurzel=self.e.ablage)
         except HolenEndgueltig as fehler:
             return self._gescheitert(self._satz(fehler))
+        except LadeProgrammFehlt as fehler:              # Fund 12b: nichts geladen, kein Versuch, kein Tag
+            self.zustand.versuch_zuruecknehmen(self.s, heute)
+            return self._wartet(self._satz(fehler))
         except KatalogFehler as fehler:
             return self._versuch_gescheitert(self._satz(fehler))
         self.zustand.setzen(self.s, eintrag=ordner.name, schritt="messen")
