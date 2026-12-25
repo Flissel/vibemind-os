@@ -195,7 +195,7 @@ def test_runbook_stufen_in_der_richtigen_reihenfolge() -> None:
     assert list(_abschnitte())[1:] == [
         "Stufe 1: Prüfen, Code übertragen, Probe gegen die Anmeldung", "Stufe 2: Datenbank",
         "Stufe 3: Dienst starten und erreichbar machen", "Stufe 4: Erste Organisation und Betreiber",
-        "Rückweg", "Nicht geprüft, offene Punkte"]
+        "Ergänzung 003: Teams und Kanäle", "Rückweg", "Nicht geprüft, offene Punkte"]
     kopf = _abschnitte()[""]
     assert "002_Koordination_Live.md" in kopf and "WORKBOARD.md" in kopf and "öffentlich" in kopf
 
@@ -203,7 +203,7 @@ def test_runbook_stufen_in_der_richtigen_reihenfolge() -> None:
 def test_runbook_jeder_schritt_traegt_genau_eine_kennzeichnung() -> None:
     anzahl = 0
     for name, text in _abschnitte().items():
-        if not name.startswith("Stufe"):
+        if not name.startswith(("Stufe", "Ergänzung")):
             continue
         schritte = _schritte(text, r"\d+\. ")
         assert [int(s.split(".")[0]) for s in schritte] == list(range(1, len(schritte) + 1)), name
@@ -265,12 +265,25 @@ def test_runbook_reihenfolge_der_gefaehrlichen_schritte() -> None:
 
 def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     punkte = _schritte(_abschnitte()["Rückweg"], r"- ")
-    assert len(punkte) == 6 and all(p.startswith("- " + JA) for p in punkte)
-    folge = ["tailscale serve --https=8173 off", "docker compose down", "NOLOGIN PASSWORD NULL",
-             "db/rueckweg/001_zugang_zurueck.sql", "Konten entfernen", "~/zugang-build"]
+    assert len(punkte) == 7 and all(p.startswith("- " + JA) for p in punkte)
+    folge = ["db/rueckweg/003_teams_zurueck.sql", "tailscale serve --https=8173 off", "docker compose down",
+             "NOLOGIN PASSWORD NULL", "db/rueckweg/001_zugang_zurueck.sql", "Konten entfernen", "~/zugang-build"]
     for punkt, stelle in zip(punkte, folge):
         assert stelle in punkt, stelle
-    assert "**alle**" in punkte[3]
+    assert "**alle**" in punkte[4]
+    # Erst der Dienst auf den Stand vor 003, dann der Rueckweg der Datenbank.
+    assert punkte[0].index("docker compose up -d --no-deps zugang") < punkte[0].index("003_teams_zurueck.sql")
+
+
+def test_runbook_ergaenzung_003_in_der_richtigen_reihenfolge() -> None:
+    text = _abschnitte()["Ergänzung 003: Teams und Kanäle"]
+    schritte = _schritte(text, r"\d+\. ")
+    assert "ROLLBACK;" in schritte[0] and "db/003_teams.sql" in schritte[0]
+    assert "<psql> < db/003_teams.sql" in schritte[1] and "**bevor**" in schritte[1]
+    assert LIEST in schritte[2] and "kanal_code" in schritte[2]
+    assert "docker compose build zugang" in schritte[3] and "docker compose up -d --no-deps zugang" in schritte[3]
+    assert "speicher_probe" in schritte[4]
+    assert "003 ist nie auf der echten Datenbank gelaufen." in _abschnitte()["Nicht geprüft, offene Punkte"]
 
 
 def test_runbook_nennt_nur_dateien_die_es_gibt() -> None:

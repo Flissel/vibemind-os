@@ -10,7 +10,7 @@ import re
 import textwrap
 from pathlib import Path
 
-from spaces.zugang import speicher
+from spaces.zugang import kanaele, speicher
 from spaces.zugang.tests.hilfen import SpeicherImGedaechtnis
 
 DIENST = Path(__file__).resolve().parents[1]
@@ -18,6 +18,8 @@ SQL = (DIENST / "db" / "001_zugang.sql").read_text(encoding="utf-8")
 ZURUECK = (DIENST / "db" / "rueckweg" / "001_zugang_zurueck.sql").read_text(encoding="utf-8")
 SQL_002 = (DIENST / "db" / "002_ueber_marke.sql").read_text(encoding="utf-8")
 ZURUECK_002 = (DIENST / "db" / "rueckweg" / "002_ueber_marke_zurueck.sql").read_text(encoding="utf-8")
+SQL_003 = (DIENST / "db" / "003_teams.sql").read_text(encoding="utf-8")
+ZURUECK_003 = (DIENST / "db" / "rueckweg" / "003_teams_zurueck.sql").read_text(encoding="utf-8")
 
 
 def _ohne_kommentar(text: str) -> str:
@@ -29,19 +31,23 @@ _KEIN_SPALTENNAME = {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}
 
 
 def tabellen() -> dict[str, tuple[str, ...]]:
-    """Spalten nach 001 und den Ergaenzungen aus 002 (ADD COLUMN haengt hinten an)."""
+    """Spalten nach 001 und den Ergaenzungen aus 002 und 003 (ADD COLUMN haengt hinten an)."""
     gefunden: dict[str, tuple[str, ...]] = {}
-    for name, rumpf in re.findall(r"CREATE TABLE zugang\.(\w+) \((.*?)\n\);", OHNE_KOMMENTAR, flags=re.S):
-        spalten = [z.split()[0] for z in rumpf.splitlines() if z.strip()]
-        gefunden[name] = tuple(s for s in spalten if s not in _KEIN_SPALTENNAME)
-    for name, spalte in re.findall(r"ALTER TABLE zugang\.(\w+)\s+ADD COLUMN (\w+)", _ohne_kommentar(SQL_002)):
-        gefunden[name] += (spalte,)
+    for text in (SQL, SQL_002, SQL_003):
+        rein = _ohne_kommentar(text)
+        for name, rumpf in re.findall(r"CREATE TABLE zugang\.(\w+) \((.*?)\n\);", rein, flags=re.S):
+            spalten = [z.split()[0] for z in rumpf.splitlines() if z.strip()]
+            gefunden[name] = tuple(s for s in spalten if s not in _KEIN_SPALTENNAME)
+        for name, spalte in re.findall(r"ALTER TABLE zugang\.(\w+)\s+ADD COLUMN (\w+)", rein):
+            gefunden[name] += (spalte,)
     return gefunden
 
 
 def test_spalten_im_gleichstand_mit_dem_code():
     assert tabellen() == speicher.SPALTEN
     assert speicher.SPALTEN["organisation"] == ("id", "kurzname", "name", "angelegt_am", "art", "ueber_mitarbeit")
+    assert speicher.SPALTEN["schluessel"][-1] == "team_auskunft"
+    assert set(speicher.SPALTEN) >= {"team", "team_mitglied", "mitglied_kanal", "kanal_code"}
 
 
 def test_jede_tabelle_traegt_die_organisation():
@@ -110,7 +116,7 @@ def test_kein_kennwort_und_keine_anmeldung_im_sql():
 
 
 def test_eine_transaktion():
-    for text in (SQL, SQL_002, ZURUECK_002):
+    for text in (SQL, SQL_002, ZURUECK_002, SQL_003, ZURUECK_003):
         rein = _ohne_kommentar(text).strip()
         assert rein.startswith("BEGIN;") and rein.endswith("COMMIT;")
 
@@ -136,6 +142,43 @@ def test_rueckweg_002_entfernt_genau_die_ergaenzung():
         "ALTER TABLE zugang.organisation DROP COLUMN art;",
         "COMMIT;",
     ]
+
+
+def test_003_vergibt_rechte_nur_dem_dienst():
+    rein = _ohne_kommentar(SQL_003)
+    for zeile in rein.splitlines():
+        if re.search(r"\b(anon|authenticated|PUBLIC)\b", zeile):
+            assert zeile.lstrip().startswith("REVOKE"), zeile
+    tabellen_003 = "zugang.team, zugang.team_mitglied, zugang.mitglied_kanal, zugang.kanal_code"
+    assert f"REVOKE ALL ON {tabellen_003} FROM PUBLIC, anon, authenticated;" in rein
+    assert f"GRANT SELECT, INSERT, UPDATE, DELETE ON {tabellen_003} TO zugang_dienst;" in rein
+
+
+def test_003_legt_nur_an():
+    rein = _ohne_kommentar(SQL_003)
+    assert not re.search(r"(?m)^\s*(DROP|DELETE|UPDATE|TRUNCATE)\b", rein)      # "ON DELETE CASCADE" bleibt erlaubt
+    assert not re.search(r"CREATE ROLE|password", rein, flags=re.I)
+    assert set(re.findall(r"ALTER TABLE zugang\.(\w+)", rein)) == {"schluessel"}
+
+
+def test_003_eine_kennung_gehoert_nur_einem_konto():
+    assert "UNIQUE (kanal, kennung)," in SQL_003 and "CHECK (kanal IN ('whatsapp', 'telegram'))" in SQL_003
+
+
+def test_formen_im_gleichstand_mit_python():
+    muster = re.findall(r"kennung ~ '([^']*)'", SQL_003)
+    assert muster == ["^" + kanaele.NUMMER.pattern + "$", "^" + kanaele.TELEGRAM_KENNUNG.pattern + "$"]
+    assert "kurzname ~ '^" + speicher.TEAM_KURZNAME.pattern + "$'" in SQL_003
+
+
+def test_rueckweg_003_entfernt_genau_die_ergaenzung():
+    befehle = [z.strip() for z in ZURUECK_003.splitlines() if z.strip() and not z.lstrip().startswith("--")]
+    assert befehle == [
+        "BEGIN;",
+        "UPDATE zugang.schluessel SET widerrufen_am = now() WHERE team_auskunft IS NOT NULL AND widerrufen_am IS NULL;",
+        "ALTER TABLE zugang.schluessel DROP COLUMN team_auskunft;",
+        "DROP TABLE zugang.kanal_code;", "DROP TABLE zugang.mitglied_kanal;",
+        "DROP TABLE zugang.team_mitglied;", "DROP TABLE zugang.team;", "COMMIT;"]
 
 
 def test_speicher_im_gedaechtnis_hat_dieselben_methoden():

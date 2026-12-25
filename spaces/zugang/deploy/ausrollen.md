@@ -139,9 +139,42 @@ Rechte und Rollen ändert es nicht; eine Sicherung fremder Schemas ist darum nic
    Mail-Adresse steht „(Betreiber)“, die Organisation steht in der Auswahl, die Liste der Mitglieder zeigt den Admin.
    Dieser Schritt liest nur und ändert nichts.
 
+## Ergänzung 003: Teams und Kanäle
+
+Nur für einen Dienst, der schon nach Stufe 1 bis 4 läuft. `db/003_teams.sql` ist rein zusätzlich: vier neue Tabellen
+(`team`, `team_mitglied`, `mitglied_kanal`, `kanal_code`) und eine neue Spalte `team_auskunft` an `zugang.schluessel`;
+bestehende Zeilen ändert es nicht. Erst 003 einspielen, dann den neuen Stand des Dienstes starten: Der alte Stand
+stört sich an den neuen Tabellen nicht, der neue braucht sie.
+
+1. **Eigenes Ja des Betreibers:** Probe-Lauf auf der echten Datenbank, in **einer** Transaktion mit `ROLLBACK`, auf
+   dem Mini-PC:
+   `( printf 'BEGIN;\n'; grep -v -x -e 'BEGIN;' -e 'COMMIT;' db/003_teams.sql; printf 'ROLLBACK;\n' ) | <psql>`.
+   Erwartung: kein Fehler, letzte Zeile `ROLLBACK`. Bei einem Fehler: anhalten, nichts einspielen.
+2. **Eigenes Ja des Betreibers:** `db/003_teams.sql` einspielen, auf dem Mini-PC: `<psql> < db/003_teams.sql`,
+   **bevor** der neue Stand des Dienstes startet.
+3. **Rechte prüfen:** derselbe Befehl wie in Stufe 2 Schritt 3 zeigt weiter keine Zeile für `anon`, `authenticated`
+   oder `PUBLIC`. Dazu zeigt
+   `printf '%s\n' "SELECT table_name, grantee, string_agg(DISTINCT privilege_type, ',') FROM information_schema.role_table_grants WHERE table_schema = 'zugang' AND table_name IN ('team', 'team_mitglied', 'mitglied_kanal', 'kanal_code') GROUP BY 1, 2 ORDER BY 1, 2;" | <psql>`
+   für jede der vier Tabellen `zugang_dienst` mit genau `DELETE,INSERT,SELECT,UPDATE` und keine Zeile für `anon`,
+   `authenticated` oder `PUBLIC`. Steht dort mehr, den Rückweg der Ergänzung gehen und klären. Dieser Schritt liest
+   nur und ändert nichts.
+4. **Eigenes Ja des Betreibers:** neuen Stand bauen und starten: den Code des neuen `<commit>` übertragen wie in
+   Stufe 1 Schritt 5, dann auf dem Mini-PC `ZUGANG_TAG=<Git-Kurz-SHA> docker compose build zugang` (wie Stufe 1
+   Schritt 8) und `ZUGANG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps zugang` (wie Stufe 3 Schritt 1). Den
+   bisherigen Tag vorher notieren: Der Rückweg braucht ihn. Danach wie Stufe 3 Schritt 2 prüfen.
+5. **Eigenes Ja des Betreibers:** Probe des Speichers wie in Stufe 2 Schritt 5:
+   `ZUGANG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps zugang python -m spaces.zugang.deploy.speicher_probe`.
+   Sie spielt jetzt auch Teams, Kanäle, Codes und Team-Schlüssel mit erfundenen Werten durch. Erwartung: nur Zeilen
+   mit `ok`. Bei `FEHLER`: anhalten und den Rückweg der Ergänzung klären.
+
 ## Rückweg
 
 Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt.
+
+- **Eigenes Ja des Betreibers:** Ergänzung 003 zurücknehmen: erst den Dienst auf den Stand vor 003 setzen, auf dem
+  Mini-PC `ZUGANG_TAG=<Tag-vor-003> docker compose up -d --no-deps zugang`, dann
+  `<psql> < db/rueckweg/003_teams_zurueck.sql`. Das löscht alle Teams, Team-Zuordnungen, Kanäle und Codes und
+  widerruft die Team-Schlüssel.
 
 - **Eigenes Ja des Betreibers:** Netzweg schließen, auf dem Mini-PC: `tailscale serve --https=8173 off`. Das nimmt
   nur diese eine Freigabe weg.
@@ -161,6 +194,7 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
 
 - Diese Anleitung ist noch nie gelaufen. Die Probe in Stufe 1 ist der erste Kontakt mit der echten Anmeldung, die
   Probe in Stufe 2 der erste Lauf des SQL auf der echten Datenbank.
+- 003 ist nie auf der echten Datenbank gelaufen.
 - Die Anmelde-Bremse (fünf Versuche in fünf Minuten je Adresse) lebt im Speicher des Dienstes und beginnt nach einem
   Neustart von vorn.
 - Der Dienst liest DSN und Verwaltungs-Schlüssel nur beim Start. Nach `deploy/db_zugang.sh` oder einem neuen

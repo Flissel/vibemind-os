@@ -14,13 +14,19 @@ from typing import Any, Protocol, Sequence
 
 from spaces.zugang.regeln import Ebene, Regel
 
-# Spalten je Tabelle; ein Test haelt diese Liste und db/001_zugang.sql samt db/002_ueber_marke.sql im Gleichstand.
+# Spalten je Tabelle; ein Test haelt diese Liste und db/001_zugang.sql samt db/002_ueber_marke.sql
+# samt db/003_teams.sql im Gleichstand.
 SPALTEN = {
     "organisation": ("id", "kurzname", "name", "angelegt_am", "art", "ueber_mitarbeit"),
     "mitglied": ("org_id", "konto_kennung", "mail", "admin", "angelegt_am", "aktiviert_am"),
-    "schluessel": ("id", "org_id", "sha256", "name", "konto_kennung", "angelegt_am", "widerrufen_am"),
+    "schluessel": ("id", "org_id", "sha256", "name", "konto_kennung", "angelegt_am", "widerrufen_am",
+                   "team_auskunft"),
     "regel": ("org_id", "ebene", "betrifft", "gesperrt", "bereiche", "meldung"),
     "einladung": ("id", "org_id", "konto_kennung", "sha256", "gueltig_bis", "verbraucht_am"),
+    "team": ("org_id", "kurzname", "name", "angelegt_am"),
+    "team_mitglied": ("org_id", "team", "konto_kennung"),
+    "mitglied_kanal": ("org_id", "konto_kennung", "kanal", "kennung", "bestaetigt_am"),
+    "kanal_code": ("id", "org_id", "konto_kennung", "sha256", "gueltig_bis", "verbraucht_am"),
 }
 _EBENE_DB = {"organization": "org", "member": "member", "key": "key"}
 
@@ -29,6 +35,8 @@ _EBENE_DB = {"organization": "org", "member": "member", "key": "key"}
 MARKE_KURZNAME = re.compile(r"[a-z][a-z0-9]{1,30}")
 UEBER_KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
 ARTEN = ("ueber", "marke")
+# Kurzname eines Teams: wie die Pruefung an zugang.team.kurzname in db/003_teams.sql.
+TEAM_KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,30}")
 
 
 class KurznameUngueltig(ValueError):
