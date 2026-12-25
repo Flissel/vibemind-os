@@ -179,7 +179,8 @@ def test_organisationen_stehen_links():
     assert 'id="org-liste"' in seite and 'id="org-kopf"' in seite
     assert not re.search(r'<select[^>]*\bid="org"', seite)
     # was Teil 2 braucht: Unterreiter mit ihren Inhalten und die Chips mit Name und Symbol
-    for kennung in ("reiter-mitglieder", "reiter-schluessel", "teil-mitglieder", "teil-schluessel"):
+    for kennung in ("reiter-mitglieder", "reiter-schluessel", "teil-mitglieder", "teil-schluessel", "reiter-teams",
+                    "teil-teams"):
         assert f'id="{kennung}"' in seite, kennung
     assert "function bereichChips(kennungen, gewaehlt, { aendern" in (WEB / "verwaltung.js").read_text(encoding="utf-8")
 
@@ -202,7 +203,7 @@ def test_entfernen_fragt_zurueck():
     # Eine Mitglieder-Zeile darf niemanden mit einem Klick entfernen; Entfernen und Widerrufen sind
     # abgesetzt (Gefahrenfarbe) und fragen zuerst.
     skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
-    for text in ("Entfernen", "Widerrufen"):
+    for text in ("Entfernen", "Widerrufen", "Team löschen", "Nummer entfernen", "Telegram trennen"):
         handler = _knopf_handler(skript, text)
         assert re.match(rf'knopf\("{text}", "gefahr"', handler), text
         assert "confirm(" in handler and handler.index("confirm(") < handler.index('"DELETE"'), text
@@ -270,8 +271,12 @@ def test_abmelden_vergisst_alles():
 def test_abmelden_schliesst_die_formulare():
     # Nach dem Abmelden steht kein halb ausgefuelltes "Mitglied einladen" oder "Schluessel anlegen"
     # mehr da, wenn sich jemand anderes anmeldet.
-    ab = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "function abgemeldet(")
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    ab = _funktion(skript, "function abgemeldet(")
     assert "formulareZu()" in ab
+    anfang = skript.index("function formulareZu(")
+    zu = skript[anfang:skript.index("\n", anfang)]              # einzeilige Funktion
+    assert 'formular("team", false)' in zu
 
 
 def test_ohne_organisation_sagt_es_nur_die_leere_ansicht():
@@ -332,9 +337,10 @@ const wege = [];
 async function fetch(pfad) {
   wege.push(pfad);
   let daten = { betreiber: false, organizations: orgs };
-  const m = /^\/v1\/verwaltung\/([^/]+)\/(mitglieder|schluessel)$/.exec(pfad);
+  const m = /^\/v1\/verwaltung\/([^/]+)\/(mitglieder|schluessel|teams)$/.exec(pfad);
   if (m && m[2] === "mitglieder") daten = { organization: { slug: m[1], name: m[1], bereiche: [], gesperrt: false, meldung: "" }, mitglieder: [] };
   if (m && m[2] === "schluessel") daten = { schluessel: [] };
+  if (m && m[2] === "teams") daten = { teams: [], kanaele: [] };
   return { status: 200, ok: true, json: async () => daten };
 }
 const umgebung = { document: { getElementById: () => ding, createElement: () => ding }, location: { search: suche },
@@ -396,3 +402,79 @@ def test_bereich_ausserhalb_der_organisation_bleibt_erhalten():
         rumpf = _funktion(skript, zeile)
         assert "if (auswahl.geaendert()) koerper.bereiche = auswahl.wert();" in rumpf, zeile
         assert "bereiche: auswahl.wert()" not in rumpf, zeile
+
+
+# --- Reiter Teams --------------------------------------------------------------------------------
+
+def test_teams_reiter_auf_der_seite():
+    seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
+    assert '<tbody id="teams"></tbody>' in seite
+    assert 'id="teams-leer"' in seite and 'id="team-neu-zeigen"' in seite and 'id="zahl-teams"' in seite
+    assert re.search(r'<form id="team-neu"[^>]*\shidden[\s>]', seite)
+    assert re.search(r'<section id="teil-teams"[^>]*\shidden[\s>]', seite)
+    assert re.search(r'<input id="team-kurzname"[^>]*\spattern="\[a-z\]\[a-z0-9-\]\{1,30\}"', seite)
+    assert re.search(r'<input id="team-kurzname"[^>]*\smaxlength="31"', seite)
+    assert re.search(r'<input id="team-name"[^>]*\smaxlength="200"', seite)
+    assert 'id="team-neu-abbrechen"' in seite
+
+
+def test_unterreiter_kennt_teams():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert 'for (const name of ["mitglieder", "schluessel", "teams"])' in _funktion(skript, "function unterreiter(")
+    assert '$("reiter-teams").addEventListener("click", () => unterreiter("teams"));' in skript
+
+
+def test_nummer_hinweis_beim_eintragen():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert ('const NUMMER_HINWEIS = "Vor dem Eintragen dem Mitglied sagen: Was es an die Team-Nummer schreibt, '
+            'liegt auch auf dem Handy der Person, der diese Nummer gehört.";') in skript
+    assert "NUMMER_HINWEIS" in _funktion(skript, "function teamZeile(")
+
+
+def test_telegram_kennung_nie_von_hand():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert not re.search(r'ruf\("PUT", [^;]*telegram', skript)
+    assert '"/kanaele/telegram/code"' in skript
+    # Der Code erscheint nur einmal, wie ein Schluessel oder ein Link.
+    assert ('einmalZeigen("Telegram-Code für " + m.mail, neu.code, "Gilt einmal und 15 Minuten. '
+            'Das Mitglied schickt ihn an den Bot seines Teams.")') in skript
+
+
+def test_spaete_antwort_der_teams_wird_verworfen():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    teams = _funktion(skript, "async function teamsLaden(")
+    assert "const fuer = org;" in teams
+    nach = teams.split("await ruf(")[1:]
+    assert len(nach) == 1
+    assert re.match(r"[^;]*;\s*if \(fuer !== org\) return;", nach[0]), nach[0][:80]
+    laden = _funktion(skript, "async function laden(")
+    assert "mitgliederDaten = daten.mitglieder;" in laden and "await teamsLaden();" in laden
+
+
+def test_team_zeile_klappt_auf_und_zeigt_admins_in_jedem_team():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    zeile = _funktion(skript, "function teamZeile(")
+    assert 'klappZeile("t:" + t.kurzname' in zeile
+    assert "Admins sind in jedem Team" in zeile
+    for text in ("Name speichern", "Nummer speichern", "Nummer entfernen", "Telegram-Code", "Telegram trennen",
+                 "Team löschen"):
+        assert f'knopf("{text}"' in zeile, text
+    assert "Team „" in zeile and "löschen? Seine Team-Schlüssel verfallen." in zeile
+    assert '"/kanaele/whatsapp"' in zeile
+
+
+def test_team_schluessel_aus_dem_team_anlegen():
+    # Ergaenzung: Der Betreiber legt den Team-Schluessel in der Verwaltung an (deploy/ausrollen.md); der
+    # Klartext erscheint nur einmal. Bereiche bietet die Zeile eines Team-Schluessels nicht an.
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    zeile = _funktion(skript, "function teamZeile(")
+    assert "team_auskunft: t.kurzname" in zeile and "einmalZeigen(" in zeile
+    assert "if (s.team_auskunft) auswahl.knoten.hidden = true;" in _funktion(skript, "function schluesselZeile(")
+
+
+def test_personen_zahl_kommt_von_der_schnittstelle():
+    # Die Seite zaehlt nicht selbst: Die Admins der uebergeordneten Organisation stehen nicht in ihrer
+    # Mitgliederliste, zaehlen aber mit.
+    zeile = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "function teamZeile(")
+    assert "const personen = t.personen;" in zeile
+    assert "zugeordnet.has(" in zeile and ".size" not in zeile

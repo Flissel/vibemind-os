@@ -18,9 +18,11 @@ from pathlib import Path
 from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from spaces.zugang import kanaele as kanal_form
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.anmeldung import AnmeldungUngueltig, Konto, Pruefer
 from spaces.zugang.einstellungen import Einstellungen
@@ -32,8 +34,8 @@ from spaces.zugang.regeln import (
     wirksam_mitglied_schluessel,
     wirksam_ueber,
 )
-from spaces.zugang.speicher import (MARKE_KURZNAME, GibtEsSchon, KontoIstAdmin, KurznameUngueltig, Mitglied, Org,
-                                    Schluessel, Speicher, kette_von)
+from spaces.zugang.speicher import (MARKE_KURZNAME, TEAM_KURZNAME, GibtEsSchon, KontoIstAdmin, KurznameUngueltig,
+                                    Kanal, Mitglied, Org, Schluessel, Speicher, Team, kette_von)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, SupabaseAuth,
                                          SupabaseNichtErreichbar)
 
@@ -47,6 +49,8 @@ VERSUCHE_MAX = 5
 VERSUCHE_FENSTER = 300
 EINLADEN_MAX = 30
 EINLADEN_FENSTER = 3600
+TEAM_SCHLUESSEL_VERSUCHE_MAX = 30
+TEAM_SCHLUESSEL_FENSTER = 3600
 BEARER_MAX = 8192
 _KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
 _KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -60,6 +64,7 @@ CUSTOM_KENNUNG_MAX = 40
 _CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 KEIN_ZUGANG = "Kein Zugang zu dieser Organisation"
+KEINE_BEREICHE = "Ein Team-Schluessel hat keine Bereiche"
 UNGUELTIG = "Anmeldung ungueltig"
 
 
@@ -115,6 +120,7 @@ class SchluesselNeu(_Streng):
     name: str = Field(min_length=1, max_length=200)
     konto: str | None = None
     bereiche: list[str] | None = None
+    team_auskunft: str | None = Field(default=None, max_length=31)
 
 
 class SchluesselAendern(_Streng):
@@ -142,6 +148,24 @@ class MarkeNeu(_Streng):
 
 class MitarbeitAendern(_Streng):
     ueber_mitarbeit: StrictBool
+
+
+class TeamNeu(_Streng):
+    kurzname: str = Field(max_length=31)
+    name: str = Field(min_length=1, max_length=200)
+
+
+class TeamAendern(_Streng):
+    name: str = Field(min_length=1, max_length=200)
+
+
+class WhatsappEin(_Streng):
+    nummer: str = Field(min_length=1, max_length=40)
+
+
+class TelegramEinloesen(_Streng):
+    kennung: str = Field(min_length=1, max_length=16)
+    code: str = Field(min_length=1, max_length=40)
 
 
 class Bremse:
@@ -183,6 +207,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     app = FastAPI(title="zugang", docs_url=None, redoc_url=None, openapi_url=None)
     bremse = Bremse(uhr)
     einladen_bremse = Bremse(uhr, EINLADEN_MAX, EINLADEN_FENSTER)
+    team_schluessel_bremse = Bremse(uhr, TEAM_SCHLUESSEL_VERSUCHE_MAX, TEAM_SCHLUESSEL_FENSTER)
     vorsatz = einstellungen.schluessel_vorsatz
 
     @app.middleware("http")
@@ -193,6 +218,13 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         antwort.headers["Referrer-Policy"] = "no-referrer"
         antwort.headers["Content-Security-Policy"] = _CSP
         return antwort
+
+    @app.exception_handler(RequestValidationError)
+    async def eingabe_ungueltig(request: Request, fehler: RequestValidationError):
+        # Wie die Vorgabe von FastAPI, aber ohne "input" und "ctx": Dort stuende die Eingabe selbst, etwa
+        # eine Nummer, eine Telegram-Kennung oder ein Code.
+        return JSONResponse(status_code=422, content={"detail": [
+            {"type": e.get("type"), "loc": list(e.get("loc", ())), "msg": e.get("msg")} for e in fehler.errors()]})
 
     @app.exception_handler(SupabaseNichtErreichbar)
     async def supabase_weg(request: Request, fehler: SupabaseNichtErreichbar):
@@ -353,7 +385,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     def schluessel_bild(org: Org, s: Schluessel) -> dict:
         kette = kette_von(speicher, org.id, s.konto_kennung, s.id)
         return {"id": s.id, "name": s.name, "konto": s.konto_kennung, **regel_bild(kette[-1]),
-                "wirksam": list(wirksam(kette).bereiche)}
+                "wirksam": list(wirksam(kette).bereiche), "team_auskunft": s.team_auskunft}
 
     def org_bild(org: Org) -> dict:
         regel = speicher.regel(org.id, "organization", org.id)
@@ -408,6 +440,10 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         # 2. Sonst bei einer Marke mit Mitarbeit: Schluessel oder Mitglied der uebergeordneten.
         ueber = ueber_fuer(org)
         if isinstance(wer, Schluessel):
+            if wer.team_auskunft is not None:
+                # Ein Team-Schluessel fragt nur /v1/team/... und bekommt hier nie 200: Der Einlass der Spaces
+                # laesst bei einem Aufruf ohne Bereich jede 200 durch, auch mit leerer Liste.
+                raise _fehler(403, KEIN_ZUGANG)
             if wer.org_id == org.id:
                 zugang = wirksam(kette_von(speicher, org.id, wer.konto_kennung, wer.id))
                 subjekt = {"kind": "key", "id": wer.id, "via": "mitglied"}
@@ -464,6 +500,111 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
                        for o in speicher.organisationen()
                        if o.id not in schon and o.art == "marke" and o.ueber_mitarbeit]
         return {"betreiber": ist_betreiber(konto), "organizations": sorted(zeilen, key=lambda z: z["slug"])}
+
+    # --- Auskunft fuer Team-Dienste -------------------------------------------------------------
+    def team_schluessel(request: Request, org: str, team: str) -> tuple[Schluessel, Org, Team]:
+        """Nur ein Team-Schluessel genau dieses Teams. Jeder andere Fall ist 403 mit KEIN_ZUGANG.
+
+        So erfaehrt niemand, welche Organisationen oder Teams es gibt. Ein unbekannter oder widerrufener
+        Schluessel bleibt 401 wie ueberall. Eine gesperrte Organisation ergibt kein 403: Sie zeigt sich als
+        Sperre jedes Mitglieds.
+        """
+        wer = wer_fragt(request)
+        if not isinstance(wer, Schluessel) or wer.team_auskunft is None or wer.team_auskunft != team:
+            raise _fehler(403, KEIN_ZUGANG)
+        o = speicher.organisation(org) if _KURZNAME.fullmatch(org or "") else None
+        if o is None or wer.org_id != o.id or not TEAM_KURZNAME.fullmatch(team or ""):
+            raise _fehler(403, KEIN_ZUGANG)
+        gefunden = speicher.team(o.id, team)
+        if gefunden is None or speicher.regel(o.id, "key", wer.id).gesperrt:
+            raise _fehler(403, KEIN_ZUGANG)
+        return wer, o, gefunden
+
+    def team_personen(o: Org, t: Team) -> list[Mitglied]:
+        """Wer zum Team gehoert: direkte Mitglieder mit admin oder in team_mitglieder (nach Mail), danach
+        die Admins der uebergeordneten Organisation, wenn sie in dieser Marke mitarbeiten.
+
+        Die Mitglieder der uebergeordneten tragen deren org_id. Wer dort Admin und zugleich direkt Mitglied
+        der Marke ist, zaehlt nur ueber die direkte Mitgliedschaft (wie bei verwalter).
+        """
+        zugeordnet = set(speicher.team_mitglieder(o.id, t.kurzname))
+        direkt = speicher.mitglieder(o.id)
+        personen = [m for m in direkt if m.admin or m.konto_kennung in zugeordnet]
+        ueber = ueber_fuer(o)
+        if ueber is not None:
+            schon = {m.konto_kennung for m in direkt}
+            personen += [m for m in speicher.mitglieder(ueber.id) if m.admin and m.konto_kennung not in schon]
+        return personen
+
+    def sperre_bild(zugang: Zugang) -> dict | None:
+        if zugang.gesperrt is None:
+            return None
+        return {"reason": "blocked", "level": zugang.gesperrt.ebene, "message": zugang.gesperrt.meldung}
+
+    @app.get("/v1/team/{org}/{team}")
+    def team_auskunft(request: Request, org: str, team: str) -> dict:
+        _, o, t = team_schluessel(request, org, team)
+        ueber = ueber_fuer(o)
+        kanaele_je_org: dict[str, list[Kanal]] = {}
+        mitglieder = []
+        for m in team_personen(o, t):
+            if m.org_id == o.id:
+                zugang = wirksam(kette_von(speicher, o.id, m.konto_kennung, None))
+                admin = m.admin
+            else:
+                zugang = zugang_ueber(o, ueber, m.konto_kennung, None)  # type: ignore[arg-type]
+                admin = True
+            if m.org_id not in kanaele_je_org:
+                kanaele_je_org[m.org_id] = speicher.kanaele(m.org_id)
+            kanaele = [kanal_bild(k, True) for k in kanaele_je_org[m.org_id] if k.konto_kennung == m.konto_kennung]
+            # name: die hinterlegte Mail; einen Anzeigenamen kennt der Zugangsdienst nicht.
+            mitglieder.append({"konto": m.konto_kennung, "name": m.mail, "admin": admin, "kanaele": kanaele,
+                               "blocked": sperre_bild(zugang)})
+        return {"organization": {"id": o.id, "slug": o.kurzname},
+                "team": {"kurzname": t.kurzname, "name": t.name}, "mitglieder": mitglieder}
+
+    @app.post("/v1/team/{org}/{team}/telegram")
+    def telegram_einloesen(request: Request, org: str, team: str, ein: TelegramEinloesen) -> dict:
+        """Der Bot des Teams loest den Code eines Mitglieds ein; damit ist dessen Telegram-Konto verknuepft.
+
+        Code und Kennung stehen in keinem Log und keiner Fehlermeldung. Gebremst je Telegram-Kennung
+        (Raten ueber den Bot) und je Team-Schluessel (Raten mit wechselnden Kennungen).
+        """
+        s, o, t = team_schluessel(request, org, team)
+        if not kanal_form.telegram_kennung_gueltig(ein.kennung):
+            raise _fehler(422, "Ungueltige Telegram-Kennung")
+        wer_tg = "telegram:" + ein.kennung
+        if not bremse.erlaubt(wer_tg) or not team_schluessel_bremse.erlaubt("team-schluessel:" + s.id):
+            raise _fehler(429, "Zu viele Versuche. Bitte in einigen Minuten erneut.")
+        wert = kanal_form.code_normalisieren(ein.code)
+        code = None
+        if wert is not None:
+            hash_wert = schluessel_form.hash_von(wert)
+            code = speicher.kanal_code_nach_hash(o.id, hash_wert)
+            ueber = ueber_fuer(o)
+            if code is None and ueber is not None:
+                # Die Kanaele der Admins der uebergeordneten pflegt die uebergeordnete: dort liegt ihr Code.
+                code = speicher.kanal_code_nach_hash(ueber.id, hash_wert)
+        # Erst die Person, dann der Zustand des Codes: Der Schluessel eines anderen Teams erfaehrt so nicht,
+        # ob ein Code einer fremden Person abgelaufen oder verbraucht ist. Ein offener Code bleibt offen.
+        person = None if code is None else next(
+            (m for m in team_personen(o, t) if m.org_id == code.org_id and m.konto_kennung == code.konto_kennung),
+            None)
+        if code is None or person is None:
+            raise _fehler(404, "Diesen Code gibt es nicht")
+        jetzt = uhr()
+        if code.verbraucht or code.gueltig_bis <= jetzt:
+            raise _fehler(410, "Dieser Code gilt nicht mehr")
+        try:
+            verknuepft = speicher.telegram_verknuepfen(code.org_id, code.id, code.konto_kennung, ein.kennung, jetzt)
+        except GibtEsSchon:
+            raise _fehler(409, "Dieses Telegram-Konto ist schon einem anderen Konto zugeordnet") from None
+        if not verknuepft:
+            raise _fehler(410, "Dieser Code gilt nicht mehr")
+        bremse.vergessen(wer_tg)
+        log.info("Telegram verknuepft: org=%s team=%s konto=%s durch=schluessel:%s", o.kurzname, t.kurzname,
+                 person.konto_kennung, s.id)
+        return {"konto": person.konto_kennung, "name": person.mail}
 
     # --- Anmelden -------------------------------------------------------------------------------
     @app.post("/v1/anmelden")
@@ -664,6 +805,8 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     @app.post("/v1/verwaltung/{org}/schluessel", status_code=201)
     def schluessel_anlegen(request: Request, org: str, ein: SchluesselNeu) -> dict:
         wer, o = verwalter(request, org)
+        if ein.team_auskunft is not None:
+            return team_schluessel_anlegen(request, wer, o, ein)
         if ein.konto is not None:
             if not _KENNUNG.fullmatch(ein.konto) or speicher.mitglied(o.id, ein.konto) is None:
                 raise _fehler(422, "Dieses Mitglied gibt es nicht")
@@ -675,6 +818,32 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         if ein.bereiche is not None:
             speicher.regel_setzen(o.id, "key", neu.id, None, sorted(set(ein.bereiche)), "")
         log.info("Schluessel angelegt: org=%s id=%s durch=%s", o.kurzname, neu.id, wer.kennung)
+        return {"schluessel": schluessel_bild(o, neu), "klartext": klartext}
+
+    def team_schluessel_anlegen(request: Request, wer: Konto, o: Org, ein: SchluesselNeu) -> dict:
+        """Schluessel mit dem Recht team_auskunft fuer genau ein Team: ohne Mitglied, ohne Bereiche.
+
+        Nur ueber darf_admin_vergeben, denn die Team-Liste nennt Nummern der Admins. Die Regel mit leeren
+        Bereichen ist die zweite Sicherung: /v1/zugang lehnt einen Team-Schluessel schon vorher mit 403 ab.
+        """
+        darf_admin_vergeben(request, o.kurzname)
+        kurzname = ein.team_auskunft or ""
+        if not TEAM_KURZNAME.fullmatch(kurzname) or speicher.team(o.id, kurzname) is None:
+            raise _fehler(422, "Dieses Team gibt es nicht")
+        if ein.konto is not None:
+            raise _fehler(422, "Ein Team-Schluessel gehoert keinem Mitglied")
+        if "bereiche" in ein.model_fields_set:
+            raise _fehler(422, KEINE_BEREICHE)
+        name = name_von(ein.name)
+        klartext, hash_wert = schluessel_form.erzeugen(vorsatz)
+        neu = speicher.schluessel_anlegen(o.id, name, hash_wert, None, kurzname)
+        try:
+            speicher.regel_setzen(o.id, "key", neu.id, None, [], "")
+        except Exception:
+            speicher.schluessel_widerrufen(o.id, neu.id)     # kein Team-Schluessel ohne seine leere Regel
+            raise
+        log.info("Team-Schluessel angelegt: org=%s team=%s id=%s durch=%s", o.kurzname, kurzname, neu.id,
+                 wer.kennung)
         return {"schluessel": schluessel_bild(o, neu), "klartext": klartext}
 
     def schluessel_eines_admins_pruefen(request: Request, o: Org, konto_kennung: str | None) -> None:
@@ -698,6 +867,10 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         wer, o = verwalter(request, org)
         gefunden = schluessel_oder_404(o, schluessel_id)
         schluessel_eines_admins_pruefen(request, o, gefunden.konto_kennung)
+        if gefunden.team_auskunft is not None:
+            darf_admin_vergeben(request, org)
+            if "bereiche" in ein.model_fields_set:
+                raise _fehler(422, KEINE_BEREICHE)
         bereiche_pruefen(ein.bereiche, bereiche_der_org(o))
         regel_aendern(o, "key", gefunden.id, ein)
         log.info("Schluessel geaendert: org=%s id=%s durch=%s", o.kurzname, gefunden.id, wer.kennung)
@@ -708,9 +881,141 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         wer, o = verwalter(request, org)
         gefunden = schluessel_oder_404(o, schluessel_id)
         schluessel_eines_admins_pruefen(request, o, gefunden.konto_kennung)
+        if gefunden.team_auskunft is not None:
+            darf_admin_vergeben(request, org)
         speicher.schluessel_widerrufen(o.id, gefunden.id)
         log.info("Schluessel widerrufen: org=%s id=%s durch=%s", o.kurzname, gefunden.id, wer.kennung)
         return Response(status_code=204)
+
+    # --- Verwaltung: Teams ----------------------------------------------------------------------
+    def team_oder_404(o: Org, kurzname: str) -> Team:
+        team = speicher.team(o.id, kurzname) if TEAM_KURZNAME.fullmatch(kurzname or "") else None
+        if team is None:
+            raise _fehler(404, "Dieses Team gibt es nicht")
+        return team
+
+    def team_bild(o: Org, t: Team) -> dict:
+        # `mitglieder`: nur die zugeordneten, Admins stehen ohnehin in jedem Team. `personen`: so viele, wie die
+        # Team-Liste nennt, samt den Admins der uebergeordneten bei Mitarbeit (die die Seite nicht kennt).
+        return {"kurzname": t.kurzname, "name": t.name, "mitglieder": speicher.team_mitglieder(o.id, t.kurzname),
+                "personen": len(team_personen(o, t))}
+
+    def kanal_bild(k: Kanal, mit_kennung: bool) -> dict:
+        return {"kanal": k.kanal, "kennung": k.kennung if mit_kennung else None, "bestaetigt_am": int(k.bestaetigt_am)}
+
+    @app.get("/v1/verwaltung/{org}/teams")
+    def teams(request: Request, org: str) -> dict:
+        _, o = verwalter(request, org)
+        # Die Telegram-Kennung braucht der Admin nicht: Sie steht hier nie, nur ob und seit wann verknuepft.
+        return {"teams": [team_bild(o, t) for t in speicher.teams(o.id)],
+                "kanaele": [{"konto": k.konto_kennung, **kanal_bild(k, k.kanal == "whatsapp")}
+                            for k in speicher.kanaele(o.id)]}
+
+    @app.post("/v1/verwaltung/{org}/teams", status_code=201)
+    def team_anlegen(request: Request, org: str, ein: TeamNeu) -> dict:
+        wer, o = verwalter(request, org)
+        if not TEAM_KURZNAME.fullmatch(ein.kurzname):
+            raise _fehler(422, "Ungueltiger Kurzname")
+        name = name_von(ein.name)
+        try:
+            team = speicher.team_anlegen(o.id, ein.kurzname, name)
+        except KurznameUngueltig:
+            raise _fehler(422, "Ungueltiger Kurzname") from None
+        except GibtEsSchon:
+            raise _fehler(409, "Dieses Team gibt es schon") from None
+        log.info("Team angelegt: org=%s team=%s durch=%s", o.kurzname, team.kurzname, wer.kennung)
+        return {"team": team_bild(o, team)}
+
+    @app.patch("/v1/verwaltung/{org}/teams/{team}")
+    def team_umbenennen(request: Request, org: str, team: str, ein: TeamAendern) -> dict:
+        wer, o = verwalter(request, org)
+        gefunden = team_oder_404(o, team)
+        speicher.team_umbenennen(o.id, gefunden.kurzname, name_von(ein.name))
+        log.info("Team umbenannt: org=%s team=%s durch=%s", o.kurzname, gefunden.kurzname, wer.kennung)
+        return {"team": team_bild(o, team_oder_404(o, gefunden.kurzname))}
+
+    @app.delete("/v1/verwaltung/{org}/teams/{team}", status_code=204)
+    def team_loeschen(request: Request, org: str, team: str) -> Response:
+        # Das Loeschen nimmt die Team-Schluessel mit, und die gehoeren zur Organisation selbst.
+        wer, o = verwalter(request, org)
+        darf_admin_vergeben(request, org)
+        gefunden = team_oder_404(o, team)
+        speicher.team_loeschen(o.id, gefunden.kurzname)
+        log.info("Team geloescht: org=%s team=%s durch=%s", o.kurzname, gefunden.kurzname, wer.kennung)
+        return Response(status_code=204)
+
+    def team_mitglied_pruefen(request: Request, org: str, team: str, konto: str) -> tuple[Konto, Org, Team, Mitglied]:
+        """Verwalter, Team und Mitglied; ein Admin wird nur von der Organisation selbst zugeordnet."""
+        wer, o = verwalter(request, org)
+        gefunden = team_oder_404(o, team)
+        mitglied = mitglied_oder_404(o, konto)
+        if mitglied.admin:
+            darf_admin_vergeben(request, org)
+        return wer, o, gefunden, mitglied
+
+    @app.put("/v1/verwaltung/{org}/teams/{team}/mitglieder/{konto}", status_code=204)
+    def team_mitglied_setzen(request: Request, org: str, team: str, konto: str) -> Response:
+        wer, o, gefunden, mitglied = team_mitglied_pruefen(request, org, team, konto)
+        speicher.team_mitglied_setzen(o.id, gefunden.kurzname, mitglied.konto_kennung)
+        log.info("Team-Mitglied gesetzt: org=%s team=%s konto=%s durch=%s", o.kurzname, gefunden.kurzname,
+                 mitglied.konto_kennung, wer.kennung)
+        return Response(status_code=204)
+
+    @app.delete("/v1/verwaltung/{org}/teams/{team}/mitglieder/{konto}", status_code=204)
+    def team_mitglied_entfernen(request: Request, org: str, team: str, konto: str) -> Response:
+        wer, o, gefunden, mitglied = team_mitglied_pruefen(request, org, team, konto)
+        speicher.team_mitglied_entfernen(o.id, gefunden.kurzname, mitglied.konto_kennung)
+        log.info("Team-Mitglied entfernt: org=%s team=%s konto=%s durch=%s", o.kurzname, gefunden.kurzname,
+                 mitglied.konto_kennung, wer.kennung)
+        return Response(status_code=204)
+
+    # --- Verwaltung: Kanaele --------------------------------------------------------------------
+    # Nummern, Telegram-Kennungen und Codes stehen nie im Log und nie in einer Fehlermeldung.
+    def kanal_mitglied(request: Request, org: str, konto: str) -> tuple[Konto, Org, Mitglied]:
+        """Verwalter und Mitglied; die Kanaele eines Admins pflegt nur die Organisation selbst."""
+        wer, o = verwalter(request, org)
+        mitglied = mitglied_oder_404(o, konto)
+        if mitglied.admin:
+            darf_admin_vergeben(request, org)
+        return wer, o, mitglied
+
+    @app.put("/v1/verwaltung/{org}/mitglieder/{konto}/kanaele/whatsapp")
+    def whatsapp_eintragen(request: Request, org: str, konto: str, ein: WhatsappEin) -> dict:
+        wer, o, mitglied = kanal_mitglied(request, org, konto)
+        try:
+            nummer = kanal_form.nummer_normalisieren(ein.nummer)
+        except kanal_form.NummerUngueltig:
+            raise _fehler(422, "Das ist keine Telefonnummer in internationaler Schreibweise (+49...)") from None
+        jetzt = uhr()
+        try:
+            speicher.kanal_setzen(o.id, mitglied.konto_kennung, "whatsapp", nummer, jetzt)
+        except GibtEsSchon:
+            raise _fehler(409, "Diese Nummer ist schon einem anderen Konto zugeordnet") from None
+        log.info("Kanal eingetragen: org=%s konto=%s kanal=%s durch=%s", o.kurzname, mitglied.konto_kennung,
+                 "whatsapp", wer.kennung)
+        return {"kanal": kanal_bild(Kanal(o.id, mitglied.konto_kennung, "whatsapp", nummer, jetzt), True)}
+
+    @app.delete("/v1/verwaltung/{org}/mitglieder/{konto}/kanaele/{kanal}", status_code=204)
+    def kanal_entfernen(request: Request, org: str, konto: str, kanal: str) -> Response:
+        wer, o, mitglied = kanal_mitglied(request, org, konto)
+        if kanal not in kanal_form.KANAELE:
+            raise _fehler(404, "Diesen Kanal gibt es nicht")
+        speicher.kanal_entfernen(o.id, mitglied.konto_kennung, kanal)
+        log.info("Kanal entfernt: org=%s konto=%s kanal=%s durch=%s", o.kurzname, mitglied.konto_kennung, kanal,
+                 wer.kennung)
+        return Response(status_code=204)
+
+    @app.post("/v1/verwaltung/{org}/mitglieder/{konto}/kanaele/telegram/code", status_code=201)
+    def telegram_code(request: Request, org: str, konto: str) -> dict:
+        # Eine Telegram-Kennung traegt niemand von Hand ein: Das Mitglied schickt diesen Code an den Bot.
+        wer, o, mitglied = kanal_mitglied(request, org, konto)
+        code, hash_wert = kanal_form.code_erzeugen()
+        jetzt = uhr()
+        bis = jetzt + kanal_form.CODE_GILT_SEKUNDEN
+        speicher.kanal_code_anlegen(o.id, mitglied.konto_kennung, hash_wert, bis, jetzt)
+        log.info("Telegram-Code ausgestellt: org=%s konto=%s durch=%s", o.kurzname, mitglied.konto_kennung,
+                 wer.kennung)
+        return {"code": code, "gueltig_bis": int(bis)}
 
     # --- Verwaltung: Custom Spaces in den Bereichen einer Marke ---------------------------------
     def custom_bereich_pruefen(request: Request, kurzname: str, kennung: str) -> tuple[str, Org]:

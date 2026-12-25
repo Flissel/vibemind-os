@@ -408,11 +408,14 @@ SQL von `PgSpeicher`, wo es nicht aus dem Muster der Nachbarn folgt:
                  "blocked": null}]}
 ```
 
-  Mitglieder = jedes direkte Mitglied der Organisation mit `admin` oder in `team_mitglieder`, in der Reihenfolge von `speicher.mitglieder` (nach Mail). `name` ist die hinterlegte Mail: einen Anzeigenamen kennt der Zugangsdienst nicht. `blocked` hat die Form von `/v1/zugang` (`{"reason": "blocked", "level", "message"}`) aus `wirksam(kette_von(speicher, org.id, konto, None))`. Admins der übergeordneten Organisation stehen nicht darin.
+  Mitglieder = jedes direkte Mitglied der Organisation mit `admin` oder in `team_mitglieder`, in der Reihenfolge von `speicher.mitglieder` (nach Mail). `name` ist die hinterlegte Mail: einen Anzeigenamen kennt der Zugangsdienst nicht. `blocked` hat die Form von `/v1/zugang` (`{"reason": "blocked", "level", "message"}`) aus `wirksam(kette_von(speicher, org.id, konto, None))`. Dazu kommen, hinter den direkten Mitgliedern, die Admins der übergeordneten Organisation, wenn die Organisation eine Marke ist und die Mitarbeit der übergeordneten eingeschaltet ist (dieselbe Bedingung, unter der `/v1/zugang` sie in der Marke arbeiten lässt): mit `admin: true`, ihren Kanälen aus der übergeordneten Organisation und der Sperre, die für sie in der Marke wirksam ist. Ohne eingeschaltete Mitarbeit stehen sie nicht darin. (Entscheidung des Betreibers 25.12.: „Der Admin sieht alles".) Wer anlegen, ändern und löschen darf, bleibt unverändert bei `darf_admin_vergeben`.
 
 - [ ] **Step 1: Tests** (Fixture: `Welt`, Teams `laden1` mit ben und `laden2` leer über den Speicher; Team-Schlüssel über `POST /v1/verwaltung/acme/schluessel {"name": "laden1", "team_auskunft": "laden1"}` als ada; Hilfe `frage(w, kopf, team="laden1", org="acme")`):
   - `test_liste_mit_admins_und_kanaelen`: ben hat `+490000000001`; Körper genau wie oben mit ada (Admin, ohne Kanal) und ben (kein Admin, mit Kanal), `bestaetigt_am == int(w.zeit[0])`.
   - `test_admins_stehen_in_jedem_team`: Schlüssel für `laden2` → nur ada.
+  - `test_admins_der_uebergeordneten_stehen_in_der_team_liste_der_marke` (`UeberWelt`): Team in `markeb`, Mitarbeit eingeschaltet → der Admin der übergeordneten steht mit `admin == True` hinter den direkten Mitgliedern, mit seinem Kanal aus der übergeordneten Organisation; ein gewöhnliches Mitglied der übergeordneten steht nicht darin.
+  - `test_ohne_mitarbeit_stehen_admins_der_uebergeordneten_nicht_darin` (`UeberWelt`): Mitarbeit aus → nur direkte Mitglieder.
+  - `test_gesperrter_admin_der_uebergeordneten_steht_mit_sperre`: seine Regel gesperrt → `blocked` gesetzt.
   - `test_telegram_kennung_steht_in_der_auskunft`: nach `kanal_setzen(…, "telegram", "1000000001", …)` steht ben mit `{"kanal": "telegram", "kennung": "1000000001", …}`.
   - `test_gesperrtes_mitglied_steht_mit_sperre`: Regel ben gesperrt, Meldung `"x"` → `blocked == {"reason": "blocked", "level": "member", "message": "x"}`.
   - `test_gesperrte_organisation_sperrt_jeden_und_bleibt_200`: alle `blocked.level == "organization"`.
@@ -512,9 +515,9 @@ SQL von `PgSpeicher`, wo es nicht aus dem Muster der Nachbarn folgt:
 - **Team-Schlüssel anlegen** (Geheimnis): führt der Betreiber selbst aus.
 - Teile 2 bis 5 des Entwurfs und der Versuch zum Absender.
 
-## Offen beim Betreiber
+## Entschieden vom Betreiber (25.12.)
 
-- Stehen Admins der übergeordneten Organisation, die in einer Marke mitarbeiten, in den
-  Team-Listen dieser Marke? Dieser Plan nimmt sie nicht auf (bestehende Regel: nur direkte Admins
-  und der Betreiber). Sagt er ja, ändert sich die Liste in Task 6 und ihr Test.
-
+- Admins der übergeordneten Organisation, die in einer Marke mitarbeiten, stehen als Admins in den
+  Team-Listen dieser Marke (Task 6). Für das Einlösen eines Telegram-Codes (Task 7) gilt dieselbe
+  Liste: `team_personen` entscheidet, wer zum Team gehört. Ihre Kanäle pflegt die übergeordnete
+  Organisation.

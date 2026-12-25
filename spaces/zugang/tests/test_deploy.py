@@ -195,7 +195,7 @@ def test_runbook_stufen_in_der_richtigen_reihenfolge() -> None:
     assert list(_abschnitte())[1:] == [
         "Stufe 1: Prüfen, Code übertragen, Probe gegen die Anmeldung", "Stufe 2: Datenbank",
         "Stufe 3: Dienst starten und erreichbar machen", "Stufe 4: Erste Organisation und Betreiber",
-        "Rückweg", "Nicht geprüft, offene Punkte"]
+        "Ergänzung 003: Teams und Kanäle", "Rückweg", "Nicht geprüft, offene Punkte"]
     kopf = _abschnitte()[""]
     assert "002_Koordination_Live.md" in kopf and "WORKBOARD.md" in kopf and "öffentlich" in kopf
 
@@ -203,7 +203,7 @@ def test_runbook_stufen_in_der_richtigen_reihenfolge() -> None:
 def test_runbook_jeder_schritt_traegt_genau_eine_kennzeichnung() -> None:
     anzahl = 0
     for name, text in _abschnitte().items():
-        if not name.startswith("Stufe"):
+        if not name.startswith(("Stufe", "Ergänzung")):
             continue
         schritte = _schritte(text, r"\d+\. ")
         assert [int(s.split(".")[0]) for s in schritte] == list(range(1, len(schritte) + 1)), name
@@ -228,9 +228,10 @@ def test_runbook_lese_schritte_aendern_wirklich_nichts() -> None:
 
 def test_runbook_schluessel_und_link_bleiben_beim_betreiber() -> None:
     selbst = [s for text in _abschnitte().values() for s in _schritte(text, r"\d+\. ") if SELBST in s]
-    assert len(selbst) == 2
+    assert len(selbst) == 3
     assert "laufzeit/supabase-schluessel" in selbst[0] and "cut -d= -f2-" in selbst[0]
     assert "spaces.zugang.einrichten organisation" in selbst[1]
+    assert "Team-Auskunft" in selbst[2] and "nie in Chat, Log oder Repo" in selbst[2]
     text = RUNBOOK.read_text(encoding="utf-8")
     assert text.count("einrichten organisation") == 1 and text.count("> laufzeit/supabase-schluessel") == 1
 
@@ -265,12 +266,33 @@ def test_runbook_reihenfolge_der_gefaehrlichen_schritte() -> None:
 
 def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     punkte = _schritte(_abschnitte()["Rückweg"], r"- ")
-    assert len(punkte) == 6 and all(p.startswith("- " + JA) for p in punkte)
-    folge = ["tailscale serve --https=8173 off", "docker compose down", "NOLOGIN PASSWORD NULL",
-             "db/rueckweg/001_zugang_zurueck.sql", "Konten entfernen", "~/zugang-build"]
+    assert len(punkte) == 7 and all(p.startswith("- " + JA) for p in punkte)
+    folge = ["db/rueckweg/003_teams_zurueck.sql", "tailscale serve --https=8173 off", "docker compose down",
+             "NOLOGIN PASSWORD NULL", "db/rueckweg/001_zugang_zurueck.sql", "Konten entfernen", "~/zugang-build"]
     for punkt, stelle in zip(punkte, folge):
         assert stelle in punkt, stelle
-    assert "**alle**" in punkte[3]
+    assert "**alle**" in punkte[4]
+    # Erst nur die Team-Schluessel widerrufen, dann der Dienst auf den Stand vor 003, dann der Rest der
+    # Datenbank. Der Satz zum Widerrufen ist derselbe wie im Rueckweg-SQL.
+    widerrufen = next(z for z in (DIENST / "db/rueckweg/003_teams_zurueck.sql").read_text(encoding="utf-8").splitlines()
+                      if z.startswith("UPDATE zugang.schluessel SET widerrufen_am"))
+    erster = re.sub(r"\s+", " ", punkte[0])
+    assert f"`printf '%s\\n' '{widerrufen}' | <psql>`" in erster
+    assert (erster.index(widerrufen) < erster.index("docker compose up -d --no-deps zugang")
+            < erster.index("<psql> < db/rueckweg/003_teams_zurueck.sql"))
+    assert "weil" in erster
+
+
+def test_runbook_ergaenzung_003_in_der_richtigen_reihenfolge() -> None:
+    text = _abschnitte()["Ergänzung 003: Teams und Kanäle"]
+    schritte = _schritte(text, r"\d+\. ")
+    assert "ROLLBACK;" in schritte[0] and "db/003_teams.sql" in schritte[0]
+    assert "<psql> < db/003_teams.sql" in schritte[1] and "**bevor**" in schritte[1]
+    assert LIEST in schritte[2] and "kanal_code" in schritte[2]
+    assert "docker compose build zugang" in schritte[3] and "docker compose up -d --no-deps zugang" in schritte[3]
+    assert "speicher_probe" in schritte[4]
+    assert SELBST in schritte[5] and "Team-Auskunft" in schritte[5] and len(schritte) == 6
+    assert "003 ist nie auf der echten Datenbank gelaufen." in _abschnitte()["Nicht geprüft, offene Punkte"]
 
 
 def test_runbook_nennt_nur_dateien_die_es_gibt() -> None:

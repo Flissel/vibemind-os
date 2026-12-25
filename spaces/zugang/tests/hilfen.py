@@ -62,8 +62,9 @@ import uuid  # noqa: E402
 from dataclasses import replace  # noqa: E402
 
 from spaces.zugang.regeln import Regel  # noqa: E402
-from spaces.zugang.speicher import (Einladung, GibtEsSchon, KontoIstAdmin, Mitglied, Org, Schluessel,  # noqa: E402
-                                    art_pruefen, kurzname_pruefen)
+from spaces.zugang.speicher import (Einladung, GibtEsSchon, Kanal, KanalCode, KontoIstAdmin,  # noqa: E402
+                                    Mitglied, Org, Schluessel, Team, art_pruefen, kanal_pruefen,
+                                    kurzname_pruefen, team_kurzname_pruefen)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, Sitzung,  # noqa: E402
                                          SupabaseNichtErreichbar)
 
@@ -77,6 +78,10 @@ class SpeicherImGedaechtnis:
         self._schluessel: dict[str, tuple[Schluessel, str, bool]] = {}      # id -> (Zeile, Hash, widerrufen)
         self._regeln: dict[tuple[str, str, str], Regel] = {}
         self._einladungen: dict[str, tuple[Einladung, str]] = {}           # id -> (Zeile, Hash)
+        self._teams: dict[tuple[str, str], Team] = {}                      # (org, kurzname) -> Team
+        self._team_mitglieder: set[tuple[str, str, str]] = set()           # (org, team, konto)
+        self._kanaele: dict[tuple[str, str, str], Kanal] = {}              # (org, konto, kanal) -> Kanal
+        self._kanal_codes: dict[str, tuple[KanalCode, str]] = {}           # id -> (Zeile, Hash)
 
     def organisation(self, kurzname):
         return next((o for o in self.orgs.values() if o.kurzname == kurzname), None)
@@ -106,6 +111,11 @@ class SpeicherImGedaechtnis:
                 del sammlung[schluessel]
         self._schluessel = {k: v for k, v in self._schluessel.items() if v[0].org_id != org_id}
         self._einladungen = {k: v for k, v in self._einladungen.items() if v[0].org_id != org_id}
+        # Wie die Kaskaden in db/003: Teams, Zuordnungen, Kanaele und Codes fallen mit der Organisation.
+        self._teams = {k: v for k, v in self._teams.items() if k[0] != org_id}
+        self._team_mitglieder = {z for z in self._team_mitglieder if z[0] != org_id}
+        self._kanaele = {k: v for k, v in self._kanaele.items() if k[0] != org_id}
+        self._kanal_codes = {k: v for k, v in self._kanal_codes.items() if v[0].org_id != org_id}
 
     def ueber_organisation(self):
         return next((o for o in self.orgs.values() if o.art == "ueber"), None)
@@ -155,6 +165,11 @@ class SpeicherImGedaechtnis:
         self._regeln.pop((org_id, "member", konto_kennung), None)
         self._einladungen = {k: v for k, v in self._einladungen.items()
                              if not (v[0].org_id == org_id and v[0].konto_kennung == konto_kennung)}
+        # Wie die Fremdschluessel in db/003: Team-Zuordnungen, Kanaele und Codes des Mitglieds fallen mit.
+        self._team_mitglieder = {z for z in self._team_mitglieder if not (z[0] == org_id and z[2] == konto_kennung)}
+        self._kanaele = {k: v for k, v in self._kanaele.items() if not (k[0] == org_id and k[1] == konto_kennung)}
+        self._kanal_codes = {k: v for k, v in self._kanal_codes.items()
+                             if not (v[0].org_id == org_id and v[0].konto_kennung == konto_kennung)}
         self._mitglieder.pop((org_id, konto_kennung), None)
 
     def schluessel_nach_hash(self, sha256):
@@ -167,10 +182,12 @@ class SpeicherImGedaechtnis:
     def schluessel_liste(self, org_id):
         return [z for z, _, weg in self._schluessel.values() if z.org_id == org_id and not weg]
 
-    def schluessel_anlegen(self, org_id, name, sha256, konto_kennung):
+    def schluessel_anlegen(self, org_id, name, sha256, konto_kennung, team_auskunft=None):
         if any(h == sha256 for _, h, _ in self._schluessel.values()):
             raise GibtEsSchon()
-        zeile = Schluessel(str(uuid.uuid4()), org_id, name, konto_kennung)
+        if team_auskunft is not None and (org_id, team_auskunft) not in self._teams:
+            raise ValueError("Team fehlt")      # wie der Fremdschluessel schluessel_team_auskunft
+        zeile = Schluessel(str(uuid.uuid4()), org_id, name, konto_kennung, team_auskunft)
         self._schluessel[zeile.id] = (zeile, sha256, False)
         return zeile
 
@@ -230,6 +247,96 @@ class SpeicherImGedaechtnis:
         if not eintrag or (self._irgendwo_admin(eintrag[0].konto_kennung) and not admin_vorher):
             return False
         self._einladungen[einladung_id] = (replace(eintrag[0], verbraucht=False), eintrag[1])
+        return True
+
+    # --- Teams, Kanaele, Codes (db/003) ---------------------------------------------------------
+    def _mitglied_da(self, org_id, konto_kennung):
+        # Gegenstueck zu den Fremdschluesseln auf zugang.mitglied: ohne Mitglied keine Zeile.
+        if (org_id, konto_kennung) not in self._mitglieder:
+            raise ValueError("Mitglied fehlt")
+
+    def team(self, org_id, kurzname):
+        return self._teams.get((org_id, kurzname))
+
+    def teams(self, org_id):
+        return sorted((t for t in self._teams.values() if t.org_id == org_id), key=lambda t: t.kurzname)
+
+    def team_anlegen(self, org_id, kurzname, name):
+        team_kurzname_pruefen(kurzname)
+        if (org_id, kurzname) in self._teams:
+            raise GibtEsSchon()
+        self._teams[(org_id, kurzname)] = Team(org_id, kurzname, name)
+        return self._teams[(org_id, kurzname)]
+
+    def team_umbenennen(self, org_id, kurzname, name):
+        alt = self._teams.get((org_id, kurzname))
+        if alt is not None:
+            self._teams[(org_id, kurzname)] = replace(alt, name=name)
+
+    def team_loeschen(self, org_id, kurzname):
+        # Wie PgSpeicher: Regeln der Team-Schluessel, dann das Team; Zuordnungen und Team-Schluessel fallen mit.
+        for sid, (zeile, _, _) in list(self._schluessel.items()):
+            if zeile.org_id == org_id and zeile.team_auskunft == kurzname:
+                self._regeln.pop((org_id, "key", sid), None)
+                del self._schluessel[sid]
+        self._team_mitglieder = {z for z in self._team_mitglieder if not (z[0] == org_id and z[1] == kurzname)}
+        self._teams.pop((org_id, kurzname), None)
+
+    def team_mitglieder(self, org_id, kurzname):
+        return sorted(k for o, t, k in self._team_mitglieder if o == org_id and t == kurzname)
+
+    def team_mitglied_setzen(self, org_id, kurzname, konto_kennung):
+        self._mitglied_da(org_id, konto_kennung)
+        if (org_id, kurzname) not in self._teams:
+            raise ValueError("Team fehlt")
+        self._team_mitglieder.add((org_id, kurzname, konto_kennung))
+
+    def team_mitglied_entfernen(self, org_id, kurzname, konto_kennung):
+        self._team_mitglieder.discard((org_id, kurzname, konto_kennung))
+
+    def kanaele(self, org_id):
+        return sorted((k for k in self._kanaele.values() if k.org_id == org_id),
+                      key=lambda k: (k.konto_kennung, k.kanal))
+
+    def _kennung_vergeben(self, org_id, konto_kennung, kanal, kennung):
+        """Wie UNIQUE (kanal, kennung) ueber alle Organisationen: gehoert sie einer anderen Zeile?"""
+        return any(k.kanal == kanal and k.kennung == kennung and (o, konto) != (org_id, konto_kennung)
+                   for (o, konto, _), k in self._kanaele.items())
+
+    def kanal_setzen(self, org_id, konto_kennung, kanal, kennung, jetzt):
+        kanal_pruefen(kanal, kennung)
+        self._mitglied_da(org_id, konto_kennung)
+        if self._kennung_vergeben(org_id, konto_kennung, kanal, kennung):
+            raise GibtEsSchon()
+        self._kanaele[(org_id, konto_kennung, kanal)] = Kanal(org_id, konto_kennung, kanal, kennung, jetzt)
+
+    def kanal_entfernen(self, org_id, konto_kennung, kanal):
+        self._kanaele.pop((org_id, konto_kennung, kanal), None)
+
+    def kanal_code_anlegen(self, org_id, konto_kennung, sha256, gueltig_bis, jetzt):
+        self._mitglied_da(org_id, konto_kennung)
+        if any(h == sha256 for _, h in self._kanal_codes.values()):
+            raise GibtEsSchon()
+        for cid, (zeile, h) in list(self._kanal_codes.items()):
+            if zeile.org_id == org_id and zeile.konto_kennung == konto_kennung and not zeile.verbraucht:
+                self._kanal_codes[cid] = (replace(zeile, verbraucht=True), h)
+        zeile = KanalCode(str(uuid.uuid4()), org_id, konto_kennung, gueltig_bis, False)
+        self._kanal_codes[zeile.id] = (zeile, sha256)
+
+    def kanal_code_nach_hash(self, org_id, sha256):
+        return next((z for z, h in self._kanal_codes.values() if h == sha256 and z.org_id == org_id), None)
+
+    def telegram_verknuepfen(self, org_id, code_id, konto_kennung, kennung, jetzt):
+        kanal_pruefen("telegram", kennung)
+        eintrag = self._kanal_codes.get(code_id)
+        if (eintrag is None or eintrag[0].org_id != org_id or eintrag[0].konto_kennung != konto_kennung
+                or eintrag[0].verbraucht or eintrag[0].gueltig_bis <= jetzt):
+            return False
+        # Wie die eine Transaktion in PgSpeicher: ist die Kennung vergeben, bleibt auch der Code offen.
+        if self._kennung_vergeben(org_id, konto_kennung, "telegram", kennung):
+            raise GibtEsSchon()
+        self._kanal_codes[code_id] = (replace(eintrag[0], verbraucht=True), eintrag[1])
+        self._kanaele[(org_id, konto_kennung, "telegram")] = Kanal(org_id, konto_kennung, "telegram", kennung, jetzt)
         return True
 
 
