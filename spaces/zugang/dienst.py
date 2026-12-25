@@ -32,8 +32,8 @@ from spaces.zugang.regeln import (
     wirksam_mitglied_schluessel,
     wirksam_ueber,
 )
-from spaces.zugang.speicher import (MARKE_KURZNAME, GibtEsSchon, KontoIstAdmin, KurznameUngueltig, Mitglied, Org,
-                                    Schluessel, Speicher, kette_von)
+from spaces.zugang.speicher import (MARKE_KURZNAME, TEAM_KURZNAME, GibtEsSchon, KontoIstAdmin, KurznameUngueltig,
+                                    Mitglied, Org, Schluessel, Speicher, Team, kette_von)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, SupabaseAuth,
                                          SupabaseNichtErreichbar)
 
@@ -142,6 +142,15 @@ class MarkeNeu(_Streng):
 
 class MitarbeitAendern(_Streng):
     ueber_mitarbeit: StrictBool
+
+
+class TeamNeu(_Streng):
+    kurzname: str = Field(max_length=31)
+    name: str = Field(min_length=1, max_length=200)
+
+
+class TeamAendern(_Streng):
+    name: str = Field(min_length=1, max_length=200)
 
 
 class Bremse:
@@ -710,6 +719,80 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         schluessel_eines_admins_pruefen(request, o, gefunden.konto_kennung)
         speicher.schluessel_widerrufen(o.id, gefunden.id)
         log.info("Schluessel widerrufen: org=%s id=%s durch=%s", o.kurzname, gefunden.id, wer.kennung)
+        return Response(status_code=204)
+
+    # --- Verwaltung: Teams ----------------------------------------------------------------------
+    def team_oder_404(o: Org, kurzname: str) -> Team:
+        team = speicher.team(o.id, kurzname) if TEAM_KURZNAME.fullmatch(kurzname or "") else None
+        if team is None:
+            raise _fehler(404, "Dieses Team gibt es nicht")
+        return team
+
+    def team_bild(o: Org, t: Team) -> dict:
+        # Nur die zugeordneten Mitglieder: Admins stehen ohnehin in jedem Team.
+        return {"kurzname": t.kurzname, "name": t.name, "mitglieder": speicher.team_mitglieder(o.id, t.kurzname)}
+
+    @app.get("/v1/verwaltung/{org}/teams")
+    def teams(request: Request, org: str) -> dict:
+        _, o = verwalter(request, org)
+        return {"teams": [team_bild(o, t) for t in speicher.teams(o.id)]}
+
+    @app.post("/v1/verwaltung/{org}/teams", status_code=201)
+    def team_anlegen(request: Request, org: str, ein: TeamNeu) -> dict:
+        wer, o = verwalter(request, org)
+        if not TEAM_KURZNAME.fullmatch(ein.kurzname):
+            raise _fehler(422, "Ungueltiger Kurzname")
+        name = name_von(ein.name)
+        try:
+            team = speicher.team_anlegen(o.id, ein.kurzname, name)
+        except KurznameUngueltig:
+            raise _fehler(422, "Ungueltiger Kurzname") from None
+        except GibtEsSchon:
+            raise _fehler(409, "Dieses Team gibt es schon") from None
+        log.info("Team angelegt: org=%s team=%s durch=%s", o.kurzname, team.kurzname, wer.kennung)
+        return {"team": team_bild(o, team)}
+
+    @app.patch("/v1/verwaltung/{org}/teams/{team}")
+    def team_umbenennen(request: Request, org: str, team: str, ein: TeamAendern) -> dict:
+        wer, o = verwalter(request, org)
+        gefunden = team_oder_404(o, team)
+        speicher.team_umbenennen(o.id, gefunden.kurzname, name_von(ein.name))
+        log.info("Team umbenannt: org=%s team=%s durch=%s", o.kurzname, gefunden.kurzname, wer.kennung)
+        return {"team": team_bild(o, team_oder_404(o, gefunden.kurzname))}
+
+    @app.delete("/v1/verwaltung/{org}/teams/{team}", status_code=204)
+    def team_loeschen(request: Request, org: str, team: str) -> Response:
+        # Das Loeschen nimmt die Team-Schluessel mit, und die gehoeren zur Organisation selbst.
+        wer, o = verwalter(request, org)
+        darf_admin_vergeben(request, org)
+        gefunden = team_oder_404(o, team)
+        speicher.team_loeschen(o.id, gefunden.kurzname)
+        log.info("Team geloescht: org=%s team=%s durch=%s", o.kurzname, gefunden.kurzname, wer.kennung)
+        return Response(status_code=204)
+
+    def team_mitglied_pruefen(request: Request, org: str, team: str, konto: str) -> tuple[Konto, Org, Team, Mitglied]:
+        """Verwalter, Team und Mitglied; ein Admin wird nur von der Organisation selbst zugeordnet."""
+        wer, o = verwalter(request, org)
+        gefunden = team_oder_404(o, team)
+        mitglied = mitglied_oder_404(o, konto)
+        if mitglied.admin:
+            darf_admin_vergeben(request, org)
+        return wer, o, gefunden, mitglied
+
+    @app.put("/v1/verwaltung/{org}/teams/{team}/mitglieder/{konto}", status_code=204)
+    def team_mitglied_setzen(request: Request, org: str, team: str, konto: str) -> Response:
+        wer, o, gefunden, mitglied = team_mitglied_pruefen(request, org, team, konto)
+        speicher.team_mitglied_setzen(o.id, gefunden.kurzname, mitglied.konto_kennung)
+        log.info("Team-Mitglied gesetzt: org=%s team=%s konto=%s durch=%s", o.kurzname, gefunden.kurzname,
+                 mitglied.konto_kennung, wer.kennung)
+        return Response(status_code=204)
+
+    @app.delete("/v1/verwaltung/{org}/teams/{team}/mitglieder/{konto}", status_code=204)
+    def team_mitglied_entfernen(request: Request, org: str, team: str, konto: str) -> Response:
+        wer, o, gefunden, mitglied = team_mitglied_pruefen(request, org, team, konto)
+        speicher.team_mitglied_entfernen(o.id, gefunden.kurzname, mitglied.konto_kennung)
+        log.info("Team-Mitglied entfernt: org=%s team=%s konto=%s durch=%s", o.kurzname, gefunden.kurzname,
+                 mitglied.konto_kennung, wer.kennung)
         return Response(status_code=204)
 
     # --- Verwaltung: Custom Spaces in den Bereichen einer Marke ---------------------------------
