@@ -10,9 +10,9 @@ Ein ``durchgang`` bearbeitet hoechstens eine Auswahl, die aelteste offene zuerst
 6a. Antwort pruefen (hoechstens zwei Runden), Bauanleitung schreiben (``anleitung``).
 7. ``stand: uebernommen``, Stand-Notiz, Meldung (Marke, Nummer, fertig oder gescheitert).
 
-Vor dem Laden muessen Lade-Programm, Laura, Tuer, Werkzeug-Pruefung, Tagesgrenze und freier Speicher stimmen, sonst
-wartet die Auswahl, ohne dass es als Versuch zaehlt. Ist gemessen, wird nie neu geladen: Wartet danach die Tuer oder
-die Werkzeug-Pruefung, geht es beim naechsten Durchgang mit dem Ansehen weiter. Nach jedem Schritt wird geprueft, ob
+Vor dem Laden muessen Lade-Programm, Laura, Tuer, Messung der CLI (``cli_messung``), Tagesgrenze und freier Speicher
+stimmen, sonst wartet die Auswahl, ohne dass es als Versuch zaehlt. Ist gemessen, wird nie neu geladen: Wartet danach
+die Tuer oder die Messung der CLI, geht es beim naechsten Durchgang mit dem Ansehen weiter. Nach jedem Schritt wird geprueft, ob
 die Auswahl noch gilt; ist sie zurueckgenommen, endet die Uebernahme, die Kopie ist weg, nichts wird geschrieben.
 
 Schalter ``VORBILD_UEBERNAHME``: nur bei ``an`` wird gelesen, geladen oder ins Wissen geschrieben. Das Aufraeumen nach
