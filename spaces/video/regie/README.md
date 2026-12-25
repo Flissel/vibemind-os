@@ -391,7 +391,7 @@ Skill-Machers liegt in `profile/video-skill-macher/` (ohne Werkzeuge, ein Modell
 
 - Regie: keine eigene Bildfigur der Marke, keine Anbindung an Rowboat und Datenbank (Stufe 4).
 - Wie die Standbilder eines Vorbilds zum Skill-Macher kommen, ist offen; bis dahin ist im Profil auch `vision` gesperrt.
-- Holen aus Adressen: Es gibt nur `KeinDownload`. `aus_adresse` nimmt jeden `holer`, den ein Aufrufer gibt; jeder
-  Download braucht das Ja des Betreibers, darum gibt die Anbindung keinen. Bis dahin: Dateien aus `eingang/`.
+- Holen aus Adressen: `holer.LadeHoler` lädt nur für die Vorbild-Übernahme (`uebernahme/`), deren Ja die Auswahl
+  des Betreibers ist; Lade-Programm aus der Umgebung, ohne es scheitert er mit Satz. Sonst gilt `KeinDownload`.
 - Reel und Podcast: Katalog und `grenzen.FORMATE` kennen sie, `stil_pruefen` nimmt nur `grenzen.FORMAT_STUFE_1`.
 - Die Probe zeigt kein Bild, keine große Figur, keine Karte „Mehr dazu“, kein Logo ohne Erklär-Rahmen (ungemessen).

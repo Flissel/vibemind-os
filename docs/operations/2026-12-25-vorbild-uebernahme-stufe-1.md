@@ -1,0 +1,152 @@
+# Vorbild-Übernahme Stufe 1 ausrollen (PC und Zentrale)
+
+Entwurf: `docs/superpowers/specs/2026-12-25-vorbild-uebernahme-design.md`. Plan:
+`docs/superpowers/plans/2026-12-25-vorbild-uebernahme-stufe-1.md`.
+
+Was ausgerollt wird: Ein Arbeiter am PC lädt ein vom Betreiber ausgewähltes Vorbild (nur `reel`), vermisst es mit Laura,
+löscht die Kopie, lässt das Modell über eine eigene Tür die Machart beschreiben und legt
+`knowledge/Bauanleitungen/Vorbild-<kurzname>-<nr>.md` ab. Den Stand zeigt `knowledge/Vorbilder/Uebernahme-Stand.md`.
+Erklärvideos (Stufe 2) bleiben mit dem Satz „Erklärvideos übernimmt erst Stufe 2.“ liegen.
+
+Nichts davon ist bisher gelaufen: Alle Tests laufen gegen unechte Gegenstellen (Lade-Programm, Laura, Tür, CLI). Der
+Test mit der echten CLI (`spaces/video/tests/test_regie_uebernahme_cli_probe.py`) läuft nur mit
+`VORBILD_UEBERNAHME_CLI_PROBE=1` und ist noch nie gelaufen.
+
+## Reihenfolge
+
+Jeder Schritt mit **Wort** braucht das Wort des Betreibers, vorher geschieht er nicht.
+
+### 1. Lade-Programm in eigener Umgebung (Wort)
+
+- Eigene Python-Umgebung nur für das Lade-Programm `yt-dlp`, außerhalb der Repos und außerhalb der Ablage. Fassung
+  festhalten (genaue Versionsnummer hier nachtragen).
+- Mit `<umgebung>\Scripts\yt-dlp.exe --help` prüfen, dass die Fassung jedes Argument kennt, das `katalog/holer.py`
+  übergibt (`--ignore-config`, `--no-playlist`, `--no-cookies`, `--no-cookies-from-browser`, `--no-cache-dir`,
+  `--socket-timeout`, `--dump-json`, `--skip-download`, `--no-warnings`, `--no-progress`, `--no-write-subs`,
+  `--no-write-auto-subs`, `--no-write-thumbnail`, `--no-write-info-json`, `--no-write-description`, `--no-mtime`,
+  `--retries`, `--max-filesize`, `-f`, `-o`). Fehlt eines, nicht einschalten, sondern den Holer anpassen.
+- Nicht geprüft: ob die gewählte Fassung für YouTube zusätzlich ein Programm braucht. Das zeigt erst der erste Lauf.
+- `VORBILD_LADEPROGRAMM` (siehe Schritt 4) zeigt auf die `.exe`. Ohne die Variable scheitert der Holer mit Satz,
+  und die Auswahl wartet, ohne dass ein Versuch zählt.
+
+### 2. Budget-Zeile (Wort)
+
+In `config/agent_budget.yaml` des äußeren Repos:
+
+```yaml
+vorbild-uebernahme: {bereich: marketing-sales, klasse: auftrag, modell: sonnet, tagesgrenze: 30, wrapper: shim}
+```
+
+### 3. Laura prüfen (ohne Start eines Dienstes)
+
+- Python der Laura-Umgebung: `spaces/video/laura/services/local-api/.venv/Scripts/python.exe` im Betriebs-Checkout.
+- Aus einem fremden, leeren Ordner prüfen, dass `<python> -c "import laura.main"` geht. Der Arbeiter startet
+  `-m laura.main` mit einem Wegwerf-Ordner als Arbeitsordner; geht der Import nur im Laura-Ordner, scheitert jeder Lauf
+  mit „Laura ist beim Start beendet.“
+- Laura liest `.env`-Dateien vom Arbeitsordner aufwärts. Der Arbeitsordner liegt unter `<Ablage>/uebernahme/`; liegt
+  dort oder bis sechs Ebenen darüber eine `.env`, startet der Arbeiter Laura nicht (Satz in der Stand-Notiz). Den Inhalt
+  einer solchen Datei nicht lesen, nur ihr Dasein prüfen.
+- Das Modell der Spracherkennung muss im Zwischenspeicher liegen (`HF_HUB_OFFLINE=1`); sonst scheitert die Messung,
+  und das zählt als Versuch.
+- Werte, die der Arbeiter an Laura weiterreicht, nur aus seiner eigenen Umgebung: `LAURA_FFMPEG`, `LAURA_FFPROBE`,
+  `LAURA_FONT`, `HF_HOME`. Schlüssel und fremde Dienste setzt er ausdrücklich leer, die Datenbank ist die SQLite im
+  Wegwerf-Ordner.
+
+### 4. Tür und Arbeiter ins Startskript (Wort)
+
+Zwei Einträge in `spaces/marketing/claw/scripts/marketing-dienste-starten.ps1`, nach dem Muster der Werkbank:
+
+```powershell
+@{
+    Name = 'marketing_vorbild_shim'
+    Port = 8160
+    Args = @((Join-Path $SpaceRoot 'claw\shim\marketing_shim.py'),
+             '--host', '127.0.0.1', '--port', '8160', '--timeout', '900')
+    Cwd  = $Root
+    Env  = @{
+        VIBEMIND_AGENT              = 'vorbild-uebernahme'
+        VIBEMIND_BUDGET_MODUL       = '<Vibemind_V1>\scripts\claude_budget.py'
+        ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
+    }
+    Was  = 'Modell-Tuer :8160 nur fuer die Vorbild-Uebernahme (Budget vorbild-uebernahme)'
+},
+@{
+    Name = 'marketing_vorbild_arbeiter'
+    Port = 8162
+    Args = @('-u', '-m', 'spaces.marketing.workers.vorbild_arbeiter')
+    Cwd  = $OsRoot
+    Env  = @{
+        VORBILD_UEBERNAHME      = 'aus'          # Schritt 6 stellt auf 'an'
+        VORBILD_LADEPROGRAMM    = '<umgebung>\Scripts\yt-dlp.exe'
+        VORBILD_LAURA_PYTHON    = '<laura>\services\local-api\.venv\Scripts\python.exe'
+        VORBILD_UEBERNAHME_TUER = 'http://127.0.0.1:8160'
+        VIDEO_SKILL_ABLAGE      = '<Ablage der Regie>'
+        VORBILD_WISSEN          = '<Wissensordner am PC, Vorgabe ~\.rowboat\knowledge>'
+    }
+    Was  = 'Vorbild-Uebernahme: laden, vermessen, Kopie loeschen, Bauanleitung (Gesundheit :8162)'
+},
+```
+
+- Die Tür bekommt **kein** `SHIM_EXTRA_MCP_CONFIG` und **kein** `CAPTAIN_ARTIFACT_ROOT`. Jede Anfrage trägt
+  `marketing_ohne_werkzeuge: true`; erreichbar ist nur das Lesen der Kontaktbögen.
+- Der Marketing-Wächter kennt den Arbeiter ohne eigenen Eintrag (nur Port, nie wegen Stille beendet). Neustarts zählt
+  er; die Ausroll-Runde am PC darum bündeln.
+- Vor dem Eintragen mit der Skill `port-hygiene` prüfen, dass 8160 und 8162 frei sind.
+
+### 5. Werkzeug-Prüfung von Hand
+
+Aus einem leeren Ordner mit `ENABLE_CLAUDEAI_MCP_SERVERS=false`: `claude mcp list`. Erwartet: „No MCP servers
+configured“. Sonst wartet jede Übernahme mit einer Meldung, bis die Server entfernt sind. Danach, mit der Tür
+gestartet und ohne Schalter, den Test mit der echten CLI laufen lassen:
+
+```
+VORBILD_UEBERNAHME_CLI_PROBE=1 python -m pytest spaces/video/tests/test_regie_uebernahme_cli_probe.py -q
+```
+
+Er spricht nur mit einem Platzhalter auf 127.0.0.1, nicht mit dem Abo. Grün heißt: Die CLI bietet in diesem Aufbau
+kein Werkzeug außer `Read` an.
+
+### 6. Vorbilder-Dienst an der Zentrale neu bauen
+
+- Neu gebaut wird nur `rowboat-vorbilder` (schreibt ab jetzt `herunterladen_erlaubt: true`; neue Sätze in Antwort und
+  Beschreibung von `vorbild_waehlen`) und der Skill `vorbilder`. Ablauf wie in `spaces/rowboat/deploy/headless/README.md`
+  für diesen Dienst.
+- Alte Auswahl-Dateien behalten `false` und werden nie geladen; sie stehen als „bleibt liegen“ in der Stand-Notiz.
+  Neu auswählen heißt: im Chat zurücknehmen und neu auswählen.
+
+### 7. Spiegel-Rückweg beobachten
+
+Eine Probe-Auswahl im Chat treffen (Schalter noch aus) und beobachten, dass sie am PC unter
+`Vorbilder/Auswahl/` ankommt. Danach mit dem Schalter an: dass `stand: uebernommen` und `Vorbilder/Uebernahme-Stand.md`
+an der Zentrale ankommen und `Bauanleitungen/Vorbild-…` dort von `kurzvideo-konzept` gelistet wird. Nicht geprüft:
+ob der Spiegel eine am PC geänderte Auswahl-Datei zurückträgt, wenn die Zentrale sie zur selben Zeit ändert. Der
+Arbeiter setzt `uebernommen` darum bei jedem Durchgang erneut, solange sein Zustand „fertig“ sagt.
+
+### 8. Schalter an (Wort)
+
+`VORBILD_UEBERNAHME = 'an'` im Eintrag des Arbeiters, dann nur diesen Arbeiter neu starten. Nur der genaue Wert `an`
+schaltet ein.
+
+### 9. Erster echter Lauf (Wort)
+
+- Vorher freien Speicher messen: mindestens 6 GB, sonst wartet der Arbeiter von selbst. Bildmodell und Stimm-Modell
+  nicht gleichzeitig mit Laura laufen lassen.
+- Eine Auswahl im Chat. Erwartet in dieser Reihenfolge in der Stand-Notiz: „wartet“ / „läuft“ / „fertig“ mit Verweis,
+  dazu eine Meldung aufs Handy „Vorbild <kurzname> Nummer <n>: fertig.“
+- Danach prüfen: keine Datei `video.*` im Katalog-Eintrag, kein Ordner `.laura-*` unter `<Ablage>/uebernahme/`, kein
+  laufender Laura-Prozess; in `<Ablage>/uebernahme/<kurzname>-<n>/<zeit>/` liegen Anfrage (ohne Bilder), Antwort,
+  Prüfung, Bögen, Messwerte und Ergebnis.
+
+## Grenzen im Betrieb
+
+Höchstens 3 Ladevorgänge am Tag, 2 Versuche je Auswahl, eine Übernahme zur selben Zeit (Sperre
+`<Ablage>/uebernahme/sperre`). Nach 28 Tagen löscht der Arbeiter Transkript, Standbilder und Fassungen außer
+`messwerte.json`; Messung, `quelle.json` und Bauanleitung bleiben.
+
+## Rückweg
+
+1. `VORBILD_UEBERNAHME = 'aus'`, Arbeiter neu starten. Er liest und schreibt dann nichts mehr.
+2. Die beiden Einträge aus dem Startskript nehmen; die Budget-Zeile kann bleiben.
+3. Vorbilder-Dienst an der Zentrale auf den vorigen Stand zurückbauen; dann schreibt er wieder `false`, und der
+   Arbeiter lädt nichts, selbst wenn er liefe.
+4. Abgelegte Bauanleitungen und Fassungen bleiben liegen. Löschen nur auf Wort des Betreibers.
