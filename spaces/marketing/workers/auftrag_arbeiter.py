@@ -248,6 +248,8 @@ def ein_durchlauf(api, fragen=shim_fragen, warte=time.sleep, jetzt=time.monotoni
 # ---------------------------------------------------------------- Verteiler (Kanaele beliefern, Spec 7.4)
 
 STUECKE_JE_RUNDE = 5          # so viele Stuecke liest eine Runde, um eins mit nicht gemerkten Kanaelen zu finden
+# Absagen wegen des Inhalts: der feste Ersatztext bekommt einen Versuch (Haertung 2)
+INHALT_GRUENDE = ("fremder_link", "ki_zeile_fehlt")
 FESTE_GRUENDE = ("aus", "unbekannt", "kanal_nicht_erlaubt", "zu_lang", "schon_da", "tagesgrenze", "offen",
                  "fremder_link", "ki_zeile_fehlt")
 # (Tag, Art, Kennung, Kanal): Absagen der API fuer heute gemerkt (7.9) - kein neuer Versuch bis morgen oder bis
@@ -374,6 +376,14 @@ def verteiler_runde(vapi, fragen=shim_fragen, marke=marke_laden, warte=time.slee
                 continue
             try:
                 r = vapi.abgeben(art, kennung, kanal, text[0], text[1])
+                if r.get("ok") is not True and r.get("grund") in INHALT_GRUENDE and modell.get(kanal):
+                    # Haertung 2: der Server lehnt den Modelltext wegen des Inhalts ab - einmal mit dem festen
+                    # Ersatztext, ohne neuen Modellaufruf; faellt auch der durch, vermerkt unten _merken den Kanal
+                    ersatz = _kanaltext(st, k, {})
+                    LOG.warning("Abgabe ohne Auftrag (%s), Ersatztext: art=%s kennung=%s kanal=%s",
+                                _grund_fuer_log(r.get("grund")), art, kennung, kanal)
+                    if ersatz is not None and ersatz != text:
+                        r = vapi.abgeben(art, kennung, kanal, ersatz[0], ersatz[1])
             except ApiFehler as e:
                 if 400 <= e.code < 500 and e.code not in (401, 403):
                     LOG.warning("Abgabe abgelehnt: API %s art=%s kennung=%s kanal=%s", e.code, art, kennung, kanal)

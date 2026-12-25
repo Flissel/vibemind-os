@@ -47,6 +47,8 @@ class Vapi:
     def abgeben(self, art, kennung, kanal, nachricht, betreff):
         self.aufrufe.append(("abgeben", kanal, nachricht, betreff))
         antwort = self.antworten.get(kanal, {"ok": True, "id": "x", "wiederholung": False})
+        if isinstance(antwort, list):                 # der Reihe nach, die letzte bleibt
+            antwort = antwort.pop(0) if len(antwort) > 1 else antwort[0]
         if isinstance(antwort, Exception):
             raise antwort
         return antwort
@@ -658,3 +660,50 @@ def test_verteiler_runde_trennt_punkt_vor_grossem_wort_vor_der_abgabe():
     assert all("es.Info" not in n and "App.Link" not in n for n, _ in abgaben.values())
     assert any("App. Link" in n for n, _ in abgaben.values())
     assert all(LINK in n for n, _ in abgaben.values())
+
+
+
+# ---------------------------------------------------------------- Haertung 2: Absage wegen des Inhalts
+
+EIN_KANAL = {**STUECK, "kanaele": [KANAELE[0]]}
+FREMD = {"ok": False, "grund": "fremder_link"}
+
+
+@pytest.mark.parametrize("grund", ["fremder_link", "ki_zeile_fehlt"])
+def test_inhaltsabsage_einmal_mit_dem_festen_ersatztext(grund):
+    """Lehnt der Server den Modelltext wegen des Inhalts ab, versucht der Arbeiter es in derselben Runde einmal mit
+    dem festen Ersatztext - ohne neuen Modellaufruf."""
+    vapi, claude = Vapi([EIN_KANAL], antworten={"bluesky_post": [{"ok": False, "grund": grund},
+                                                                 {"ok": True, "id": "x", "wiederholung": False}]}), \
+        Claude(MODELL)
+    assert runde(vapi, claude) == "verteilt"
+    versuche = [a for a in vapi.aufrufe if a[0] == "abgeben"]
+    assert len(versuche) == 2 and len(claude.fragen) == 1
+    assert versuche[0][2].startswith("Geheimer Modelltext") and "Geheimer Modelltext" not in versuche[1][2]
+    assert aa.GEMERKT == set()
+
+
+def test_inhaltsabsage_auch_fuer_den_ersatz_wird_vermerkt_und_nicht_wiederholt():
+    """Faellt auch der Ersatz durch, vermerkt der Arbeiter den Kanal fuer heute und geht weiter: keine Schleife, kein
+    Modellaufruf je Takt."""
+    vapi, claude = Vapi([EIN_KANAL], antworten={"bluesky_post": FREMD}), Claude(MODELL)
+    assert runde(vapi, claude) == "leer"
+    assert [a[0] for a in vapi.aufrufe].count("abgeben") == 2
+    assert vapi.namen()[-1] == "abgeschlossen"
+    for _ in range(3):
+        assert runde(vapi, claude) == "leer"
+    assert [a[0] for a in vapi.aufrufe].count("abgeben") == 2 and len(claude.fragen) == 1
+
+
+def test_inhaltsabsage_fuer_den_ersatz_selbst_versucht_nicht_noch_einmal():
+    """War schon der erste Text der Ersatz (Modell unbrauchbar), gibt es keinen zweiten Versuch mit demselben Text."""
+    vapi, claude = Vapi([EIN_KANAL], antworten={"bluesky_post": FREMD}), Claude("kein json", "kein json")
+    assert runde(vapi, claude) == "leer"
+    assert [a[0] for a in vapi.aufrufe].count("abgeben") == 1
+    assert len(aa.GEMERKT) == 1
+
+
+def test_andere_absage_versucht_keinen_ersatz():
+    vapi, claude = Vapi([EIN_KANAL], antworten={"bluesky_post": {"ok": False, "grund": "zu_lang"}}), Claude(MODELL)
+    runde(vapi, claude)
+    assert [a[0] for a in vapi.aufrufe].count("abgeben") == 1 and len(aa.GEMERKT) == 1
