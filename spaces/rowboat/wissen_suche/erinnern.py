@@ -1,9 +1,14 @@
-"""Werkzeug ``erinnern``: passende Abschnitte aus FREIGEGEBENEN Ordnern, nachsortiert, mit Quelle.
+"""Werkzeug ``erinnern``: Fakten und passende Abschnitte aus FREIGEGEBENEN Ordnern, mit Quelle.
 
 Gedacht fuer Agenten, die vor einer Arbeit nachsehen, was es schon gibt und was schon gemacht wurde.
 Anders als ``wissen_suchen`` liefert es den Text des Abschnitts (nicht nur einen Auszug), mehrere
 Abschnitte je Notiz und nur Notizen aus den freigegebenen Ordnern. Ohne Freigabe antwortet es mit
 einem Fehler: der Index enthaelt auch Kundennotizen, und die gehen nie an fremde Agenten.
+
+Ist ein Gedaechtnis (Hindsight) angeschlossen, kommen dazu kurze Fakten, jeder mit der Notiz, aus
+der er stammt. Auch sie nur aus Notizen, die JETZT freigegeben und vorhanden sind; was das
+Gedaechtnis sonst noch kennt, wird verworfen. Antwortet es nicht rechtzeitig, gibt es nur Abschnitte
+und einen Hinweis.
 
 Ist das Einbetten gestoert, kommen Stichwort-Treffer aus denselben Ordnern. Faellt der
 Nachsortierer aus oder reicht die Zeit nicht, bleibt die Reihenfolge der Suche und ein Hinweis
@@ -19,12 +24,15 @@ Achtung beim Anschluss fremder Agenten: der MCP-Endpunkt des Dienstes traegt auc
 from __future__ import annotations
 
 import logging
+import threading
 import time
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 from .einbetten import Einbetter, EingabeAbgelehnt, PcNichtErreichbar
+from .fakten import Fakt, Gedaechtnis, GedaechtnisGestoert
 from .index import WissensIndex
-from .indexer import bestand_scannen
+from .indexer import bestand_scannen, datei_pfad
 from .lokal import Nachsortierer, nachsortieren
 from .suche import (GESAMT_FRIST_S, HINWEIS_OFFEN, HINWEIS_UNVOLLSTAENDIG, MIN_STICHWORT_S,
                     SORTIER_FRIST_S, STICHWORT_ERGAENZUNG, _hinweise, _stichwort)
@@ -38,14 +46,19 @@ HINWEIS_FRAGE_ABGELEHNT = ("Bedeutungssuche für diese Frage nicht möglich (das
                            " – das sind Treffer der Stichwortsuche.")
 HINWEIS_UNSORTIERT = ("Nachsortieren gerade nicht oder nur teilweise möglich – die Reihenfolge stammt"
                       " aus der einfachen Suche.")
+HINWEIS_OHNE_FAKTEN = "Gedächtnis (Fakten) gerade nicht erreichbar – das sind nur Abschnitte."
 
 VORGABE_ANZAHL = 3
 MAX_ANZAHL = 10
+FAKTEN_ANZAHL = 8
+# So lange wartet ``erinnern`` ab Beginn der Anfrage auf das Gedaechtnis; danach gibt es nur Abschnitte.
+FAKTEN_FRIST_S = 12.0
+MAX_FAKT_ZEICHEN = 500
 
 
 def _ordner(roh: str) -> str:
     """``knowledge/Doku`` oder ``\\Doku\\`` -> ``Doku/``; leer, wenn nichts Brauchbares uebrig bleibt."""
-    teile = [t for t in roh.strip().replace("\\", "/").split("/") if t]
+    teile = [t for t in unicodedata.normalize("NFC", roh).strip().replace("\\", "/").split("/") if t]
     if teile[:1] == ["knowledge"]:
         teile = teile[1:]
     if not teile or any(t in (".", "..") for t in teile):
@@ -63,6 +76,59 @@ def ordner_liste(roh: str) -> tuple[str, ...]:
     return tuple(aus)
 
 
+def freigegebene(wurzel: Path, bestand: dict, ordner: tuple[str, ...], grenze: str = "") -> set[str]:
+    """Pfade aus ``bestand``, die in einem freigegebenen Ordner liegen (und in ``grenze``, falls gesetzt).
+
+    Auch der wirkliche Ort der Datei muss freigegeben sein: ein Verweis aus einem freigegebenen
+    Ordner auf eine Notiz ausserhalb zaehlt nicht, auch nicht auf eine Datei, die der Bestand gar
+    nicht fuehrt (versteckter oder ausgeschlossener Ordner). Aufgeloest wird der Name, wie er auf der
+    Platte steht (er kann NFD sein, der Schluessel ist NFC).
+    """
+    if not ordner:
+        return set()
+
+    def frei(rel: str) -> bool:
+        return rel.startswith(ordner) and (not grenze or rel.startswith(grenze))
+
+    try:
+        wurzel_echt = wurzel.resolve()
+    except OSError:
+        wurzel_echt = wurzel
+
+    def wirklich_frei(rel: str) -> bool:
+        try:
+            echt = datei_pfad(wurzel, rel).resolve().relative_to(wurzel_echt).as_posix()
+        except (OSError, ValueError):
+            return False
+        echt = unicodedata.normalize("NFC", echt)
+        return echt == rel or (echt in bestand and frei(echt))
+
+    return {rel for rel in bestand if frei(rel) and wirklich_frei(rel)}
+
+
+class _FaktenLauf:
+    """Fragt das Gedaechtnis in einem eigenen Faden, waehrend die Abschnitte gesucht werden."""
+
+    def __init__(self, gedaechtnis: Gedaechtnis, frage: str) -> None:
+        self._fakten: list[Fakt] | None = None
+
+        def lauf() -> None:
+            try:
+                self._fakten = gedaechtnis.abrufen(frage)
+            except GedaechtnisGestoert as exc:
+                log.info("erinnern: Gedaechtnis gestoert (%s)", exc)
+            except Exception:  # noqa: BLE001 - ein Fehler hier darf die Abschnitte nicht kosten
+                log.exception("erinnern: Abruf aus dem Gedaechtnis fehlgeschlagen")
+
+        self._faden = threading.Thread(target=lauf, name="erinnern-fakten", daemon=True)
+        self._faden.start()
+
+    def ergebnis(self, bis: float) -> list[Fakt] | None:
+        """Die Fakten, oder ``None``, wenn das Gedaechtnis gestoert ist oder bis ``bis`` nicht antwortet."""
+        self._faden.join(max(0.0, bis - time.monotonic()))
+        return None if self._faden.is_alive() else self._fakten
+
+
 def _schneiden(text: str, max_zeichen: int) -> str:
     text = text.strip()
     return text if len(text) <= max_zeichen else text[: max_zeichen - 1].rstrip() + "…"
@@ -70,7 +136,8 @@ def _schneiden(text: str, max_zeichen: int) -> str:
 
 def erinnern(frage: str, anzahl: int, index: WissensIndex, wurzel: Path, einbetter: Einbetter,
              nachsortierer: Nachsortierer | None, ordner: tuple[str, ...], bereich: str = "",
-             kandidaten: int = 20, max_zeichen: int = 1500) -> dict:
+             kandidaten: int = 20, max_zeichen: int = 1500, gedaechtnis: Gedaechtnis | None = None,
+             fakten_anzahl: int = FAKTEN_ANZAHL, fakten_frist_s: float = FAKTEN_FRIST_S) -> dict:
     start = time.monotonic()
     frage = (frage or "").strip()
     if not frage:
@@ -86,24 +153,32 @@ def erinnern(frage: str, anzahl: int, index: WissensIndex, wurzel: Path, einbett
     if (bereich or "").strip() and not grenze:
         return {"fehler": BEREICH_UNGUELTIG}
 
-    def frei(rel: str) -> bool:
-        return rel.startswith(ordner) and (not grenze or rel.startswith(grenze))
-
-    try:
-        wurzel_echt = wurzel.resolve()
-    except OSError:
-        wurzel_echt = wurzel
-
-    def wirklich_frei(rel: str) -> bool:
-        """Auch der wirkliche Ort der Datei muss freigegeben sein (Verweise aufgeloest)."""
-        try:
-            echt = (wurzel / rel).resolve().relative_to(wurzel_echt).as_posix()
-        except (OSError, ValueError):
-            return False
-        return echt == rel or frei(echt)
-
+    # Das Gedaechtnis wird sofort gefragt und laeuft neben der Suche nach Abschnitten her.
+    fakten_lauf = _FaktenLauf(gedaechtnis, frage) if gedaechtnis is not None else None
     bestand = bestand_scannen(wurzel)
-    erlaubt = {rel for rel in bestand if frei(rel) and wirklich_frei(rel)}
+    erlaubt = freigegebene(wurzel, bestand, ordner, grenze)
+
+    def fertig(erg: dict) -> dict:
+        """Haengt die Fakten an: nur aus Notizen, die jetzt freigegeben und vorhanden sind."""
+        if fakten_lauf is None:
+            return erg
+        roh = fakten_lauf.ergebnis(start + fakten_frist_s)
+        if roh is None:
+            erg["fakten"] = []
+            erg["hinweis"] = _hinweise(erg["hinweis"], HINWEIS_OHNE_FAKTEN)
+            return erg
+        fakten: list[dict] = []
+        gesehen: set[str] = set()
+        for f in roh:
+            pfad = unicodedata.normalize("NFC", f.dokument)
+            if pfad not in erlaubt or f.text in gesehen:
+                continue
+            gesehen.add(f.text)
+            fakten.append({"text": _schneiden(f.text, MAX_FAKT_ZEICHEN), "pfad": f"knowledge/{pfad}",
+                           "titel": PurePosixPath(pfad).stem})
+        erg["fakten"] = fakten[:max(0, fakten_anzahl)]
+        return erg
+
     # Der Stand zaehlt nur die freigegebenen Notizen: auch Zahlen ueber Kundennotizen gehen nicht hinaus.
     dateien = index.dateien()
     aktuell = {p for p in erlaubt if p in dateien and dateien[p].status == "fertig"
@@ -130,9 +205,9 @@ def erinnern(frage: str, anzahl: int, index: WissensIndex, wurzel: Path, einbett
             rueckfall = HINWEIS_FRAGE_ABGELEHNT
     if vektor is None:
         treffer, vollstaendig = _stichwort(wurzel, frage, anzahl, erlaubt, frist())
-        return {"modus": "stichwort",
-                "hinweis": _hinweise(rueckfall, None if vollstaendig else HINWEIS_UNVOLLSTAENDIG),
-                "abschnitte": aus_stichwort(treffer), "stand": stand}
+        return fertig({"modus": "stichwort",
+                       "hinweis": _hinweise(rueckfall, None if vollstaendig else HINWEIS_UNVOLLSTAENDIG),
+                       "abschnitte": aus_stichwort(treffer), "stand": stand})
 
     # ``aktuell`` wie in wissen_suchen: nur Dateien, deren eingebettete Fassung der Datei auf der Platte
     # entspricht.
@@ -155,6 +230,6 @@ def erinnern(frage: str, anzahl: int, index: WissensIndex, wurzel: Path, einbett
         abschnitte += aus_stichwort(ergaenzung)
         hinweis_offen = _hinweise(HINWEIS_OFFEN.format(n=len(offen)),
                                   None if vollstaendig else HINWEIS_UNVOLLSTAENDIG)
-    return {"modus": "bedeutung",
-            "hinweis": _hinweise(None if sortiert else HINWEIS_UNSORTIERT, hinweis_offen),
-            "abschnitte": abschnitte, "stand": stand}
+    return fertig({"modus": "bedeutung",
+                   "hinweis": _hinweise(None if sortiert else HINWEIS_UNSORTIERT, hinweis_offen),
+                   "abschnitte": abschnitte, "stand": stand})
