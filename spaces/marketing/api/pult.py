@@ -949,13 +949,15 @@ def versand(iid: str, x_pult_key: str | None = Header(None)):
     _schluessel(x_pult_key)
     i = _uuid_oder_404(iid)
     zeile = _lesen_einer(lambda:
-        "SELECT i.status, i.mandant, f.fassung, f.format, f.bloecke, f.felder, m.pflichtteil "
+        "SELECT i.status, i.art, i.mandant, f.fassung, f.format, f.bloecke, f.felder, m.pflichtteil "
         "FROM marketing.inhalte i "
         "JOIN marketing.mandanten m ON m.id = i.mandant "
         "LEFT JOIN marketing.inhalt_fassungen f ON f.inhalt = i.id AND f.fassung = i.freigegebene_fassung "
         f"WHERE i.id = {lit(i)}::uuid")
     if not zeile:
         raise HTTPException(404, "Unbekannter Inhalt")
+    if zeile.get("art") == "post":           # ein Bildbeitrag (Migration 122) ist kein Newsletter
+        raise HTTPException(422, "Versand gibt es nur fuer Newsletter")
     if zeile.get("status") != "freigegeben" or zeile.get("fassung") is None:
         raise HTTPException(409, "Nur freigegebene Newsletter lassen sich versenden")
     felder = zeile.get("felder") or {}

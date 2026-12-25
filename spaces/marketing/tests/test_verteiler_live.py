@@ -207,3 +207,29 @@ def test_live_kalender_newsletter_verknuepft_und_reicht_nach_der_runde_ein(pg, a
     pg.roh(f"SELECT marketing.pult_zurueckziehen('{i}'::uuid, 'betreiber');")
     assert api.post("/api/verteiler/arbeiter/kalender/einreichen").json() == {"ok": False, "grund": "nicht_faellig"}
     assert pg.roh(f"SELECT status FROM marketing.inhalte WHERE id = '{i}';").strip() == "entwurf"
+
+
+# ---------------------------------------------------------------- Behebungsrunde 7
+
+def test_live_bildbeitrag_ist_kein_newsletter(pg, api, monkeypatch):
+    """Ein Bildbeitrag (art post) laesst sich im Pult weder einreichen noch als Newsletter versenden; ein Newsletter
+    durch dieselbe Abfrage schon (die Pruefung aendert den Newsletter-Weg nicht)."""
+    from spaces.marketing.tests.test_migration_122 import AUFBAU, _anlegen
+    monkeypatch.setenv("MARKETING_PULT_KEY", "pult-k")
+    kopf = {"X-API-Key": "api-k", "X-Pult-Key": "pult-k"}
+    if "Marke A" not in pg.roh("SELECT string_agg(name, ',') FROM marketing.mandanten;"):
+        pg.roh(AUFBAU)
+    pg.roh(_eintrag("Post live 7"))
+    pg.roh(_anlegen("Post live 7"))
+    post = pg.roh("SELECT inhalt FROM marketing.kampagnen_plan WHERE titel = 'Post live 7';").strip()
+    r = api.post(f"/api/pult/inhalte/{post}/einreichen", json={"von": "betreiber"}, headers=kopf)
+    assert r.status_code == 422 and r.json()["detail"] == "Ein Bildbeitrag ist kein Newsletter"
+    assert pg.roh(f"SELECT status FROM marketing.inhalte WHERE id = '{post}';").strip() == "entwurf"
+    assert api.get(f"/api/pult/inhalte/{post}/versand", headers=kopf).status_code == 422
+    pg.roh("INSERT INTO marketing.inhalte (mandant, art, titel) VALUES ('marke_a', 'newsletter', 'Brief live 7');")
+    nl = pg.roh("SELECT id FROM marketing.inhalte WHERE titel = 'Brief live 7';").strip()
+    pg.roh("INSERT INTO marketing.inhalt_fassungen (inhalt, fassung, felder, layout, layout_fassung, urheber, format, "
+           f"bloecke) SELECT '{nl}', 1, felder, layout, layout_fassung, 'betreiber', 'bloecke', bloecke "
+           f"FROM marketing.inhalt_fassungen WHERE inhalt = '{post}' AND fassung = 1;")
+    r = api.post(f"/api/pult/inhalte/{nl}/einreichen", json={"von": "betreiber"}, headers=kopf)
+    assert r.status_code == 200 and r.json() == {"status": "eingereicht", "fassung": 1}, r.text

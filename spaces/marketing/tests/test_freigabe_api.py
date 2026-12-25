@@ -761,3 +761,25 @@ def test_pruefung_route_platzhalter_nur_ueberlappender_text_ausgelassen(umg, ren
     harte = [b["punkt"] for b in befunde if b["schwere"] == "hart"]
     assert harte == ["t"] and BILDER_IN_ARBEIT in [b["satz"] for b in befunde]
     assert renderer.kacheln == [True, True]
+
+
+# --- Behebungsrunde 7: ein Bildbeitrag (art 'post') ist kein Newsletter (Entwurf 7.7) ---
+
+
+def test_einreichen_bildbeitrag_wird_abgelehnt(umg):
+    f, _, c = umg
+    f.antworten.append([{"fassung": -1, "gesperrt": False}])   # die Abfrage meldet: art = 'post'
+    r = c.post(f"/api/pult/inhalte/{IID}/einreichen", json={"von": "Anna"}, headers=H)
+    assert r.status_code == 422 and r.json()["detail"] == "Ein Bildbeitrag ist kein Newsletter"
+    assert len(f.sql) == 1
+    # Pruefung und Einreichen in DERSELBEN Abfrage: pult_einreichen laeuft nur, wenn art nicht 'post' ist
+    assert "x.art FROM marketing.inhalte x" in f.sql[0]
+    assert ") = 'post' THEN -1 ELSE marketing.pult_einreichen(" in f.sql[0]
+
+
+def test_einreichen_collage_bildbeitrag_wird_abgelehnt(umg):
+    f, _, c = umg
+    f.antworten += [[{"fassung": None, "gesperrt": True}], [{"n": 2, "art": "post"}]]
+    r = c.post(f"/api/pult/inhalte/{IID}/einreichen", json={"von": "Anna"}, headers=H)
+    assert r.status_code == 422 and r.json()["detail"] == "Ein Bildbeitrag ist kein Newsletter"
+    assert len(f.sql) == 2 and "pult_seite_einreichen" not in " ".join(f.sql)
