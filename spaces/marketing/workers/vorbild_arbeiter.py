@@ -5,7 +5,8 @@ vermessen, die Kopie geloescht, angesehen und als Bauanleitung abgelegt. Gestart
 
 Regeln, die hier gelten:
 - Nur bei ``VORBILD_UEBERNAHME=an`` liest oder schreibt der Arbeiter etwas; sonst meldet er ``aus`` und wartet.
-- Beim Start einmal ``nach_neustart`` (verwaiste Laura, liegende Kopien), einmal am Tag ``aufraeumen`` (28 Tage).
+- Beim Start einmal ``nach_neustart`` (verwaiste Laura, liegende Kopien), auch bei Schalter aus; einmal am Tag
+  ``aufraeumen`` (28 Tage).
 - Keine Ausnahme toetet die Schleife; im Stand und im Log steht nur die Fehlerklasse, nie ein fremder Text.
 - Meldungen an den Betreiber gehen ueber ``scripts/notify_telegram.py`` und enthalten nur eigene Saetze.
 """
@@ -90,13 +91,12 @@ class _Gesundheit(BaseHTTPRequestHandler):
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     threading.Thread(target=HTTPServer(("127.0.0.1", PORT), _Gesundheit).serve_forever, daemon=True).start()
-    if schalter_an():
-        einstellungen = einstellungen_aus_umgebung()
-        if einstellungen is not None:
-            try:
-                nach_neustart(einstellungen, werkzeuge_aus_umgebung(telegram))
-            except Exception as fehler:  # noqa: BLE001
-                LOG.warning("Aufraeumen nach dem Neustart gescheitert (%s)", type(fehler).__name__)
+    einstellungen = einstellungen_aus_umgebung()        # Aufraeumen bei jedem Start, auch bei Schalter aus
+    if einstellungen is not None:
+        try:
+            nach_neustart(einstellungen, werkzeuge_aus_umgebung(telegram))
+        except Exception as fehler:  # noqa: BLE001
+            LOG.warning("Aufraeumen nach dem Neustart gescheitert (%s)", type(fehler).__name__)
     while True:
         STAND["letztes_ergebnis"] = ein_takt(datetime.now())
         STAND["letzter_lauf"] = time.strftime("%Y-%m-%d %H:%M:%S")

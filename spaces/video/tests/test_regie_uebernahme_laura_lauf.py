@@ -186,3 +186,35 @@ def test_taskkill_mit_fester_argumentliste(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(laura_lauf.os, "name", "nt")
     laura_lauf.baum_beenden(4242)
     assert gesehen == [["taskkill", "/PID", "4242", "/T", "/F"]]
+
+
+# --- Pruefung der Vorbild-Uebernahme, Fund 2 ---------------------------------------------------
+
+
+def test_gestartet_kommt_vor_dem_warten(tmp_path: Path) -> None:
+    aufbau = _Aufbau(tmp_path, bereit_nach=3)
+    gemeldet: list[tuple[int, float, int]] = []
+    with aufbau.lauf(gestartet=lambda pid, start: gemeldet.append((pid, start, aufbau.client.versuche))):
+        pass
+    assert gemeldet == [(4242, 123.0, 0)]
+
+
+def test_gestartet_auch_wenn_laura_nie_bereit_wird(tmp_path: Path) -> None:
+    aufbau = _Aufbau(tmp_path, bereit_nach=10_000)
+    gemeldet: list[tuple[int, float]] = []
+    with pytest.raises(LauraStartFehler):
+        with aufbau.lauf(bereit_s=3.0, gestartet=lambda pid, start: gemeldet.append((pid, start))):
+            pass
+    assert gemeldet == [(4242, 123.0)]
+
+
+def test_wirft_gestartet_wird_laura_beendet(tmp_path: Path) -> None:
+    aufbau = _Aufbau(tmp_path)
+
+    def kaputt(pid: int, start: float) -> None:
+        raise OSError("Zustand nicht schreibbar")
+
+    with pytest.raises(OSError):
+        with aufbau.lauf(gestartet=kaputt):
+            pytest.fail("darf nicht laufen")
+    assert aufbau.beendet == [4242] and not aufbau.ordner.exists()

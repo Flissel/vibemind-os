@@ -15,7 +15,9 @@ wartet die Auswahl, ohne dass es als Versuch zaehlt. Ist gemessen, wird nie neu 
 die Werkzeug-Pruefung, geht es beim naechsten Durchgang mit dem Ansehen weiter. Nach jedem Schritt wird geprueft, ob
 die Auswahl noch gilt; ist sie zurueckgenommen, endet die Uebernahme, die Kopie ist weg, nichts wird geschrieben.
 
-Schalter ``VORBILD_UEBERNAHME``: nur bei ``an`` liest oder schreibt ein Aufruf hier ueberhaupt etwas.
+Schalter ``VORBILD_UEBERNAHME``: nur bei ``an`` wird gelesen, geladen oder ins Wissen geschrieben. Das Aufraeumen nach
+einem Neustart (``nach_neustart``) laeuft bei jedem Start, auch bei ``aus``, und nur, wenn es einen eigenen Zustand
+gibt (Pruefung, Fund 2).
 """
 from __future__ import annotations
 
@@ -206,7 +208,7 @@ class Werkzeuge:
     """Alles, was nach aussen greift; die Tests geben Attrappen."""
 
     holer: Callable[..., Any]            # holer(erlaubt=...) baut den Holer
-    laura: Callable[[Path, Path], AbstractContextManager[Any]]
+    laura: Callable[..., AbstractContextManager[Any]]     # laura(python, ordner, gestartet=...)
     messen: Callable[[Path, Any], Any]
     fragen: Callable[[str, dict], str]
     cli_des_arbeiters_ohne_server: Callable[[], str | None]
@@ -450,10 +452,12 @@ class _Lauf:
             return self._zurueck()
 
         arbeitsordner = uebernahme_ordner(self.e.ablage) / f".laura-{self.w.jetzt().strftime('%Y%m%dT%H%M%S')}"
+        def gestartet(pid: int, start: float) -> None:   # Fund 2: sofort nach dem Start, vor der Bereitschaft
+            self.zustand.setzen(self.s, laura={"pid": pid, "start": start})
+            self._speichern()
+
         try:
-            with self.w.laura(self.e.laura_python or Path(), arbeitsordner) as lauf:
-                self.zustand.setzen(self.s, laura={"pid": lauf.pid, "start": lauf.startzeit})
-                self._speichern()
+            with self.w.laura(self.e.laura_python or Path(), arbeitsordner, gestartet=gestartet) as lauf:
                 self.w.messen(ordner, lauf.client)
         except LauraStartFehler as fehler:
             _videos_weg(ordner)
@@ -689,10 +693,13 @@ def nach_neustart(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> None:
     Pruefung, Fund 1: Jeder Katalog-Eintrag, den die Uebernahme angelegt hat (sein Name steht im Zustand, bevor
     kopiert wird) und der nicht fertig gemessen ist, verschwindet ganz, samt ``video.teil``. Ein Eintrag, der nicht
     von der Uebernahme stammt (``_von_der_uebernahme``), wird nie angefasst; Wegwerf-Ordner nur mit eigenem
-    Vorsatz."""
-    if not schalter_an():
-        return
+    Vorsatz.
+
+    Pruefung, Fund 2: laeuft unabhaengig vom Schalter, aber nur, wenn ``<Ablage>/uebernahme/zustand.json`` da ist;
+    dann wird nichts im Wissen gelesen und nichts geladen."""
     ordner = uebernahme_ordner(einstellungen.ablage)
+    if not (ordner / "zustand.json").is_file():
+        return
     try:
         with Sperre(ordner):
             zustand = Zustand.laden(ordner)

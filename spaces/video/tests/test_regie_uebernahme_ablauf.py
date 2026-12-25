@@ -54,6 +54,8 @@ class Welt:
         self.meldungen: list[str] = []
         self.holen_fehler: list[BaseException | None] = []
         self.laura_fehler: BaseException | None = None
+        self.laura_bereit_fehler: BaseException | None = None
+        self.gestartet_gespeichert: dict = {}
         self.mess_fehler: BaseException | None = None
         self.antworten: list[Any] = [_antwort()]
         self.anfragen: list[dict] = []
@@ -84,7 +86,7 @@ class Welt:
         return Holer()
 
     @contextmanager
-    def laura(self, python: Path, ordner: Path) -> Iterator[Any]:
+    def laura(self, python: Path, ordner: Path, gestartet: Any = None) -> Iterator[Any]:
         self.schritte.append("laura")
         if self.laura_fehler is not None:
             raise self.laura_fehler
@@ -94,6 +96,11 @@ class Welt:
             pid = 4242
             startzeit = 1.0
 
+        if gestartet is not None:
+            gestartet(Lauf.pid, Lauf.startzeit)
+            self.gestartet_gespeichert = Zustand.laden(uebernahme_ordner(self.ablage)).eintraege()
+        if self.laura_bereit_fehler is not None:
+            raise self.laura_bereit_fehler
         try:
             yield Lauf()
         finally:
@@ -909,3 +916,72 @@ def test_neustart_raeumt_nur_eintraege_mit_den_rechten_der_uebernahme(welt: Welt
     zustand.speichern()
     nach_neustart(welt.einstellungen, welt.werkzeuge())
     assert (fremd / "video.mp4").exists() and (fremd / "quelle.json").exists()
+
+
+# --- Pruefung, Fund 2: Aufraeumen bei jedem Start ---------------------------------------------
+
+
+def test_laura_steht_im_zustand_bevor_sie_bereit_ist(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.laura_bereit_fehler = _Tod()
+    with pytest.raises(_Tod):
+        welt.lauf(monkeypatch)
+    (eintrag,) = welt.gestartet_gespeichert.values()
+    assert eintrag["laura"] == {"pid": 4242, "start": 1.0}
+    assert welt.zustand()["laura"] == {"pid": 4242, "start": 1.0}
+
+
+@pytest.mark.parametrize("wert", [None, "aus"])
+def test_neustart_raeumt_auch_bei_schalter_aus(welt: Welt, monkeypatch: pytest.MonkeyPatch, wert: str | None) -> None:
+    welt.waehlen()
+    welt.laura_bereit_fehler = _Tod()
+    with monkeypatch.context() as m:                     # ein echter Absturz raeumt nichts mehr weg
+        m.setattr(ablauf, "_videos_weg", lambda _: None)
+        with pytest.raises(_Tod):
+            welt.lauf(monkeypatch)
+    kopien = welt.videos()
+    assert kopien
+    (uebernahme_ordner(welt.ablage) / "sperre").write_text(json.dumps({"pid": 999_999_999, "start": 1.0}),
+                                                           encoding="utf-8")
+    if wert is None:
+        monkeypatch.delenv(ablauf.SCHALTER, raising=False)
+    else:
+        monkeypatch.setenv(ablauf.SCHALTER, wert)
+    beendet: list[tuple[int, float]] = []
+    monkeypatch.setattr(ablauf, "verwaist_beenden", lambda pid, start: beendet.append((pid, start)) or True)
+    vorher_wissen = sorted(str(p) for p in welt.wissen.rglob("*"))
+
+    def nie(*_: object, **__: object) -> Any:
+        pytest.fail("bei Schalter aus wird weder gelesen noch geladen")
+
+    werkzeuge = Werkzeuge(holer=nie, laura=nie, messen=nie, fragen=nie, cli_des_arbeiters_ohne_server=nie,
+                          speicher_frei_gb=nie, melden=nie, jetzt=nie, voraussetzungen=nie)
+    nach_neustart(welt.einstellungen, werkzeuge)
+    assert beendet == [(4242, 1.0)]
+    assert all(not p.exists() for p in kopien)
+    assert "laura" not in welt.zustand()
+    assert sorted(str(p) for p in welt.wissen.rglob("*")) == vorher_wissen
+    assert durchgang(welt.einstellungen, werkzeuge) == "aus"
+
+
+def test_arbeiter_raeumt_bei_jedem_start(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from spaces.marketing.workers import vorbild_arbeiter
+
+    monkeypatch.delenv(ablauf.SCHALTER, raising=False)
+    gerufen: list[object] = []
+    monkeypatch.setattr(vorbild_arbeiter, "einstellungen_aus_umgebung",
+                        lambda: Einstellungen(wissen=tmp_path / "w", ablage=tmp_path / "a",
+                                              tuer="http://127.0.0.1:8160", laura_python=None))
+    monkeypatch.setattr(vorbild_arbeiter, "nach_neustart", lambda e, w: gerufen.append(e))
+    monkeypatch.setattr(vorbild_arbeiter, "HTTPServer", lambda *a, **b: type("S", (), {"serve_forever": lambda s: None})())
+
+    class Ende(BaseException):
+        pass
+
+    def schlafen(_: float) -> None:
+        raise Ende()
+
+    monkeypatch.setattr(vorbild_arbeiter.time, "sleep", schlafen)
+    with pytest.raises(Ende):
+        vorbild_arbeiter.main()
+    assert len(gerufen) == 1

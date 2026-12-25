@@ -129,7 +129,11 @@ class LauraLauf:
                  startzeit_von: Callable[[int], float] = _startzeit,
                  bereit_s: float = BEREIT_S,
                  schlafen: Callable[[float], None] = time.sleep,
-                 uhr: Callable[[], float] = time.monotonic) -> None:
+                 uhr: Callable[[], float] = time.monotonic,
+                 gestartet: Callable[[int, float], None] | None = None) -> None:
+        """``gestartet(pid, startzeit)`` kommt, sobald der Prozess laeuft, vor dem Warten auf Bereitschaft
+        (Pruefung, Fund 2: so findet ein Neustart auch eine Laura, die nie bereit wurde)."""
+        self._gestartet = gestartet
         self.python = Path(python)
         self.ordner = Path(arbeitsordner)
         self._starten, self._beenden, self._client_fuer = starten, beenden, client_fuer
@@ -163,6 +167,8 @@ class LauraLauf:
                 raise LauraStartFehler("Laura lässt sich nicht starten.") from None
             self.pid = self._prozess.pid
             self.startzeit = self._startzeit_von(self.pid)
+            if self._gestartet is not None:
+                self._gestartet(self.pid, self.startzeit)
             self.client = self._client_fuer(f"http://127.0.0.1:{port}", token)
             self._warten()
         except BaseException:
