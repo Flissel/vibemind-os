@@ -334,6 +334,46 @@ def test_speichern_ersetzt_und_laedt_gleich(ablage: Ablage, tmp_path: Path, monk
     assert [p.name for p in tmp_path.iterdir()] == ["zustand.json"] and rechte == [0o600]
 
 
+def test_ersetzen_legt_die_temporaerdatei_neu_an(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    arten = []
+    oeffnen = os.open
+    monkeypatch.setattr(vorbilder_ablage.os, "open", lambda pfad, art, recht: arten.append(art) or oeffnen(pfad, art,
+                                                                                                          recht))
+    vorbilder_ablage.ersetzen(tmp_path / "zustand.json", b"neu", 0o600)
+    assert arten and all(art & os.O_CREAT and art & os.O_EXCL for art in arten)
+    assert all(art & getattr(os, "O_NOFOLLOW", 0) == getattr(os, "O_NOFOLLOW", 0) for art in arten)
+
+
+def test_liegengebliebene_temporaerdatei_stoert_nicht(ablage: Ablage, tmp_path: Path):
+    """Ein ``.tmp`` von einem abgebrochenen Schreiben wird ersetzt, samt seiner Rechte."""
+    rest = tmp_path / "zustand.json.tmp"
+    rest.write_bytes(b"halb geschrieben" * 1000)
+    os.chmod(rest, 0o644)
+    ablage.nimm_auf("radhaus", videos("a"), JETZT)
+    ablage.speichern()
+    neu = Ablage(tmp_path / "zustand.json")
+    neu.laden()
+    assert list(neu.funde["radhaus"]) == ["a"] and [p.name for p in tmp_path.iterdir()] == ["zustand.json"]
+    if os.name != "nt":                              # unter Windows gibt es diese Rechte nicht
+        assert (tmp_path / "zustand.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_ersetzen_folgt_keiner_verknuepfung(ablage: Ablage, tmp_path: Path):
+    """Liegt an der Stelle der Temporaerdatei eine Verknuepfung, bleibt ihr Ziel unberuehrt."""
+    ziel = tmp_path / "fremd.txt"
+    ziel.write_bytes(b"fremd")
+    try:
+        (tmp_path / "zustand.json.tmp").symlink_to(ziel)
+    except OSError:
+        pytest.skip("Verknuepfungen brauchen hier besondere Rechte")
+    ablage.nimm_auf("radhaus", videos("a"), JETZT)
+    ablage.speichern()
+    assert ziel.read_bytes() == b"fremd"
+    datei = tmp_path / "zustand.json"
+    assert not datei.is_symlink() and json.loads(datei.read_bytes())["funde"]["radhaus"]["a"]["id"] == "a"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fremd.txt", "zustand.json"]
+
+
 def _daten() -> dict:
     """Kleinste gueltige Datei mit einem offenen Fund."""
     a = Ablage(Path("ungenutzt"))
@@ -391,7 +431,8 @@ def test_falsche_form_gilt_als_beschaedigt(tmp_path: Path, verderben):
     assert not datei.exists()
 
 
-@pytest.mark.parametrize("roh", [b'{"fassung": 1, "fun', b"", b"[]", b"\xff\xfe\x00"])
+@pytest.mark.parametrize("roh", [b'{"fassung": 1, "fun', b"", b"[]", b"\xff\xfe\x00", b"[" * 200_000],
+                         ids=["abgebrochen", "leer", "liste", "kein-utf8", "tief-verschachtelt"])
 def test_beschaedigt(tmp_path: Path, roh: bytes):
     datei = tmp_path / "zustand.json"
     datei.write_bytes(roh)
@@ -405,6 +446,37 @@ def test_beschaedigt(tmp_path: Path, roh: bytes):
             versuch()
     beiseite = tmp_path / "zustand.json.beschaedigt-20261221-160509"
     assert list(tmp_path.iterdir()) == [beiseite] and beiseite.read_bytes() == roh
+
+
+def _scheitert_bei(monkeypatch, name: str, trifft) -> None:
+    """``os.<name>`` wirft fuer Pfade, auf die ``trifft`` zutrifft; alles andere geht an das Original."""
+    original = getattr(os, name)
+
+    def ersatz(*args, **kwargs):
+        if trifft(*(str(a) for a in args[:2])):
+            raise PermissionError(13, "verweigert")
+        return original(*args, **kwargs)
+    monkeypatch.setattr(os, name, ersatz)
+
+
+@pytest.mark.parametrize("name,trifft", [
+    ("replace", lambda quelle, ziel="": ".beschaedigt-" in ziel),
+    ("stat", lambda pfad, *_: pfad.endswith("zustand.json"))], ids=["umbenennen", "stat"])
+def test_beiseitelegen_scheitert(tmp_path: Path, monkeypatch, name, trifft):
+    """Die Datei bleibt, wo sie ist, und die Ablage haelt an wie bei jeder beschaedigten."""
+    datei = tmp_path / "zustand.json"
+    datei.write_bytes(b"kaputt")
+    a = Ablage(datei)
+    with monkeypatch.context() as m:
+        _scheitert_bei(m, name, trifft)
+        with pytest.raises(AblageFehler, match="^Die Datenablage ist beschädigt und ließ sich nicht beiseitelegen.$"):
+            a.laden()
+        with pytest.raises(AblageFehler):
+            a.speichern()
+    assert os.listdir(tmp_path) == ["zustand.json"] and datei.read_bytes() == b"kaputt"
+    with pytest.raises(AblageFehler, match="^Die Datenablage ist beschädigt und wurde beiseitegelegt.$"):
+        a.laden()                                    # gelingt es spaeter, kommt die Datei beiseite
+    assert [p.name.split("-")[0] for p in tmp_path.iterdir()] == ["zustand.json.beschaedigt"]
 
 
 def test_nach_schaden_beginnt_auch_ein_neustart_nicht_leer(tmp_path: Path):
