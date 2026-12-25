@@ -63,6 +63,7 @@ class Erkannt:
     anteil: float = 0.0
     dauer_s: float = 0.0     # alle Durchgänge zusammen, ohne das Laden des Modells
     durchgaenge: int = 1
+    ort: str = ""            # prozessor, karte oder dienst: ob die Aufnahme den PC verlassen hat; leer: unbekannt
 
 
 class ErkennerFehler(Exception):
@@ -196,7 +197,8 @@ class WhisperErkenner:
             abschnitte, info = self._verstehe(modell, ton, self._sprache)
             durchgaenge = 2
         erkannt = self._zusammen(list(abschnitte), info.language)    # erkannt wird erst beim Durchlaufen
-        erkannt = replace(erkannt, geraten=geraten, anteil=anteil, dauer_s=self._uhr() - beginn, durchgaenge=durchgaenge)
+        erkannt = replace(erkannt, geraten=geraten, anteil=anteil, dauer_s=self._uhr() - beginn,
+                          durchgaenge=durchgaenge, ort=ort)
         # Nur Messwerte, nie der Satz: Ohne sie ist hinterher nicht zu klären, warum etwas falsch verstanden wurde.
         LOG.info("Erkannt: ton=%.1fs geraten=%s %.2f sprache=%s sicherheit=%.2f kein_ton=%.2f ort=%s dauer=%.2fs",
                  len(ton) / 16000, geraten, anteil, erkannt.sprache, erkannt.sicherheit, erkannt.kein_ton, ort,

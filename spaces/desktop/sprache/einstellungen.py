@@ -23,11 +23,19 @@ RATEN = "raten"
 AUS = "aus"
 SCHNELL = (AUS, "trocken", "an")
 PROZESSOR, GRAFIKKARTE, AUTOMATISCH = GERAETE = ("prozessor", "grafikkarte", "automatisch")
+LOKAL, DIENST = ERKENNUNGEN = ("lokal", "dienst")    # wo aus Ton ein Satz wird: hier oder bei einem Dienst
 TASTEN = {"strg_rechts": 0xA3, "pause": 0x13, "f8": 0x77, "f9": 0x78}    # virtuelle Tastencodes von Windows
 FREMDE_PORTS = (8765, 8766)              # dort laufen andere Dienste
 SCHLUESSEL_MINDESTLAENGE = 32            # wie im Brain: Ein kürzerer gilt dort nicht
 
 _BRAIN_URL = re.compile(r"http://(?:127\.0\.0\.1|localhost|\[::1\])(?::([0-9]{1,5}))?")    # nur mit fullmatch
+# Die Aufnahme und der Schlüssel gehen dorthin: verschlüsselt, ohne Zugangsdaten, Abfrage oder Anker in der Adresse.
+# Unverschlüsselt nur zu diesem Rechner, für eine Attrappe. Nur mit fullmatch.
+_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_DIENST_URL = re.compile(
+    rf"(?:https://{_NAME}(?:\.{_NAME})*|http://(?:127\.0\.0\.1|localhost|\[::1\]))(?::([0-9]{{1,5}}))?"
+    r"/[A-Za-z0-9._~%/-]*")
+_DIENST_MODELL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 
 class EinstellungsFehler(Exception):
@@ -48,6 +56,11 @@ class Einstellungen:
     protokoll: Path | None      # Zeiten und Ausgang je Satz; None: aus
     schnell: str                # einer aus SCHNELL: ob der Dienst klare Befehle selbst ausführt
     geraet: str = PROZESSOR     # einer aus GERAETE: wo die Spracherkennung rechnet
+    erkennung: str = LOKAL      # einer aus ERKENNUNGEN; bei DIENST verlässt jede Aufnahme den PC
+    dienst_url: str = ""
+    dienst_modell: str = ""
+    dienst_schluessel_datei: Path | None = None     # erst beim Satz gelesen; fehlt sie, erkennt der PC selbst
+    dienst_frist_s: float = 3.0                     # so lange wartet ein Satz auf den Dienst, danach erkennt der PC
 
 
 def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
@@ -57,6 +70,7 @@ def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
         return (u.get(f"VIBEMIND_SPRACHE_{name}") or "").strip() or vorgabe
 
     taste = wert("TASTE", "f9")
+    erkennung = _erkennung(wert("ERKENNUNG", LOKAL))
     if taste not in TASTEN:
         raise EinstellungsFehler(f"VIBEMIND_SPRACHE_TASTE: erlaubt sind {', '.join(TASTEN)}.")
     return Einstellungen(
@@ -72,6 +86,11 @@ def laden(umgebung: Mapping[str, str] | None = None) -> Einstellungen:
         protokoll=_protokoll(wert("PROTOKOLL"), (u.get("LOCALAPPDATA") or "").strip()),
         schnell=_schnell(wert("SCHNELL", AUS)),
         geraet=_geraet(wert("GERAET", PROZESSOR)),
+        erkennung=erkennung,
+        dienst_url=_dienst_url(wert("DIENST_URL"), pflicht=erkennung == DIENST),
+        dienst_modell=_dienst_modell(wert("DIENST_MODELL"), pflicht=erkennung == DIENST),
+        dienst_schluessel_datei=_dienst_schluessel_datei(wert("DIENST_SCHLUESSEL_FILE")),
+        dienst_frist_s=_dienst_frist(wert("DIENST_FRIST", "3")),
     )
 
 
@@ -137,6 +156,53 @@ def _geraet(text: str) -> str:
     if text not in GERAETE:
         raise EinstellungsFehler(f"VIBEMIND_SPRACHE_GERAET: erlaubt sind {', '.join(GERAETE)}.")
     return text
+
+
+def _erkennung(text: str) -> str:
+    if text not in ERKENNUNGEN:
+        raise EinstellungsFehler(f"VIBEMIND_SPRACHE_ERKENNUNG: erlaubt sind {', '.join(ERKENNUNGEN)}.")
+    return text
+
+
+def _dienst_url(text: str, *, pflicht: bool) -> str:
+    """Beim lokalen Erkenner geprüft, wenn angegeben: Sonst fiele eine falsche Adresse erst beim Umschalten auf."""
+    if not text and not pflicht:
+        return ""
+    treffer = _DIENST_URL.fullmatch(text)
+    if not treffer or (treffer[1] and not 1 <= int(treffer[1]) <= 65535):
+        raise EinstellungsFehler("VIBEMIND_SPRACHE_DIENST_URL: erlaubt ist https:// mit Rechnername, Port nach Wunsch "
+                                 "und Pfad, ohne Zugangsdaten, ohne ? und #; http:// nur zu 127.0.0.1, localhost "
+                                 f"oder [::1]. Pflicht bei VIBEMIND_SPRACHE_ERKENNUNG={DIENST}.")
+    return text
+
+
+def _dienst_modell(text: str, *, pflicht: bool) -> str:
+    if not text and not pflicht:
+        return ""
+    if not _DIENST_MODELL.fullmatch(text):
+        raise EinstellungsFehler("VIBEMIND_SPRACHE_DIENST_MODELL: erlaubt sind bis zu 64 Buchstaben, Ziffern, Punkt, "
+                                 "Unterstrich und Bindestrich, vorne ein Buchstabe oder eine Ziffer. "
+                                 f"Pflicht bei VIBEMIND_SPRACHE_ERKENNUNG={DIENST}.")
+    return text
+
+
+def _dienst_schluessel_datei(text: str) -> Path | None:
+    """Nur der Pfad. Die Datei liest erst der Erkenner, je Satz: So wirkt ein neuer Schlüssel ohne Neustart."""
+    if not text:
+        return None
+    if not Path(text).is_absolute():
+        raise EinstellungsFehler("VIBEMIND_SPRACHE_DIENST_SCHLUESSEL_FILE: erlaubt ist ein voller Pfad zu einer Datei.")
+    return Path(text)
+
+
+def _dienst_frist(text: str) -> float:
+    try:
+        sekunden = float(text)
+    except ValueError:
+        sekunden = math.nan
+    if not 0.5 <= sekunden <= 10:        # auch nan und unendlich fallen hier durch
+        raise EinstellungsFehler("VIBEMIND_SPRACHE_DIENST_FRIST: erlaubt sind 0.5 bis 10 Sekunden, etwa 3.")
+    return sekunden
 
 
 def schluessel_lesen(schluessel: str, datei: str) -> str:

@@ -2465,7 +2465,7 @@ def test_die_zeile_nennt_messwerte_und_zeiten(mit_protokoll):
     b = mit_protokoll(bedenkzeit_s=1.5, warten=warten)
     b.erkenner.tor.zu()
     b.klient.tore["auftrag"].zu()
-    b.sprich(Erkannt(SATZ, "de", -0.25, 0.125, geraten="en", anteil=0.5, dauer_s=2.0, durchgaenge=2))
+    b.sprich(Erkannt(SATZ, "de", -0.25, 0.125, geraten="en", anteil=0.5, dauer_s=2.0, durchgaenge=2, ort="dienst"))
     assert b.erkenner.tor.da.wait(5)
     b.jetzt += 2
     b.erkenner.tor.auf()
@@ -2478,8 +2478,16 @@ def test_die_zeile_nennt_messwerte_und_zeiten(mit_protokoll):
     del zeile["zeit"]
     assert zeile == {
         "ton_s": 0.1, "erkennung_s": 2.0, "durchgaenge": 2, "geraten": "en", "anteil": 0.5, "sprache": "de",
-        "sicherheit": -0.25, "kein_ton": 0.125, "spur": "gehirn", "ausgang": "uebergeben", "programm": None,
-        "bis_start_ms": 3500, "seit_loslassen_ms": 3750}
+        "sicherheit": -0.25, "kein_ton": 0.125, "ort": "dienst", "spur": "gehirn", "ausgang": "uebergeben",
+        "programm": None, "bis_start_ms": 3500, "seit_loslassen_ms": 3750}
+
+
+def test_ohne_bekannten_ort_ist_er_in_der_zeile_leer(mit_protokoll):
+    b = mit_protokoll()
+    b.sprich(Erkannt(SATZ, "de", -0.25, 0.125))
+    b.satz_vorbei()
+    (zeile,) = b.zeilen()
+    assert (zeile["ausgang"], zeile["ort"]) == ("uebergeben", None)
 
 
 @pytest.mark.parametrize("satz, ausgang", [

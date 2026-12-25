@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import os
 import signal
 import socket
@@ -24,9 +25,12 @@ from spaces.desktop import aufgaben
 from spaces.desktop.sprache import dienst
 from spaces.desktop.sprache.anzeige import FensterAnzeige, Meldung, StilleAnzeige
 from spaces.desktop.sprache.aufnahme import KeinMikrofon, SounddeviceMikrofon
-from spaces.desktop.sprache.einstellungen import laden
+from spaces.desktop.sprache.dienstform import SCHLUESSEL_KOPF
+from spaces.desktop.sprache.einstellungen import DIENST, laden
 from spaces.desktop.sprache.erkenner import Erkannt
+from spaces.desktop.sprache.erkenner_dienst import DienstErkenner, MitRueckfall
 from spaces.desktop.sprache.schnell import SchnelleSpur
+from spaces.desktop.tests.dienst_attrappe import ANTWORT, PFAD, freier_port, gestartet, nur_dieser_rechner
 
 SATZ = "Öffne den Editor"
 SCHLUESSEL = "erfundener-schluessel-der-sprache-0123456789"
@@ -79,6 +83,28 @@ def angaben(**mehr):
     return replace(laden({"VIBEMIND_SPRACHE_SCHLUESSEL": SCHLUESSEL}), port=0, **mehr)
 
 
+DIENST_SCHLUESSEL = "erfundener-schluessel-des-dienstes-0123456789"
+
+
+def beim_dienst(url: str, schluessel_datei=None, **mehr):
+    """Einstellungen mit der Art ``dienst``; Adresse und Modell sind erfunden, die Adresse zeigt auf die Attrappe."""
+    return angaben(erkennung=DIENST, dienst_url=url, dienst_modell="modell-a", dienst_schluessel_datei=schluessel_datei,
+                   **mehr)
+
+
+@pytest.fixture
+def waechter(monkeypatch):
+    """Jede Verbindung außer zu diesem Rechner lässt den Test scheitern."""
+    yield from nur_dieser_rechner(monkeypatch)
+
+
+@pytest.fixture
+def schluessel_datei(tmp_path):
+    datei = tmp_path / "dienst-schluessel"
+    datei.write_text(DIENST_SCHLUESSEL + "\n", encoding="utf-8")
+    return datei
+
+
 @pytest.fixture(autouse=True)
 def buch(monkeypatch, tmp_path):
     """Ein eigenes Aufgabenbuch: Kein Test liest oder schreibt das echte."""
@@ -96,8 +122,8 @@ def ablauf():
 def starten(ablauf):
     server = []
 
-    def los(**mehr):
-        einer = dienst.server_bauen(angaben(**mehr), ablauf, StilleAnzeige(), Erkenner())
+    def los(einstellungen=None, erkenner=None, **mehr):
+        einer = dienst.server_bauen(einstellungen or angaben(**mehr), ablauf, StilleAnzeige(), erkenner or Erkenner())
         server.append(einer)
         threading.Thread(target=einer.serve_forever, args=(0.01,), daemon=True).start()
         return einer.server_address[1]
@@ -134,8 +160,26 @@ def test_healthz(starten):
     status, text, _ = ruf(starten(), "GET", "/healthz")
     assert (status, json.loads(text)) == (200, {
         "ok": True, "dienst": "desktop-sprache", "mikrofon": False, "erkenner": "nicht geladen", "schluessel": True,
-        "schnell": "aus", "not_aus": False})
+        "schnell": "aus", "not_aus": False, "erkennung": "lokal", "dienst_schluessel": None})
     assert SCHLUESSEL not in text
+
+
+@pytest.mark.parametrize("da", [True, False])
+def test_healthz_nennt_die_art_dienst_und_ob_sein_schluessel_da_ist(starten, waechter, schluessel_datei, da):
+    if not da:
+        schluessel_datei.unlink()
+    einstellungen = beim_dienst(f"http://127.0.0.1:{freier_port()}{PFAD}", schluessel_datei)
+    erkenner = MitRueckfall(DienstErkenner(einstellungen.dienst_url, "modell-a", schluessel_datei, 3.0), Erkenner())
+    status, text, _ = ruf(starten(einstellungen, erkenner), "GET", "/healthz")
+    daten = json.loads(text)
+    assert (status, daten["erkennung"], daten["dienst_schluessel"]) == (200, "dienst", da)
+    assert DIENST_SCHLUESSEL not in text and "modell-a" not in text and PFAD not in text
+
+
+def test_healthz_bei_dienst_auch_ohne_teil_fuer_den_dienst(starten):
+    """Eine Attrappe ohne ``dienst`` bricht die Auskunft nicht; ob ein Schlüssel da ist, weiß dann niemand."""
+    daten = json.loads(ruf(starten(beim_dienst(f"http://127.0.0.1:1{PFAD}")), "GET", "/healthz")[1])
+    assert (daten["erkennung"], daten["dienst_schluessel"]) == ("dienst", None)
 
 
 def test_healthz_nennt_mikrofon_und_fehlenden_schluessel(starten):
@@ -330,6 +374,17 @@ def test_das_protokoll_liegt_wo_die_einstellung_es_will(tmp_path):
     assert [json.loads(z)["ausgang"] for z in datei.read_text(encoding="utf-8").splitlines()] == ["fehler"]
 
 
+def test_vorgabe_ist_lokal_und_baut_den_erkenner_des_pcs(starten):
+    einstellungen = laden({"VIBEMIND_SPRACHE_SCHLUESSEL": SCHLUESSEL})
+    teile = dienst._bauen(replace(einstellungen, port=0))
+    try:
+        assert einstellungen.erkennung == "lokal" and type(teile.erkenner) is dienst.WhisperErkenner
+        daten = json.loads(ruf(starten(replace(einstellungen, port=0), teile.erkenner), "GET", "/healthz")[1])
+        assert (daten["erkennung"], daten["dienst_schluessel"]) == ("lokal", None)
+    finally:
+        teile.ablauf.schliessen()
+
+
 def test_ohne_angabe_schreibt_der_ablauf_kein_protokoll():
     teile = dienst._bauen(angaben())
     try:
@@ -420,6 +475,80 @@ def test_der_erkenner_bekommt_das_eingestellte_geraet(zusammenbau, geraet):
     _, _, teile = zusammenbau
     teile.append(dienst._bauen(angaben(geraet=geraet)))
     assert teile[-1].erkenner._geraet == geraet
+
+
+# --- Erkennen über einen Dienst -------------------------------------------------------------
+
+LOKAL_SATZ = "Öffne Excel"          # was der Erkenner des PCs hört; er darf nie im Log stehen
+
+
+class LokalerErkenner:
+    """Steht für den WhisperErkenner, ohne Modell."""
+
+    def __init__(self, modell, **mehr) -> None:
+        self.gerufen = 0
+
+    def erkenne(self, ton):
+        self.gerufen += 1
+        return Erkannt(LOKAL_SATZ, "de", -0.2, 0.0, ort="prozessor")
+
+    def stand(self) -> str:
+        return "geladen"
+
+
+@pytest.fixture
+def mit_dienst(monkeypatch, zusammenbau, waechter):
+    """``_bauen`` mit der Art ``dienst`` und einem lokalen Erkenner ohne Modell. ``sprich`` gibt die letzte Meldung."""
+    _, _, teile = zusammenbau
+    monkeypatch.setattr(dienst, "WhisperErkenner", LokalerErkenner)
+
+    def bauen(url, schluessel_datei=None):
+        eins = dienst._bauen(beim_dienst(url, schluessel_datei, schnell="trocken"))
+        teile.append(eins)
+        return eins
+
+    def sprich(eins) -> tuple[str, str]:
+        eins.ablauf.verarbeite(np.zeros(1600, dtype="float32"))
+        bis(lambda: not eins.ablauf.offen(), "Ende des Satzes")
+        return eins.ablauf.letzte.art, eins.ablauf.letzte.text
+
+    return bauen, sprich
+
+
+def test_der_schalter_dienst_schickt_den_satz_an_den_dienst(mit_dienst, schluessel_datei, caplog):
+    bauen, sprich = mit_dienst
+    caplog.set_level(logging.DEBUG)
+    with gestartet(antwort={**ANTWORT, "text": "Öffne Word."}) as attrappe:
+        eins = bauen(attrappe.url, schluessel_datei)
+        assert isinstance(eins.erkenner, MitRueckfall) and isinstance(eins.erkenner.dienst, DienstErkenner)
+        assert isinstance(eins.erkenner.lokal, LokalerErkenner)
+        meldung = sprich(eins)
+    assert meldung == ("hinweis", "Trockenlauf: Word öffnen. Nichts ausgeführt.")
+    (anfrage,) = attrappe.anfragen
+    assert (anfrage.pfad, anfrage.koepfe[SCHLUESSEL_KOPF]) == (PFAD, DIENST_SCHLUESSEL)
+    assert eins.erkenner.lokal.gerufen == 0
+    assert not [s for s in caplog.records if s.levelno >= logging.WARNING]
+    assert DIENST_SCHLUESSEL not in caplog.text
+
+
+@pytest.mark.parametrize("fall", ["kein Schlüssel", "kein Dienst"])
+def test_ohne_schluessel_oder_dienst_erkennt_der_pc_ueber_den_ganzen_ablauf(mit_dienst, schluessel_datei, caplog,
+                                                                             capfd, fall):
+    bauen, sprich = mit_dienst
+    caplog.set_level(logging.DEBUG)
+    if fall == "kein Schlüssel":
+        schluessel_datei.unlink()
+    with gestartet() as attrappe:
+        url = attrappe.url if fall == "kein Schlüssel" else f"http://127.0.0.1:{freier_port()}{PFAD}"
+        eins = bauen(url, schluessel_datei)
+        meldung = sprich(eins)
+    assert meldung == ("hinweis", "Trockenlauf: Excel öffnen. Nichts ausgeführt.")
+    assert eins.erkenner.lokal.gerufen == 1 and attrappe.anfragen == []
+    warnungen = [s.getMessage() for s in caplog.records if s.levelno >= logging.WARNING]
+    assert len(warnungen) == 1 and warnungen[0].startswith("Der PC erkennt diesen Satz selbst: ")
+    aus = capfd.readouterr()
+    for geheim in ("Excel", DIENST_SCHLUESSEL, url):
+        assert geheim not in caplog.text + aus.out + aus.err
 
 
 # --- Fenster und Tasten ---------------------------------------------------------------------
@@ -514,7 +643,7 @@ def test_vom_fenster_bleibt_nichts_was_ein_anderer_faden_wegraeumen_koennte(abla
 @pytest.fixture
 def umgebung(monkeypatch, tmp_path):
     for name in ("PORT", "BRAIN_URL", "MODELL", "MIKROFON", "TASTE", "BEDENKZEIT", "SCHLUESSEL", "SCHLUESSEL_FILE",
-                 "SCHNELL"):
+                 "SCHNELL", "ERKENNUNG", "DIENST_URL", "DIENST_MODELL", "DIENST_SCHLUESSEL_FILE", "DIENST_FRIST"):
         monkeypatch.delenv(f"VIBEMIND_SPRACHE_{name}", raising=False)
     monkeypatch.setenv("VIBEMIND_DESKTOP_AUFGABEN_DIR", str(tmp_path))
     monkeypatch.setenv("VIBEMIND_SPRACHE_PROTOKOLL", str(tmp_path / "protokoll.jsonl"))
@@ -562,8 +691,9 @@ def test_der_schluessel_steht_nach_dem_laden_nicht_mehr_in_der_umgebung(umgebung
     assert gesehen == [(SCHLUESSEL, False, "False")]
 
 
-def test_ohne_mikrofon_laeuft_er_und_endet_sauber_bei_strg_c(umgebung, capsys):
-    umgebung.setattr(dienst, "laden", angaben)
+def bis_strg_c(umgebung, einstellungen) -> tuple[list, list]:
+    """Ruft ``main`` mit diesen Einstellungen, fragt ``/healthz`` und ``/stand`` und drückt dann Strg+C."""
+    umgebung.setattr(dienst, "laden", lambda: einstellungen)
     server, gesehen = [], []
     bauen = dienst.server_bauen
 
@@ -586,12 +716,30 @@ def test_ohne_mikrofon_laeuft_er_und_endet_sauber_bei_strg_c(umgebung, capsys):
     helfer.start()
     assert dienst.main([]) == 0
     helfer.join(5)
-    assert gesehen == [{"ok": True, "dienst": "desktop-sprache", "mikrofon": False, "erkenner": "nicht geladen",
-                        "schluessel": True, "schnell": "aus", "not_aus": False}, {"art": "bereit", "offen": False}]
     assert signal.getsignal(signal.SIGINT) is handler
     assert server[0].socket.fileno() == -1
+    return gesehen, server
+
+
+def test_ohne_mikrofon_laeuft_er_und_endet_sauber_bei_strg_c(umgebung, capsys):
+    gesehen, _ = bis_strg_c(umgebung, angaben())
+    assert gesehen == [{"ok": True, "dienst": "desktop-sprache", "mikrofon": False, "erkenner": "nicht geladen",
+                        "schluessel": True, "schnell": "aus", "not_aus": False, "erkennung": "lokal",
+                        "dienst_schluessel": None}, {"art": "bereit", "offen": False}]
     gesagt = capsys.readouterr().err
     assert "Mikrofon aus" in gesagt and "45 Sekunden" in gesagt and SCHLUESSEL not in gesagt
+    assert "PC" not in gesagt          # bei lokal verlässt nichts den PC, also sagt er dazu nichts
+
+
+def test_bei_dienst_sagt_er_beim_start_dass_aufnahmen_den_pc_verlassen(umgebung, waechter, schluessel_datei, capsys):
+    url = f"http://127.0.0.1:{freier_port()}{PFAD}"
+    gesehen, _ = bis_strg_c(umgebung, beim_dienst(url, schluessel_datei))
+    assert (gesehen[0]["erkennung"], gesehen[0]["dienst_schluessel"]) == ("dienst", True)
+    gesagt = capsys.readouterr().err
+    (satz,) = [zeile for zeile in gesagt.splitlines() if "verlässt den PC" in zeile or "verlassen den PC" in zeile]
+    assert "Dienst" in satz
+    for geheim in (url, PFAD, "127.0.0.1:" + url.split(":")[2].split("/")[0], "modell-a", DIENST_SCHLUESSEL):
+        assert geheim not in gesagt
 
 
 class Mikrofon:

@@ -3,7 +3,9 @@
 Wege, nur an diesem Rechner und nie aus einer Webseite:
 
 * ``GET  /healthz``  läuft er, nimmt er auf, steht das Modell, gibt es einen Schlüssel, wie steht die schnelle Spur
-                     (``aus``, ``trocken``, ``an``), liegt der Not-Aus (``null``: nicht lesbar)
+                     (``aus``, ``trocken``, ``an``), liegt der Not-Aus (``null``: nicht lesbar), wo wird erkannt
+                     (``erkennung``: ``lokal`` oder ``dienst``) und liegt der Schlüssel für den Dienst
+                     (``dienst_schluessel``; ``null`` bei ``lokal``). Adresse und Modell des Dienstes nennt er nicht.
 * ``GET  /stand``    die Art der letzten Meldung und ob noch etwas offen ist, nie ihr Text
 * ``POST /stopp``    anhalten, wie per Zuruf
 
@@ -19,6 +21,9 @@ immer.
 
 Fällt die Anzeige aus, sagt der Dienst es, und nichts Gesprochenes startet mehr (``Ablauf.anzeige_ausgefallen``).
 Zweimal Esc wirkt weiter, denn ein übergebener Auftrag kann noch laufen.
+
+Bei ``VIBEMIND_SPRACHE_ERKENNUNG=dienst`` verlässt jede Aufnahme den PC; das sagt er beim Start. Kommt vom Dienst
+nichts Brauchbares, erkennt der PC den Satz selbst (``erkenner_dienst.MitRueckfall``).
 
 Ungetestet: der Betrieb mit echtem Mikrofon, Fenster und Tasten. Die Tests setzen dafür Attrappen ein.
 """
@@ -45,8 +50,9 @@ from spaces.desktop.app_start import PROGRAMME
 from .ablauf import Ablauf
 from .anzeige import AnzeigeFehler, FensterAnzeige, StilleAnzeige
 from .aufnahme import KeinMikrofon, SounddeviceMikrofon
-from .einstellungen import AUS, Einstellungen, EinstellungsFehler, laden
+from .einstellungen import AUS, DIENST, Einstellungen, EinstellungsFehler, laden
 from .erkenner import Erkenner, WhisperErkenner
+from .erkenner_dienst import DienstErkenner, MitRueckfall
 from .protokoll import Protokoll
 from .schnell import SchnelleSpur
 from .taste import TAKT_S, TastenWaechter, windows_tasten
@@ -134,6 +140,14 @@ def _not_aus_liegt() -> bool | None:
         return None
 
 
+def _dienst_schluessel(einstellungen: Einstellungen, erkenner: Erkenner) -> bool | None:
+    """``None`` bei ``lokal``, und wenn der Erkenner keinen Teil für den Dienst hat: Dann weiß es niemand."""
+    if einstellungen.erkennung != DIENST:
+        return None
+    da = getattr(getattr(erkenner, "dienst", None), "schluessel_da", None)
+    return bool(da()) if callable(da) else None
+
+
 def server_bauen(einstellungen: Einstellungen, ablauf: Ablauf, anzeige: StilleAnzeige | FensterAnzeige,
                  erkenner: Erkenner) -> ThreadingHTTPServer:
     """Bindet den Port, bedient aber noch nicht. ``OSError``, wenn er belegt ist.
@@ -143,7 +157,8 @@ def server_bauen(einstellungen: Einstellungen, ablauf: Ablauf, anzeige: StilleAn
     def healthz() -> dict[str, Any]:
         return {"ok": True, "dienst": "desktop-sprache", "mikrofon": einstellungen.mikrofon and not ablauf.blind,
                 "erkenner": erkenner.stand(), "schluessel": bool(einstellungen.schluessel),
-                "schnell": einstellungen.schnell, "not_aus": _not_aus_liegt()}
+                "schnell": einstellungen.schnell, "not_aus": _not_aus_liegt(), "erkennung": einstellungen.erkennung,
+                "dienst_schluessel": _dienst_schluessel(einstellungen, erkenner)}
 
     def stand() -> dict[str, Any]:
         # Ohne Text: Diesen Weg kann jedes Programm am Rechner rufen, und in der Meldung steht der gesprochene Satz.
@@ -212,7 +227,7 @@ def _mit_fenster(anzeige: FensterAnzeige, ablauf: Ablauf, tasten: _Tasten, beend
 
 @dataclass
 class _Teile:
-    erkenner: WhisperErkenner
+    erkenner: Erkenner
     anzeige: StilleAnzeige | FensterAnzeige
     ablauf: Ablauf
     tasten: _Tasten | None
@@ -222,8 +237,13 @@ def _bauen(einstellungen: Einstellungen) -> _Teile:
     """Alle Teile, ohne etwas zu öffnen: kein Mikrofon, kein Fenster, kein Modell, keine Taste."""
     an = einstellungen.mikrofon
     mit_spur = einstellungen.schnell != AUS
-    erkenner = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache,
-                               hinweis=HINWEIS if mit_spur else None, geraet=einstellungen.geraet)
+    lokal = WhisperErkenner(einstellungen.modell, sprache=einstellungen.sprache,
+                            hinweis=HINWEIS if mit_spur else None, geraet=einstellungen.geraet)
+    erkenner: Erkenner = lokal
+    if einstellungen.erkennung == DIENST:      # der PC bleibt da: Er erkennt, wenn der Dienst nicht kann
+        erkenner = MitRueckfall(DienstErkenner(einstellungen.dienst_url, einstellungen.dienst_modell,
+                                               einstellungen.dienst_schluessel_datei, einstellungen.dienst_frist_s),
+                                lokal)
     anzeige = FensterAnzeige() if an else StilleAnzeige()
     protokoll = Protokoll(einstellungen.protokoll) if einstellungen.protokoll is not None else None
     ablauf = Ablauf(erkenner=erkenner, mikrofon=SounddeviceMikrofon() if an else KeinMikrofon(),
@@ -267,6 +287,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     threading.Thread(target=server.serve_forever, args=(_WARTETAKT_S,), name="sprache-http", daemon=True).start()
     _sage(f"Sprachdienst läuft auf http://{ADRESSE}:{server.server_address[1]}, "
           f"Mikrofon {'an' if einstellungen.mikrofon else 'aus'}. Beenden: Strg+C.")
+    if einstellungen.erkennung == DIENST:
+        # Ohne Adresse und Modell: Diese Zeile kann in einem geteilten Fenster stehen.
+        _sage("Erkannt wird über einen Dienst: Jede Aufnahme verlässt den PC. Kann er nicht, erkennt der PC den Satz "
+              "selbst. Zurück: VIBEMIND_SPRACHE_ERKENNUNG=lokal.")
     try:
         if teile.tasten is not None and isinstance(teile.anzeige, FensterAnzeige):
             _mit_fenster(teile.anzeige, teile.ablauf, teile.tasten, lambda: beendet)

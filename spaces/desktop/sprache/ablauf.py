@@ -648,7 +648,8 @@ class Ablauf:
         e = satz.erkannt
         messwerte: dict[str, object] = {} if e is None else {
             "erkennung_s": e.dauer_s, "durchgaenge": e.durchgaenge, "geraten": e.geraten, "anteil": e.anteil,
-            "sprache": e.sprache, "sicherheit": e.sicherheit, "kein_ton": e.kein_ton}
+            "sprache": e.sprache, "sicherheit": e.sicherheit, "kein_ton": e.kein_ton,
+            "ort": e.ort or None}       # leer heißt unbekannt; so fällt die Zeile nicht am festen Code weg
         self._schreiber.reihe_ein(ton_s=satz.ton_s, **messwerte, spur=satz.spur, ausgang=satz.ausgang or "abgebrochen",
                                   programm=satz.programm,
                                   bis_start_ms=seit_loslassen(satz.start), seit_loslassen_ms=seit_loslassen(satz.ende))
