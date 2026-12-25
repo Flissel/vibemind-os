@@ -151,3 +151,13 @@ def test_punkt_trennen_laesst_namen_und_abkuerzungen(text):
 def test_nach_dem_trennen_ist_der_text_nicht_mehr_fremd():
     for text in ("Das war es.Info folgt morgen.", "Mehr auf fremd.Com"):
         assert fa.fremd(fa.punkt_trennen(text, MARKE), MARKE) is False
+
+
+# ---------------------------------------------------------------- Haertung 3/1: Punkt-Segmente und Rueckstrich im Pfad
+
+@pytest.mark.parametrize("pfad", ["/a/../b", "/a/%2e%2e/b", "/a/.%2e/b", "/a/..\\b", "/a/%2E%2E/b", "/a/./b",
+                                  "/a/%252e%252e/b", "/a\\b", "/a/%5cb", "/a/%5Cb", "/a/..", "/a/.."])
+def test_punkt_segmente_und_rueckstrich_sind_fremd(pfad):
+    for vorne in ("https://example.invalid", "example.invalid", "//example.invalid"):
+        assert fa.fremd(f"Mehr: {vorne}{pfad} lesen", MARKE) is True, vorne + pfad
+    assert fa.fremd(f"Mehr: https://example.invalid{pfad}", "https://example.invalid") is True

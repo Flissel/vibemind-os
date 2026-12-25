@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 ENDUNGSDATEI = Path(__file__).with_name("endungen.txt")
 # Vollstaendige Liste der Endungen (Haertung 2/3), internationalisierte in Punycode
@@ -67,12 +67,27 @@ def _zerlegen(adresse: str) -> tuple[str, str, int, str] | None:
     return schema, host, port or 0, teile.path
 
 
+def _unsicher(adresse: str) -> bool:
+    """Haertung 3/1: fail-closed vor jedem Vergleich - Rueckstrich oder ein Pfadsegment "." / "..", jeweils auch
+    prozentkodiert."""
+    dek = adresse
+    for _ in range(3):
+        dek = unquote(dek)
+    if "\\" in dek:
+        return True
+    hinten = re.sub(r"^(?:[a-z][a-z0-9+.-]*:)?//", "", dek, flags=re.IGNORECASE)
+    pfad = re.split(r"[?#]", hinten, maxsplit=1)[0].partition("/")[2]
+    return any(seg in (".", "..") for seg in pfad.split("/"))
+
+
 def _erlaubt(adresse: str, eigen: tuple[str, str, int, str] | None) -> bool:
     """Haertung 2/4: Schema https oder keines, Host gleich, Port gleich. Hat der Link der Marke einen Pfad ausser /,
     muss die Adresse mit diesem Pfad beginnen (Grenze am Pfadsegment), der nackte Host allein ist dann fremd. Ohne
     Pfad sind alle Pfade des Hosts erlaubt."""
+    if eigen is None or not eigen[1] or _unsicher(adresse):
+        return False
     z = _zerlegen(adresse)
-    if z is None or eigen is None or not eigen[1]:
+    if z is None:
         return False
     schema, host, port, pfad = z
     if schema not in ("", "https") or host != eigen[1] or port != eigen[2]:
@@ -158,6 +173,7 @@ def fremd(text: str, link: str = "") -> bool:
     for m in _NACKT.finditer(rest):
         host, schwanz = m.group(1), m.group(2).rstrip(_RAND)
         gleich = eigen is not None and _zerlegen(host) is not None and _zerlegen(host)[1] == eigen[1]
-        if (gleich or _nackter_host(host, schwanz)) and anders(host + schwanz):
+        # ungekuerzt auf Punkt-Segmente pruefen: das Satzzeichen-Kuerzen machte aus "/a/.." sonst "/a"
+        if (gleich or _nackter_host(host, schwanz)) and (anders(host + schwanz) or _unsicher(host + m.group(2))):
             return True
     return False
