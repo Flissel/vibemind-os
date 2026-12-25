@@ -12,7 +12,7 @@ import pytest
 
 from spaces.desktop.app_start import PROGRAMME
 from spaces.desktop.sprache import protokoll as modul
-from spaces.desktop.sprache.protokoll import AUSGAENGE, FELDER, Protokoll
+from spaces.desktop.sprache.protokoll import AUSGAENGE, FELDER, ORTE, Protokoll
 
 GEHEIM = "Kirschbaum"
 UM = 1_700_000_000.25
@@ -31,7 +31,8 @@ def test_eine_zeile_hat_genau_die_festen_felder_und_was_fehlt_ist_null(datei):
     Protokoll(datei, uhr=lambda: UM).schreibe(ausgang="uebergeben", spur="gehirn", ton_s=1.23456, durchgaenge=2)
     (zeile,) = zeilen(datei)
     assert list(zeile) == ["zeit", "ton_s", "erkennung_s", "durchgaenge", "geraten", "anteil", "sprache", "sicherheit",
-                           "kein_ton", "spur", "ausgang", "programm", "bis_start_ms", "seit_loslassen_ms"] == list(FELDER)
+                           "kein_ton", "ort", "spur", "ausgang", "programm", "bis_start_ms",
+                           "seit_loslassen_ms"] == list(FELDER)
     assert {k: w for k, w in zeile.items() if w is not None and k != "zeit"} == {
         "ausgang": "uebergeben", "spur": "gehirn", "ton_s": 1.235, "durchgaenge": 2}
     zeit = datetime.fromisoformat(zeile["zeit"])
@@ -49,6 +50,18 @@ def test_unbekanntes_feld_und_unbekannter_ausgang_werden_nicht_geschrieben(datei
     protokoll.schreibe(ausgang=[GEHEIM], spur="keine")
     protokoll.schreibe(spur="keine")
     assert [z["ausgang"] for z in zeilen(datei)] == ["stopp"]
+    assert GEHEIM not in datei.read_text(encoding="utf-8") + caplog.text
+
+
+def test_der_ort_der_erkennung_nur_mit_festem_code(datei, caplog):
+    """Er sagt je Satz, ob die Aufnahme den PC verlassen hat. Ein freier Text käme so nie hinein."""
+    protokoll = Protokoll(datei)
+    for ort in ("prozessor", "karte", "dienst", None):
+        protokoll.schreibe(ausgang="stopp", spur="keine", ort=ort)
+    protokoll.schreibe(ausgang="stopp", spur="keine", ort=GEHEIM)
+    protokoll.schreibe(ausgang="stopp", spur="keine", ort="")
+    assert [z["ort"] for z in zeilen(datei)] == ["prozessor", "karte", "dienst", None] and list(ORTE) == [
+        "prozessor", "karte", "dienst"]
     assert GEHEIM not in datei.read_text(encoding="utf-8") + caplog.text
 
 

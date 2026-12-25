@@ -213,3 +213,122 @@ def test_die_darstellung_zeigt_den_schluessel_nicht():
     e = laden({"VIBEMIND_SPRACHE_SCHLUESSEL": SCHLUESSEL})
     assert e.schluessel == SCHLUESSEL
     assert SCHLUESSEL not in repr(e) and SCHLUESSEL not in str(e)
+
+
+# --- Erkennen über einen Dienst -------------------------------------------------------------
+
+DIENST_URL = "http://127.0.0.1:8999/v1/sprache-zu-text"
+ZUM_DIENST = {"VIBEMIND_SPRACHE_ERKENNUNG": "dienst", "VIBEMIND_SPRACHE_DIENST_URL": DIENST_URL,
+              "VIBEMIND_SPRACHE_DIENST_MODELL": "modell-a"}
+
+
+def test_vorgabe_ist_der_lokale_erkenner_ohne_dienst():
+    e = laden({})
+    assert (e.erkennung, e.dienst_url, e.dienst_modell, e.dienst_schluessel_datei, e.dienst_frist_s) == (
+        "lokal", "", "", None, 3.0)
+
+
+def test_leere_angaben_zum_dienst_sind_keine_angaben():
+    namen = ("ERKENNUNG", "DIENST_URL", "DIENST_MODELL", "DIENST_SCHLUESSEL_FILE", "DIENST_FRIST")
+    assert laden({f"VIBEMIND_SPRACHE_{n}": " " for n in namen}) == laden({})
+
+
+def test_der_schalter_waehlt_den_dienst(tmp_path):
+    datei = tmp_path / "schluessel"
+    e = laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_DIENST_SCHLUESSEL_FILE": f" {datei} ",
+               "VIBEMIND_SPRACHE_DIENST_FRIST": "2.5"})
+    assert (e.erkennung, e.dienst_url, e.dienst_modell, e.dienst_schluessel_datei, e.dienst_frist_s) == (
+        "dienst", DIENST_URL, "modell-a", datei, 2.5)
+    assert list(tmp_path.iterdir()) == []           # gelesen wird die Datei erst beim Satz, und sie darf fehlen
+
+
+@pytest.mark.parametrize("wert", ["Dienst", "an", "1", "lokal,dienst", "fern"])
+def test_erkennung_schlecht_und_die_meldung_nennt_den_wert_nicht(wert):
+    with pytest.raises(EinstellungsFehler) as fehler:
+        laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_ERKENNUNG": wert})
+    assert str(fehler.value) == "VIBEMIND_SPRACHE_ERKENNUNG: erlaubt sind lokal, dienst."
+
+
+@pytest.mark.parametrize("wert", [
+    "https://dienst.example.invalid/v1/sprache-zu-text", "https://dienst.example.invalid:8443/a", "https://203.0.113.1/a",
+    "http://127.0.0.1:8999/v1/sprache-zu-text", "http://localhost:1/a", "http://[::1]:65535/a/b_c.d~e-f",
+    "http://127.0.0.1/a",
+])
+def test_dienst_url_gut(wert):
+    assert laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_DIENST_URL": wert}).dienst_url == wert
+
+
+@pytest.mark.parametrize("wert", [
+    "http://dienst.example.invalid/a", "http://192.0.2.7/a", "ftp://dienst.example.invalid/a",
+    "https://dienst.example.invalid", "https://dienst.example.invalid:8443", "dienst.example.invalid/a",
+    "https://nutzer:geheim@dienst.example.invalid/a", "https://geheim@dienst.example.invalid/a",
+    "https://dienst.example.invalid/a?geheim=1", "https://dienst.example.invalid/a#geheim",
+    "https://dienst.example.invalid/a/geheim b", "https://dienst.example.invalid/geheim\n/x",
+    "https://dienst.example.invalid:0/a", "https://dienst.example.invalid:65536/a", "https://dienst.example.invalid:/a",
+    "https://-geheim.example.invalid/a", "https://dienst..invalid/geheim", "http://localhost.geheim.invalid/a",
+    "https:///geheim", "HTTPS://dienst.example.invalid/geheim",
+])
+def test_dienst_url_schlecht_und_die_meldung_nennt_sie_nicht(wert):
+    with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_DIENST_URL") as fehler:
+        laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_DIENST_URL": wert})
+    assert "geheim" not in str(fehler.value) and "example" not in str(fehler.value)
+
+
+def test_auch_beim_lokalen_erkenner_wird_eine_angegebene_adresse_geprueft():
+    with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_DIENST_URL"):
+        laden({"VIBEMIND_SPRACHE_DIENST_URL": "http://192.0.2.7/a"})
+    assert laden({"VIBEMIND_SPRACHE_DIENST_URL": DIENST_URL}).erkennung == "lokal"
+
+
+@pytest.mark.parametrize("wert", ["modell-a", "a", "Modell_2.5-b", "x" * 64])
+def test_dienst_modell_gut(wert):
+    assert laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_DIENST_MODELL": wert}).dienst_modell == wert
+
+
+@pytest.mark.parametrize("wert", ["-geheim", ".geheim", "geheim modell", "geheim/modell", "geheim?", "x" * 65,
+                                  "geheim\nb", "gehéim"])
+def test_dienst_modell_schlecht_und_die_meldung_nennt_es_nicht(wert):
+    for umgebung in (ZUM_DIENST, {}):           # auch beim lokalen Erkenner, wenn angegeben
+        with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_DIENST_MODELL") as fehler:
+            laden({**umgebung, "VIBEMIND_SPRACHE_DIENST_MODELL": wert})
+        assert "geheim" not in str(fehler.value) and "x" * 65 not in str(fehler.value)
+
+
+@pytest.mark.parametrize("fehlt, name", [("VIBEMIND_SPRACHE_DIENST_URL", "VIBEMIND_SPRACHE_DIENST_URL"),
+                                         ("VIBEMIND_SPRACHE_DIENST_MODELL", "VIBEMIND_SPRACHE_DIENST_MODELL")])
+def test_mit_dienst_sind_adresse_und_modell_pflicht(fehlt, name):
+    with pytest.raises(EinstellungsFehler, match=name):
+        laden({k: w for k, w in ZUM_DIENST.items() if k != fehlt})
+
+
+@pytest.mark.parametrize("wert", ["geheim.txt", "ordner/geheim.txt", "."])
+def test_schluesseldatei_des_dienstes_nur_als_voller_pfad(wert):
+    with pytest.raises(EinstellungsFehler, match="VIBEMIND_SPRACHE_DIENST_SCHLUESSEL_FILE") as fehler:
+        laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_DIENST_SCHLUESSEL_FILE": wert})
+    assert "geheim" not in str(fehler.value)
+
+
+def test_schluesseldatei_des_dienstes_darf_fehlen(tmp_path):
+    assert laden(ZUM_DIENST).dienst_schluessel_datei is None
+    fehlt = tmp_path / "fehlt"
+    assert laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_DIENST_SCHLUESSEL_FILE": str(fehlt)}).dienst_schluessel_datei == fehlt
+
+
+def test_die_schluesseldatei_des_dienstes_wird_beim_lesen_nicht_geoeffnet(tmp_path, caplog):
+    datei = tmp_path / "schluessel"
+    datei.write_text("geheim-" + "s" * 40, encoding="utf-8")
+    with caplog.at_level(logging.DEBUG):
+        e = laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_DIENST_SCHLUESSEL_FILE": str(datei)})
+    assert "geheim" not in repr(e) + str(e) + caplog.text
+
+
+@pytest.mark.parametrize("wert, sekunden", [("0.5", 0.5), ("3", 3.0), (" 10 ", 10.0)])
+def test_frist_des_dienstes_gut(wert, sekunden):
+    assert laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_DIENST_FRIST": wert}).dienst_frist_s == sekunden
+
+
+@pytest.mark.parametrize("wert", ["0.4", "0", "10.1", "-1", "nan", "inf", "1,5", "lang"])
+def test_frist_des_dienstes_schlecht(wert):
+    with pytest.raises(EinstellungsFehler) as fehler:
+        laden({**ZUM_DIENST, "VIBEMIND_SPRACHE_DIENST_FRIST": wert})
+    assert str(fehler.value) == "VIBEMIND_SPRACHE_DIENST_FRIST: erlaubt sind 0.5 bis 10 Sekunden, etwa 3."

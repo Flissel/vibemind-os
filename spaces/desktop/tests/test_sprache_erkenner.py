@@ -161,7 +161,30 @@ def test_das_erkannte_nennt_vermutung_durchgaenge_und_dauer_ohne_das_laden(antei
 
 def test_ohne_messung_gelten_die_vorgaben():
     erkannt = Erkannt("Hallo", "de", -0.2, 0.0)
-    assert (erkannt.geraten, erkannt.anteil, erkannt.dauer_s, erkannt.durchgaenge) == ("", 0.0, 0.0, 1)
+    assert (erkannt.geraten, erkannt.anteil, erkannt.dauer_s, erkannt.durchgaenge, erkannt.ort) == ("", 0.0, 0.0, 1, "")
+
+
+class KartenModell(Modell):
+    """Ein Modell, das auch auf die Karte kann; das Holen und Parken dort zählt hier nicht."""
+
+    def __init__(self, *abschnitte, **angaben):
+        super().__init__(*abschnitte, **angaben)
+        self.model, self.model_is_loaded = self, True
+
+    def load_model(self):
+        self.model_is_loaded = True
+
+    def unload_model(self, *, to_cpu):
+        self.model_is_loaded = False
+
+
+@pytest.mark.parametrize("geraet, frei, ort", [("prozessor", 9000, "prozessor"), ("automatisch", 9000, "karte"),
+                                               ("automatisch", 0, "prozessor")])
+def test_das_erkannte_nennt_den_ort_an_dem_es_erkannt_wurde(geraet, frei, ort):
+    """So zeigt das Protokoll je Satz, ob die Aufnahme den PC verlassen hat."""
+    modell = KartenModell(abschnitt(" Hallo"))
+    erkannt = WhisperErkenner("small", geraet=geraet, fabrik=modell.fabrik, frei=lambda: frei).erkenne(TON)
+    assert (erkannt.text, erkannt.ort) == ("Hallo", ort)
 
 
 def test_sicherheit_wiegt_nach_dauer_und_kein_ton_ist_das_hoechste():

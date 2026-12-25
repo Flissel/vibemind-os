@@ -1,7 +1,7 @@
 """Protokoll des Sprachdienstes: je Satz eine Zeile JSON mit Zeiten und Ausgang, nie der Satz.
 
-Geschrieben werden nur die festen Felder, und ``spur``, ``ausgang`` und ``programm`` nur mit einem festen Code. Ein
-unbekanntes Feld fällt weg; mit einem unbekannten Code entsteht keine Zeile.
+Geschrieben werden nur die festen Felder, und ``spur``, ``ausgang``, ``programm`` und ``ort`` nur mit einem festen
+Code. Ein unbekanntes Feld fällt weg; mit einem unbekannten Code entsteht keine Zeile.
 
 Über der Grenze wird die Datei umbenannt (``protokoll.jsonl.1``) und ersetzt die ältere: Es bleiben höchstens zwei.
 
@@ -28,7 +28,8 @@ from spaces.desktop.app_start import PROGRAMME
 LOG = logging.getLogger("desktop.sprache.protokoll")
 
 FELDER = ("zeit", "ton_s", "erkennung_s", "durchgaenge", "geraten", "anteil", "sprache", "sicherheit", "kein_ton",
-          "spur", "ausgang", "programm", "bis_start_ms", "seit_loslassen_ms")
+          "ort", "spur", "ausgang", "programm", "bis_start_ms", "seit_loslassen_ms")
+ORTE = ("prozessor", "karte", "dienst")     # wo erkannt wurde; nur bei ``dienst`` hat die Aufnahme den PC verlassen
 SPUREN = ("schnell", "gehirn", "keine")
 AUSGAENGE = (
     "stopp", "bericht", "nichts_verstanden", "kein_ton", "unsicher", "floskel", "zu_lang", "abgebrochen", "uebergeben",
@@ -50,7 +51,8 @@ class Protokoll:
         """Wirft nie. Was fehlt, wird ``null``. ``zeit`` in Sekunden seit 1970, ohne Angabe: jetzt."""
         try:
             if (werte.get("ausgang") not in AUSGAENGE or werte.get("spur") not in SPUREN
-                    or werte.get("programm") not in (None, *PROGRAMME)):
+                    or werte.get("programm") not in (None, *PROGRAMME)
+                    or werte.get("ort") not in (None, *ORTE)):
                 LOG.warning("Protokoll: unbekannter Code, keine Zeile geschrieben")
                 return
             sekunden = self._uhr() if zeit is None else zeit

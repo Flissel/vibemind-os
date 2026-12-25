@@ -79,6 +79,11 @@ Alle kommen aus der Umgebung. Ein falscher Wert beendet den Start mit einem Satz
 | `VIBEMIND_SPRACHE_SCHNELL` | `aus` | `aus`, `trocken` oder `an` ([schnelle Spur](#schnelle-spur)) |
 | `VIBEMIND_SPRACHE_GERAET` | `prozessor` | `prozessor`, `grafikkarte` oder `automatisch` ([Grafikkarte](#grafikkarte)) |
 | `VIBEMIND_SPRACHE_PROTOKOLL` | `%LOCALAPPDATA%\VibeMind\desktop-sprache\protokoll.jsonl` | `aus` oder ein voller Pfad zu einer Datei ([Protokoll](#protokoll)) |
+| `VIBEMIND_SPRACHE_ERKENNUNG` | `lokal` | `lokal` oder `dienst` ([über einen Dienst](#erkennen-über-einen-dienst)) |
+| `VIBEMIND_SPRACHE_DIENST_URL` | leer | `https://` mit Rechnername und Pfad, ohne Zugangsdaten, `?` und `#`; `http://` nur zu `127.0.0.1`, `localhost` oder `[::1]`. Pflicht bei `dienst` |
+| `VIBEMIND_SPRACHE_DIENST_MODELL` | leer | bis zu 64 Buchstaben, Ziffern, `.`, `_` und `-`. Pflicht bei `dienst` |
+| `VIBEMIND_SPRACHE_DIENST_SCHLUESSEL_FILE` | leer | voller Pfad zur Datei mit dem Schlüssel des Dienstes; fehlt sie, erkennt der PC selbst |
+| `VIBEMIND_SPRACHE_DIENST_FRIST` | `3` | 0.5 bis 10 Sekunden, mit Punkt: so lange wartet ein Satz auf den Dienst |
 
 Dazu `HF_HOME` für das Modell und `VIBEMIND_DESKTOP_AUFGABEN_DIR` für den Aufgaben-Ordner.
 
@@ -117,6 +122,28 @@ Nötig sind ein Treiber von NVIDIA und die Bibliotheken von CUDA 12. Hier kommen
 beim Start selbst lädt. Fehlen sie, erkennt der Prozessor.
 
 Auf dem Prozessor rechnet die Erkennung mit höchstens 8 Fäden, egal was `OMP_NUM_THREADS` sagt.
+
+### Erkennen über einen Dienst
+
+Ohne Angabe erkennt der PC selbst (`lokal`), und keine Aufnahme verlässt ihn. Mit `VIBEMIND_SPRACHE_ERKENNUNG=dienst`
+schickt der Sprachdienst jeden Satz an die Adresse aus `VIBEMIND_SPRACHE_DIENST_URL`. Beim Start sagt er das in einem
+Satz. Den PC verlassen dann je Satz:
+
+- die Aufnahme des Satzes als 16-Bit-PCM (16 kHz, mono)
+- der Name des Modells aus `VIBEMIND_SPRACHE_DIENST_MODELL`
+- der Schlüssel aus der Datei, nur im Kopf der Anfrage
+
+Der Schlüssel wird je Satz aus seiner Datei gelesen; ein neuer wirkt also ohne Neustart. Er steht nie im Log, in
+`/healthz` oder in einer Meldung. `/healthz` nennt `erkennung` und mit `dienst_schluessel`, ob die Datei einen brauchbaren
+Schlüssel hat (`null` bei `lokal`), aber weder Adresse noch Modell.
+
+Der PC erkennt den Satz selbst, wenn der Schlüssel fehlt, der Dienst nicht erreichbar ist, die Frist abläuft, er mit
+einem Fehler antwortet, umleitet oder Unlesbares schickt. Dann steht je Satz eine Warnung mit dem Grund im
+PowerShell-Fenster, nie der Satz. Der Filter für Hintergrundgeräusch gilt für beide Arten gleich. Wer gerechnet hat, nennt
+`ort=` in der Zeile mit Messwerten und im [Protokoll](#protokoll): `prozessor`, `karte` oder `dienst`.
+
+Zurück: `VIBEMIND_SPRACHE_ERKENNUNG=lokal` setzen oder die Angabe entfernen und den Dienst neu starten. Einschalten,
+Schlüsseldatei und Messen stehen in `docs/operations/2026-12-25-sprache-erkennen-ueber-dienst.md`.
 
 ### Welche Sprechtaste
 
@@ -449,6 +476,7 @@ Programms. Damit lässt sich nachsehen, wie lange etwas dauert und woran es sche
 | `ton_s` | Länge der Aufnahme in Sekunden |
 | `erkennung_s`, `durchgaenge` | Dauer der Erkennung ohne das Laden des Modells; 2 Durchgänge heißt: noch einmal in der bevorzugten Sprache |
 | `geraten`, `anteil` | welche Sprache das Modell zuerst vermutet hat und wie sicher, 0 bis 1 |
+| `ort` | wer erkannt hat: `prozessor`, `karte` oder `dienst` ([über einen Dienst](#erkennen-über-einen-dienst)) |
 | `sprache`, `sicherheit`, `kein_ton` | geltende Sprache; 0 ist sicher, je kleiner, desto unsicherer; 0 bis 1, 1 heißt: Da spricht niemand |
 | `spur` | `schnell`, `gehirn` oder `keine` |
 | `ausgang` | siehe unten |
@@ -480,6 +508,8 @@ Was nicht zutrifft oder nicht gemessen wurde, ist `null`. `bis_start_ms` ist auc
 
 - **Im Arbeitsspeicher:** der Ton bis zur Erkennung; danach der Satz und die letzte Meldung, bis eine neue kommt oder
   der Dienst endet.
+- **Bei einem Dienst:** Nur mit `VIBEMIND_SPRACHE_ERKENNUNG=dienst` verlässt jede Aufnahme den PC, samt Modellname und
+  Schlüssel ([was genau](#erkennen-über-einen-dienst)).
 - **Auf der Platte:** Der Sprachdienst schreibt keinen Ton, keinen Satz und keinen Schlüssel, auch nicht ins Log. Dort stehen
   nur Fehlerarten und Messwerte der Erkennung. Diese Dateien legt er an:
   - `protokoll.jsonl` und `protokoll.jsonl.1`, das [Protokoll](#protokoll)
@@ -651,6 +681,7 @@ geprüft sind:
 - der Dauerbetrieb: Speicher, Ruhezustand, Bildschirmsperre
 - die schnelle Spur an echtem Windows: In den Tests startet eine Attrappe die Programme
 - der Namenshinweis an echten Aufnahmen: ob er hilft und ob der Erkenner damit bei Stille Namen erfindet
+- das Erkennen über einen echten Dienst: Die Tests sprechen nur mit einer Attrappe auf diesem Rechner
 - die Sperre im Aufgaben-Ordner außerhalb von Windows: Dafür gibt es einen eigenen Zweig, und unter Windows läuft er auch in
   den Tests nicht
 
