@@ -1,7 +1,7 @@
 # Vorbild-Übernahme: ausgewählte Videos laden, vermessen, ansehen und daraus Anleitungen schreiben (Entwurf, 25.12.2026)
 
-Stand: Entwurf der Koordination, vom Betreiber noch nicht freigegeben. Nichts davon ist gebaut. Ein Prüfer hat ihn gegen
-den Code gelesen; seine Funde sind eingearbeitet.
+Stand: Vom Betreiber am 25.12.2026 freigegeben. Stufe 1 ist gebaut und zweimal unabhängig gegen den Code geprüft; die
+Funde sind behoben. Ausgerollt ist nichts, der Schalter steht auf aus. Stufe 2 ist nicht gebaut.
 
 ## Absicht
 
