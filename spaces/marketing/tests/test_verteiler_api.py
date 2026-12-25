@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from spaces.marketing.api import medien_mandant, server, verteiler
+from spaces.marketing.claw import kanaele
 from spaces.marketing.sync import _db
 from spaces.marketing.tests.test_bilder_api import FalschePsql
 from spaces.marketing.tests.test_pult_api import FalscheDB
@@ -500,7 +501,7 @@ def test_stuecke_teaser_nur_freigegeben_nach_stichtag(db, c, nur):
     assert "i.art = 'newsletter'" in sql and "i.status = 'freigegeben'" in sql
     assert "f.fassung = i.freigegebene_fassung" in sql
     assert "i.entschieden_am > '2026-12-24T00:00:00+01:00'::timestamptz" in sql
-    assert "i.mandant IN ('marke-a')" in sql and "ORDER BY i.entschieden_am" in sql
+    assert "i.mandant IN ('marke-a')" in sql and "i.entschieden_am, i.id LIMIT" in sql
 
 
 def test_stuecke_teaser_ohne_stichtag_leer(db, monkeypatch):
@@ -677,3 +678,43 @@ def test_aufraeumen_schalter_aus_und_schluessel(db, c, monkeypatch):
     monkeypatch.setenv("MARKETING_VERTEILER", "aus")
     assert c.post("/api/verteiler/arbeiter/aufraeumen", headers=B).json() == {"ok": False, "grund": "aus"}
     assert db.sql == []
+
+
+# ---------------------------------------------------------------- Behebungsrunde 1: kein Aushungern
+
+@pytest.mark.parametrize("art,kopf", [
+    ("teaser", "i"), ("bildbeitrag", "i"), ("reel", "v"), ("auftrag", "a"), ("textbeitrag", "p")])
+def test_stuecke_laesst_verteilte_stuecke_schon_in_der_abfrage_weg(db, c, nur, monkeypatch, art, kopf):
+    """Ein Stueck, das auf jedem passenden Kanal der Marke einen Versandauftrag mit seiner quelle hat, faellt schon
+    in der Abfrage weg (sonst belegen zehn verteilte die zehn Plaetze und das elfte kommt nie); unberuehrte Stuecke
+    kommen zuerst."""
+    nur(art)
+    monkeypatch.setenv("MARKETING_KALENDER", "an")
+    db.antworten = [[]]
+    stuecke(c)
+    sql = db.sql[0]
+    q = f"'verteiler:' || {kopf}.mandant || ':{art}:' || {kopf}.id::text"
+    passend = [k for k in kanaele.ARTEN[art] if k in MARKEN["marke-a"]["kanaele"]]
+    feld = "ARRAY[" + ", ".join(f"'{k}'" for k in passend) + "]::text[]"
+    assert f"CASE {kopf}.mandant WHEN 'marke-a' THEN {feld} ELSE ARRAY[]::text[] END" in sql
+    assert f"x.quelle = {q}" in sql
+    assert f"ORDER BY EXISTS (SELECT 1 FROM marketing.versandauftraege x WHERE x.quelle = {q})" in sql
+
+
+def test_stuecke_einzelnes_stueck_lesen_ohne_ausschluss(db, monkeypatch):
+    """abgeben liest das Stueck einzeln: dort kein Ausschluss (sonst 404 statt schon_da)."""
+    db.antworten = [[]]
+    verteiler.LESER["reel"](IID)
+    assert "unnest(CASE" not in db.sql[0]
+
+
+def test_stuecke_reel_youtube_zu_lang_zaehlt_nicht_als_offen(db, c, nur, monkeypatch):
+    """Ein Kanal, auf den das Medium nachweislich nicht passt (YouTube ueber 180 s), haelt das Stueck nicht in der
+    Liste."""
+    nur("reel")
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(
+        {"marke-a": {"kanaele": ["mastodon_post", "youtube_post"], "link": "https://example.invalid/a"}}))
+    db.antworten = [[]]
+    stuecke(c)
+    assert "CASE w.kanal WHEN 'youtube_post' THEN (v.dauer_s IS NULL OR NOT (v.dauer_s > 0 AND v.dauer_s <= 180))" \
+        in db.sql[0]

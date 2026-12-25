@@ -213,8 +213,38 @@ def _marken_liste(namen) -> str:
     return "(" + ", ".join(lit(n) for n in namen) + ")" if namen else ""
 
 
+def _verteilt(art: str, kopf: str, datei: str | None = None, dauer: str | None = None,
+              namen=None) -> tuple[str, str]:
+    """(Bedingung, Sortierschluessel) fuer die Kandidaten-Abfragen von /stuecke (Behebungsrunde 1).
+    Bedingung: es gibt noch einen passenden Kanal der Marke (Tabelle Art -> Kanaele und Einstellung der Marke), auf
+    dem weder ein Versandauftrag mit der quelle des Stuecks liegt noch - bei Bild und Video - einer mit derselben
+    Datei, und auf den das Medium nicht nachweislich unpassend ist (in SQL sicher pruefbar ist nur die Dauer; die
+    Groesse liegt auf der Platte). So belegen schon verteilte Stuecke nie die KANDIDATEN_MAX Plaetze.
+    Sortierschluessel: Stuecke ohne jeden eigenen Versandauftrag zuerst - Stuecke, die die Bedingung nur wegen einer
+    Groessengrenze nicht verlassen, verdraengen kein unberuehrtes."""
+    q = f"'{QUELLE}:' || {kopf}.mandant || ':{art}:' || {kopf}.id::text"
+    faelle = " ".join(
+        f"WHEN {lit(n)} THEN ARRAY[" + ", ".join(lit(k) for k in kanaele.ARTEN.get(art, ()) if k in m.kanaele)
+        + "]::text[]" for n, m in sorted(marken().items()) if namen is None or n in namen)
+    feld = f"CASE {kopf}.mandant {faelle} ELSE ARRAY[]::text[] END"
+    unpassend = "false"
+    if dauer is not None:
+        grenzen = [(k, kanaele.KANAELE[k].video_dauer_max_s) for k in kanaele.ARTEN.get(art, ())
+                   if kanaele.KANAELE[k].video_dauer_max_s]
+        if grenzen:
+            unpassend = "CASE w.kanal " + " ".join(
+                f"WHEN {lit(k)} THEN ({dauer} IS NULL OR NOT ({dauer} > 0 AND {dauer} <= {int(g)}))"
+                for k, g in grenzen) + " ELSE false END"
+    mit_datei = f" OR x.medien_datei = {datei}" if datei is not None else ""
+    bedingung = (f"EXISTS (SELECT 1 FROM unnest({feld}) AS w(kanal) WHERE NOT ({unpassend}) "
+                 "AND NOT EXISTS (SELECT 1 FROM marketing.versandauftraege x WHERE x.kanal = w.kanal "
+                 f"AND (x.quelle = {q}{mit_datei})))")
+    schluessel = f"EXISTS (SELECT 1 FROM marketing.versandauftraege x WHERE x.quelle = {q})"
+    return bedingung, schluessel
+
+
 def _plan_sql(arten, limit: int, marken_namen, pid: str | None = None, mit_grenze: bool = True,
-              ausser_post_von=(), ohne_inhalt: bool = False) -> str:
+              ausser_post_von=(), ohne_inhalt: bool = False, verteilt: str | None = None) -> str:
     """Faellige Eintraege: Stand geplant/verschoben, Datum heute bis zwei Tage zurueck (Europe/Berlin), Kampagne
     bestaetigt (geplant/laeuft), Marke eingerichtet; mit Tagesgrenze: die Marke hat heute weniger als
     tag_je_marke() Eintraege erledigt; ohne_inhalt: noch kein Inhalt verknuepft (sonst war schon jemand dran).
@@ -238,10 +268,15 @@ def _plan_sql(arten, limit: int, marken_namen, pid: str | None = None, mit_grenz
         bedingungen.append(
             "(SELECT count(*) FROM marketing.kampagnen_plan e WHERE e.mandant = p.mandant AND e.status = 'erledigt' "
             f"AND (e.geaendert_am AT TIME ZONE '{ZONE}')::date = {HEUTE}) < {int(tag_je_marke())}")
+    zuerst = ""
+    if verteilt is not None:
+        bedingung, schluessel = _verteilt(verteilt, "p", namen=set(marken_namen))
+        bedingungen.append(bedingung)
+        zuerst = f"{schluessel}, "
     return ("SELECT p.id::text AS id, p.mandant, p.datum::text AS datum, p.art, p.titel, p.notiz, "
             "p.inhalt::text AS inhalt, k.name AS kampagne, k.kernbotschaft "
             "FROM marketing.kampagnen_plan p JOIN marketing.kampagnen k ON k.id = p.kampagne "
-            "WHERE " + " AND ".join(bedingungen) + f" ORDER BY p.datum, p.erstellt_am LIMIT {int(limit)}")
+            "WHERE " + " AND ".join(bedingungen) + f" ORDER BY {zuerst}p.datum, p.erstellt_am LIMIT {int(limit)}")
 
 
 def _faellig_sql(arten, limit: int) -> str:
@@ -269,7 +304,8 @@ def _textbeitraege(limit: int, pid: str | None = None) -> list[dict]:
     namen = _marken_ohne_bild()
     if not namen:
         return []
-    zeilen = _lesen(lambda: _plan_sql(["post"], limit, namen, pid=pid, mit_grenze=pid is None))
+    zeilen = _lesen(lambda: _plan_sql(["post"], limit, namen, pid=pid, mit_grenze=pid is None,
+                                      verteilt="textbeitrag" if pid is None else None))
     return [_textbeitrag(z) for z in zeilen if isinstance(z, dict) and z.get("id")]
 
 
@@ -337,6 +373,7 @@ def _bildbeitrag_sql(limit: int, kennung: str | None = None) -> str | None:
     if ab is None or not namen:
         return None
     nur = f" AND i.id = {lit(kennung)}::uuid" if kennung is not None else ""
+    nur, zuerst = _ausschluss("bildbeitrag", "i", kennung, nur)
     return ("SELECT i.id::text AS id, i.mandant, p.titel, p.notiz, k.name AS kampagne, k.kernbotschaft, "
             "(SELECT f.bloecke FROM marketing.inhalt_fassungen f WHERE f.inhalt = i.id "
             "ORDER BY f.fassung DESC LIMIT 1) AS bloecke "
@@ -347,7 +384,17 @@ def _bildbeitrag_sql(limit: int, kennung: str | None = None) -> str | None:
             "WHERE i.art = 'post' AND i.status <> 'abgelehnt' AND p.status <> 'abgesagt' "
             "AND k.status IN ('geplant', 'laeuft') AND b.status = 'fertig' "
             f"AND b.geaendert_am > {lit(ab)}::timestamptz AND i.mandant IN {namen}{nur} "
-            f"ORDER BY b.geaendert_am, i.id LIMIT {int(limit)}")
+            f"ORDER BY {zuerst}b.geaendert_am, i.id LIMIT {int(limit)}")
+
+
+def _ausschluss(art: str, kopf: str, kennung: str | None, nur: str, datei: str | None = None,
+                dauer: str | None = None) -> tuple[str, str]:
+    """Nur beim Auflisten (ohne kennung): schon verteilte Stuecke weglassen, unberuehrte zuerst (_verteilt).
+    Einzeln gelesen (abgeben, abgeschlossen) bleibt das Stueck sichtbar."""
+    if kennung is not None:
+        return nur, ""
+    bedingung, schluessel = _verteilt(art, kopf, datei, dauer)
+    return f"{nur} AND {bedingung}", f"{schluessel}, "
 
 
 def _bildbeitrag(z: dict) -> dict | None:
@@ -415,11 +462,12 @@ def _teaser_sql(limit: int, kennung: str | None = None) -> str | None:
     wann, namen = _wann("i.entschieden_am"), _marken_liste(marken())
     if wann is None or not namen:
         return None
+    nur, zuerst = _ausschluss("teaser", "i", kennung, _nur("i.id", kennung))
     return ("SELECT i.id::text AS id, i.mandant, i.titel, f.format, f.felder, f.bloecke, f.seite "
             "FROM marketing.inhalte i "
             "JOIN marketing.inhalt_fassungen f ON f.inhalt = i.id AND f.fassung = i.freigegebene_fassung "
             f"WHERE i.art = 'newsletter' AND i.status = 'freigegeben' AND {wann} AND i.mandant IN {namen}"
-            f"{_nur('i.id', kennung)} ORDER BY i.entschieden_am, i.id LIMIT {int(limit)}")
+            f"{nur} ORDER BY {zuerst}i.entschieden_am, i.id LIMIT {int(limit)}")
 
 
 def _json(wert):
@@ -505,11 +553,12 @@ def _reel_sql(limit: int, kennung: str | None = None) -> str | None:
     wann, namen = _wann("v.geaendert_am"), _marken_liste(marken())
     if wann is None or not namen:
         return None
+    nur, zuerst = _ausschluss("reel", "v", kennung, _nur("v.id", kennung), datei="v.datei", dauer="v.dauer_s")
     return ("SELECT v.id::text AS id, v.mandant, v.titel, v.datei, v.dauer_s, v.briefing "
             "FROM marketing.video_auftraege v "
             "WHERE v.status = 'fertig' AND NOT v.archiviert AND v.datei IS NOT NULL "
-            f"AND NOT (v.briefing ? 'auftrag') AND {wann} AND v.mandant IN {namen}{_nur('v.id', kennung)} "
-            f"ORDER BY v.geaendert_am, v.id LIMIT {int(limit)}")
+            f"AND NOT (v.briefing ? 'auftrag') AND {wann} AND v.mandant IN {namen}{nur} "
+            f"ORDER BY {zuerst}v.geaendert_am, v.id LIMIT {int(limit)}")
 
 
 def _reel(z: dict) -> dict | None:
@@ -552,12 +601,13 @@ def _auftrag_sql(limit: int, kennung: str | None = None) -> str | None:
     wann, namen = _wann("a.geaendert"), _marken_liste(marken())
     if wann is None or not namen:
         return None
+    nur, zuerst = _ausschluss("auftrag", "a", kennung, _nur("a.id", kennung), datei="v.datei", dauer="v.dauer_s")
     return ("SELECT a.id::text AS id, a.mandant, a.von, a.an, a.ergebnis, v.id::text AS video, v.datei, v.dauer_s "
             "FROM auftrag.auftraege a "
             "JOIN marketing.video_auftraege v ON v.id::text = a.ergebnis->>'video' "
             f"WHERE {_EIGENE} AND a.stand = 'erzeugt' AND v.status = 'fertig' AND v.mandant = a.mandant "
-            f"AND {wann} AND a.mandant IN {namen}{_nur('a.id', kennung)} "
-            f"ORDER BY a.geaendert, a.id LIMIT {int(limit)}")
+            f"AND {wann} AND a.mandant IN {namen}{nur} "
+            f"ORDER BY {zuerst}a.geaendert, a.id LIMIT {int(limit)}")
 
 
 def _auftrag(z: dict) -> dict | None:

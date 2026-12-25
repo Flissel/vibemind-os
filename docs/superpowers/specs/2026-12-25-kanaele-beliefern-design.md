@@ -262,7 +262,11 @@ abgebrochene Stücke, Podcast-Folgen. Nur Stücke, die **nach dem Stichtag** fer
    Art, Kennung, Marke, Titel, Ausgangstexte, Medium (Name, Art, Größe, Dauer, hochkant), `zeigt_person`, Link,
    Schlagworte der Marke und die Liste der **noch offenen** Kanäle. Die API rechnet die Liste aus Tabelle,
    Einstellung der Marke, schon vorhandenen Aufträgen und Medium. Ist der Schalter aus oder fehlt der Stichtag,
-   kommt eine leere Liste.
+   kommt eine leere Liste. **Behebungsrunde:** Schon verteilte Stücke (jeder passende Kanal der Marke hat einen
+   Auftrag mit der `quelle` des Stücks oder, bei Bild und Video, mit derselben Datei) fallen schon in der Abfrage
+   weg, sonst belegten zehn verteilte Stücke die zehn Plätze je Art und das elfte käme nie. In SQL sicher prüfbar
+   ist nur die Dauer (YouTube bis 180 s); die Größe liegt auf der Platte. Darum kommen Stücke ohne jeden eigenen
+   Auftrag zuerst: ein Stück, das nur wegen einer Größengrenze in der Liste bleibt, verdrängt kein unberührtes.
 2. Der Arbeiter fragt das Modell **einmal** über die Tür :8117 nach den Texten für alle offenen Kanäle (JSON je
    Kanal: `nachricht`, bei devto und YouTube `betreff`). Ist die Antwort unbrauchbar, fragt er einmal neu
    (wie `auftrag_arbeiter._antwort`). Fehlt danach ein Kanal, ist ein Text zu lang oder antwortet die Tür gar nicht

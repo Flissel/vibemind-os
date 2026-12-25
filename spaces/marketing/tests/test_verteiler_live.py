@@ -310,3 +310,23 @@ def test_live_bildbeitrag_ist_kein_newsletter(pg, api, monkeypatch):
            f"FROM marketing.inhalt_fassungen WHERE inhalt = '{post}' AND fassung = 1;")
     r = api.post(f"/api/pult/inhalte/{nl}/einreichen", json={"von": "betreiber"}, headers=kopf)
     assert r.status_code == 200 and r.json() == {"status": "eingereicht", "fassung": 1}, r.text
+
+
+# ---------------------------------------------------------------- Behebungsrunde 1
+
+def test_live_elftes_reel_kommt_dran(pg, api, monkeypatch):
+    """Zehn Reels sind verteilt (ihr einziger passender Kanal hat einen Auftrag), das elfte noch nicht: es wird
+    angeboten, die zehn nicht mehr."""
+    _nur(monkeypatch, "reel")
+    ids = [f"{0xb0000000 + n:08x}-7777-7777-7777-777777777777" for n in range(11)]
+    for vid in ids:
+        datei = f"vid-{vid[:8]}-live.mp4"
+        pg.roh(_video_sql(vid, datei, BRIEFING, "Reel"))
+        _ablegen(api.ordner, datei)
+        medien_mandant.zuordnen([datei], "marke_a")
+    for vid in ids[:10]:
+        r = api.post("/api/verteiler/arbeiter/abgeben", json={"art": "reel", "kennung": vid, "kanal": "mastodon_post",
+                                                             "nachricht": f"Text {vid}", "betreff": "Reel"})
+        assert r.json()["ok"] is True, r.json()
+    angeboten = [s["kennung"] for s in api.get("/api/verteiler/arbeiter/stuecke?limit=10").json()["stuecke"]]
+    assert ids[10] in angeboten and not set(ids[:10]) & set(angeboten)
