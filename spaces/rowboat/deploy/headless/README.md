@@ -515,7 +515,8 @@ nicht betroffen.
 Zweck: zweimal am Tag viel gesehene Kurzvideos (YouTube Shorts) zu den Themen jeder Marke finden. Der Dienst sucht und
 filtert, eine Hintergrund-Aufgabe der Zentrale beurteilt die Kandidaten, der Dienst schreibt je Marke eine Seite
 `knowledge/Vorbilder/<kurzname>.md`. Der Betreiber wählt im Chat aus („Nimm Nummer 12 als Vorbild“, Skill
-`skills/vorbilder/`). **Der Dienst lädt nie ein Video herunter, und eine Auswahl ist kein Ja dazu.** Entwurf:
+`skills/vorbilder/`). **Der Dienst lädt nie ein Video herunter; die Auswahl ist das Ja, dass der PC genau dieses eine
+Video lädt, vermisst und die Kopie löscht** (Stand: `knowledge/Vorbilder/Uebernahme-Stand.md`). Entwurf:
 `docs/superpowers/specs/2026-12-22-vorbilder-suche-design.md`.
 
 MCP-Server `rowboat-vorbilder` (Streamable HTTP, `http://127.0.0.1:8161/mcp`, nur Loopback). Außer `GET /health` braucht jede
