@@ -11,7 +11,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 import numpy as np
 
@@ -233,6 +233,31 @@ class WissensIndex:
             if pfad in gesehen:
                 continue
             gesehen.add(pfad)
+            treffer.append(Treffer(pfad, ueberschrift, text, float(punkte[int(i)])))
+            if len(treffer) >= anzahl:
+                break
+        return treffer
+
+    def suchen_abschnitte(self, vektor: list[float], anzahl: int,
+                          erlaubt: Callable[[str], bool] | None = None) -> list[Treffer]:
+        """Wie ``suchen``, aber jeder Abschnitt zaehlt einzeln; ``erlaubt`` filtert nach Datei."""
+        frage = np.asarray(vektor, dtype=np.float32)
+        if frage.shape != (self.dim,):
+            raise ValueError(f"Frage-Vektor mit Form {frage.shape} statt ({self.dim},)")
+        laenge = float(np.linalg.norm(frage))
+        if laenge > 0:
+            frage = frage / laenge
+        with self._sperre:
+            self._matrix_laden()
+            matrix, zeilen = self._matrix, self._zeilen
+        if not zeilen or anzahl <= 0:
+            return []
+        punkte = matrix @ frage
+        treffer: list[Treffer] = []
+        for i in np.argsort(-punkte, kind="stable"):
+            pfad, ueberschrift, text = zeilen[int(i)]
+            if erlaubt is not None and not erlaubt(pfad):
+                continue
             treffer.append(Treffer(pfad, ueberschrift, text, float(punkte[int(i)])))
             if len(treffer) >= anzahl:
                 break

@@ -16,6 +16,7 @@ from typing import Any, Callable
 from .einbetten import Einbetter, EingabeAbgelehnt, PcNichtErreichbar
 from .index import WissensIndex
 from .indexer import datei_pfad, bestand_scannen
+from .lokal import Nachsortierer, nachsortieren
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,8 @@ MIN_STICHWORT_S = 0.5
 MAX_AUSZUG = 300
 MAX_ANZAHL = 20
 STICHWORT_ERGAENZUNG = 3
+# Zeit fuer das Nachsortieren ab Beginn der Anfrage; danach bleibt die Reihenfolge der Suche.
+SORTIER_FRIST_S = 12.0
 
 _STOPPWOERTER = frozenset("""
 aber alle allem allen aller alles als also auch auf aus bei beim bin bis bist dann das dass dem den der
@@ -126,8 +129,11 @@ def stichwort_suchen(wurzel: Path, frage: str, anzahl: int, nur: set[str] | None
 
 
 def _bedeutungs_treffer(index: WissensIndex, vektor: list[float], anzahl: int,
-                        aktuell: set[str], reserve: int) -> list[dict]:
-    """Index-Treffer nur fuer Dateien, deren eingebettete Fassung der Datei auf der Platte entspricht."""
+                        aktuell: set[str], reserve: int, inhalte: list[str] | None = None) -> list[dict]:
+    """Index-Treffer nur fuer Dateien, deren eingebettete Fassung der Datei auf der Platte entspricht.
+
+    ``inhalte`` nimmt je Treffer den ganzen Abschnittstext auf (fuer das Nachsortieren).
+    """
     treffer = []
     for t in index.suchen(vektor, anzahl + reserve):
         if t.pfad not in aktuell:
@@ -137,6 +143,8 @@ def _bedeutungs_treffer(index: WissensIndex, vektor: list[float], anzahl: int,
         treffer.append({"pfad": f"knowledge/{t.pfad}", "titel": PurePosixPath(t.pfad).stem,
                         "abschnitt": t.ueberschrift, "auszug": _kuerzen(inhalt),
                         "punkte": round(t.punkte, 4), "quelle": "bedeutung"})
+        if inhalte is not None:
+            inhalte.append(inhalt)
         if len(treffer) >= anzahl:
             break
     return treffer
@@ -147,7 +155,9 @@ def _hinweise(*teile: str | None) -> str | None:
     return " ".join(gesetzt) if gesetzt else None
 
 
-def wissen_suchen(frage: str, anzahl: int, index: WissensIndex, wurzel: Path, einbetter: Einbetter) -> dict:
+def wissen_suchen(frage: str, anzahl: int, index: WissensIndex, wurzel: Path, einbetter: Einbetter,
+                  nachsortierer: Nachsortierer | None = None, kandidaten: int = 20) -> dict:
+    """``nachsortierer`` ordnet die besten ``kandidaten`` Treffer neu (noetig bei kleinem Einbett-Modell)."""
     start = time.monotonic()
     frage = (frage or "").strip()
     if not frage:
@@ -187,7 +197,14 @@ def wissen_suchen(frage: str, anzahl: int, index: WissensIndex, wurzel: Path, ei
     dateien = index.dateien()
     fertig = {p for p, d in dateien.items() if d.status == "fertig"}
     aktuell = {p for p in fertig if bestand.get(p) == (dateien[p].groesse, dateien[p].mtime)}
-    treffer = _bedeutungs_treffer(index, vektor, anzahl, aktuell, reserve=len(fertig - aktuell))
+    reserve = len(fertig - aktuell)
+    if nachsortierer is None:
+        treffer = _bedeutungs_treffer(index, vektor, anzahl, aktuell, reserve)
+    else:
+        inhalte: list[str] = []
+        auswahl = _bedeutungs_treffer(index, vektor, max(anzahl, kandidaten), aktuell, reserve, inhalte)
+        folge, _ = nachsortieren(nachsortierer, frage, inhalte, frist=start + SORTIER_FRIST_S)
+        treffer = [auswahl[k] for k in folge[:anzahl]]
     nicht_eingebettet = set(bestand) - aktuell
     hinweis = None
     if nicht_eingebettet:
@@ -199,9 +216,13 @@ def wissen_suchen(frage: str, anzahl: int, index: WissensIndex, wurzel: Path, ei
     return {"modus": "bedeutung", "hinweis": hinweis, "treffer": treffer, "stand": stand}
 
 
-def wissen_stand(index: WissensIndex, einbetter_url: str,
+def wissen_stand(index: WissensIndex, einbetter_url: str | None,
                  oeffner: Callable[..., Any] = urllib.request.urlopen) -> dict:
+    """``einbetter_url`` ist None, wenn der Dienst selbst einbettet; dann ist ``pc_erreichbar`` None."""
     st = index.stand()
+    if einbetter_url is None:
+        return {"fertig": st.fertig, "offen": st.offen, "fehler": st.fehler, "abschnitte": st.abschnitte,
+                "modell": st.modell, "pc_erreichbar": None, "letzte_runde": index.lesen("letzte_runde")}
     try:
         with oeffner(f"{einbetter_url.rstrip('/')}/api/version", timeout=2) as antwort:
             erreichbar = getattr(antwort, "status", 200) == 200
