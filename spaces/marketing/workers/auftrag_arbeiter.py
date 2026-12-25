@@ -320,7 +320,15 @@ def _kanaltext(st: dict, k: dict, modell: dict[str, dict]) -> tuple[str, str] | 
     """(nachricht, betreff) fuer einen Kanal: Modelltext oder Ersatz, danach abgeschlossen (Hausstil, Link,
     Schlagworte, KI-Zeile). None ohne Ausgangstext."""
     kanal, mit = k["kanal"], k.get("mit_medium") is True
-    roh = modell.get(kanal) or kanaele.ersatz(kanal, st.get("texte") or {}, mit)
+    roh = modell.get(kanal)
+    if not roh:
+        roh = kanaele.ersatz(kanal, st.get("texte") or {}, mit)
+        # Beim eigenen Reel-Auftrag sind die Ausgangstexte selbst Modellausgabe (Beitragstexte): dieselbe Pruefung
+        # wie fuer die Kanaltexte; faellt der Ersatz durch, gilt der Kanal als ohne Ausgangstext
+        if roh and st.get("art") == "auftrag" and (
+                auftrag_texte.fremd(roh["nachricht"], str(st.get("link") or ""))
+                or auftrag_texte.fremd(roh.get("betreff") or "", str(st.get("link") or ""))):
+            roh = None
     if not roh:
         return None
     grenze = kanaele.grenze(kanal, mit)

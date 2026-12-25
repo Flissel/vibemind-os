@@ -13,6 +13,10 @@ DAUER_MIN, DAUER_MAX, DAUER_VORGABE = 15, 60, 30
 WOERTER_JE_SEKUNDE = 2.5
 _URL = re.compile(r"(?:https?://|www\.)[^\s<>\"']+", re.IGNORECASE)
 _ERWAEHNUNG = re.compile(r"\B@[A-Za-z0-9_]")     # @name, nicht die Mitte einer Mail-Adresse
+_MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# Adresse ohne Schema mit Pfad (bit.ly/abc, t.me/kanal): letzte Stufe aus Buchstaben, dann ein Pfad. "z.B.",
+# "Node.js" oder "9.5/10" treffen das nicht.
+_NACKT = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}/\S+")
 _BLOCK = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
@@ -167,11 +171,22 @@ def kanaltexte_prompt(stueck: dict, marke: str) -> tuple[str, str]:
     return system, "\n\n".join(teile)
 
 
-def _fremd(text: str, link: str) -> bool:
-    """Eine URL, die nicht der Link der Marke ist, oder eine @-Erwaehnung: so etwas schleust das Modell nie ein."""
-    if _ERWAEHNUNG.search(text):
+def fremd(text: str, link: str = "") -> bool:
+    """Eine URL, die nicht der Link der Marke ist, eine Adresse ohne Schema mit Pfad (ausser dem Link der Marke ohne
+    Schema), eine E-Mail-Adresse oder eine @-Erwaehnung: so etwas schleust das Modell nie ein."""
+    if not text:
+        return False
+    if _ERWAEHNUNG.search(text) or _MAIL.search(text):
         return True
-    return any(u.rstrip(".,;:!?)]}") != link for u in _URL.findall(text))
+    rand = ".,;:!?)]}"
+    if any(u.rstrip(rand) != link for u in _URL.findall(text)):
+        return True
+    ohne_schema = re.sub(r"^https?://(?:www\.)?", "", link, flags=re.IGNORECASE) if link else ""
+    rest = _URL.sub(" ", text)                       # Links mit Schema sind oben geprueft
+    return any(n.rstrip(rand) != ohne_schema for n in _NACKT.findall(rest))
+
+
+_fremd = fremd
 
 
 def kanaltexte_lesen(antwort: str, kanaele: list[dict], link: str = "") -> dict[str, dict]:

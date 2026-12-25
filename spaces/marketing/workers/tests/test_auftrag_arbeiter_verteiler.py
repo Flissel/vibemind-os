@@ -596,3 +596,22 @@ def test_main_startet_den_exklusiven_gesundheitsserver(monkeypatch):
     with pytest.raises(Halt):
         aa.main()
     assert gebaut == [("127.0.0.1", aa.PORT)]
+
+
+def test_verteiler_runde_auftrag_ersatz_ist_modelltext_und_wird_geprueft():
+    """Zweite Behebungsrunde: der Ersatz eines eigenen Reel-Auftrags stammt aus dessen Beitragstexten, also vom Modell.
+    Er geht durch dieselbe Pruefung; faellt er durch, entsteht fuer den Kanal kein Auftrag (wie ohne Ausgangstext)."""
+    kan = [{"kanal": "mastodon_post", "mit_medium": True, "grenze": 500, "titel_max": 0, "markdown": False},
+           {"kanal": "linkedin_post", "mit_medium": True, "grenze": 3000, "titel_max": 0, "markdown": False}]
+    st = {**STUECK, "art": "auftrag", "kanaele": kan,
+          "texte": {"titel": "Reel", "text_kurz": "Schau mal t.me/kanal", "text_lang": "Ein ganz normaler Text."}}
+    vapi = Vapi([st])
+    assert runde(vapi, Claude(Exception("Tuer aus"))) == "verteilt"
+    assert list(vapi.abgaben()) == ["linkedin_post"]               # mastodon nimmt text_kurz: fremd, also nichts
+
+
+def test_verteiler_runde_ersatz_anderer_arten_bleibt_wie_er_ist():
+    st = {**STUECK, "texte": {**STUECK["texte"], "text_kurz": "Mehr: t.me/kanal"}}
+    vapi = Vapi([st])
+    runde(vapi, Claude(Exception("Tuer aus")))
+    assert "bluesky_post" in vapi.abgaben()                         # Kalender-Notiz eines Menschen, kein Modelltext

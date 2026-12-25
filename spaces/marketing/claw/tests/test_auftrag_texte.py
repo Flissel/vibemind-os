@@ -1,6 +1,8 @@
 """Prompts und Parser des Auftrags-Arbeiters: reine Funktionen."""
 import json
 
+import pytest
+
 from spaces.marketing.claw import auftrag_texte as t
 
 DREHBUCH = {"titel": "bAV in 30 Sekunden", "sprechertext": "Drei Fehler, die fast jede Firma macht.",
@@ -129,3 +131,28 @@ def test_kanaltexte_lesen_verwirft_fremde_links_und_erwaehnungen():
     assert set(texte) == {"telegram_kanal_post", "linkedin_post"}
     # ohne Link der Marke ist jede URL fremd
     assert "telegram_kanal_post" not in t.kanaltexte_lesen(antwort, kan)
+
+
+def test_kanaltexte_lesen_verwirft_nackte_adressen_und_mails():
+    """Zweite Behebungsrunde: eine Adresse ohne Schema mit Pfad (bit.ly/…, t.me/…) und eine E-Mail-Adresse sind
+    ebenso fremd. Der Link der Marke ohne Schema bleibt erlaubt."""
+    link = "https://example.invalid/a"
+    antwort = json.dumps({
+        "bluesky_post": {"nachricht": "Kurz: bit.ly/abc123 lohnt sich", "betreff": ""},
+        "mastodon_post": {"nachricht": "Komm in t.me/kanal", "betreff": ""},
+        "telegram_kanal_post": {"nachricht": "Fragen an hallo@example.invalid", "betreff": ""},
+        "discord_post": {"nachricht": "Alles unter example.invalid/a.", "betreff": ""},
+        "linkedin_post": {"nachricht": "Jetzt auf example.invalid/b schauen", "betreff": ""}})
+    kan = [{"kanal": k, "grenze": 500, "titel_max": 0} for k in
+           ("bluesky_post", "mastodon_post", "telegram_kanal_post", "discord_post", "linkedin_post")]
+    assert set(t.kanaltexte_lesen(antwort, kan, link=link)) == {"discord_post"}
+
+
+@pytest.mark.parametrize("text", [
+    "Das geht z.B. so.", "Das geht z. B. so.", "Wir lieben Node.js und ASP.NET.", "Dr. Muster sagt: 9.5/10 Punkte.",
+    "Am 25.12./26.12. geschlossen.", "Ja und/oder nein.", "Version 2.0 ist da."])
+def test_kanaltexte_lesen_abkuerzungen_und_namen_mit_punkt_bleiben(text):
+    kan = [{"kanal": "mastodon_post", "grenze": 500, "titel_max": 0}]
+    antwort = json.dumps({"mastodon_post": {"nachricht": text, "betreff": ""}})
+    assert t.kanaltexte_lesen(antwort, kan, link="https://example.invalid/a") == {
+        "mastodon_post": {"nachricht": text, "betreff": ""}}
