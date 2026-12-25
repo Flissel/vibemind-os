@@ -118,6 +118,27 @@ Feld, das das Modell nicht überschreiben kann)?
   nur aus der Web-Oberfläche. Teil 2 und Teil 4 warten, bis ein Weg gefunden ist. Eine Prüfung,
   die sich auf eine Angabe des Modells verlässt, ist keine.
 
+Stand des Nachlesens (25.12., an einer älteren lokalen Fassung des Gateways und an dessen Doku,
+nicht an der eingesetzten Fassung geprüft):
+
+- Von sich aus gibt das Gateway bei einem Werkzeug-Aufruf nichts zur Sitzung mit; der
+  Werkzeug-Server bekommt nur Name und Argumente. Feste Kopfzeilen gelten für alle Sitzungen.
+- Es gibt eine Einhängestelle vor jedem Werkzeug-Aufruf (`before_tool_call`). Sie kennt den
+  Sitzungsschlüssel, der bei getrennten Sitzungen je Absender aus Kanal und Absender besteht, und
+  kann Argumente überschreiben oder den Aufruf sperren. Das ist der Weg für den Versuch: ein
+  kleines Plugin setzt bei jedem Sales-Werkzeug ein festes Feld `bediener` und sperrt unbekannte
+  Absender; was das Modell in dieses Feld schreibt, zählt nicht.
+- Getrennte Agenten je Absender helfen nicht, weil die Werkzeug-Server für alle Agenten gleich
+  eingestellt sind. Der Umweg über den Posteingang („letzte Nachricht vor N Sekunden") bricht bei
+  zwei Mitgliedern gleichzeitig und bei Telegram.
+- Der Versuch muss an der eingesetzten Fassung zeigen: Die Einhängestelle greift auch bei den
+  Werkzeugen des Sales-Servers, der Absender stimmt bei zwei Handys gleichzeitig, das
+  überschriebene Feld kommt an, ein unbekannter Absender wird gesperrt, und bei Zeitüberschreitung
+  läuft kein Aufruf daran vorbei.
+- Zusätzlich offen: Der Werkzeug-Server nimmt heute Aufrufe aus seinem ganzen Netz ohne Anmeldung
+  an. Damit das Feld `bediener` etwas wert ist, darf nur das Gateway ihn erreichen, oder das Feld
+  wird mit einem Schlüssel gezeichnet, den der Agent nicht lesen kann.
+
 ### Teil 1: Teams und Kanäle im Zugangsdienst
 
 Neue Tabellen in einer Migration `003`, mit Rückweg-Datei:
