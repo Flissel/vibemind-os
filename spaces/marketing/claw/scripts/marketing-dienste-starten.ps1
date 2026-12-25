@@ -201,7 +201,7 @@ $Dienste = @(
         Args = @('-u', '-m', 'spaces.marketing.workers.auftrag_arbeiter')
         Cwd  = $OsRoot
         Env  = @{}
-        Was  = 'Auftrags-Arbeiter (Auftragsbuch: Drehbuch + Reel + Beitragstexte, fragt Claude ueber den Shim :8117)'
+        Was  = 'Auftrags-Arbeiter (Auftragsbuch: Drehbuch + Reel + Beitragstexte, fragt Claude ueber den Shim :8117), dazu Verteiler und Kalender, beide per Schalter an der API'
     },
     @{
         # Telegram (20.10.2026): eigene Modell-Tuer mit eigenem Budget-Namen, damit der Telegram-Assistent
