@@ -918,8 +918,9 @@ def _newsletter_auftrag(z: dict) -> str:
 @router.post("/kalender/{pid}/newsletter")
 def kalender_newsletter(pid: str, x_bild_key: str | None = Header(None)):
     """Eintrag newsletter -> neuer Entwurf aus der Vorlage der Marke, Eintrag erledigt und verknuepft, dann eine
-    Chat-Runde. Verknuepft wird VOR der Chat-Runde (Sicherung: kampagnen_plan.inhalt IS NULL), damit ein
-    Neustart nie einen zweiten Entwurf anlegt. Einreichen macht /kalender/einreichen, freigeben nur ein Mensch."""
+    Chat-Runde. Anlegen und Verknuepfen sind EINE Anweisung (Sicherung: kampagnen_plan.inhalt IS NULL, unter
+    FOR UPDATE): scheitert das Verknuepfen, gibt es auch keinen Entwurf, und ein Neustart legt nie einen zweiten an.
+    Einreichen macht /kalender/einreichen, freigeben nur ein Mensch."""
     _bild_schluessel(x_bild_key)
     if not kalender_an():
         return _nein("aus")
@@ -933,20 +934,27 @@ def kalender_newsletter(pid: str, x_bild_key: str | None = Header(None)):
     if not m.newsletter_vorlage:
         return _nein("keine_vorlage")
     marke, alt = str(z["mandant"]), str(z.get("notiz") or "")
+    neu = notiz_mit(alt, VERMERK_AUSGEFUEHRT.format(datum=_datum_heute()))
+    feld = lit(neu) if neu is not None else "NULL"
+
+    def verknuepfen(ausdruck: str) -> str:
+        """Den Eintrag sperren, den Entwurf NUR fuer einen noch unverknuepften Eintrag anlegen und im selben Zug
+        verknuepfen. Kein passender Eintrag -> nichts angelegt (id NULL)."""
+        return ("WITH p AS (SELECT p.id FROM marketing.kampagnen_plan p WHERE "
+                f"p.id = {lit(pid)}::uuid AND p.inhalt IS NULL AND p.status IN ('geplant', 'verschoben') "
+                f"AND p.notiz = {lit(alt)} FOR UPDATE), "
+                f"n AS (SELECT {ausdruck} AS id FROM p), "
+                f"s AS (SELECT marketing.plan_aendern(p.id, 'erledigt', NULL, NULL, {feld}, n.id) AS s FROM p, n) "
+                "SELECT (SELECT n.id::text FROM n) AS id, (SELECT s.s FROM s) AS s")
     try:
-        i = _pult.newsletter_anlegen(m.newsletter_vorlage, str(z.get("titel") or "").strip(), marke)
+        i = _pult.newsletter_anlegen(m.newsletter_vorlage, str(z.get("titel") or "").strip(), marke,
+                                     verknuepfen=verknuepfen)
     except HTTPException as e:
         if e.status_code not in (409, 422):
             raise
         return _nein("keine_vorlage")                        # Vorlage fehlt, ist nicht freigegeben oder passt nicht
-    neu = notiz_mit(alt, VERMERK_AUSGEFUEHRT.format(datum=_datum_heute()))
-    feld = lit(neu) if neu is not None else "NULL"
-    zeile = _schreiben(lambda:
-        "SELECT CASE WHEN p.inhalt IS NULL AND p.status IN ('geplant', 'verschoben') "
-        f"AND p.notiz = {lit(alt)} THEN marketing.plan_aendern(p.id, 'erledigt', NULL, NULL, {feld}, "
-        f"{lit(i)}::uuid) END AS s FROM marketing.kampagnen_plan p WHERE p.id = {lit(pid)}::uuid")
-    if not zeile.get("s"):
-        return _nein("schon_da")                             # inzwischen verknuepft; der neue Entwurf bleibt liegen
+    if i is None:
+        return _nein("schon_da")                             # inzwischen verknuepft oder geaendert: nichts angelegt
     _chat._chat_senden(i, _newsletter_auftrag(z), {"von": "kalender", "plan": pid})
     return {"ok": True, "inhalt": i}
 

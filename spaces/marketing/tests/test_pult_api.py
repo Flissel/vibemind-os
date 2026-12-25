@@ -1955,3 +1955,19 @@ def test_versand_bildbeitrag_nie(db, c):
     r = c.get(f"/api/pult/inhalte/{IID}/versand", headers=H)
     assert r.status_code == 422 and r.json()["detail"] == "Versand gibt es nur fuer Newsletter"
     assert "i.art" in db.sql[0]
+
+
+
+def test_newsletter_anlegen_mit_verknuepfen_eine_anweisung(db, monkeypatch):
+    """Behebungsrunde 6: newsletter_anlegen nimmt eine Huelle, die das Anlegen und das Verknuepfen zu EINER Anweisung
+    macht; legt sie nichts an (id NULL), liefert es None."""
+    monkeypatch.setattr(pult, "_vorlage_fuellen", lambda b, m, laden: ({"root": {}}, None))
+    monkeypatch.setattr(pult, "_laden_lesen", lambda m: {})
+    monkeypatch.setattr(pult, "_mandant", lambda m: m)
+    db.antworten = [[{"format": "bloecke", "bloecke": {}, "nur_collagen": False}], [{"id": None}]]
+    huelle = lambda ausdruck: f"SELECT (SELECT {ausdruck} WHERE false) AS id"         # noqa: E731
+    assert pult.newsletter_anlegen("herbst-vorlage", "Brief", "marke-a", verknuepfen=huelle) is None
+    assert db.sql[1].startswith("SELECT (SELECT marketing.pult_inhalt_aus_vorlage('herbst-vorlage', 'Brief'")
+    assert len(db.sql) == 2
+    db.antworten = [[{"format": "bloecke", "bloecke": {}, "nur_collagen": False}], [{"id": IID}]]
+    assert pult.newsletter_anlegen("herbst-vorlage", "Brief", "marke-a", verknuepfen=huelle) == IID

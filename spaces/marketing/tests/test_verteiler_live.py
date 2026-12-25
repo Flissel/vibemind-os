@@ -164,6 +164,68 @@ def test_live_kalender_vermerk_und_faellig(pg, api):
     assert pid not in ids                                       # nicht automatisch: verdraengt niemanden mehr
 
 
+def _probe_anlegen(pg, dok: str) -> None:
+    """Steht im Wegwerf-Postgres fuer pult_inhalt_aus_vorlage: ein SQL-Ausdruck, der Inhalt und Fassung 1 anlegt
+    und die Kennung liefert - so laeuft das echte Verknuepfen (eine Anweisung) um ihn herum."""
+    pg.roh("CREATE OR REPLACE FUNCTION public.probe_nl_anlegen(p_titel text, p_mandant text) RETURNS uuid "
+           "LANGUAGE plpgsql AS $f$ DECLARE v uuid; BEGIN "
+           "INSERT INTO marketing.inhalte (mandant, art, titel) VALUES (p_mandant, 'newsletter', p_titel) "
+           "RETURNING id INTO v; "
+           "INSERT INTO marketing.inhalt_fassungen (inhalt, fassung, felder, layout, layout_fassung, urheber, format, "
+           "bloecke) VALUES (v, 1, '{\"betreff\":\"Brief\",\"vorschautext\":\"\"}', 'dunkel', "
+           "(SELECT fassung FROM marketing.layout_vorlagen WHERE name = 'dunkel'), 'agent', 'bloecke', "
+           f"'{dok}'::jsonb); RETURN v; END $f$;")
+
+
+def _anlegen_ueber_huelle(v, vorlage_soll: str, marke_soll: str, vorher=None, ersetzen=None):
+    """newsletter_anlegen wie im Pult, nur mit dem Probe-Ausdruck: die Huelle der Kalender-Ausfuehrung baut daraus
+    EINE Anweisung, die ueber _schreiben laeuft."""
+    def anlegen(vorlage, titel, mandant, verknuepfen=None):
+        assert (vorlage, mandant) == (vorlage_soll, marke_soll) and verknuepfen is not None
+        if vorher:
+            vorher()
+        sql = verknuepfen(f"public.probe_nl_anlegen({v.lit(titel)}, {v.lit(mandant)})")
+        zeile = v._pult._schreiben(lambda: ersetzen(sql) if ersetzen else sql)
+        return None if zeile.get("id") is None else str(zeile["id"])
+    return anlegen
+
+
+def test_live_kalender_newsletter_ohne_verknuepfen_kein_entwurf(pg, api, monkeypatch):
+    """Behebungsrunde 6: aendert sich der Eintrag zwischen Lesen und Anlegen oder scheitert das Verknuepfen, legt die
+    eine Anweisung keinen Entwurf an - der naechste Takt findet also nie einen verwaisten Entwurf vor."""
+    from spaces.marketing.api import verteiler as v
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(
+        {"marke_a": {"kanaele": ["bluesky_post"], "newsletter_vorlage": "probe-vorlage"}}))
+    dok = json.dumps(kanaele.bildbeitrag_dokument("Brief sechs", "Alles neu.", "1:1")).replace("'", "''")
+    _probe_anlegen(pg, dok)
+    pg.roh(_eintrag("Brief sechs", art="newsletter", notiz="Erste Notiz"))
+    pid = _pid(pg, "Brief sechs")
+    anzahl = f"SELECT count(*) FROM marketing.inhalte WHERE titel = 'Brief sechs';"
+    # 1) jemand aendert die Notiz, waehrend der Takt anlegt: nichts angelegt, Eintrag unberuehrt
+    monkeypatch.setattr(v._pult, "newsletter_anlegen", _anlegen_ueber_huelle(
+        v, "probe-vorlage", "marke_a",
+        vorher=lambda: pg.roh(f"UPDATE marketing.kampagnen_plan SET notiz = 'Zweite Notiz' WHERE id = '{pid}';")))
+    assert api.post(f"/api/verteiler/arbeiter/kalender/{pid}/newsletter").json() == {"ok": False, "grund": "schon_da"}
+    assert pg.roh(anzahl).strip() == "0"
+    assert pg.roh(f"SELECT status || '|' || coalesce(inhalt::text, '-') FROM marketing.kampagnen_plan "
+                  f"WHERE id = '{pid}';").strip() == "geplant|-"
+    # 2) das Verknuepfen scheitert in der Datenbank: auch der Entwurf ist weg (eine Anweisung, eine Transaktion)
+    pg.roh("CREATE OR REPLACE FUNCTION public.probe_kaputt(uuid, text, date, text, text, uuid) RETURNS text "
+           "LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'Verknuepfen gescheitert'; END $f$;")
+    monkeypatch.setattr(v._pult, "newsletter_anlegen", _anlegen_ueber_huelle(
+        v, "probe-vorlage", "marke_a", ersetzen=lambda sql: sql.replace("marketing.plan_aendern(", "public.probe_kaputt(")))
+    try:
+        api.post(f"/api/verteiler/arbeiter/kalender/{pid}/newsletter")
+    except Exception:  # noqa: BLE001 - nur der Zustand danach zaehlt
+        pass
+    assert pg.roh(anzahl).strip() == "0"
+    # 3) danach ein heiler Takt: genau ein Entwurf, verknuepft
+    monkeypatch.setattr(v._pult, "newsletter_anlegen", _anlegen_ueber_huelle(v, "probe-vorlage", "marke_a"))
+    r = api.post(f"/api/verteiler/arbeiter/kalender/{pid}/newsletter").json()
+    assert r["ok"] is True and pg.roh(anzahl).strip() == "1"
+    assert pg.roh(f"SELECT inhalt FROM marketing.kampagnen_plan WHERE id = '{pid}';").strip() == r["inhalt"]
+
+
 def test_live_kalender_newsletter_verknuepft_und_reicht_nach_der_runde_ein(pg, api, monkeypatch):
     from spaces.marketing.api import verteiler as v
     monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(
@@ -172,16 +234,8 @@ def test_live_kalender_newsletter_verknuepft_und_reicht_nach_der_runde_ein(pg, a
     pid = _pid(pg, "Brief live")
     dok = json.dumps(kanaele.bildbeitrag_dokument("Brief live", "Alles neu.", "1:1")).replace("'", "''")
 
-    def anlegen(vorlage, titel, mandant):                       # wie pult_inhalt_aus_vorlage: Inhalt + Fassung 1
-        assert (vorlage, mandant) == ("probe-vorlage", "marke_a")
-        pg.roh(f"INSERT INTO marketing.inhalte (mandant, art, titel) VALUES ('{mandant}', 'newsletter', '{titel}');")
-        i = pg.roh(f"SELECT id FROM marketing.inhalte WHERE titel = '{titel}' AND art = 'newsletter';").strip()
-        pg.roh("INSERT INTO marketing.inhalt_fassungen (inhalt, fassung, felder, layout, layout_fassung, urheber, "
-               f"format, bloecke) VALUES ('{i}', 1, '{{\"betreff\":\"Brief\",\"vorschautext\":\"\"}}', 'dunkel', "
-               "(SELECT fassung FROM marketing.layout_vorlagen WHERE name = 'dunkel'), 'agent', 'bloecke', "
-               f"'{dok}'::jsonb);")
-        return i
-    monkeypatch.setattr(v._pult, "newsletter_anlegen", anlegen)
+    _probe_anlegen(pg, dok)
+    monkeypatch.setattr(v._pult, "newsletter_anlegen", _anlegen_ueber_huelle(v, "probe-vorlage", "marke_a"))
     r = api.post(f"/api/verteiler/arbeiter/kalender/{pid}/newsletter").json()
     assert r["ok"] is True
     i = r["inhalt"]

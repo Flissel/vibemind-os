@@ -392,13 +392,23 @@ def test_kalender_video_unbekannte_kennung_404(db, c, bestellen):
     assert kal(c, "video", pid="kein-uuid").status_code == 404 and db.sql == []
 
 
+class _Liste(list):
+    ergebnis = None
+    sql = None
+
+
 @pytest.fixture
 def nl(monkeypatch):
     """newsletter_anlegen und _chat_senden ohne DB; merkt sich die Aufrufe."""
-    aufrufe = []
+    aufrufe = _Liste()
     monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(MARKEN6))
-    monkeypatch.setattr(verteiler._pult, "newsletter_anlegen",
-                        lambda vorlage, titel, mandant: aufrufe.append(("anlegen", vorlage, titel, mandant)) or IID)
+    aufrufe.ergebnis = IID                                 # None: die eine Anweisung hat nichts angelegt
+
+    def anlegen(vorlage, titel, mandant, verknuepfen=None):
+        aufrufe.append(("anlegen", vorlage, titel, mandant))
+        aufrufe.sql = verknuepfen("marketing.pult_inhalt_aus_vorlage(X)") if verknuepfen else None
+        return aufrufe.ergebnis
+    monkeypatch.setattr(verteiler._pult, "newsletter_anlegen", anlegen)
     monkeypatch.setattr(verteiler._chat, "_chat_senden",
                         lambda i, nachricht, kontext: aufrufe.append(("chat", i, nachricht, kontext)) or
                         {"auftrag": "x", "status": "offen"})
@@ -413,7 +423,7 @@ def test_kalender_newsletter_ohne_vorlage(db, c, nl, monkeypatch):
 
 
 def test_kalender_newsletter_vorlage_fehlt_in_der_db(db, c, monkeypatch, nl):
-    def kaputt(*a):
+    def kaputt(*a, **k):
         raise verteiler.HTTPException(422, "Vorlage herbst-vorlage gibt es nicht oder sie ist nicht freigegeben")
     monkeypatch.setattr(verteiler._pult, "newsletter_anlegen", kaputt)
     db.antworten = [[NL_ZEILE]]
@@ -421,7 +431,7 @@ def test_kalender_newsletter_vorlage_fehlt_in_der_db(db, c, monkeypatch, nl):
 
 
 def test_kalender_newsletter_legt_an_chattet_und_erledigt(db, c, nl):
-    db.antworten = [[NL_ZEILE], [{"s": "erledigt"}]]
+    db.antworten = [[NL_ZEILE]]
     r = kal(c, "newsletter")
     assert r.status_code == 200 and r.json() == {"ok": True, "inhalt": IID}
     assert nl[0] == ("anlegen", "herbst-vorlage", "Herbstbrief", "marke-a")
@@ -429,22 +439,33 @@ def test_kalender_newsletter_legt_an_chattet_und_erledigt(db, c, nl):
     assert i == IID and kontext == {"von": "kalender", "plan": PID}
     assert "Herbstbrief" in nachricht and "Notiz zum Beitrag" in nachricht and "Kern" in nachricht
     assert len(nachricht) <= 2000
-    sql = db.sql[1]                                            # verknuepfen VOR der Chat-Runde
-    assert f"marketing.plan_aendern(p.id, 'erledigt', NULL, NULL, " in sql and f"'{IID}'::uuid" in sql
-    assert "p.inhalt IS NULL" in sql and "p.notiz = 'Notiz zum Beitrag'" in sql
+
+
+def test_kalender_newsletter_anlegen_und_verknuepfen_in_einer_anweisung(db, c, nl):
+    """Behebungsrunde 6: Entwurf anlegen und Eintrag verknuepfen in EINER Anweisung. Scheitert das Verknuepfen,
+    gibt es auch keinen Entwurf - der naechste Takt legt also nie einen zweiten an."""
+    db.antworten = [[NL_ZEILE]]
+    kal(c, "newsletter")
+    sql = nl.sql
+    assert sql.startswith("WITH p AS (SELECT p.id FROM marketing.kampagnen_plan p WHERE ")
+    assert "p.inhalt IS NULL" in sql and "p.notiz = 'Notiz zum Beitrag'" in sql and "FOR UPDATE" in sql
     assert "p.status IN ('geplant', 'verschoben')" in sql
+    assert "n AS (SELECT marketing.pult_inhalt_aus_vorlage(X) AS id FROM p)" in sql
+    assert "marketing.plan_aendern(p.id, 'erledigt', NULL, NULL, " in sql and "n.id)" in sql
+    assert len(db.sql) == 1                                    # nur das Lesen; Anlegen und Verknuepfen sind eins
 
 
 def test_kalender_newsletter_zweimal_schon_da(db, c, nl):
     db.antworten = [[{**NL_ZEILE, "inhalt": IID}]]
     assert kal(c, "newsletter").json() == {"ok": False, "grund": "schon_da"} and nl == []
-    db.antworten = [[NL_ZEILE], [{"s": None}]]               # inzwischen verknuepft: nichts gechattet
+    nl.ergebnis = None                                         # inzwischen verknuepft: nichts angelegt, kein Chat
+    db.antworten = [[NL_ZEILE]]
     assert kal(c, "newsletter").json() == {"ok": False, "grund": "schon_da"}
     assert [a[0] for a in nl] == ["anlegen"]
 
 
 def test_kalender_newsletter_marke_aus_eintrag(db, c, nl):
-    db.antworten = [[NL_ZEILE], [{"s": "erledigt"}]]
+    db.antworten = [[NL_ZEILE]]
     kal(c, "newsletter", json={"marke": "marke-b", "vorlage": "boese"})
     assert nl[0][1:] == ("herbst-vorlage", "Herbstbrief", "marke-a")
 
