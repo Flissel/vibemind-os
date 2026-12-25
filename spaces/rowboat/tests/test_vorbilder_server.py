@@ -239,10 +239,10 @@ def test_ganzer_weg(d):
     d.uhr.vor(minutes=31)
     assert d.waehlen("radhaus", 1, "den Einstieg") == {
         "status": "ausgewaehlt",
-        "satz": "Nummer 1 ist ausgewählt. Heruntergeladen wird nichts, das braucht ein eigenes Ja."}
+        "satz": "Nummer 1 ist ausgewählt. Der PC lädt das Video, vermisst es und löscht die Kopie danach; wie weit er ist, steht in Vorbilder/Uebernahme-Stand."}
     assert json.loads((d.seiten / "Auswahl" / "radhaus-1.json").read_text("utf-8")) == {
         "fassung": 1, "marke": "radhaus", "nummer": 1, "adresse": f"https://www.youtube.com/watch?v={k[0]['kennung']}",
-        "format": "reel", "gewaehlt_am": d.uhr.iso(), "wunsch": "den Einstieg", "herunterladen_erlaubt": False,
+        "format": "reel", "gewaehlt_am": d.uhr.iso(), "wunsch": "den Einstieg", "herunterladen_erlaubt": True,
         "stand": "offen"}
     assert "ausgewählt am 22.12." in d.seite() and "1 neuer Fund · 2 Themen durchsucht" in d.seite()
 
@@ -868,6 +868,16 @@ def test_wunsch_nachreichen(d):
     assert d.waehlen("radhaus", 1, "x" * 501) == {"fehler": "Der Wunsch ist zu lang (höchstens 500 Zeichen)."}
 
 
+def test_alte_auswahl_ohne_ja_bleibt_ohne_ja(d):
+    """Eine Auswahl von vor Stufe 1 traegt false; der nachgereichte Wunsch macht daraus kein Ja zum Laden."""
+    d.vorschlagen("a")
+    d.waehlen("radhaus", 1)
+    _regie_setzt(d.auswahl(), herunterladen_erlaubt=False)
+    assert d.waehlen("radhaus", 1, "die Schrift") == ERGAENZT
+    daten = json.loads(d.auswahl().read_text("utf-8-sig"))
+    assert daten["herunterladen_erlaubt"] is False and daten["wunsch"] == "die Schrift"
+
+
 @pytest.mark.parametrize("wunsch", ["", "die Schrift"])
 @pytest.mark.parametrize("inhalt", [None, b"kaputt", b"[]"], ids=["fehlt", "kaputt", "Liste"])
 def test_waehlen_stellt_die_auswahldatei_wieder_her(d, inhalt, wunsch):
@@ -1413,7 +1423,9 @@ def test_werkzeugliste(d):
     assert "`ja` ist `true` oder `false`" in werkzeuge["vorbilder_eintragen"].description
     waehlen = werkzeuge["vorbild_waehlen"]
     assert "Nur der Betreiber wählt aus" in waehlen.description
-    assert "kein Ja zum Herunterladen" in waehlen.description and "Regie" not in waehlen.description
+    assert "am PC geladen, vermessen und die Kopie danach gelöscht" in waehlen.description
+    assert "Uebernahme-Stand" in waehlen.description and "Regie" not in waehlen.description
+    assert "fertig" not in waehlen.description
     assert "ersetzt" in waehlen.description
     assert waehlen.inputSchema["required"] == ["marke", "nummer"]
     assert waehlen.inputSchema["properties"]["nummer"]["type"] == "integer"
