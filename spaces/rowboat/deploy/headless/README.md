@@ -240,6 +240,112 @@ Beide Modelle stehen unter der MIT-Lizenz.
   Endpunkt erreicht, kann beides aufrufen. Fremde Agenten (Gehirn, Hermes) duerfen deshalb nur ueber
   ein Zwischenstueck angeschlossen werden, das allein `erinnern` durchlaesst. Das ist nicht gebaut.
 
+### Gedaechtnis: Fakten aus Hindsight und stuendliche Aufnahme (gebaut, NICHT eingeschaltet)
+
+Stand 26.12.2026. Baut auf "Lokale Modelle und Werkzeug `erinnern`" auf. Ohne `HINDSIGHT_URL` aendert
+sich nichts. Einschalten ist ein Ausrollen und braucht das Ja des Betreibers.
+
+**Wozu:** `erinnern` liefert zusaetzlich kurze Fakten (Vorgabe 8), jeden mit der Notiz, aus der er
+stammt. Die Fakten zieht der Dienst Hindsight aus den freigegebenen Notizen; dafuer ruft Hindsight ein
+Sprachmodell auf (Haiku ueber das Abo), `rowboat-wissen` selbst ruft keines auf. Rowboat-Notizen
+bleiben die Quelle: das Gedaechtnis ist ein Abbild und laesst sich jederzeit neu aufbauen.
+
+**Einstellungen (Env von `rowboat-wissen`):**
+
+| Name | Bedeutung |
+|---|---|
+| `HINDSIGHT_URL` | Adresse von Hindsight, genau `http://127.0.0.1:<port>` (Hindsight hat keine Anmeldung). Leer = aus |
+| `HINDSIGHT_BANK` | Name der Sammlung in Hindsight (Vorgabe `vibemind`) |
+| `FAKTEN_ANZAHL` | Fakten je Antwort von `erinnern` (Vorgabe 8) |
+| `SPERRLISTE_DATEI` | Datei mit gesperrten Namen, ein Eintrag je Zeile. Pflicht fuer die Aufnahme |
+| `AUFNAHME_ABSTAND_S` | Abstand der Runden (Vorgabe 3600; 0 = keine Aufnahme, nur Abruf) |
+| `AUFNAHME_HOECHSTENS` | Notizen je Runde (Vorgabe 40; jede kostet 2 bis 3 Aufrufe des Sprachmodells) |
+| `AUFNAHME_PARALLEL` | Notizen zugleich (Vorgabe 4) |
+
+Aufgenommen wird nur aus `ERINNERN_ORDNER`, nur `*.md`, hoechstens 12.000 Zeichen je Notiz.
+
+**Datenschutz-Pruefung vor jeder Aufnahme** (`wissen_suche/pruefung.py`): Eine Notiz geht nur an
+Hindsight, wenn die Pruefung in Pfad und Text nichts findet (beides wird gesendet). Sie sperrt bei
+IP-, Mail- und Postadressen, Rechner- und Tailnet-Namen, Telefon-, Karten- und Registernummern,
+Schluesseln und Passwort-Zeilen, zufaellig aussehenden Zeichenketten, Schlagworten zu Aemtern,
+Gesundheit und Geld und bei jedem Eintrag der Sperrliste. Im Zweifel bleibt die Notiz draussen; die
+Abschnitts-Suche findet sie weiter.
+
+- **Sperrliste:** liegt NICHT im Repo (es ist oeffentlich), sondern als Datei neben dem Dienst, nur
+  fuer den Betreiber lesbar. Hinein gehoeren Namen von Personen, Kundinnen und Kunden, Firmen,
+  Handles und Kunden-Domains. Projektnamen, die wie Vornamen aussehen, gehoeren nicht hinein.
+  Verglichen wird ohne Gross-/Kleinschreibung, ohne Akzente, mit Umschrift (ä = ae), mit Genitiv-s,
+  in zusammengesetzten Woertern und, bei mehrteiligen Eintraegen, auch in umgekehrter Folge. Ein
+  Eintrag unter sechs Buchstaben trifft nur als ganzes Wort.
+- **Fehlt die Datei,** startet der Dienst trotzdem (Suche und Abruf laufen), aber jede Runde der
+  Aufnahme setzt mit einer Fehlermeldung im Log aus. Eine leere Liste gibt eine Warnung.
+- **Aendert sich die Sperrliste**, prueft die naechste Runde alle Notizen neu, ohne Aufruf des
+  Sprachmodells: neu gesperrte verschwinden aus dem Gedaechtnis, frei gewordene werden aufgenommen.
+- **Was draussen bleibt, steht in einer Liste:** `python -m wissen_suche.aufnahme --liste` zeigt je
+  Notiz den Grund als Stichwort (nie den gefundenen Wert). `--einmal` faehrt eine Runde von Hand
+  (nicht neben einer laufenden Runde des Dienstes).
+- **Grenzen der Pruefung:** Sie ist kein Beweis. Sie erkennt nicht: eine Anschrift ohne Postleitzahl
+  und ohne "…strasse/…weg", eine Postleitzahl ueber einen Zeilenumbruch, ein Passwort mitten im Satz,
+  einen Lizenzschluessel in Vierergruppen, einen Namen, der nicht in der Sperrliste steht. Deshalb:
+  Kundennotizen gehoeren nicht in einen freigegebenen Ordner. Umgekehrt sperrt sie manches zu Unrecht
+  (eine vierteilige Versionsnummer gilt als IP, "bewerbung" als persoenlich).
+
+**Was die Aufnahme sonst sicherstellt:**
+
+- Geloeschte, verschobene, gesperrte und nicht mehr freigegebene Notizen verschwinden aus Hindsight.
+- Jede Notiz wird erst geloescht, dann aufgenommen: es bleibt nie eine alte Fassung neben der neuen.
+- Bleibt die Antwort einer Aufnahme aus, gilt die Notiz als "vielleicht drin" und wird spaeter
+  mitgeloescht.
+- Ist der Wissensordner gerade nicht eingehaengt, wird nichts geloescht. Sollen in einer Runde mehr
+  als zehn Notizen und mehr als die Haelfte verschwinden (z. B. fehlt nur der freigegebene Ordner),
+  wird ebenfalls nicht geloescht; `python -m wissen_suche.aufnahme --aufraeumen` loescht dann bewusst.
+- Scheitert eine Notiz dreimal, ruht sie einen Tag und wird dann wieder versucht.
+- Aendert der Doku-Generator nur seine Kopfzeile (`commit:`), kostet das keine neue Aufnahme.
+- Das Buch liegt neben dem Index (`aufnahme.sqlite`). Loescht man es, wird alles neu aufgenommen
+  (Kosten: 2 bis 3 Aufrufe je Notiz). Notizen, die in der Zwischenzeit geloescht wurden, bleiben dann
+  in Hindsight liegen; `erinnern` gibt ihre Fakten nicht aus. Sauber wird es, indem man mit dem Buch
+  auch die Sammlung in Hindsight leert.
+
+**Was `erinnern` sicherstellt:** Fakten kommen nur aus Notizen, die JETZT freigegeben und vorhanden
+sind; alles andere aus Hindsight wird verworfen. Antwortet Hindsight nicht binnen 12 Sekunden, gibt es
+nur Abschnitte und einen Hinweis; danach fragt der Dienst Hindsight eine Minute lang gar nicht an.
+Die Frage selbst geht ungeprueft an Hindsight. Das ist nur in Ordnung, solange Hindsight zum Abrufen
+kein fremdes Modell ruft (so bei Hindsight 1.4.1 mit lokalen Hilfsmodellen).
+
+**Der Zugang zu Hindsight** nutzt nie einen Proxy aus der Umgebung und nimmt nur eine Adresse auf dem
+eigenen Rechner an. Ein 404 beim Loeschen gilt nur dann als "schon weg", wenn Hindsight selbst das
+Dokument vermisst (`Document not found`), nicht wenn es die Adresse nicht gibt.
+
+**Gemessen am PC (26.12.2026, 212 Notizen ohne Kundendaten, 50 Aufgaben, 4 Faeden, Hindsight 1.4.1):**
+
+| Antwort von `erinnern` | Aufgaben geloest | Stichworte | Zeichen | Zeit (Mitte / laengste) |
+|---|---|---|---|---|
+| 3 Abschnitte, ohne Fakten | 32 von 50 | 66 % | 2.669 | 2,1 s / 2,4 s |
+| 5 Fakten + 3 Abschnitte | 38 von 50 | 84 % | 4.120 | 6,6 s / 7,9 s |
+| 8 Fakten + 3 Abschnitte (Vorgabe) | 44 von 50 | 87 % | 4.989 | 6,7 s / 8,2 s |
+| 8 Fakten + 5 Abschnitte | 45 von 50 | 89 % | 6.820 | 6,7 s / 8,6 s |
+
+Die Zeit bestimmt der Abruf in Hindsight (rund 6 s am PC). Auf der VM mit einem Kern dauert er
+laenger; die Frist von 12 Sekunden ist dort zu pruefen.
+
+**Nicht erprobt:** der Schreibweg (Aufnehmen, Ersetzen, Loeschen einer echten Notiz) gegen ein echtes
+Hindsight, weil er Aufrufe des Sprachmodells kostet. Erprobt sind am echten Dienst nur Gesundheit,
+Abruf und das Loeschen einer Notiz, die es nicht gibt. Ob das Loeschen eines Dokuments in Hindsight
+auch die daraus gezogenen Fakten entfernt, ist vor dem Einschalten zu pruefen.
+
+**Der Dienst Hindsight selbst ist nicht Teil dieses Standes.** Er braucht beim Ausrollen:
+
+- einen eigenen Container, nur auf 127.0.0.1 erreichbar, mit eigener Datenbank (Postgres);
+- als Sprachmodell Haiku ueber den Abo-Zugang auf dem Mini-PC (OpenAI-Form:
+  `HINDSIGHT_API_LLM_PROVIDER=openai`, `HINDSIGHT_API_LLM_BASE_URL`, `HINDSIGHT_API_LLM_MODEL`);
+- dieselben zwei Modell-Dateien wie oben (`HINDSIGHT_API_EMBEDDINGS_PROVIDER=onnx`,
+  `HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_PATH`, `HINDSIGHT_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH`,
+  `HINDSIGHT_API_EMBEDDINGS_ONNX_DIMENSIONS=384`, `HINDSIGHT_API_RERANKER_PROVIDER=onnx`,
+  `HINDSIGHT_API_RERANKER_ONNX_MODEL_PATH`), Telemetrie aus;
+- gemessen am PC mit Hindsight 1.4.1: rund 0,7 GB RAM samt Datenbank.
+
+Auf Linux und auf dem Mini-PC ist Hindsight nicht erprobt.
+
 ### Diagnose im Container
 
 Am 2026-10-26 lief eine Ad-hoc-Probe (`docker exec -i rowboat-headless-rowboat-wissen-1 python -`, Skript
