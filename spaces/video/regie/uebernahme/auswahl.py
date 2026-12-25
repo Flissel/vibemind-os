@@ -89,14 +89,18 @@ def _echte_datei(datei: Path) -> bool:
         return False
 
 
-def _lesen(datei: Path) -> dict:
+def _roh(datei: Path) -> bytes:
     if not _echte_datei(datei):
         raise _Ungueltig(SATZ_KEINE_DATEI)
     try:
         with datei.open("rb") as strom:
-            roh = strom.read(AUSWAHL_MAX_BYTES + 1)
+            return strom.read(AUSWAHL_MAX_BYTES + 1)
     except OSError:
         raise _Ungueltig(SATZ_NICHT_LESBAR) from None
+
+
+def _lesen(datei: Path, roh: bytes | None = None) -> dict:
+    roh = _roh(datei) if roh is None else roh
     if len(roh) > AUSWAHL_MAX_BYTES:
         raise _Ungueltig(SATZ_GROSS)
     try:
@@ -182,12 +186,15 @@ def auswahlen(ordner: Path) -> tuple[list[Auswahl], list[Liegen]]:
 
 def stand_setzen(auswahl: Auswahl, stand: str) -> bool:
     """Setzt ``stand`` in der Datei der Auswahl, nur wenn sie noch dieselbe Auswahl ist (Marke, Nummer,
-    ``gewaehlt_am``); alle anderen Felder bleiben. Schreibt ueber eine Wegwerf-Datei daneben. ``True``, wenn
+    ``gewaehlt_am``); alle anderen Felder bleiben. Schreibt ueber eine Wegwerf-Datei daneben. Unmittelbar vor dem
+    Ersetzen wird die Datei noch einmal gelesen: Ist sie weg oder anders als beim ersten Lesen (der Spiegel oder der
+    Dienst war schneller), wird nichts geschrieben; eine geloeschte Auswahl entsteht so nie neu. ``True``, wenn
     geschrieben wurde."""
     if stand not in STAENDE:
         raise ValueError("unbekannter Stand")
     try:
-        daten = _lesen(auswahl.datei)
+        vorher = _roh(auswahl.datei)
+        daten = _lesen(auswahl.datei, vorher)
     except _Ungueltig:
         return False
     if (daten.get("marke"), daten.get("nummer"), daten.get("gewaehlt_am")) != (
@@ -205,6 +212,14 @@ def stand_setzen(auswahl: Auswahl, stand: str) -> bool:
             strom.write(roh)
             strom.flush()
             os.fsync(strom.fileno())
+        try:
+            gleich = _roh(auswahl.datei) == vorher
+        except _Ungueltig:
+            gleich = False
+        if not gleich:
+            os.unlink(wegwerf)
+            LOG.info("Auswahl-Datei hat sich beim Setzen des Stands geaendert; nichts geschrieben")
+            return False
         os.replace(wegwerf, auswahl.datei)
     except OSError:
         try:

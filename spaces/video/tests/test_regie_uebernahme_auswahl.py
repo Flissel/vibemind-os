@@ -189,3 +189,29 @@ def test_laden_erlaubt_nur_aus_dem_feld(tmp_path: Path) -> None:
         "stand": "uebernommen"}), encoding="utf-8")
     gut, _ = auswahlen(ordner)
     assert [(a.nummer, a.laden_erlaubt) for a in gut] == [(2, True), (3, False)]
+
+
+@pytest.mark.parametrize("dazwischen", ["loeschen", "aendern"])
+def test_stand_setzen_wettlauf_mit_dem_spiegel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                               dazwischen: str) -> None:
+    """Pruefung, Fund 10b: verschwindet oder aendert sich die Datei zwischen Lesen und Ersetzen, wird nichts
+    geschrieben; eine geloeschte Auswahl entsteht nie neu."""
+    from spaces.video.regie.uebernahme import auswahl as modul
+    datei = _schreiben(tmp_path, "muster-2.json", _daten())
+    wahl = auswahlen(tmp_path)[0][0]
+    echt = modul.tempfile.mkstemp
+
+    def mit_wettlauf(*a: object, **k: object) -> tuple[int, str]:
+        if dazwischen == "loeschen":
+            datei.unlink()
+        else:
+            datei.write_bytes(json.dumps(_daten(wunsch="neu")).encode("utf-8"))
+        return echt(*a, **k)
+
+    monkeypatch.setattr(modul.tempfile, "mkstemp", mit_wettlauf)
+    assert stand_setzen(wahl, "uebernommen") is False
+    if dazwischen == "loeschen":
+        assert not datei.exists()
+    else:
+        assert json.loads(datei.read_text(encoding="utf-8")) == _daten(wunsch="neu")
+    assert [p.name for p in tmp_path.iterdir()] == ([] if dazwischen == "loeschen" else ["muster-2.json"])
