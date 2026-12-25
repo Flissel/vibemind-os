@@ -18,6 +18,8 @@ Markenseite (`api/oberflaeche/marke_video.py`), die Module am PC (`claw/video_se
 **Solange der Anschluss im laufenden Arbeiter (Aufgabe 9) fehlt, ändert sich an keinem Video etwas.** Niemand meldet
 Stimmen, Ordner und Foliensätze, kein Werk trägt ein Setup, und hochgeladene Figuren erscheinen nicht im Video. Der
 Anschluss ist in diesem Zweig bewusst nicht gebaut; er kommt erst nach Welle 1c (Abschnitt „Regeln für den Anschluss“).
+**Überholt (siehe Nachtrag 25.12.2026):** Ordner melden, Ordner der Marke (hinter einem Schalter), Rahmen der Marke, Warten bei fehlender
+Figur (hinter einem Schalter) und die Figur am Clip sind gebaut.
 
 Das Repo ist öffentlich: Hier stehen keine echten Namen, Adressen, Kennungen oder Schlüssel. Platzhalter stehen in
 `<…>`. Schlüssel und Passwörter stehen nie auf einer Kommandozeile, nie in einer Ausgabe und in keinem Log. Die
@@ -363,7 +365,8 @@ an.
 kein Ja des Betreibers): Erst meldet der Anschluss die Ordner, dann teilt der Betreiber zu, erst danach liefert die
 Arbeit das Setup aus. Gemeldet wird nicht von Hand. Die Funktion nimmt nur Namen, die der Rechner für ihre Art
 gemeldet hat (`marketing.video_gemeldet`, Art `bild_ordner` bzw. `code_ordner`), sonst bricht sie mit „Video-Setup:
-Ungültiger Ordner-Name.“ ab. **Heute meldet sie niemand:** Melden ist Teil des Anschlusses (Aufgabe 9). Ein Name, der
+Ungültiger Ordner-Name.“ ab. **Heute meldet sie niemand:** Melden ist Teil des Anschlusses (Aufgabe 9)
+(**überholt, siehe Nachtrag 25.12.2026, Punkt 1:** der Werkbank-Arbeiter meldet sie). Ein Name, der
 nicht auf `^[a-z0-9_]{1,30}$` passt, wird nie gemeldet (`video_bild.namen`, `video_code.namen`); ein Umbenennen im
 Startskript ist eine eigene Entscheidung. Lesen, was gemeldet ist (liest nur):
 
@@ -376,6 +379,8 @@ Anschluss gemeldet hat. Bis zur Zuteilung bleibt die Marke geschlossen, und das 
 (Entscheidung (a)). Das Warten mit Hinweis ist nicht gebaut und von keinem Test belegt; der Anschluss baut es. Heute
 gibt `claw/video_setup.werte` bei leerer Zuteilung nur keine Ordner (das Video liefe ohne Bildschirm- und
 Code-Folien). Darum liefert die Arbeit das Setup erst nach der Zuteilung aus.
+**Überholt (siehe Nachtrag 25.12.2026, Punkt 2):** Das Warten mit Hinweis ist gebaut, hinter `WERKBANK_ORDNER_AUS_SETUP`; die Werkbank
+unterscheidet jetzt „nie zugeteilt“ (wartet) von „zugeteilt, aber leer“ (bewusst keine Ordner).
 
 **Zuteilen,** eigenes Ja, je Marke aus a), auf dem Mini-PC:
 
@@ -388,6 +393,8 @@ Die Funktion setzt beide Listen ganz (sie ergänzt nicht), höchstens 20 Namen j
 `bild_ordner` und `code_ordner` wie zugeteilt. Auf der Markenseite stehen sie danach unter „Ordner“.
 
 **Rückweg** (eigenes Ja): dieselbe Funktion mit `'{}'::text[]` für beide Arten leert die Zuteilung der Marke.
+**Achtung (siehe Nachtrag 25.12.2026, Punkt 5):** Leer zugeteilt heißt jetzt „bewusst keine Ordner“, nicht „nie zugeteilt“; mit
+eingeschaltetem `WERKBANK_ORDNER_AUS_SETUP` laufen die Videos der Marke dann ohne Bildschirm- und Code-Folien.
 
 Nur mit eigenem Ja des Betreibers.
 
@@ -445,6 +452,7 @@ Anschluss fehlt. In der App: Marketing, eine aktive Marke, Reiter „Diese Marke
    Abspiel-Element da und bleibt stumm.
 5. **Aussehen:** Die Klassen `stimmen` und `figur` haben im Stylesheet der Oberfläche keine Regeln; diese Teile
    erscheinen ungestaltet. Das ist ein Folgepunkt, kein Fehler.
+   **Überholt (siehe Nachtrag 25.12.2026, Punkt 1):** `stimmen` hat Regeln, `figur` jetzt auch; am echten Bild ungeprüft.
 6. Auf der englischen Seite dieselben Teile in Englisch.
 
 Bei Abweichung: anhalten, den Befund der Bau-Sitzung geben; bei einem Fehler im Betrieb den Rückweg von Schritt 3.
@@ -540,6 +548,10 @@ Nur mit eigenem Ja des Betreibers.
 
 ## Regeln für den Anschluss (Aufgabe 9, erst nach Welle 1c; in diesem Zweig nicht gebaut)
 
+**Stand 25.12.2026 (siehe Nachtrag 25.12.2026):** Gebaut sind Ordner melden, Ordner der Marke mit Warten (Schalter), Rahmen der Marke,
+Warten bei fehlender Figur (Schalter) und die Figur am Clip. Die Stellen unten, die „nicht gebaut“ sagen, sind dort
+gekennzeichnet; der Text bleibt, wie er war.
+
 Solange der Anschluss fehlt: Niemand meldet Stimmen, Ordner und Foliensätze, kein Video ändert sich, und
 hochgeladene Figuren erscheinen nicht im Video. Für die Stimme ist das durch den Nachtrag vom 23.12.2026 überholt (der
 Arbeiter meldet die Stimmen des Kontos, und die Stimme der Marke wirkt); für Figur, Rahmen, Foliensatz und Ordner gilt
@@ -551,6 +563,7 @@ das belegt. Bis dahin liefert die Arbeit kein Setup aus. Für die Stimme ist das
 überholt: Die API liefert inzwischen das ganze Setup mit der Arbeit aus, der Arbeiter liest davon nur die Stimme; für
 Figur, Rahmen und Ordner gilt die Auflage weiter. Beide Fälle stehen unten als Regel („Reihenfolge der
 Ordner“, „Fehlt ein Bild der Figur“); in diesem Zweig sind Warten und Hinweis nicht gebaut.
+**Überholt (siehe Nachtrag 25.12.2026, Punkt 2 und 4):** Beide Fälle warten mit Hinweis, je hinter einem Schalter, und Tests belegen es.
 
 Für den Bau des Anschlusses gilt:
 
@@ -577,10 +590,10 @@ Für den Bau des Anschlusses gilt:
 - **Reihenfolge der Ordner** (Entscheidung (a)): Erst meldet der Anschluss die Ordner, dann teilt der Betreiber zu
   (Schritt 4 c), erst danach liefert die Arbeit das Setup aus. Kein Melden von Hand. Bis zur Zuteilung bleibt die
   Marke geschlossen, und das Werk wartet mit Hinweis; das baut der Anschluss (heute gibt `werte` bei leerer Zuteilung
-  nur keine Ordner).
+  nur keine Ordner). **Gebaut (siehe Nachtrag 25.12.2026, Punkt 2).**
 - **Figur am Clip:** `marketing.video_clip_figur_setzen` direkt nach `video_szene_clip_setzen` (zwei Schritte, keine
   Lücke), auch mit `NULL`, wenn ohne Figur gebaut wurde. Dafür gibt es noch keine API-Funktion und keine Route; der
-  Anschluss baut sie.
+  Anschluss baut sie. **Gebaut (siehe Nachtrag 25.12.2026, Punkt 1):** Route `/clip-figur`.
 - **Ordner:** `bild_ordner` und `code_ordner` gehen an die Lesestellen (`video_bild.wurzeln`, `video_code.wurzeln`,
   geprüft in `video_bild.erlaubte_namen`) als Menge, Liste, Tupel oder `frozenset` ganzer Namen. `None` heißt alle
   Ordner, wie heute ohne Setup. Jede andere Form gibt keinen Ordner.
@@ -606,6 +619,7 @@ Für den Bau des Anschlusses gilt:
   `figur_dateien` wird dann ohne Ablage und Fassung gerufen und nimmt allein das Repository, nie eine andere Fassung;
   für eine hochgeladene Figur, die es dort nicht gibt, liefert es nichts, und das Video liefe ohne Figur weiter. Das
   Warten und der Hinweis sind nicht gebaut und von keinem Test belegt; der Anschluss baut beides.
+  **Gebaut (siehe Nachtrag 25.12.2026, Punkt 2):** hinter `WERKBANK_FIGUR_FEHLT=warten`; Vorgabe bleibt „ohne Figur weiter“.
 - **Stimme:** Der direkte Weg ruft `video_setup.stimme_fuer(..., standard_ersatz=True)`. Stimmen des Kontos
   (`konto:<kennung>`) spricht nur der direkte Weg. Auf dem Weg über den Sprech-Dienst übergibt der Aufrufer eine leere
   Menge für `konto`; dann gilt eine gewählte Stimme des Kontos als unbekannt, und die Szene wartet. Der Sprech-Dienst
@@ -613,7 +627,8 @@ Für den Bau des Anschlusses gilt:
   (`claw/ton_dienst.anfrage_pruefen`).
 - **Melden:** `workers/konto_stimmen.py` liest die Liste, `claw/video_setup.konto_stimmen_melden` meldet sie, nur auf
   einem Rechner, der direkt spricht (`WERKBANK_STIMME=elevenlabs`);
-  `ordner_melden` meldet die Ordner des Rechners (`video_bild.namen`, `video_code.namen`); die Foliensätze meldet die
+  `ordner_melden` meldet die Ordner des Rechners (`video_bild.namen`, `video_code.namen`; der Werkbank-Arbeiter ruft
+  es jetzt, siehe Nachtrag 25.12.2026); die Foliensätze meldet die
   Arbeit Video-Skills über `foliensaetze_melden`.
 - **Foliensätze melden** (abgestimmt mit Video-Skills, 17.12.2026): In diesem Zweig ruft niemand
   `foliensaetze_melden`; die meldende Stelle baut Video-Skills in seiner Stufe 2. Für sie gilt:
@@ -666,10 +681,11 @@ Entscheidungen der Koordination vom 16.12.2026. Keine davon ist ein Ja des Betre
 - **(a) Ordner:** Reihenfolge statt Handgriff. Erst meldet der Anschluss die Ordner, dann teilt der Betreiber zu,
   erst danach liefert die Arbeit das Setup aus. Bis zur Zuteilung bleibt die Marke geschlossen, und das Werk wartet
   mit Hinweis (vom Anschluss zu bauen). Kein Melden von Hand (Schritt 4 c, Regel „Reihenfolge der Ordner“).
+  **Gebaut (siehe Nachtrag 25.12.2026).**
 - **(b) Figuren-Ablage:** Figuren werden nur über die Instanz hochgeladen, von der der Arbeiter holt (seine
   `MARKETING_BILD_URL`), mit lesender Prüfung vor dem Hochladen (Schritt 5 Punkt 2). Eine gemeinsame Ablage ist ein
   Folgepunkt, nicht Teil dieses Zweigs. Fehlt dem Arbeiter ein Bild, soll das Werk mit Hinweis warten; das ist nicht
-  gebaut (Regel „Fehlt ein Bild der Figur“).
+  gebaut (Regel „Fehlt ein Bild der Figur“). **Gebaut hinter einem Schalter (siehe Nachtrag 25.12.2026, Punkt 2).**
 - **(d) 404 schließt:** Am Code umgesetzt (Commit `d219db7f`): `holen` gibt `None` nur bei Status 200 mit
   `{"setup": null}` (117 fehlt); 404 gibt wie jeder Fehler das Zeichen `nicht_lesbar`, das Werk wartet. Preis: Die API
   mit der Route (Schritt 3) wird vor dem PC ausgerollt; ein PC-Stand, der `holen` ruft, geht erst danach an. Die Regel
@@ -687,7 +703,8 @@ Die Koordination legt ihm diese Punkte vor; sie entscheidet sie nicht.
   diese Route den Zugangsdienst nicht, die Signatur ist die Berechtigung.
 - **Erlaubter fremder Rechner** für die Vorschau-Datei: `MARKETING_STIMMPROBE_HOSTS`, Vorgabe der Speicher, auf dem
   ElevenLabs die Vorschauen ablegt.
-- **Aussehen der Markenseite:** ungeprüft; die neuen Teile erscheinen ungestaltet (Schritt 5 Punkt 5).
+- **Aussehen der Markenseite:** ungeprüft; die neuen Teile erscheinen ungestaltet (Schritt 5 Punkt 5). Regeln für
+  `figur` gibt es jetzt (siehe Nachtrag 25.12.2026); das Bild bleibt ungeprüft.
 
 ## Bekannte Grenzen
 
@@ -750,7 +767,8 @@ Leeren) sind nie gelaufen. Die Probe-Kette „117 + `verify_117` + Rückweg in e
 Datenbank in der Probe vom 16.12.2026 (117, `verify_117`, 117, `verify_117`, Rückweg, Rückweg, 117, `verify_117`,
 Rückweg; Schritt 1), in den Tests aber nicht in dieser Form. Die Hörprobe in der App ist ungeprüft. Dass ein Werk
 wartet, wenn dem Arbeiter ein Bild der Figur fehlt oder einer Marke noch keine Ordner zugeteilt sind, ist nicht
-gebaut und von keinem Test belegt (Folgepunkt für den Anschluss).
+gebaut und von keinem Test belegt (Folgepunkt für den Anschluss). **Überholt (siehe Nachtrag 25.12.2026):** gebaut hinter je einem Schalter,
+mit Tests.
 
 ## Nachtrag 23.12.2026: Stimme je Marke angeschlossen
 
@@ -769,6 +787,7 @@ Eine Stimme aus dem Konto des Stimm-Anbieters spricht nur, wenn der Arbeiter wei
 wartet das Video mit einem Hinweis. Lassen sich die Einstellungen der Marke nicht lesen, wartet das Video ebenfalls mit
 einem Hinweis, statt still mit einer anderen Stimme zu sprechen; dann wird nichts gesprochen und nichts gezählt. Von
 den übrigen Einstellungen der Marke (Foliensatz, Figur, Rahmen, Ordner) liest der Arbeiter weiter nichts.
+**Überholt (siehe Nachtrag 25.12.2026):** Foliensatz und Rahmen wirken jetzt, Ordner hinter einem Schalter.
 
 ### 2. Vor dem Neustart: Voraussetzungen
 
@@ -853,3 +872,134 @@ sie nicht, erscheint nach dem Neustart keine Stimme des Kontos auf den Markensei
 nachzusehen.
 
 Eine Zuteilung von Stimmen an einzelne Marken bleibt ein Nicht-Ziel des Entwurfs vom 16.12.
+
+## Nachtrag 25.12.2026: Anschluss von Ordnern, Rahmen und Figur
+
+Dieser Nachtrag ist nur Dokumentation; nichts davon ist gelaufen. Gebaut auf dem Zweig `cc/video-setup-anschluss`,
+nur lokal, nicht zusammengeführt und nicht ausgerollt. Jeder Schritt, der etwas ändert, startet oder stoppt, braucht
+sein eigenes Ja des Betreibers, auch jeder Rückweg. Für Ordner, Rahmen, Foliensatz und Figur ersetzt er die älteren
+Stellen dieser Liste, nach denen der Anschluss fehlt; diese Stellen tragen einen Verweis hierher.
+
+**Leitregel:** Nach dem Ausrollen ändert sich ohne eine bewusste Handlung an keinem Video etwas. Was Verhalten ändern
+kann, hängt an einem Schalter in der Startumgebung des Werkbank-Arbeiters, dessen Vorgabe das heutige Verhalten ist,
+oder an einer ausdrücklich gespeicherten Wahl der Marke.
+
+### 1. Was gebaut ist
+
+- **Ordner melden** (ohne Schalter): Der Werkbank-Arbeiter meldet die Namen seiner Bild- und Code-Ordner
+  (`video_bild.namen`, `video_code.namen`, nie Pfade) über die vorhandene Route `/ordner` an
+  `marketing.video_gemeldet`. Beim ersten Durchlauf, danach höchstens einmal je Stunde oder sobald sich die Namen
+  ändern; nach einem Fehler nach zehn Minuten erneut. Das ändert an keinem Video etwas.
+- **Ordner der Marke** (Schalter `WERKBANK_ORDNER_AUS_SETUP`, Punkt 2): Prüfen, Prompt, Rendern und Kurzform nehmen
+  nur die zugeteilten Ordner. Die Arbeit liefert dafür am Setup das Feld `ordner_zugeteilt` (wahr, sobald für die
+  Marke einmal `video_setup_ordner_zuteilen` lief, auch mit leeren Listen).
+- **Rahmen der Marke** (ohne Schalter, nur mit gespeicherter Wahl): Ein gespeicherter Foliensatz „Erklär-Rahmen mit
+  Figur“ (`erklaer`) schaltet den Erklär-Rahmen ein, „Schlicht“ (`standard`) schaltet ihn aus, auch gegen
+  `WERKBANK_ERKLAER=1`. Reihenfolge: Auftrag vor Marke vor Rechner; ein Auftrag mit `stil = "erklaer"` schaltet ihn
+  nur ein. Ohne gespeicherte Wahl („wie der Rechner es vorgibt“, ein Skill als Foliensatz, kein Setup, Setup nicht
+  lesbar) wie bisher. Mit dem Rahmen folgen ihm wie bisher die Figur der Marke und der Stil einer Erklär-Marke
+  (`WERKBANK_ERKLAER_MARKEN`); „Schlicht“ an der Marke schaltet beides für diese Marke aus.
+- **Figurbild fehlt** (Schalter `WERKBANK_FIGUR_FEHLT`, Punkt 2).
+- **Figur am Clip** (ohne Schalter): neue Arbeiter-Route `POST /api/marke/arbeiter/video-setup/clip-figur`
+  (`{szene, variante, figur}`, ruft `marketing.video_clip_figur_setzen`). Der Arbeiter meldet direkt nach dem Clip,
+  mit welcher Figur er gebaut wurde (die Figur des Rahmens, wenn der Clip sie zeigt, sonst `NULL`). Das schreibt nur
+  die Spalte `video_szenen.figur`, die heute niemand liest. Scheitert die Meldung oder fehlt die Route (alte API),
+  bleibt die Szene fertig; im Log steht einmal je Fehlerart „Figur am Clip nicht gemeldet“.
+- **Prüfseite:** neue Hinweise `ordner_nicht_zugeteilt_<Tag>` und `figur_fehlt_<Tag>` (Punkt 6).
+- **Markenseite:** Stilregeln für die Figuren dieser Marke (`li.figur`); am echten Bild ungeprüft.
+
+### 2. Schalter und Vorgaben
+
+| Schalter (Startumgebung des Werkbank-Arbeiters) | Vorgabe | Wirkung |
+| --- | --- | --- |
+| `WERKBANK_ORDNER_AUS_SETUP` | leer = aus: alle Ordner wie bisher | `1`: nur die zugeteilten Ordner der Marke; jeder andere Wert ist aus |
+| `WERKBANK_FIGUR_FEHLT` | `ohne`: das Video entsteht ohne die Figur, Hinweis `figur_nicht_bereit` wie bisher | `warten`: das Werk wartet auf die Figur; jeder unbekannte Wert gilt als `ohne` |
+
+**Mit `WERKBANK_ORDNER_AUS_SETUP=1`** und einem Setup am Werk (117 da):
+
+- Zugeteilt (auch leer): genau diese Ordner; leer heißt bewusst keine (keine Bildschirm- und Code-Folien).
+- Nie zugeteilt: Hat dieser Rechner Bild- oder Code-Ordner (dieselben Funktionen wie Prüfen und Rendern:
+  `video_bild.wurzeln`, `video_code.wurzeln`) oder lassen sie sich nicht lesen, wartet das Werk vor Texten, Kurzform
+  und Sprechen mit dem Hinweis `ordner_nicht_zugeteilt`. Hat er keine, gilt die leere Menge. Nie „alle Ordner“.
+- Ohne Setup am Werk (117 fehlt): alle Ordner wie bisher.
+- Vor dem Sprechen einer genommenen Szene werden Bild und Code der gespeicherten Szene gegen dieselbe Menge geprüft
+  (auch beim Rendern aus dem behaltenen Ton). Passt sie nicht (etwa ein Text, der vor der Zuteilung oder vor dem
+  Einschalten geschrieben wurde), scheitert die Szene vor dem Sprechen mit dem Satz „Die Szene nennt ein Bild oder Code
+  aus einem Ordner, der der Marke nicht zugeteilt ist. …“; nichts wird gesprochen, gebucht oder gerendert. Auf der
+  Prüfseite: Szene neu schreiben oder der Marke den Ordner zuteilen, dann „Nochmal versuchen“. Gerendert wird mit
+  Schalter genau der geprüfte Inhalt: Code-Schritte frisch aus den Ordnern der Marke gelesen, nicht die gespeicherten
+  Zeilen.
+
+**Mit `WERKBANK_FIGUR_FEHLT=warten`:** Lässt sich die Bildfigur der Marke nicht holen, wartet das Werk vor dem Sprechen
+(vor und nach dem Nehmen, auch aus dem behaltenen Ton) mit dem Hinweis `figur_fehlt`, und still vor Texten und
+Kurzform (wie bei einer Person). Nie eine andere Figur; der nächste Durchlauf holt die Figur neu. Für eine Person gilt
+weiter ihr eigenes Warten (`person_nicht_bereit`).
+
+### 3. Ausrollen
+
+Je Schritt mit eigenem Ja. Vorher die Voraussetzungen der Ausroll-Liste (117 drin, Schritt 3).
+
+1. **Die API zuerst** (am Rechner der Datenbank und am PC, wie in Schritt 3): Sie liefert `ordner_zugeteilt` und die
+   Route `/clip-figur`. Ein Arbeiter auf dem neuen Stand an einer alten API meldet die Figur am Clip vergeblich (404,
+   eine Logzeile, keine Wirkung auf das Video); mit eingeschaltetem `WERKBANK_ORDNER_AUS_SETUP` würde an einer alten API
+   jede Marke mit Setup als „nie zugeteilt“ gelten und warten. Darum den Schalter nie vor der neuen API einschalten.
+2. **Danach den Werkbank-Arbeiter** neu starten, beide Schalter aus (Vorgabe). Er meldet die Ordner beim ersten
+   Durchlauf. Prüfen, liest nur:
+
+   ```
+   printf '%s\n' "SELECT art, kennung, gemeldet_am FROM marketing.video_gemeldet WHERE art IN ('bild_ordner', 'code_ordner') ORDER BY art, kennung;" | <psql>
+   ```
+
+   Ab jetzt wirkt eine gespeicherte Wahl des Foliensatzes an der Marke (Punkt 1). Vorher lesen, welche Marken eine
+   haben (liest nur):
+
+   ```
+   printf '%s\n' "SELECT mandant, foliensatz FROM marketing.video_setup WHERE foliensatz IN ('erklaer', 'standard');" | <psql>
+   ```
+
+### 4. Reihenfolge fürs Einschalten der Ordner
+
+1. **Erst melden lassen** (Punkt 3, Schritt 2): Die Ordner stehen in `marketing.video_gemeldet`.
+2. **Dann teilt der Betreiber zu**, je Marke, wie in Schritt 4 c (`video_setup_ordner_zuteilen`). Für eine Marke, die
+   bewusst keine Ordner bekommen soll, beide Arten als `'{}'::text[]` zuteilen: Das gilt jetzt als Zuteilung (bewusst
+   keine), nicht als „nie zugeteilt“. Prüfen, welche Marken mit Werken in Arbeit noch nie zugeteilt sind (liest nur):
+
+   ```
+   printf '%s\n' "SELECT DISTINCT x.w->>'mandant' AS marke FROM marketing.video_arbeit() x(w) WHERE NOT EXISTS (SELECT 1 FROM marketing.video_setup s WHERE s.mandant = x.w->>'mandant' AND s.ordner_am IS NOT NULL);" | <psql>
+   ```
+
+   Jede Marke in dieser Antwort wartet nach dem Einschalten, solange dieser Rechner Ordner hat.
+3. **Erst dann `WERKBANK_ORDNER_AUS_SETUP=1`** in die Startumgebung des Werkbank-Arbeiters und den Arbeiter neu
+   starten.
+
+`WERKBANK_FIGUR_FEHLT=warten` hängt nicht an dieser Reihenfolge; es ist eine eigene Entscheidung des Betreibers.
+
+### 5. Rückwege
+
+- **Ordner:** `WERKBANK_ORDNER_AUS_SETUP` aus der Startumgebung nehmen und den Arbeiter neu starten: wieder alle
+  Ordner. Die Zuteilungen bleiben in der Datenbank stehen und wirken dann nicht. Eine Zuteilung zurück auf „nie
+  zugeteilt“ zu setzen, gibt es nicht als Funktion (`'{}'` heißt jetzt „bewusst keine“); wer das will, braucht einen
+  eigenen Datenbank-Schritt mit eigenem Ja.
+- **Figur fehlt:** `WERKBANK_FIGUR_FEHLT` aus der Startumgebung nehmen (oder `ohne`) und den Arbeiter neu starten.
+- **Rahmen der Marke:** an der Marke „wie der Rechner es vorgibt“ wählen und speichern; das wirkt beim nächsten
+  Durchlauf, ohne Neustart.
+- **Ganz zurück:** den vorigen Stand auschecken und dieselben Dienste neu starten (erst den Arbeiter, dann die API,
+  damit kein neuer Arbeiter an einer alten API läuft). Datenbank-Schritte gibt es keine. Die gemeldeten Ordner in
+  `marketing.video_gemeldet` und die Figuren in `video_szenen.figur` bleiben stehen; niemand liest sie dann.
+
+### 6. Hinweise auf der Prüfseite
+
+- `ordner_nicht_zugeteilt_<Tag>`: nur am selben Tag und solange das Werk noch Texte oder Ton braucht (eine Szene in
+  `geplant`, `text_ok` oder `wird_erzeugt`, oder noch keine Szene).
+- `figur_fehlt_<Tag>`: wie `setup_nicht_lesbar`, am selben Tag und solange eine Szene zum Sprechen wartet. Vor den
+  Texten und vor der Kurzform wartet das Werk still (wie bei einer Person); bei einem Reel ohne Szenen steht dann kein
+  Hinweis da.
+
+### 7. Nicht gebaut, nicht geprüft
+
+- **Regie-Weg:** `spaces/video/regie/werkzeuge/vorgaben.py` nimmt die Ordner schon aus dem Setup, ohne Schalter: Eine
+  Marke ohne Zuteilung bekommt dort die leere Menge, also Videos ohne Bildschirm- und Code-Folien, ohne Warten und ohne
+  Hinweis. Das ist nicht Teil dieses Zweigs und unverändert. Die kleinste Behebung: dort nur bei
+  `ordner_zugeteilt` gleich wahr die zugeteilten Ordner nehmen, sonst alle wie bisher (das Feld liefert die API jetzt).
+- Nichts davon ist am echten Rechner gelaufen: weder das Melden der Ordner an der echten API noch eine echt
+  gerenderte Szene mit Ordnern der Marke noch die Markenseite im Bild.
