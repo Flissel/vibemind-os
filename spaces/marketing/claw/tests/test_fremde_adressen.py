@@ -54,7 +54,7 @@ SAETZE_EN = [
     "Built with Node.js, Next.js and ASP.NET Core 8.0.",
     "See README.md and Main.java for details.",
     "We shipped v2.1.0 today: faster search, better filters.",
-    "Mr. Smith and Dr. Jones will talk about AI at 5 p.m.",
+    "Mr. and Dr. Muster will talk about AI at 5 p.m.",
     "The U.S. and the U.K. markets grew by 3.5 % in Q2.",
     "Download the slides (slides.pdf) after the talk.",
     "That's a 10/10 from us, and/or a 9.5/10 at least.",
