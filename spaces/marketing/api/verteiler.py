@@ -37,6 +37,7 @@ _KENNUNG = re.compile(r"^[0-9a-f-]{1,64}$")
 NOTIZ_MAX = 1000                     # wie kampagnen_plan.notiz (db/071)
 TEXT_KURZ_MAX = 280                  # wie api/auftrag.TEXT_KURZ_MAX
 TEXT_LANG_MAX = 1300                 # wie api/auftrag.TEXT_LANG_MAX
+SEITEN_MAX = 20                      # so viele Seiten zu KANDIDATEN_MAX blaettert /stuecke je Art hoechstens
 KANDIDATEN_MAX = 10                  # so viele Stuecke je Art liest /stuecke hoechstens, um eins mit offenem Kanal
                                      # zu finden
 VERMERK_AUSGEFUEHRT = "Automatisch ausgefuehrt am {datum}"
@@ -251,7 +252,7 @@ def _verteilt(art: str, kopf: str, datei: str | None = None, dauer: str | None =
 
 
 def _plan_sql(arten, limit: int, marken_namen, pid: str | None = None, mit_grenze: bool = True,
-              ausser_post_von=(), ohne_inhalt: bool = False, verteilt: str | None = None) -> str:
+              ausser_post_von=(), ohne_inhalt: bool = False, verteilt: str | None = None, offset: int = 0) -> str:
     """Faellige Eintraege: Stand geplant/verschoben, Datum heute bis zwei Tage zurueck (Europe/Berlin), Kampagne
     bestaetigt (geplant/laeuft), Marke eingerichtet; mit Tagesgrenze: die Marke hat heute weniger als
     tag_je_marke() Eintraege erledigt; ohne_inhalt: noch kein Inhalt verknuepft (sonst war schon jemand dran).
@@ -283,7 +284,11 @@ def _plan_sql(arten, limit: int, marken_namen, pid: str | None = None, mit_grenz
     return ("SELECT p.id::text AS id, p.mandant, p.datum::text AS datum, p.art, p.titel, p.notiz, "
             "p.inhalt::text AS inhalt, k.name AS kampagne, k.kernbotschaft "
             "FROM marketing.kampagnen_plan p JOIN marketing.kampagnen k ON k.id = p.kampagne "
-            "WHERE " + " AND ".join(bedingungen) + f" ORDER BY {zuerst}p.datum, p.erstellt_am LIMIT {int(limit)}")
+            "WHERE " + " AND ".join(bedingungen) + f" ORDER BY {zuerst}p.datum, p.erstellt_am, p.id LIMIT {int(limit)}{_ab(offset)}")
+
+
+def _ab(offset: int) -> str:
+    return f" OFFSET {int(offset)}" if offset else ""
 
 
 def _faellig_sql(arten, limit: int) -> str:
@@ -307,18 +312,17 @@ def _marken_ohne_bild() -> list[str]:
     return [n for n, m in marken().items() if not m.bild]
 
 
-def _textbeitraege(limit: int, pid: str | None = None) -> list[dict]:
+def _textbeitraege(limit: int, pid: str | None = None, offset: int = 0) -> list[dict | None]:
     namen = _marken_ohne_bild()
     if not namen:
         return []
     zeilen = _lesen(lambda: _plan_sql(["post"], limit, namen, pid=pid, mit_grenze=pid is None,
-                                      verteilt="textbeitrag" if pid is None else None))
-    return [_textbeitrag(z) for z in zeilen if isinstance(z, dict) and z.get("id")]
+                                      verteilt="textbeitrag" if pid is None else None, offset=offset))
+    return [_textbeitrag(z) if isinstance(z, dict) and z.get("id") else None for z in zeilen]
 
 
 def _textbeitrag_lesen(kennung: str) -> dict | None:
-    gefunden = _textbeitraege(1, pid=kennung)
-    return gefunden[0] if gefunden else None
+    return next((st for st in _textbeitraege(1, pid=kennung) if st), None)
 
 
 LESER["textbeitrag"] = _textbeitrag_lesen
@@ -373,7 +377,7 @@ def _bildmedium(name: str, marke: str) -> dict | None:
     return {"name": name, "art": "bild", "bytes": groesse} if groesse else None
 
 
-def _bildbeitrag_sql(limit: int, kennung: str | None = None) -> str | None:
+def _bildbeitrag_sql(limit: int, kennung: str | None = None, offset: int = 0) -> str | None:
     """Bildbeitraege, deren LETZTER Bildauftrag fertig ist (Bild eingesetzt, Bildpruefung durch) und das nach dem
     Stichtag wurde; Marke eingerichtet, Eintrag nicht abgesagt, Kampagne bestaetigt. None ohne Stichtag."""
     ab, namen = stichtag(), _marken_liste(marken())
@@ -391,7 +395,7 @@ def _bildbeitrag_sql(limit: int, kennung: str | None = None) -> str | None:
             "WHERE i.art = 'post' AND i.status <> 'abgelehnt' AND p.status <> 'abgesagt' "
             "AND k.status IN ('geplant', 'laeuft') AND b.status = 'fertig' "
             f"AND b.geaendert_am > {lit(ab)}::timestamptz AND i.mandant IN {namen}{nur} "
-            f"ORDER BY {zuerst}b.geaendert_am, i.id LIMIT {int(limit)}")
+            f"ORDER BY {zuerst}b.geaendert_am, i.id LIMIT {int(limit)}{_ab(offset)}")
 
 
 def _ausschluss(art: str, kopf: str, kennung: str | None, nur: str, datei: str | None = None,
@@ -422,16 +426,16 @@ def _bildbeitrag(z: dict) -> dict | None:
     return {**st, "art": "bildbeitrag", "kennung": str(z.get("id")), "medium": medium}
 
 
-def _bildbeitraege(limit: int, kennung: str | None = None) -> list[dict]:
-    sql = _bildbeitrag_sql(limit, kennung)
+def _bildbeitraege(limit: int, kennung: str | None = None, offset: int = 0) -> list[dict | None]:
+    """Je Zeile der Abfrage das Stueck oder None (verworfen) - so sieht /stuecke, ob die Seite voll war."""
+    sql = _bildbeitrag_sql(limit, kennung, offset)
     if sql is None:
         return []
-    return [st for z in _lesen(lambda: sql) if isinstance(z, dict) and z.get("id") and (st := _bildbeitrag(z))]
+    return [_bildbeitrag(z) if isinstance(z, dict) and z.get("id") else None for z in _lesen(lambda: sql)]
 
 
 def _bildbeitrag_lesen(kennung: str) -> dict | None:
-    gefunden = _bildbeitraege(1, kennung)
-    return gefunden[0] if gefunden else None
+    return next((st for st in _bildbeitraege(1, kennung) if st), None)
 
 
 LESER["bildbeitrag"] = _bildbeitrag_lesen
@@ -463,7 +467,7 @@ def _ohne_fuss(text: str) -> str:
     return "\n\n".join(absaetze)
 
 
-def _teaser_sql(limit: int, kennung: str | None = None) -> str | None:
+def _teaser_sql(limit: int, kennung: str | None = None, offset: int = 0) -> str | None:
     """Freigegebene Newsletter (die Schoenheitspruefung lief beim Einreichen), entschieden nach dem Stichtag, Marke
     eingerichtet; dazu die freigegebene Fassung - nie ein Entwurf. None ohne Stichtag oder Marke."""
     wann, namen = _wann("i.entschieden_am"), _marken_liste(marken())
@@ -474,7 +478,7 @@ def _teaser_sql(limit: int, kennung: str | None = None) -> str | None:
             "FROM marketing.inhalte i "
             "JOIN marketing.inhalt_fassungen f ON f.inhalt = i.id AND f.fassung = i.freigegebene_fassung "
             f"WHERE i.art = 'newsletter' AND i.status = 'freigegeben' AND {wann} AND i.mandant IN {namen}"
-            f"{nur} ORDER BY {zuerst}i.entschieden_am, i.id LIMIT {int(limit)}")
+            f"{nur} ORDER BY {zuerst}i.entschieden_am, i.id LIMIT {int(limit)}{_ab(offset)}")
 
 
 def _json(wert):
@@ -515,17 +519,17 @@ def _teaser(z: dict) -> dict | None:
             "medium": None, "zeigt_person": False}
 
 
-def _teaser_liste(limit: int, kennung: str | None = None) -> list[dict]:
-    sql = _teaser_sql(limit, kennung)
+def _teaser_liste(limit: int, kennung: str | None = None, offset: int = 0) -> list[dict | None]:
+    """Je Zeile der Abfrage das Stueck oder None (verworfen) - so sieht /stuecke, ob die Seite voll war."""
+    sql = _teaser_sql(limit, kennung, offset)
     if sql is None:
         return []
-    return [st for z in _lesen(lambda: sql) if isinstance(z, dict) and z.get("id") and (st := _teaser(z))]
+    return [_teaser(z) if isinstance(z, dict) and z.get("id") else None for z in _lesen(lambda: sql)]
 
 
 def _erstes(liste: Callable[..., list[dict]]) -> Callable[[str], dict | None]:
     def lesen(kennung: str) -> dict | None:
-        gefunden = liste(1, kennung)
-        return gefunden[0] if gefunden else None
+        return next((st for st in liste(1, kennung) if st), None)
     return lesen
 
 
@@ -554,7 +558,7 @@ def _videomedium(name, kennung: str, marke: str, dauer) -> dict | None:
     return {"name": name, "art": "video", "bytes": groesse, "dauer_s": sekunden, "hochkant": True}
 
 
-def _reel_sql(limit: int, kennung: str | None = None) -> str | None:
+def _reel_sql(limit: int, kennung: str | None = None, offset: int = 0) -> str | None:
     """Fertige Reels ohne Auftrag (Pult, Agent): nicht archiviert, ohne Schluessel auftrag im Briefing (die laufen
     ueber das Auftragsbuch), fertig geworden nach dem Stichtag, Marke eingerichtet."""
     wann, namen = _wann("v.geaendert_am"), _marken_liste(marken())
@@ -565,7 +569,7 @@ def _reel_sql(limit: int, kennung: str | None = None) -> str | None:
             "FROM marketing.video_auftraege v "
             "WHERE v.status = 'fertig' AND NOT v.archiviert AND v.datei IS NOT NULL "
             f"AND NOT (v.briefing ? 'auftrag') AND {wann} AND v.mandant IN {namen}{nur} "
-            f"ORDER BY {zuerst}v.geaendert_am, v.id LIMIT {int(limit)}")
+            f"ORDER BY {zuerst}v.geaendert_am, v.id LIMIT {int(limit)}{_ab(offset)}")
 
 
 def _reel(z: dict) -> dict | None:
@@ -586,11 +590,12 @@ def _reel(z: dict) -> dict | None:
             "medium": medium, "zeigt_person": False}
 
 
-def _reel_liste(limit: int, kennung: str | None = None) -> list[dict]:
-    sql = _reel_sql(limit, kennung)
+def _reel_liste(limit: int, kennung: str | None = None, offset: int = 0) -> list[dict | None]:
+    """Je Zeile der Abfrage das Stueck oder None (verworfen) - so sieht /stuecke, ob die Seite voll war."""
+    sql = _reel_sql(limit, kennung, offset)
     if sql is None:
         return []
-    return [st for z in _lesen(lambda: sql) if isinstance(z, dict) and z.get("id") and (st := _reel(z))]
+    return [_reel(z) if isinstance(z, dict) and z.get("id") else None for z in _lesen(lambda: sql)]
 
 
 LESER["reel"] = _erstes(_reel_liste)
@@ -602,7 +607,7 @@ LISTEN["reel"] = _reel_liste
 _EIGENE = "a.von = 'marketing' AND a.an = 'marketing' AND a.art = 'reel'"     # nie ein Auftrag von Sales
 
 
-def _auftrag_sql(limit: int, kennung: str | None = None) -> str | None:
+def _auftrag_sql(limit: int, kennung: str | None = None, offset: int = 0) -> str | None:
     """Eigene Reel-Auftraege (Marketing an Marketing, etwa aus dem Kalender) im Stand erzeugt: Video fertig,
     Beitragstexte im Ergebnis. Geaendert nach dem Stichtag, Marke eingerichtet."""
     wann, namen = _wann("a.geaendert"), _marken_liste(marken())
@@ -614,7 +619,7 @@ def _auftrag_sql(limit: int, kennung: str | None = None) -> str | None:
             "JOIN marketing.video_auftraege v ON v.id::text = a.ergebnis->>'video' "
             f"WHERE {_EIGENE} AND a.stand = 'erzeugt' AND v.status = 'fertig' AND v.mandant = a.mandant "
             f"AND {wann} AND a.mandant IN {namen}{nur} "
-            f"ORDER BY {zuerst}a.geaendert, a.id LIMIT {int(limit)}")
+            f"ORDER BY {zuerst}a.geaendert, a.id LIMIT {int(limit)}{_ab(offset)}")
 
 
 def _auftrag(z: dict) -> dict | None:
@@ -637,11 +642,12 @@ def _auftrag(z: dict) -> dict | None:
             "medium": medium, "zeigt_person": False}
 
 
-def _auftrag_liste(limit: int, kennung: str | None = None) -> list[dict]:
-    sql = _auftrag_sql(limit, kennung)
+def _auftrag_liste(limit: int, kennung: str | None = None, offset: int = 0) -> list[dict | None]:
+    """Je Zeile der Abfrage das Stueck oder None (verworfen) - so sieht /stuecke, ob die Seite voll war."""
+    sql = _auftrag_sql(limit, kennung, offset)
     if sql is None:
         return []
-    return [st for z in _lesen(lambda: sql) if isinstance(z, dict) and z.get("id") and (st := _auftrag(z))]
+    return [_auftrag(z) if isinstance(z, dict) and z.get("id") else None for z in _lesen(lambda: sql)]
 
 
 LESER["auftrag"] = _erstes(_auftrag_liste)
@@ -702,15 +708,24 @@ def stuecke(limit: int = Query(1, ge=1, le=10), x_bild_key: str | None = Header(
         liste = LISTEN.get(art)
         if liste is None:
             continue
-        for roh in liste(KANDIDATEN_MAX):
-            st = {**roh, "art": art}
-            if not st.get("marke") or st["marke"] not in marken():
-                continue
-            offen = _offen(st)
-            if offen:
-                gefunden.append(_antwort(st, offen))
-                if len(gefunden) >= limit:
-                    return {"stuecke": gefunden}
+        # Weiterblaettern (Behebungsrunde 2): Stuecke, die der Leser verwirft (Datei fehlt, nicht zugeordnet,
+        # unlesbar) oder ohne offenen Kanal, sind "unberuehrt" und stehen vorn - nach der ersten Seite aufzuhoeren
+        # hiesse, zehn solche halten jedes brauchbare auf. Hoechstens SEITEN_MAX Seiten, Ende bei einer kurzen Seite.
+        for seite in range(SEITEN_MAX):
+            zeilen = liste(KANDIDATEN_MAX, offset=seite * KANDIDATEN_MAX)
+            for roh in zeilen:
+                if not isinstance(roh, dict):
+                    continue
+                st = {**roh, "art": art}
+                if not st.get("marke") or st["marke"] not in marken():
+                    continue
+                offen = _offen(st)
+                if offen:
+                    gefunden.append(_antwort(st, offen))
+                    if len(gefunden) >= limit:
+                        return {"stuecke": gefunden}
+            if len(zeilen) < KANDIDATEN_MAX:
+                break
     return {"stuecke": gefunden}
 
 
@@ -1052,7 +1067,7 @@ def _vermerk_sql(pid: str, alt: str, neu: str) -> str:
 KALENDER_VON = "kalender"         # so steht es als Einreicher in marketing.inhalte - kein Mensch, kein Name
 
 
-def _einreichen_sql() -> str | None:
+def _einreichen_sql(offset: int = 0) -> str | None:
     """Bis zu EINREICHEN_KANDIDATEN Newsletter, die die Kalender-Ausfuehrung angelegt hat und deren Chat-Runde
     fertig ist: noch Entwurf, nie eingereicht, keine Rueckmeldung, keine laufende Runde, kein offener oder laufender
     Bildauftrag (pult_einreichen wuerde offene verwerfen), und die NEUESTE Fassung ist die der Kalender-Runde (hat
@@ -1079,7 +1094,7 @@ def _einreichen_sql() -> str | None:
             "AND NOT EXISTS (SELECT 1 FROM marketing.rueckmeldungen r WHERE r.inhalt = i.id) "
             "AND NOT EXISTS (SELECT 1 FROM marketing.bild_auftraege b WHERE b.inhalt = i.id "
             "AND b.status IN ('offen', 'in_arbeit')) "
-            f"ORDER BY i.erstellt_am, i.id LIMIT {EINREICHEN_KANDIDATEN}")
+            f"ORDER BY i.erstellt_am, i.id LIMIT {EINREICHEN_KANDIDATEN}{_ab(offset)}")
 
 
 EINREICHEN_KANDIDATEN = 5
@@ -1138,16 +1153,19 @@ def kalender_einreichen(x_bild_key: str | None = Header(None)):
     _bild_schluessel(x_bild_key)
     if not kalender_an():
         return _nein("aus")
-    sql = _einreichen_sql()
-    kandidaten = _lesen(lambda: sql) if sql is not None else []
     abgelehnt = None
-    for z in kandidaten:
-        if not isinstance(z, dict) or not z.get("id") or not _plaetze_gefuellt(z):
-            continue                                         # leerer Bildplatz: warten
-        ergebnis = _kalender_einreichen_einer(z)
-        if ergebnis.get("ok") or ergebnis.get("grund") in ("schoenheit", "nicht_faellig"):
-            return ergebnis
-        abgelehnt = ergebnis                                 # die DB lehnt ab: der naechste bereite Kandidat
+    for seite in range(SEITEN_MAX):                          # weiterblaettern wie /stuecke (Behebungsrunde 2)
+        sql = _einreichen_sql(seite * EINREICHEN_KANDIDATEN)
+        kandidaten = _lesen(lambda: sql) if sql is not None else []
+        for z in kandidaten:
+            if not isinstance(z, dict) or not z.get("id") or not _plaetze_gefuellt(z):
+                continue                                     # leerer Bildplatz: warten
+            ergebnis = _kalender_einreichen_einer(z)
+            if ergebnis.get("ok") or ergebnis.get("grund") in ("schoenheit", "nicht_faellig"):
+                return ergebnis
+            abgelehnt = ergebnis                             # die DB lehnt ab: der naechste bereite Kandidat
+        if len(kandidaten) < EINREICHEN_KANDIDATEN:
+            break
     return abgelehnt or _nein("nicht_faellig")
 
 

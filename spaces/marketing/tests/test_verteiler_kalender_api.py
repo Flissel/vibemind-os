@@ -643,3 +643,23 @@ def test_kalender_einreichen_abgelehnter_kandidat_blockiert_die_naechsten_nicht(
     db.fehler = [None, RuntimeError("psql failed: ERROR:  Der Assistent arbeitet gerade")]
     assert einreichen(c).json() == {"ok": True, "inhalt": andere, "fassung": 2}
     assert len(db.sql) == 3 and f"pult_einreichen('{andere}'::uuid" in db.sql[2]
+
+
+def test_kalender_einreichen_blaettert_ueber_eine_volle_seite_hinaus(db, c):
+    """Behebungsrunde 2/1: fuenf dauerhaft abgelehnte (oder wartende) Newsletter halten den sechsten nicht auf - das
+    Einreichen blaettert weiter wie /stuecke, hoechstens SEITEN_MAX Seiten."""
+    sechster = "0123abcd-7777-7777-7777-777777777777"
+    abgelehnt = [{**KANDIDAT, "id": f"0123abcd-4444-4444-4444-{k:012x}"} for k in range(5)]
+    db.antworten = [abgelehnt, [{**KANDIDAT, "id": sechster}], [EINGEREICHT]]
+    db.fehler = [None] + [RuntimeError("psql failed: ERROR:  Der Assistent arbeitet gerade")] * 5
+    assert einreichen(c).json() == {"ok": True, "inhalt": sechster, "fassung": 2}
+    assert "OFFSET 5" in db.sql[6] and f"pult_einreichen('{sechster}'::uuid" in db.sql[7]
+
+
+def test_kalender_einreichen_endet_nach_endlich_vielen_seiten(db, c):
+    leer = {"root": {"type": "EmailLayout", "data": {"childrenIds": ["b"]}},
+            "b": {"type": "Image", "data": {"style": {}, "props": {"url": "", "width": 600, "height": 300}}}}
+    voll = [{**KANDIDAT, "id": f"0123abcd-4444-4444-4444-{k:012x}", "bloecke": leer} for k in range(5)]
+    db.antworten = [voll] * (verteiler.SEITEN_MAX + 3)
+    assert einreichen(c).json() == {"ok": False, "grund": "nicht_faellig"}
+    assert len(db.sql) == verteiler.SEITEN_MAX

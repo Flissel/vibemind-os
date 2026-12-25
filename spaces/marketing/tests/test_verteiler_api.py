@@ -488,7 +488,7 @@ def test_stuecke_reihenfolge_der_arten(db, c, monkeypatch):
         assert art in verteiler.LESER and art in verteiler.LISTEN
     gesehen = []
     for art in verteiler.REIHENFOLGE:
-        monkeypatch.setitem(verteiler.LISTEN, art, lambda n, a=art: gesehen.append(a) or [])
+        monkeypatch.setitem(verteiler.LISTEN, art, lambda n, a=art, **kw: gesehen.append(a) or [])
     stuecke(c, limit=5)
     assert gesehen == list(verteiler.REIHENFOLGE)
 
@@ -744,3 +744,42 @@ def test_stuecke_tagesgrenze_null_nichts(db, c, nur, monkeypatch):
     db.antworten = [[]]
     assert stuecke(c).json() == {"stuecke": []}
     assert db.sql == [] or " AND FALSE" in db.sql[0]
+
+
+# ---------------------------------------------------------------- Behebungsrunde 2/1: weiterblaettern
+
+def _kaputte_teaser(n: int) -> list[dict]:
+    """Zeilen, die die SQL-Abfrage liefert, der Leser aber verwirft (unlesbarer Anriss)."""
+    return [{**TEASER_ZEILE, "id": f"0123abcd-1111-1111-1111-{k:012x}", "format": None} for k in range(n)]
+
+
+def _seiten(zeilen: list[dict]) -> list[list[dict]]:
+    n = verteiler.KANDIDATEN_MAX
+    seiten = [zeilen[i:i + n] for i in range(0, len(zeilen), n)]
+    return seiten if seiten and len(seiten[-1]) < n else seiten + [[]]
+
+
+@pytest.mark.parametrize("verworfen", [10, 25])
+def test_stuecke_blaettert_ueber_verworfene_stuecke(db, c, nur, monkeypatch, verworfen):
+    """Verwirft der Leser aeltere Stuecke (Datei fehlt, nicht zugeordnet, unlesbar), blaettert stuecke weiter, statt
+    nach der ersten Seite aufzuhoeren - sonst stuenden zehn solche Stuecke dauerhaft vor jedem brauchbaren."""
+    nur("teaser")
+    _sicht(monkeypatch)
+    seiten = _seiten(_kaputte_teaser(verworfen) + [TEASER_ZEILE])
+    db.antworten = [*seiten, []]                                  # zuletzt: _offen des brauchbaren Stuecks
+    (st,) = stuecke(c).json()["stuecke"]
+    assert st["kennung"] == IID
+    listen = [s for s in db.sql if "FROM marketing.inhalte i" in s]
+    assert len(listen) == len(seiten)
+    assert f"OFFSET {verteiler.KANDIDATEN_MAX}" in listen[1]
+
+
+def test_stuecke_nur_verworfene_endet_nach_endlich_vielen_abfragen(db, c, nur, monkeypatch):
+    nur("teaser")
+    _sicht(monkeypatch)
+    db.antworten = [_kaputte_teaser(verteiler.KANDIDATEN_MAX)] * (verteiler.SEITEN_MAX + 5)
+    assert stuecke(c).json() == {"stuecke": []}
+    assert len(db.sql) == verteiler.SEITEN_MAX
+    db.sql.clear()
+    db.antworten = _seiten(_kaputte_teaser(23))                   # kurze letzte Seite: dort ist Schluss
+    assert stuecke(c).json() == {"stuecke": []} and len(db.sql) == 3

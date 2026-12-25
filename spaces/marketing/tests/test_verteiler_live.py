@@ -413,3 +413,24 @@ def test_live_sperre_als_eigene_anweisung_haelt_zwei_sitzungen_auseinander(pg):
     """Nachweis fuer den Weg, den die Koordination vorgibt: SELECT pg_advisory_xact_lock(...) als eigene Anweisung
     vor der Abgabe, in derselben Transaktion -> genau ein Auftrag (die zweite Abgabe sieht die erste: schon_da)."""
     assert _zwei_sitzungen(pg, "0123abcd-9999-9999-9999-99999999aa02", "vid-0123abcd-gleich-b.mp4", True) == "1"
+
+
+# ---------------------------------------------------------------- Behebungsrunde 2/1
+
+@pytest.mark.parametrize("verworfen", [10, 25])
+def test_live_verworfene_aeltere_reels_halten_das_neue_nicht_auf(pg, api, monkeypatch, verworfen):
+    """Aeltere Reels, deren Datei keiner Marke zugeordnet ist, verwirft der Leser; stuecke blaettert weiter, das neue
+    zugeordnete Reel kommt."""
+    _nur(monkeypatch, "reel")
+    pg.roh("UPDATE marketing.video_auftraege SET archiviert = true;")   # Reels anderer Tests aus dem Weg
+    for n in range(verworfen):
+        vid = f"0124{verworfen:02x}{n:02x}-6666-6666-6666-666666666666"
+        pg.roh(_video_sql(vid, f"vid-{vid[:8]}-x.mp4", BRIEFING, f"alt{n}"))
+        _ablegen(api.ordner, f"vid-{vid[:8]}-x.mp4")                  # liegt, aber keiner Marke zugeordnet
+    neu = f"0125ff{verworfen:02x}-7777-7777-7777-777777777777"
+    pg.roh(_video_sql(neu, f"vid-{neu[:8]}-x.mp4", BRIEFING, "neu"))
+    pg.roh(f"UPDATE marketing.video_auftraege SET geaendert_am = now() + interval '1 minute' WHERE id = '{neu}';")
+    _ablegen(api.ordner, f"vid-{neu[:8]}-x.mp4")
+    medien_mandant.zuordnen([f"vid-{neu[:8]}-x.mp4"], "marke_a")
+    gefunden = [s["kennung"] for s in api.get("/api/verteiler/arbeiter/stuecke?limit=10").json()["stuecke"]]
+    assert gefunden == [neu]

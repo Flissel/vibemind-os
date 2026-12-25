@@ -267,6 +267,10 @@ abgebrochene Stücke, Podcast-Folgen. Nur Stücke, die **nach dem Stichtag** fer
    weg, sonst belegten zehn verteilte Stücke die zehn Plätze je Art und das elfte käme nie. In SQL sicher prüfbar
    ist nur die Dauer (YouTube bis 180 s); die Größe liegt auf der Platte. Darum kommen Stücke ohne jeden eigenen
    Auftrag zuerst: ein Stück, das nur wegen einer Größengrenze in der Liste bleibt, verdrängt kein unberührtes.
+   **Zweite Behebungsrunde:** Stücke, die erst der Leser in Python verwirft (Datei fehlt, keiner Marke zugeordnet,
+   falscher Name, unlesbarer Anriss, Auftrag ohne Texte), gelten in SQL als unberührt. Darum blättert `/stuecke`
+   in Seiten zu zehn weiter (höchstens 20 Seiten je Art), bis genug brauchbare Stücke da sind oder eine Seite kurz
+   ist. Das Kalender-Einreichen blättert genauso in Seiten zu fünf.
 2. Der Arbeiter fragt das Modell **einmal** über die Tür :8117 nach den Texten für alle offenen Kanäle (JSON je
    Kanal: `nachricht`, bei devto und YouTube `betreff`). Ist die Antwort unbrauchbar, fragt er einmal neu
    (wie `auftrag_arbeiter._antwort`). Fehlt danach ein Kanal, ist ein Text zu lang oder antwortet die Tür gar nicht
