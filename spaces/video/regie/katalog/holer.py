@@ -30,6 +30,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import time
 from collections.abc import Sequence
@@ -84,6 +85,8 @@ SATZ_ABGEBROCHEN = "Das Laden ist abgebrochen."
 SATZ_ERGEBNIS = "Das Lade-Programm hat nicht genau eine Videodatei abgelegt."
 SATZ_ZIEL = "Der Zielordner ist nicht leer oder nicht lesbar; geladen wird nichts."
 SATZ_START = "Das Lade-Programm lässt sich nicht starten; geladen wird nichts."
+SATZ_KEINE_DATEI = "Das Lade-Programm meldet Erfolg, hat aber keine Videodatei abgelegt; geladen wird nichts."
+SATZ_START_ZWEITER = "Das Lade-Programm ließ sich für das Laden nicht mehr starten."
 SATZ_NICHT_ERLAUBT = "Laden ist für diese Auswahl nicht erlaubt; geladen wird nichts."
 
 
@@ -212,23 +215,40 @@ class LadeHoler:
         return HolenAbgebrochen(f"Das Laden hat länger als {dauer} gedauert und ist abgebrochen.")
 
     def _ausfuehren(self, programm: tuple[str, ...], teile: tuple[str, ...], adresse: str,
-                    ziel: Path) -> tuple[int, str, str]:
-        """Der einzige Prozessaufruf: feste Teile, dann ``--`` und die gepruefte Adresse."""
+                    ziel: Path, *, erster: bool) -> tuple[int, str, str]:
+        """Der einzige Aufruf des Lade-Programms: feste Teile, dann ``--`` und die gepruefte Adresse. Beim Zeitlimit
+        wird der ganze Prozessbaum beendet (Nachpruefung H(b)). Startet erst der zweite Aufruf nicht, war YouTube
+        schon gefragt: das zaehlt als Versuch (Nachpruefung J)."""
         argv = [*programm, *_GEMEINSAM, *teile, "--", adresse]
         rest = self._frist - time.monotonic()
         if rest <= 0:
             raise self._zu_lange()
         try:
-            ergebnis = subprocess.run(argv, cwd=str(ziel), env=_umgebung(), stdin=subprocess.DEVNULL,
-                                      capture_output=True, timeout=rest, check=False,
-                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        except subprocess.TimeoutExpired:
-            raise self._zu_lange() from None
+            prozess = subprocess.Popen(argv, cwd=str(ziel), env=_umgebung(), stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                       start_new_session=os.name != "nt")
         except OSError:
-            raise LadeProgrammFehlt(SATZ_START) from None
-        aus = (ergebnis.stdout or b"")[:AUSGABE_MAX_BYTES + 1]
-        fehler = (ergebnis.stderr or b"")[-AUSGABE_MAX_BYTES:]
-        return ergebnis.returncode, aus.decode("utf-8", "replace"), fehler.decode("utf-8", "replace")
+            if erster:
+                raise LadeProgrammFehlt(SATZ_START) from None
+            raise HolenAbgebrochen(SATZ_START_ZWEITER) from None
+        try:
+            roh_aus, roh_fehler = prozess.communicate(timeout=rest)
+        except subprocess.TimeoutExpired:
+            _baum_beenden(prozess.pid)
+            try:
+                prozess.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                prozess.kill()
+                prozess.communicate()
+            raise self._zu_lange() from None
+        except BaseException:
+            _baum_beenden(prozess.pid)
+            prozess.kill()
+            raise
+        aus = (roh_aus or b"")[:AUSGABE_MAX_BYTES + 1]
+        fehler = (roh_fehler or b"")[-AUSGABE_MAX_BYTES:]
+        return prozess.returncode, aus.decode("utf-8", "replace"), fehler.decode("utf-8", "replace")
 
     def holen(self, adresse: str, ziel_ordner: Path) -> Path:
         if not self._erlaubt:
@@ -252,7 +272,7 @@ class LadeHoler:
             raise
 
     def _holen(self, programm: tuple[str, ...], adresse: str, kennung: str, ziel: Path) -> Path:
-        ende, aus, fehler = self._ausfuehren(programm, _ANGABEN, adresse, ziel)
+        ende, aus, fehler = self._ausfuehren(programm, _ANGABEN, adresse, ziel, erster=True)
         if ende != 0:
             raise _einordnen(fehler) or HolenAbgebrochen(SATZ_ABGEBROCHEN)
         if len(aus.encode("utf-8")) > AUSGABE_MAX_BYTES:
@@ -260,10 +280,29 @@ class LadeHoler:
         _angaben_pruefen(aus, kennung)
         _leeren(ziel)                                    # was das Programm beim Lesen liegen liess
 
-        ende, _, fehler = self._ausfuehren(programm, _LADEN, adresse, ziel)
+        ende, _, fehler = self._ausfuehren(programm, _LADEN, adresse, ziel, erster=False)
         if ende != 0:
             raise _einordnen(fehler) or HolenAbgebrochen(SATZ_ABGEBROCHEN)
+        try:
+            leer = not any(ziel.iterdir())
+        except OSError:
+            leer = False
+        if leer:                                         # Nachpruefung H(a): Erfolg gemeldet, nichts da: endgueltig
+            raise HolenEndgueltig(SATZ_KEINE_DATEI, "form")
         return _ergebnis(ziel)                           # Ende 0: nur die Datei zaehlt, nicht die Ausgabe
+
+
+def _baum_beenden(pid: int) -> None:
+    """Das Lade-Programm samt allen Kindern beenden: unter Windows ueber den Baum der Prozessnummer, sonst die eigene
+    Sitzung (``start_new_session``)."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30, check=False,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            os.killpg(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+    except (OSError, subprocess.SubprocessError):
+        LOG.warning("Lade-Programm (PID %s) liess sich nicht ganz beenden", pid)
 
 
 def _ergebnis(ziel: Path) -> Path:

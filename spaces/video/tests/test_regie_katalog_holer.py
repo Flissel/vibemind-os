@@ -220,12 +220,14 @@ def test_zu_gross_beim_laden(tmp_path: Path) -> None:
     assert fehler.value.art == "zu_gross"
 
 
-def test_ohne_datei_bei_ende_null_ist_abbruch_egal_was_in_der_ausgabe_steht(tmp_path: Path) -> None:
+def test_ohne_datei_bei_ende_null_ist_endgueltig_egal_was_in_der_ausgabe_steht(tmp_path: Path) -> None:
+    """Nachpruefung H(a): Ende 0 ohne Datei ist endgueltig (form), kein zweiter Versuch."""
     lader, _ = _holer(tmp_path, angaben={**ANGABEN, "filesize": None},
                       laden={"dateien": {}, "ende": 0,
                              "ausgabe": "[download] File is larger than max-filesize (400.00MiB > 300.00MiB). Aborting."})
-    with pytest.raises(HolenAbgebrochen):
+    with pytest.raises(HolenEndgueltig) as fehler:
         lader.holen(ADRESSE, _ziel(tmp_path))
+    assert fehler.value.art == "form"
 
 
 @pytest.mark.parametrize("ausgabe, fehler", [
@@ -324,8 +326,7 @@ def test_zeitlimit_raeumt_auf(tmp_path: Path) -> None:
     {"film.mp4": 1000},
     {"video.mp4": 0},
     {"video.exe": 1000},
-    {},
-])
+])                                         # ganz leer bei Ende 0: endgueltig, siehe Nachpruefung H(a)
 def test_falsches_ergebnis_raeumt_auf(tmp_path: Path, dateien: dict) -> None:
     lader, _ = _holer(tmp_path, laden={"dateien": dateien})
     ziel = _ziel(tmp_path)
@@ -385,13 +386,61 @@ def test_holer_ruft_genau_einen_prozess_ohne_shell() -> None:
         elif isinstance(knoten, ast.Call):
             aufrufe.append(knoten)
     assert module <= {"__future__", "collections", "json", "logging", "math", "os", "pathlib", "re", "shutil",
-                      "subprocess", "time", "typing", "spaces"}, module
+                      "signal", "subprocess", "time", "typing", "spaces"}, module
     prozess = [a for a in aufrufe if isinstance(a.func, ast.Attribute) and isinstance(a.func.value, ast.Name)
                and a.func.value.id == "subprocess"]
-    assert [a.func.attr for a in prozess] == ["run"]
+    # Nachpruefung H(b): ein Popen fuer das Lade-Programm (damit beim Zeitlimit der Baum beendet werden kann) und
+    # ein run fuer taskkill mit fester Argumentliste.
+    assert sorted(a.func.attr for a in prozess) == ["Popen", "run"]
+    (run,) = [a for a in prozess if a.func.attr == "run"]
+    assert isinstance(run.args[0], ast.List) and isinstance(run.args[0].elts[0], ast.Constant)
+    assert run.args[0].elts[0].value == "taskkill"
     assert all(k.arg != "shell" for a in aufrufe for k in a.keywords)
     klein = quelltext.lower()
     # "socket" fehlt hier, weil "--socket-timeout" ein Argument ist; ein Import faengt die Modulliste oben.
-    for verboten in ("popen", "os.system", "startfile", "spawn", "eval(", "exec(", "__import__", "importlib",
+    for verboten in ("os.popen", "os.system", "startfile", "spawn", "eval(", "exec(", "__import__", "importlib",
                      "urllib", "requests", "httpx", "http.client", "ctypes", "yt_dlp", "cookies.txt"):
         assert verboten not in klein, verboten
+
+
+# --- Nachpruefung H(b) und J ---------------------------------------------------------------------
+
+
+def test_zeitlimit_beendet_den_ganzen_baum(tmp_path: Path) -> None:
+    import time as zeit
+
+    import psutil
+
+    kind = tmp_path / "kind.pid"
+    lader, _ = _holer(tmp_path, laden={"dateien": {"video.mp4.part": 10}, "schlafen": 20, "kind": str(kind)})
+    lader.zeitlimit_s = 3
+    ziel = _ziel(tmp_path)
+    with pytest.raises(HolenAbgebrochen):
+        lader.holen(ADRESSE, ziel)
+    pid = int(kind.read_text(encoding="utf-8"))
+    ende = zeit.monotonic() + 10
+    while psutil.pid_exists(pid) and zeit.monotonic() < ende:
+        zeit.sleep(0.2)
+    lebt = psutil.pid_exists(pid)
+    if lebt:
+        psutil.Process(pid).kill()
+    assert not lebt, "das Kind des Lade-Programms lebt nach dem Zeitlimit weiter"
+    assert list(ziel.iterdir()) == []
+
+
+def test_zweiter_aufruf_startet_nicht_zaehlt_als_versuch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung J: YouTube war beim ersten Aufruf schon gefragt; das ist kein fehlendes Programm."""
+    lader, _ = _holer(tmp_path)
+    echt = holer.subprocess.Popen
+    aufrufe: list[int] = []
+
+    def popen(*a: object, **b: object) -> object:
+        aufrufe.append(1)
+        if len(aufrufe) == 2:
+            raise OSError("startet nicht")
+        return echt(*a, **b)
+
+    monkeypatch.setattr(holer.subprocess, "Popen", popen)
+    with pytest.raises(HolenAbgebrochen) as fehler:
+        lader.holen(ADRESSE, _ziel(tmp_path))
+    assert not isinstance(fehler.value, LadeProgrammFehlt)
