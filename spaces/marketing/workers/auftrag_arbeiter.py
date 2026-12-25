@@ -320,13 +320,21 @@ def kanaltexte_fragen(stueck: dict, fragen=shim_fragen, marke=marke_laden, warte
     return {}
 
 
+def _getrennt(texte, link: str) -> dict:
+    """Ausgangstexte mit getrenntem Punkt vor grossem Wort (Haertung 2/1), vor dem Kuerzen - die Grenze gilt danach."""
+    if not isinstance(texte, dict):
+        return {}
+    return {f: auftrag_texte.punkt_trennen(w, link) if isinstance(w, str) else w for f, w in texte.items()}
+
+
 def _kanaltext(st: dict, k: dict, modell: dict[str, dict]) -> tuple[str, str] | None:
     """(nachricht, betreff) fuer einen Kanal: Modelltext oder Ersatz, danach abgeschlossen (Hausstil, Link,
     Schlagworte, KI-Zeile). None ohne Ausgangstext."""
     kanal, mit = k["kanal"], k.get("mit_medium") is True
+    link = str(st.get("link") or "")
     roh = modell.get(kanal)
     if not roh:
-        roh = kanaele.ersatz(kanal, st.get("texte") or {}, mit)
+        roh = kanaele.ersatz(kanal, _getrennt(st.get("texte") or {}, link), mit)
         # Beim eigenen Reel-Auftrag sind die Ausgangstexte selbst Modellausgabe (Beitragstexte): dieselbe Pruefung
         # wie fuer die Kanaltexte; faellt der Ersatz durch, gilt der Kanal als ohne Ausgangstext
         if roh and st.get("art") == "auftrag" and (
@@ -339,7 +347,7 @@ def _kanaltext(st: dict, k: dict, modell: dict[str, dict]) -> tuple[str, str] | 
     nachricht = kanaele.abschliessen(roh["nachricht"], grenze, link=str(st.get("link") or ""),
                                      schlagworte=st.get("schlagworte") or (),
                                      ki_zeile=st.get("zeigt_person") is True)
-    titel = str(st.get("titel") or (st.get("texte") or {}).get("titel") or "")
+    titel = auftrag_texte.punkt_trennen(str(st.get("titel") or (st.get("texte") or {}).get("titel") or ""), link)
     betreff = str(roh.get("betreff") or "").strip() if kanaele.KANAELE[kanal].titel_max else ""
     if not betreff:
         betreff = kanaele.betreff_fuer(kanal, titel, nachricht)

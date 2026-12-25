@@ -644,3 +644,17 @@ def test_verteiler_runde_inhaltsabsage_merkt_den_kanal_ohne_neuen_modellaufruf(g
     assert f"({grund})" in caplog.text
     fragen = len(claude.fragen)
     assert runde(vapi, claude) == "leer" and len(claude.fragen) == fragen == 1
+
+
+def test_verteiler_runde_trennt_punkt_vor_grossem_wort_vor_der_abgabe():
+    """Haertung 2/1: "es.Info" waere am Server fremd. Der Arbeiter setzt ein Leerzeichen nach dem Punkt - im
+    Modelltext und im Ersatz -, ausser in der eigenen Adresse."""
+    modell = json.dumps({"bluesky_post": {"nachricht": "Das war es.Info folgt morgen.", "betreff": ""}})
+    st = {**STUECK, "texte": {**STUECK["texte"], "text_lang": "Neu ist die App.Link und mehr."}}
+    vapi = Vapi([st])
+    runde(vapi, Claude(modell))
+    abgaben = vapi.abgaben()
+    assert abgaben["bluesky_post"][0].startswith("Das war es. Info folgt morgen.")
+    assert all("es.Info" not in n and "App.Link" not in n for n, _ in abgaben.values())
+    assert any("App. Link" in n for n, _ in abgaben.values())
+    assert all(LINK in n for n, _ in abgaben.values())

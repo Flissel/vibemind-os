@@ -866,3 +866,11 @@ def test_abgeben_eindeutigkeit_des_index_ist_schon_da(db, c, leser):
 def test_abgeben_andere_db_absage_bleibt_422(db, c, leser):
     db.fehler = [RuntimeError('psql failed: ERROR:  duplicate key value violates unique constraint "anderer_index"')]
     assert abgeben(c).status_code == 422
+
+
+def test_abgeben_endung_in_grossschrift_ist_fremd(db, c, leser):
+    """Haertung 2/1: am Server ist die Schreibweise der Endung keine Ausnahme (Plattformen verlinken ohne Ruecksicht
+    auf Gross/Klein). Den fehlenden Leerraum nach dem Punkt setzt der Arbeiter vor der Abgabe."""
+    for text in ("Mehr auf fremd.Com", "Das war es.Info folgt"):
+        assert abgeben(c, kanal="mastodon_post", nachricht=text).json() == {"ok": False, "grund": "fremder_link"}
+    assert db.sql == []

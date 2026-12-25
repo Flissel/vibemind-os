@@ -96,12 +96,37 @@ def _nackter_host(host: str, rest: str) -> bool:
         return ist_endung(endung) or bool(re.fullmatch(r"[^\W\d_]{2,}|xn--[a-z0-9-]+", endung, re.IGNORECASE))
     if endung.lower() in DATEI_ENDUNGEN:
         return False
-    return ist_endung(endung) and not _satzanfang(endung)
+    # Haertung 2/1: die Schreibweise der Endung ist keine Ausnahme ("fremd.Com"); "es.Info" trennt der Arbeiter
+    return ist_endung(endung)
 
 
-def _satzanfang(endung: str) -> bool:
-    """"es.Info", "App.Link": Satzende ohne Leerzeichen vor einem gross geschriebenen Wort, keine Endung."""
-    return endung[:1].isupper() and endung[1:].islower()
+_PUNKT_VOR_WORT = re.compile(r"(?<=[^\s.])\.(?=[A-Z\u00c4\u00d6\u00dc][a-z\u00e4\u00f6\u00fc\u00df])")
+
+
+def punkt_trennen(text: str, link: str = "") -> str:
+    """Fuer den Arbeiter vor der Abgabe (Haertung 2/1): ein Leerzeichen nach einem Punkt, auf den ohne Leerraum ein
+    gross geschriebenes Wort folgt ("es.Info" -> "es. Info") - ausser in der eigenen Adresse. Was so hinausgeht,
+    kann keine Plattform mehr als Adresse verlinken, und der Server, der streng prueft, laesst es durch. Namen ganz
+    in Grossbuchstaben ("ASP.NET", "Co.KG") und "Node.js" bleiben, wie sie sind."""
+    if not text:
+        return text
+    eigen = _zerlegen(link) if link else None
+    if eigen is not None and eigen[0] != "https":
+        eigen = None
+    geschuetzt: list[tuple[int, int]] = []
+    for muster, gruppe in ((_MD_ZIEL, 1), (_SCHEMA, 0), (_RELATIV, 0), (_WWW, 0), (_NACKT, 0)):
+        for m in muster.finditer(text):
+            if _erlaubt(m.group(gruppe), eigen):
+                geschuetzt.append(m.span(gruppe))
+    teile, pos = [], 0
+    for anfang, ende in sorted(geschuetzt):
+        if anfang < pos:
+            continue
+        teile.append(_PUNKT_VOR_WORT.sub(". ", text[pos:anfang]))
+        teile.append(text[anfang:ende])
+        pos = ende
+    teile.append(_PUNKT_VOR_WORT.sub(". ", text[pos:]))
+    return "".join(teile)
 
 
 def fremd(text: str, link: str = "") -> bool:

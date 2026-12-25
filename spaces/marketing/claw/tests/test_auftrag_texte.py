@@ -225,8 +225,16 @@ def test_fremd_laesst_den_host_der_marke_zu(text):
     "Lies die notes.md und die setup.cfg zuerst.",
     "Unser Team (drei Leute) baut weiter // bald mehr.",
     "Tempo 30 km/h vor der Schule.",
-    "Das war es.Info folgt morgen.",                           # Satzende ohne Leerzeichen vor einer Endung
-    "Neu ist die App.Link und Anleitung folgen.",
 ])
 def test_fremd_gewoehnliche_saetze_schlagen_nicht_an(text):
     assert t.fremd(text, MARKE) is False
+
+
+@pytest.mark.parametrize("text", ["Das war es.Info folgt morgen.", "Neu ist die App.Link und Anleitung folgen."])
+def test_satzende_ohne_leerzeichen_ist_am_server_fremd_und_der_arbeiter_trennt(text):
+    """Haertung 2/1 (vorher eine Ausnahme in fremd): am Server streng, der Arbeiter setzt das Leerzeichen."""
+    assert t.fremd(text, MARKE) is True
+    assert t.fremd(t.punkt_trennen(text, MARKE), MARKE) is False
+    kan = [{"kanal": "mastodon_post", "grenze": 500, "titel_max": 0}]
+    texte = t.kanaltexte_lesen(json.dumps({"mastodon_post": {"nachricht": text, "betreff": ""}}), kan, link=MARKE)
+    assert texte["mastodon_post"]["nachricht"] == t.punkt_trennen(text, MARKE)

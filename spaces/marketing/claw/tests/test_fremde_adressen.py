@@ -119,3 +119,35 @@ def test_marke_mit_port_und_schraegstrich_am_ende():
     link = "https://example.invalid:8443/a/"
     assert fa.fremd("https://example.invalid:8443/a/b", link) is False
     assert fa.fremd("https://example.invalid/a/b", link) is True
+
+
+# ---------------------------------------------------------------- Haertung 2/1: am Server streng, im Arbeiter trennen
+
+@pytest.mark.parametrize("text", ["Mehr auf fremd.Com", "Mehr auf fremd.De.", "Das war es.Info folgt morgen.",
+                                  "Neu ist die App.Link und mehr.", "FREMD.COM"])
+def test_schreibweise_der_endung_ist_keine_ausnahme(text):
+    assert fa.fremd(text, MARKE) is True
+
+
+@pytest.mark.parametrize("vorher, nachher", [
+    ("Das war es.Info folgt morgen.", "Das war es. Info folgt morgen."),
+    ("Neu ist die App.Link und mehr.", "Neu ist die App. Link und mehr."),
+    ("Mehr auf fremd.Com", "Mehr auf fremd. Com"),
+    ("Ende.Der Rest.Und mehr", "Ende. Der Rest. Und mehr"),
+    ("Mehr: https://example.invalid/a/Bild.Jpg und gut.So", "Mehr: https://example.invalid/a/Bild.Jpg und gut. So"),
+    ("[Mehr](https://example.invalid/a/Teil.Zwei).Danach", "[Mehr](https://example.invalid/a/Teil.Zwei). Danach"),
+])
+def test_punkt_trennen_setzt_ein_leerzeichen_ausser_in_der_eigenen_adresse(vorher, nachher):
+    assert fa.punkt_trennen(vorher, MARKE) == nachher
+    assert fa.punkt_trennen(nachher, MARKE) == nachher                     # zweimal ist wie einmal
+
+
+@pytest.mark.parametrize("text", ["ASP.NET und Node.js", "z.B. so", "Muster GmbH & Co.KG", "EXAMPLE.COM", "9.30 Uhr",
+                                  "Version 2.1.0", "Ende. Der Rest"])
+def test_punkt_trennen_laesst_namen_und_abkuerzungen(text):
+    assert fa.punkt_trennen(text, MARKE) == text
+
+
+def test_nach_dem_trennen_ist_der_text_nicht_mehr_fremd():
+    for text in ("Das war es.Info folgt morgen.", "Mehr auf fremd.Com"):
+        assert fa.fremd(fa.punkt_trennen(text, MARKE), MARKE) is False

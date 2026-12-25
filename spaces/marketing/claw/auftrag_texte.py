@@ -7,7 +7,8 @@ import json
 import math
 import re
 
-from spaces.marketing.claw.fremde_adressen import AUSNAHMEN, ENDUNGEN, fremd  # noqa: F401 - auch fuer Aufrufer
+from spaces.marketing.claw.fremde_adressen import (  # noqa: F401 - auch fuer Aufrufer
+    AUSNAHMEN, ENDUNGEN, fremd, punkt_trennen)
 
 TITEL_MAX, THEMA_MAX, SPRECHERTEXT_MAX, HOOK_MAX = 120, 300, 900, 120
 BEITRAG_TITEL_MAX, TEXT_LANG_MAX, TEXT_KURZ_MAX = 90, 1300, 280
@@ -189,6 +190,9 @@ def kanaltexte_lesen(antwort: str, kanaele: list[dict], link: str = "") -> dict[
             grenze, titel_max = int(k.get("grenze") or 0), int(k.get("titel_max") or 0)
         except (TypeError, ValueError):
             continue
+        # Haertung 2/1: "es.Info" vor dem Pruefen trennen (der Server prueft die Endung streng); die Grenze gilt danach
+        eintrag = {f: punkt_trennen(w, link) if f in ("nachricht", "betreff") and isinstance(w, str) else w
+                   for f, w in eintrag.items()}
         nachricht = _feld(eintrag, "nachricht", grenze)
         if not nachricht:
             continue
