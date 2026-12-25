@@ -1,11 +1,8 @@
-"""Das Modell sieht das Vorbild an (Schritt 5): Anfrage bauen, an die Modell-Tuer senden, Antwort lesen; dazu eine
-Vorpruefung der CLI in der Umgebung des Arbeiters mit den Einstellungen der Tuer
-(``cli_mit_tuer_einstellungen_ohne_server``).
+"""Das Modell sieht das Vorbild an (Schritt 5): Anfrage bauen, an die Modell-Tuer senden, Antwort lesen.
 
 Was wirklich verhindert, dass das Modell ein Werkzeug erreicht, steht in der Tuer: Mit ``marketing_ohne_werkzeuge``
-bekommt die CLI dort keinen Server und keine Konto-Konnektoren, gleich was die Umgebung der Tuer sagt. Die
-Vorpruefung hier nimmt dieselben Einstellungen, sieht die Tuer aber nicht; dass die Tuer so laeuft, belegen ihr Test
-und die CLI-Probe aus der Ausroll-Anleitung.
+bekommt die CLI dort keinen Server und keine Konto-Konnektoren, gleich was die Umgebung der Tuer sagt. Ob diese
+Argumente bei der eingesetzten CLI-Fassung halten, misst ``cli_messung`` vor dem Laden und vor dem Ansehen.
 
 Die Tuer ist eine eigene Instanz des Marketing-Shims auf ``127.0.0.1`` (Format ``/v1/chat/completions``). Sie legt die Bildteile als
 Dateien ab, die die CLI nur mit dem Lese-Werkzeug oeffnen darf; mit ``marketing_ohne_werkzeuge`` laeuft die CLI mit
@@ -24,10 +21,7 @@ import logging
 import math
 import os
 import re
-import shutil
 import socket
-import subprocess
-import tempfile
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -50,8 +44,6 @@ WUNSCH_MAX = 500
 BILD_MAX_BYTES = 10 * 1024 * 1024     # Grenze der Tuer je Bild
 MATERIAL_ANFANG = "<<<MATERIAL ANFANG>>>"
 MATERIAL_ENDE = "<<<MATERIAL ENDE>>>"
-CLI_ZEITLIMIT_S = 120.0
-KEINE_SERVER = "No MCP servers configured"
 
 _TUER = re.compile(r"http://127\.0\.0\.1:([0-9]{2,5})")
 _MESSWERTE = ("version", "dauer_s", "szenen", "szene_s", "schnitte_je_minute", "woerter", "woerter_je_minute")
@@ -284,62 +276,3 @@ def fragen(tuer: str, anfrage: dict, *, senden: Callable[[str, bytes, float], tu
     if len(text) > ANTWORT_MAX:
         raise ModellGescheitert(SATZ_ZU_GROSS)
     return text
-
-
-# --- Werkzeuge der CLI -----------------------------------------------------------------------
-
-
-def cli_finden() -> str | None:
-    """Dieselbe CLI wie die Tuer: ``CLAUDE_CODE_CLI``, sonst die eigene Installation, sonst ``PATH``."""
-    ausdruecklich = os.environ.get("CLAUDE_CODE_CLI", "").strip()
-    if ausdruecklich:
-        return ausdruecklich
-    for kandidat in (os.path.expanduser(r"~\.local\bin\claude.exe"), os.path.expanduser("~/.local/bin/claude")):
-        if os.path.exists(kandidat):
-            return kandidat
-    return shutil.which("claude")
-
-
-SATZ_KEINE_CLI = "Die Claude-CLI ist nicht zu finden; die Übernahme wartet."
-SATZ_SERVER = ("In der Claude-CLI sind MCP-Server oder Konto-Konnektoren eingetragen; die Übernahme wartet, geleert "
-               "wird nichts.")
-SATZ_PRUEFUNG = "Die Prüfung der Claude-CLI auf MCP-Server ist nicht gelungen; die Übernahme wartet."
-
-
-STRENGE_LISTE = ("--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {}}))
-
-
-def cli_mit_tuer_einstellungen_ohne_server(*, cli: str | None = None,
-                                           ausfuehren: Callable[..., subprocess.CompletedProcess] = subprocess.run
-                                           ) -> str | None:
-    """Vorpruefung im Arbeiter (Nachpruefung D): ``<cli> mcp list`` in der Umgebung des Arbeiters, in einem leeren
-    Ordner, mit genau den Einstellungen, die die Tuer der CLI fuer ``marketing_ohne_werkzeuge`` gibt: die Variable
-    ``ENABLE_CLAUDEAI_MCP_SERVERS=false`` und dieselbe strenge leere Server-Liste. Nimmt ``mcp list`` die Liste nicht
-    an (Ende ungleich 0), laeuft dieselbe Pruefung noch einmal nur mit der Variable. ``None``, wenn dann genau „keine
-    Server“ gemeldet ist; sonst ein Satz. Ein unbekanntes Ausgabeformat zaehlt wie gefundene Server.
-
-    Belegt ist damit nur: In der Umgebung des Arbeiters bleibt mit den Einstellungen der Tuer nichts uebrig. Die Tuer
-    selbst laeuft als eigener Prozess mit eigener Umgebung; den bindenden Beleg liefern der Test der Tuer
-    (``test_marketing_shim``) und die CLI-Probe beim Ausrollen."""
-    cli = cli or cli_finden()
-    if not cli:
-        return SATZ_KEINE_CLI
-    umgebung = {k: v for k, v in os.environ.items() if k not in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")}
-    umgebung["ENABLE_CLAUDEAI_MCP_SERVERS"] = "false"           # wie die Tuer: auch keine Konto-Konnektoren
-    with tempfile.TemporaryDirectory(prefix="vorbild-mcp-") as leer:
-        ergebnis = None
-        for argv in ([cli, *STRENGE_LISTE, "mcp", "list"], [cli, "mcp", "list"]):
-            try:
-                ergebnis = ausfuehren(argv, cwd=leer, env=umgebung, stdin=subprocess.DEVNULL,
-                                      capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                      timeout=CLI_ZEITLIMIT_S, check=False,
-                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            except (OSError, subprocess.SubprocessError):
-                return SATZ_PRUEFUNG
-            if ergebnis.returncode == 0:
-                break
-    if ergebnis is None or ergebnis.returncode != 0:
-        return SATZ_PRUEFUNG
-    if KEINE_SERVER not in (ergebnis.stdout or ""):
-        return SATZ_SERVER
-    return None

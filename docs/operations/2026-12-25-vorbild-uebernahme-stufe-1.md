@@ -111,19 +111,28 @@ Server-Liste und setzt `ENABLE_CLAUDEAI_MCP_SERVERS=false`, auch wenn ihr Prozes
 im Eintrag `marketing_vorbild_shim`, dieselbe Claude-CLI, derselbe Benutzer):
 
 ```
-VORBILD_UEBERNAHME_CLI_PROBE=1 python -m pytest spaces/video/tests/test_regie_uebernahme_cli_probe.py -q
+VORBILD_UEBERNAHME_CLI_PROBE=echt python -m pytest spaces/video/tests/test_regie_uebernahme_cli_probe.py -q
 ```
 
-Sie baut den Befehl mit dem Code der Tür, setzt dabei absichtlich `CAPTAIN_ARTIFACT_ROOT` und
-`SHIM_EXTRA_MCP_CONFIG` und lässt die echte CLI gegen einen Platzhalter auf 127.0.0.1 laufen, nicht gegen das Abo.
-Grün heißt: Die CLI bietet in diesem Aufbau kein Werkzeug außer `Read` an. Nicht grün: nicht einschalten.
+Sie ruft dieselbe Messung wie der Arbeiter (`cli_messung.messen` mit `vorbild_arbeiter.tuer_befehl`), setzt dabei
+absichtlich `CAPTAIN_ARTIFACT_ROOT` und `SHIM_EXTRA_MCP_CONFIG` und lässt die echte CLI gegen einen Platzhalter auf
+127.0.0.1 laufen, nicht gegen das Abo. `=1` misst nur mit eigenem leerem `CLAUDE_CONFIG_DIR` wie der Arbeiter; `=echt`
+misst zusätzlich mit der echten Konfiguration des Benutzers (ohne eigenes `CLAUDE_CONFIG_DIR`). Grün heißt: Beim Modell
+kommen in diesem Aufbau nur `Read` und der harmlose Platzhalter `DeferredToolPlaceholder` an, kein `mcp__`, kein
+`ToolSearch`. Nicht grün: nicht einschalten. Die Art `echt` legt, wie jeder Lauf der CLI mit der echten
+Konfiguration, einen Sitzungsordner für den Wegwerf-Ordner unter `~/.claude/projects` an.
 
-Dazu prüft der Arbeiter vor jedem Laden und vor jedem Ansehen selbst `claude mcp list` aus einem leeren Ordner, in
-seiner eigenen Umgebung, mit den Einstellungen der Tür (`ENABLE_CLAUDEAI_MCP_SERVERS=false` und dieselbe strenge leere
-Liste; nimmt `mcp list` die Liste nicht an, nur mit der Variable). Erwartet: „No MCP servers configured“; sonst wartet
-die Übernahme mit einer Meldung. Das belegt nur, dass in der Umgebung des Arbeiters mit diesen Einstellungen nichts
-übrig bleibt; ob `mcp list` die strenge Liste annimmt, zeigt erst die CLI-Probe. Den bindenden Beleg für die Tür liefern
-ihr Test und die CLI-Probe oben.
+**Nach jeder neuen Fassung der CLI** die Probe von Hand mit `echt` wiederholen. Gemessen am 25.12.2026 mit 2.1.358:
+beide Arten grün, je eine Anfrage mit genau `Read` und `DeferredToolPlaceholder`.
+
+Dazu misst der Arbeiter vor jedem Laden und vor jedem Ansehen selbst dasselbe, immer mit leerer Konfiguration und ohne
+Anmeldung; `mcp list` wird nicht mehr gefragt (es endet mit der strengen Liste mit 1 und listet ohne sie die
+Konfiguration des Benutzers, sagt also nichts über die Argumente der Tür). Besteht die Messung nicht, wartet die
+Übernahme mit einer Meldung; ein Bestehen gilt im laufenden Prozess 6 Stunden für dieselbe CLI-Datei (Pfad, Größe,
+Änderungszeit). Was das nicht belegt: Die Messung zeigt, dass die Argumente der Tür bei dieser CLI-Fassung halten,
+nicht, was ein angemeldetes Konto zusätzlich mitbrächte; dafür stehen `ENABLE_CLAUDEAI_MCP_SERVERS=false` in der Tür und
+die Probe mit `echt`. Gebaut wird der Befehl in der Umgebung des Arbeiters; eine Variable, die nur im Eintrag der Tür
+steht, sieht die Messung nicht.
 
 ### 6. Vorbilder-Dienst an der Zentrale neu bauen
 

@@ -177,12 +177,15 @@ Zeiten, das Transkript, den Wunsch des Betreibers aus der Auswahl und die geford
 
 Transkript, Bilder und Wunsch sind fremde Eingabe. Deshalb drei Riegel. Erstens hat das Modell in diesem Lauf kein
 Werkzeug außer dem Lesen der Bild-Dateien: Die Anfrage läuft mit der Sperre aller übrigen Werkzeuge und mit einer leeren,
-strengen Server-Liste, sodass weder Zusatz-Server noch Konto-Konnektoren geladen werden. Zweitens prüft der Arbeiter
-vor jedem Lauf selbst mit den Einstellungen der Tür (dieselbe Variable, dieselbe strenge leere Liste, soweit `mcp list`
-sie annimmt), ob in seiner Umgebung dann noch Server oder Konnektoren übrig bleiben; findet er welche, wartet er und
-meldet es, er leert nichts. Den bindenden Beleg für die Tür liefern ihr Test und die CLI-Probe beim Ausrollen. Drittens ist die
-Antwort nur Text und geht durch die Prüfung in Schritt 6, bevor irgendetwas geschrieben wird. Ein Test fährt die echte CLI
-gegen einen örtlichen Platzhalter und belegt, dass in diesem Lauf kein anderes Werkzeug erreichbar ist. Eigene
+strengen Server-Liste, sodass weder Zusatz-Server noch Konto-Konnektoren geladen werden. Zweitens misst der Arbeiter
+vor dem Laden und vor dem Ansehen, was mit dem Befehl der Tür bei der CLI wirklich ankommt: Er startet die CLI mit genau
+den Argumenten der Tür gegen einen Platzhalter auf 127.0.0.1, ohne Anmeldung und mit leerer Konfiguration, und liest die
+Werkzeug-Einträge der Anfrage. Erlaubt sind nur `Read` und der harmlose Platzhalter `DeferredToolPlaceholder`; alles
+andere heißt warten mit Meldung, geleert wird nichts. Ein Bestehen gilt sechs Stunden für dieselbe CLI-Datei. Das zeigt,
+dass die Argumente der Tür bei dieser CLI-Fassung halten, nicht, was ein angemeldetes Konto zusätzlich mitbrächte; dafür
+stehen die Variable in der Tür und die Probe von Hand mit der echten Konfiguration beim Ausrollen. Drittens ist die
+Antwort nur Text und geht durch die Prüfung in Schritt 6, bevor irgendetwas geschrieben wird. Ein Test fährt dieselbe
+Messung mit der echten CLI und belegt, dass in diesem Lauf außer dem Lesen kein Werkzeug beim Modell ankommt. Eigene
 Budget-Zeile `vorbild-uebernahme`, 30 Anfragen am Tag.
 
 ### 6a Bauanleitung (Stufe 1)

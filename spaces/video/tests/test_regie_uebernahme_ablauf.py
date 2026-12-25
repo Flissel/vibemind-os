@@ -154,7 +154,7 @@ class Welt:
 
     def werkzeuge(self) -> Werkzeuge:
         return Werkzeuge(holer=self.holer, laura=self.laura, messen=self.messen, fragen=self.fragen,
-                         cli_ohne_server=lambda: self.werkzeug_satz, speicher_frei_gb=lambda: self.speicher,
+                         cli_messen=lambda: self.werkzeug_satz, speicher_frei_gb=lambda: self.speicher,
                          melden=self.meldungen.append, jetzt=lambda: self.jetzt,
                          voraussetzungen=lambda e: self.voraussetzung, schlafen=self.schlafen,
                          tuer_pruefen=lambda tuer: self.tuer_satz)
@@ -211,7 +211,7 @@ def test_schalter_aus_heisst_kein_dateizugriff(tmp_path: Path, monkeypatch: pyte
     def nie(*_: object, **__: object) -> Any:
         pytest.fail("bei ausgeschaltetem Schalter darf nichts gerufen werden")
 
-    werkzeuge = Werkzeuge(holer=nie, laura=nie, messen=nie, fragen=nie, cli_ohne_server=nie, speicher_frei_gb=nie,
+    werkzeuge = Werkzeuge(holer=nie, laura=nie, messen=nie, fragen=nie, cli_messen=nie, speicher_frei_gb=nie,
                           melden=nie, jetzt=nie, voraussetzungen=nie)
     assert durchgang(einstellungen, werkzeuge) == "aus"
     nach_neustart(einstellungen, werkzeuge)
@@ -279,6 +279,29 @@ def test_echte_werkzeuge_bauen_den_holer_mit_erlaubt() -> None:
     from spaces.video.regie.katalog.holer import LadeHoler
     werkzeuge = ablauf.werkzeuge_aus_umgebung(lambda _: None)
     assert werkzeuge.holer is LadeHoler
+
+
+def test_echte_werkzeuge_messen_mit_dem_befehl_der_tuer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Probe 25.12.: statt ``mcp list`` die Messung, was mit dem Befehl der Tuer ankommt; den Befehl reicht der
+    Arbeiter hinein."""
+    from spaces.video.regie.uebernahme import cli_messung
+
+    gesehen: list[object] = []
+    monkeypatch.setattr(cli_messung, "im_arbeiter_pruefen", lambda befehl: gesehen.append(befehl) or "Satz.")
+
+    def befehl(system: str, bilder: str) -> cli_messung.TuerBefehl:
+        raise AssertionError("wird hier nicht gebaut")
+
+    werkzeuge = ablauf.werkzeuge_aus_umgebung(lambda _: None, tuer_befehl=befehl)
+    assert werkzeuge.cli_messen() == "Satz." and gesehen == [befehl]
+
+
+def test_ohne_befehl_der_tuer_wartet_ohne_start() -> None:
+    from spaces.video.regie.uebernahme import cli_messung, modell
+
+    werkzeuge = ablauf.werkzeuge_aus_umgebung(lambda _: None)
+    assert werkzeuge.cli_messen() == cli_messung.SATZ_BEFEHL
+    assert not hasattr(modell, "cli_mit_tuer_einstellungen_ohne_server") and not hasattr(modell, "cli_finden")
 
 
 def test_stand_wird_nach_fertig_erneut_gesetzt(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -412,13 +435,13 @@ def test_laura_misst_nicht_zu_ende(welt: Welt, monkeypatch: pytest.MonkeyPatch) 
 
 def test_werkzeuge_gefunden_wartet_und_meldet_einmal(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
     welt.waehlen()
-    welt.werkzeug_satz = "In der Claude-CLI sind MCP-Server eingetragen."
+    welt.werkzeug_satz = "Mit den Argumenten der Tür kommt mehr als das Lesen an."
     welt.lauf(monkeypatch)
     welt.lauf(monkeypatch)
     assert welt.schritte == []
     z = welt.zustand()
     assert z["stand"] == "wartet" and z.get("versuche", 0) == 0
-    assert welt.meldungen == ["Vorbild-Übernahme wartet: In der Claude-CLI sind MCP-Server eingetragen."]
+    assert welt.meldungen == ["Vorbild-Übernahme wartet: Mit den Argumenten der Tür kommt mehr als das Lesen an."]
     welt.werkzeug_satz = None
     welt.lauf(monkeypatch)
     assert welt.anleitung().exists()
@@ -428,7 +451,7 @@ def test_werkzeuge_gefunden_nach_dem_messen(welt: Welt, monkeypatch: pytest.Monk
     welt.waehlen()
 
     def danach() -> None:
-        welt.werkzeug_satz = "Server gefunden."
+        welt.werkzeug_satz = "Mehr als das Lesen."
 
     welt.nach_messen = danach
     welt.lauf(monkeypatch)
@@ -965,7 +988,7 @@ def test_neustart_raeumt_auch_bei_schalter_aus(welt: Welt, monkeypatch: pytest.M
     def nie(*_: object, **__: object) -> Any:
         pytest.fail("bei Schalter aus wird weder gelesen noch geladen")
 
-    werkzeuge = Werkzeuge(holer=nie, laura=nie, messen=nie, fragen=nie, cli_ohne_server=nie,
+    werkzeuge = Werkzeuge(holer=nie, laura=nie, messen=nie, fragen=nie, cli_messen=nie,
                           speicher_frei_gb=nie, melden=nie, jetzt=nie, voraussetzungen=nie)
     nach_neustart(welt.einstellungen, werkzeuge)
     assert beendet == [(4242, 1.0)]
@@ -1228,7 +1251,7 @@ def test_wartet_und_datei_weg_bekommt_einen_zeitpunkt(welt: Welt, monkeypatch: p
     datei = welt.waehlen()
 
     def danach() -> None:
-        welt.werkzeug_satz = "Server gefunden."
+        welt.werkzeug_satz = "Mehr als das Lesen."
 
     welt.nach_messen = danach
     welt.lauf(monkeypatch)                                 # gemessen, wartet vor dem Ansehen
@@ -1246,7 +1269,7 @@ def test_aufraeumen_auch_ohne_abschluss_nach_28_tagen(welt: Welt, monkeypatch: p
     welt.waehlen()
 
     def danach() -> None:
-        welt.werkzeug_satz = "Server gefunden."
+        welt.werkzeug_satz = "Mehr als das Lesen."
 
     welt.nach_messen = danach
     welt.lauf(monkeypatch)
@@ -1269,7 +1292,7 @@ def test_alter_stand_zurueckgenommen_ohne_zeitpunkt_wird_aufgeraeumt(welt: Welt,
     datei = welt.waehlen()
 
     def danach() -> None:
-        welt.werkzeug_satz = "Server gefunden."
+        welt.werkzeug_satz = "Mehr als das Lesen."
 
     welt.nach_messen = danach
     welt.lauf(monkeypatch)
@@ -1319,7 +1342,7 @@ def test_aufraeumen_faengt_fehler_je_eintrag(welt: Welt, monkeypatch: pytest.Mon
 
 def test_frist_zaehlt_ab_begonnen_nicht_ab_aktualisiert(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
     welt.waehlen()
-    welt.werkzeug_satz = "Server gefunden."                  # bleibt bei jedem Durchgang wartend
+    welt.werkzeug_satz = "Mehr als das Lesen."                  # bleibt bei jedem Durchgang wartend
     welt.lauf(monkeypatch)
     schluessel = "muster-2@2026-12-25T08:00:00Z"
     assert welt.zustand()["stand"] == "wartet" and welt.zustand()["begonnen"] == ZEIT.isoformat()
