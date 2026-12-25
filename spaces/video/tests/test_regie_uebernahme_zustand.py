@@ -88,6 +88,31 @@ def test_sperre_eines_toten_prozesses_wird_uebernommen(tmp_path: Path) -> None:
         assert daten["pid"] == os.getpid()
 
 
+def test_verwaiste_sperre_gewinnt_hoechstens_einer(tmp_path: Path) -> None:
+    """Pruefung, Fund 10a: A haelt die Sperre fuer verwaist, B uebernimmt sie zuerst und legt eine frische an.
+    A darf die frische Sperre von B nicht loeschen; A bekommt SperreBelegt, B behaelt seine Sperre."""
+    (tmp_path / z.SPERRE).write_text(json.dumps({"pid": 999_999_999, "start": 1.0}), encoding="utf-8")
+    tot = lambda pid, start: start == 1.0                  # noqa: E731 - nur die alte Sperre ist verwaist
+    b = Sperre(tmp_path, lebt=lambda pid, start: not tot(pid, start))
+    a = Sperre(tmp_path, lebt=lambda pid, start: not tot(pid, start))
+    echt = a._verwaist
+
+    def b_kommt_dazwischen() -> bool:
+        ergebnis = echt()
+        b.__enter__()
+        return ergebnis
+
+    a._verwaist = b_kommt_dazwischen  # type: ignore[method-assign]
+    with pytest.raises(SperreBelegt):
+        a.__enter__()
+    assert (tmp_path / z.SPERRE).read_bytes() == b._inhalt
+    assert sorted(p.name for p in tmp_path.iterdir()) == [z.SPERRE]
+    a.__exit__(None, None, None)
+    assert (tmp_path / z.SPERRE).exists()
+    b.__exit__(None, None, None)
+    assert not (tmp_path / z.SPERRE).exists()
+
+
 def test_kaputte_sperre_gilt_als_belegt(tmp_path: Path) -> None:
     (tmp_path / z.SPERRE).write_text("kein json", encoding="utf-8")
     with pytest.raises(SperreBelegt):

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import tempfile
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -141,9 +142,13 @@ class SperreBelegt(Exception):
 
 
 class Sperre:
-    """Eine Uebernahme zur selben Zeit: ``<ordner>/sperre`` exklusiv anlegen, mit PID und Startzeit darin.
+    """Eine Uebernahme zur selben Zeit: ``<ordner>/sperre`` exklusiv anlegen, mit PID, Startzeit und einer
+    Zufallsmarke darin.
 
-    Die Sperre eines Prozesses, der nicht mehr lebt, wird uebernommen; eine unlesbare gilt als belegt."""
+    Die Sperre eines Prozesses, der nicht mehr lebt, wird nur atomar uebernommen: umbenennen auf einen eigenen Namen
+    (das gelingt hoechstens einem), dann pruefen, dass es noch genau die als verwaist gelesene ist. Ist sie inzwischen
+    eine frische (ein anderer war schneller), kommt sie unveraendert zurueck, und diese Sperre gilt als belegt. Eine
+    unlesbare gilt als belegt. Freigegeben wird nur die eigene (gleicher Inhalt)."""
 
     def __init__(self, ordner: Path, *, lebt: Callable[[int, float], bool] = prozess_lebt) -> None:
         self.datei = Path(ordner) / SPERRE
@@ -153,21 +158,46 @@ class Sperre:
     def __enter__(self) -> Sperre:
         self.datei.parent.mkdir(parents=True, exist_ok=True)
         eigen = psutil.Process(os.getpid())
-        self._inhalt = json.dumps({"pid": eigen.pid, "start": eigen.create_time()}).encode("utf-8")
+        self._inhalt = json.dumps({"pid": eigen.pid, "start": eigen.create_time(),
+                                   "marke": secrets.token_hex(8)}).encode("utf-8")
         for _ in range(2):
             try:
                 nummer = os.open(self.datei, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
             except FileExistsError:
-                if not self._verwaist():
-                    raise SperreBelegt("Eine andere Übernahme läuft gerade.") from None
                 try:
-                    os.unlink(self.datei)
+                    alt = self.datei.read_bytes()
                 except OSError:
                     raise SperreBelegt("Eine andere Übernahme läuft gerade.") from None
+                if not self._verwaist():
+                    raise SperreBelegt("Eine andere Übernahme läuft gerade.") from None
+                self._verwaiste_entfernen(alt)
                 continue
             with os.fdopen(nummer, "wb") as strom:
                 strom.write(self._inhalt)
             return self
+        raise SperreBelegt("Eine andere Übernahme läuft gerade.")
+
+    def _verwaiste_entfernen(self, alt: bytes) -> None:
+        """Nimmt die als verwaist gelesene Sperre (Inhalt ``alt``) weg, atomar und nur genau diese."""
+        eigen = self.datei.with_name(f".{SPERRE}-{secrets.token_hex(8)}")
+        try:
+            os.rename(self.datei, eigen)
+        except FileNotFoundError:
+            return                                   # ein anderer hat sie schon genommen; neu versuchen
+        except OSError:
+            raise SperreBelegt("Eine andere Übernahme läuft gerade.") from None
+        try:
+            gleich = eigen.read_bytes() == alt
+        except OSError:
+            gleich = False
+        if gleich:
+            eigen.unlink(missing_ok=True)
+            return
+        try:                                         # eine frische Sperre: unveraendert zurueck, nie ueberschreiben
+            os.link(eigen, self.datei)
+            eigen.unlink()
+        except OSError:
+            LOG.warning("Fremde Sperre liess sich nicht zuruecklegen")
         raise SperreBelegt("Eine andere Übernahme läuft gerade.")
 
     def _verwaist(self) -> bool:
