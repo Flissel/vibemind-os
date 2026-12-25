@@ -82,6 +82,7 @@
       <nav class="reiter" role="tablist">
         <button id="reiter-mitglieder" class="reiter-knopf aktiv" type="button" role="tab" aria-selected="true">Mitglieder <span id="zahl-mitglieder" class="zahl"></span></button>
         <button id="reiter-schluessel" class="reiter-knopf" type="button" role="tab" aria-selected="false">Schlüssel <span id="zahl-schluessel" class="zahl"></span></button>
+        <button id="reiter-teams" class="reiter-knopf" type="button" role="tab" aria-selected="false">Teams <span id="zahl-teams" class="zahl"></span></button>
       </nav>
 
       <section id="teil-mitglieder" class="teil">
@@ -116,6 +117,23 @@
           <table class="zeilen"><tbody id="schluessel"></tbody></table>
         </div>
         <p id="schluessel-leer" class="leer klein" hidden>Noch keine Schlüssel.</p>
+      </section>
+
+      <section id="teil-teams" class="teil" hidden>
+        <div class="teil-leiste">
+          <p class="klein">Ein Team hat einen eigenen Agenten. Admins sind in jedem Team.</p>
+          <button id="team-neu-zeigen" class="neu-knopf" type="button">+ Team anlegen</button>
+        </div>
+        <form id="team-neu" class="reihe neu-zeile" hidden>
+          <label>Kurzname <input id="team-kurzname" type="text" pattern="[a-z][a-z0-9-]{1,30}" maxlength="31" placeholder="z. B. laden1" required></label>
+          <label>Name <input id="team-name" type="text" maxlength="200" required></label>
+          <button class="haupt" type="submit">Anlegen</button>
+          <button id="team-neu-abbrechen" class="still" type="button">Abbrechen</button>
+        </form>
+        <div class="tabelle-rahmen">
+          <table class="zeilen"><tbody id="teams"></tbody></table>
+        </div>
+        <p id="teams-leer" class="leer klein" hidden>Noch keine Teams.</p>
       </section>
     </section>
   </main>

@@ -6,7 +6,7 @@
 //   Die App oeffnet die Seite mit dem Zeichen ?app=1 (kein Geheimnis): dann zeigt die Seite nie ihr
 //   Formular, auch nicht, wenn die Anmeldung der App abgelaufen ist.
 // Aufbau: links die Organisationen, rechts die gewaehlte mit Kopf (Name, Bereiche, Einstellungen) und
-// den Unterreitern Mitglieder und Schluessel.
+// den Unterreitern Mitglieder, Schluessel und Teams.
 // Alle Inhalte kommen ueber textContent in die Seite.
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -25,6 +25,7 @@
   let orgs = [];                 // die Organisationen der linken Liste
   let orgDaten = null;           // die gewaehlte Organisation, wie der Dienst sie mit den Mitgliedern liefert
   let orgBereiche = [];
+  let mitgliederDaten = [];      // die Mitglieder der gewaehlten Organisation, fuer die Zeilen der Teams
   let neuAnsicht = false;        // rechts steht "Neue Organisation" statt der gewaehlten
   let kopfChips = null, neuChips = null;
   let bekannt = {};              // Kurzname -> { anzahl, gesperrt }, sobald die Organisation einmal geladen war
@@ -144,7 +145,7 @@
 
   function abgemeldet(text) {
     anmeldung = null; org = null; betreiber = false; orgs = []; orgDaten = null; neuAnsicht = false;
-    bekannt = {}; kopfVon = null; kopfStand = null; orgBereiche = [];
+    bekannt = {}; kopfVon = null; kopfStand = null; orgBereiche = []; mitgliederDaten = [];
     offen.clear();
     formulareZu();
     $("innen").hidden = true;
@@ -238,7 +239,7 @@
   }
 
   function unterreiter(welcher) {
-    for (const name of ["mitglieder", "schluessel"]) {
+    for (const name of ["mitglieder", "schluessel", "teams"]) {
       const aktiv = name === welcher;
       $("reiter-" + name).classList.toggle("aktiv", aktiv);
       $("reiter-" + name).setAttribute("aria-selected", String(aktiv));
@@ -247,6 +248,7 @@
   }
   $("reiter-mitglieder").addEventListener("click", () => unterreiter("mitglieder"));
   $("reiter-schluessel").addEventListener("click", () => unterreiter("schluessel"));
+  $("reiter-teams").addEventListener("click", () => unterreiter("teams"));
 
   // --- Kopf der gewaehlten Organisation -----------------------------------------------------------
   let kopfVon = null;            // fuer welche Organisation der Kopf zuletzt stand
@@ -395,7 +397,7 @@
 
   // Eine Zeile, die beim Anklicken aufklappt. Genau eine tr: der Kopf (ein Knopf) und die Einzelheiten
   // stehen in derselben Zelle. Was offen war, bleibt beim Nachladen offen.
-  const offen = new Set();       // "m:<konto>" und "s:<id>" der aufgeklappten Zeilen
+  const offen = new Set();       // "m:<konto>", "s:<id>" und "t:<kurzname>" der aufgeklappten Zeilen
   function klappZeile(schluessel, kopfTeile, mehrTeile) {
     const kopf = el("button", { type: "button", className: "zeile-kopf" }, ...kopfTeile);
     const pfeil = el("span", { className: "pfeil", textContent: "\u{203A}" });
@@ -468,8 +470,11 @@
     const darueber = s.konto ? "Bereiche des Mitglieds" : "alle Bereiche der Organisation";
     const pillen = [];
     if (s.gesperrt) pillen.push(pille("Gesperrt", "warn"));
-    pillen.push(auswahlPille(eigene, s.wirksam, darueber));
+    if (s.team_auskunft) pillen.push(pille("Team-Auskunft: " + s.team_auskunft, "akzent", "Öffnet keinen Bereich"));
+    else pillen.push(auswahlPille(eigene, s.wirksam, darueber));
     const auswahl = auswahlTeil(eigene, s.konto ? "Es gelten die Bereiche des Mitglieds." : "Es gelten die Bereiche der Organisation.");
+    // Ein Team-Schluessel hat keine Bereiche (der Dienst lehnt sie ab): die Auswahl bleibt verborgen.
+    if (s.team_auskunft) auswahl.knoten.hidden = true;
     const gesperrt = haken(s.gesperrt, "Gesperrt");
     return klappZeile("s:" + s.id,
       [el("span", { className: "zeile-name", textContent: s.name, title: s.name }),
@@ -494,6 +499,111 @@
           }))]);
   }
 
+  // --- Teams ---------------------------------------------------------------------------------------
+  // Steht neben dem Feld der WhatsApp-Nummer: Die Team-Nummer gehoert einer Person (Festlegung der
+  // Koordination). Eine Telegram-Kennung traegt hier niemand ein: Das Mitglied schickt einen Code an den Bot.
+  const NUMMER_HINWEIS = "Vor dem Eintragen dem Mitglied sagen: Was es an die Team-Nummer schreibt, liegt auch auf dem Handy der Person, der diese Nummer gehört.";
+  const datumVon = (sekunden) => new Date(sekunden * 1000).toLocaleDateString("de-DE");
+
+  // Eine Zeile je Team. `kanaeleVon`: Konto -> { whatsapp, telegram } aus der Liste der Teams.
+  function teamZeile(t, basis, kanaeleVon) {
+    const tpfad = basis + "/teams/" + t.kurzname;
+    const zugeordnet = new Set(t.mitglieder);
+    const admins = mitgliederDaten.filter((m) => m.admin).map((m) => m.konto);
+    const personen = new Set([...zugeordnet, ...admins]).size;
+    const name = el("input", { type: "text", maxLength: 200, value: t.name });
+    const nachladen = async (text) => { await teamsLaden(); melden(text, false); };
+    const zeilen = mitgliederDaten.map((m) => {
+      const mpfad = basis + "/mitglieder/" + m.konto;
+      const kanaele = kanaeleVon[m.konto] || {};
+      const imTeam = haken(m.admin || zugeordnet.has(m.konto), "im Team");
+      if (m.admin) {
+        imTeam.eingabe.disabled = true;
+        imTeam.knoten.title = "Admins sind in jedem Team";
+      }
+      imTeam.eingabe.addEventListener("change", () => versuchen(async () => {
+        if (imTeam.eingabe.checked) await ruf("PUT", tpfad + "/mitglieder/" + m.konto);
+        else await ruf("DELETE", tpfad + "/mitglieder/" + m.konto);
+        await nachladen(imTeam.eingabe.checked ? m.mail + " ist im Team." : m.mail + " ist nicht mehr im Team.");
+      }));
+      const nummer = el("input", { type: "tel", maxLength: 40, value: kanaele.whatsapp ? kanaele.whatsapp.kennung : "",
+        placeholder: "+49 …", title: NUMMER_HINWEIS });
+      const telegram = kanaele.telegram ? "Telegram verknüpft seit " + datumVon(kanaele.telegram.bestaetigt_am)
+        : "Telegram nicht verknüpft";
+      return el("div", { className: "stapel team-person" },
+        el("div", { className: "reihe haken-reihe" },
+          el("span", { className: "zeile-name", textContent: m.mail, title: m.mail }), imTeam.knoten,
+          m.admin ? pille("Admin", "akzent") : ""),
+        el("div", { className: "reihe" },
+          el("label", null, "WhatsApp-Nummer ", nummer),
+          knopf("Nummer speichern", "still", async () => {
+            await ruf("PUT", mpfad + "/kanaele/whatsapp", { nummer: nummer.value });
+            await nachladen("Nummer gespeichert.");
+          }),
+          knopf("Nummer entfernen", "gefahr", async () => {
+            if (!confirm("WhatsApp-Nummer von " + m.mail + " entfernen?")) return;
+            await ruf("DELETE", mpfad + "/kanaele/whatsapp");
+            await nachladen("Nummer entfernt.");
+          })),
+        el("div", { className: "reihe" },
+          el("span", { className: "klein", textContent: telegram }),
+          knopf("Telegram-Code", "still", async () => {
+            const neu = await ruf("POST", mpfad + "/kanaele/telegram/code");
+            einmalZeigen("Telegram-Code für " + m.mail, neu.code, "Gilt einmal und 15 Minuten. Das Mitglied schickt ihn an den Bot seines Teams.");
+            $("einmal").scrollIntoView({ block: "nearest" });
+          }),
+          knopf("Telegram trennen", "gefahr", async () => {
+            if (!confirm("Telegram-Konto von " + m.mail + " trennen?")) return;
+            await ruf("DELETE", mpfad + "/kanaele/telegram");
+            await nachladen("Telegram getrennt.");
+          })));
+    });
+    return klappZeile("t:" + t.kurzname,
+      [el("span", { className: "zeile-name", textContent: t.name, title: t.name }),
+        el("span", { className: "zeile-zu", textContent: t.kurzname, title: t.kurzname }),
+        el("span", { className: "pillen" }, pille(personen === 1 ? "1 Person" : personen + " Personen", "leise",
+          "Zugeordnete und Admins"))],
+      [el("div", { className: "reihe" },
+        el("label", null, "Name ", name),
+        knopf("Name speichern", "still", async () => {
+          await ruf("PATCH", tpfad, { name: name.value });
+          await nachladen("Name gespeichert.");
+        })),
+      el("p", { className: "klein warn-text", textContent: NUMMER_HINWEIS }),
+      ...zeilen,
+      el("div", { className: "zeile-fuss" },
+        knopf("Team-Schlüssel anlegen", "still", async () => {
+          const neu = await ruf("POST", basis + "/schluessel", { name: t.kurzname, team_auskunft: t.kurzname });
+          einmalZeigen("Team-Schlüssel „" + t.name + "“", neu.klartext, "Er wird nur jetzt angezeigt. Direkt in die Geheimnis-Datei des Teams, nie in Chat oder Log.");
+          $("einmal").scrollIntoView({ block: "nearest" });
+          await laden();
+        }),
+        knopf("Team löschen", "gefahr", async () => {
+          if (!confirm("Team „" + t.name + "“ löschen? Seine Team-Schlüssel verfallen.")) return;
+          await ruf("DELETE", tpfad);
+          offen.delete("t:" + t.kurzname);
+          await laden();
+          melden("Team „" + t.name + "“ gelöscht.", false);
+        }))]);
+  }
+
+  // Laedt die Teams der gewaehlten Organisation; eine spaete Antwort fuer eine andere wird verworfen.
+  async function teamsLaden() {
+    const fuer = org;
+    const basis = "/v1/verwaltung/" + fuer;
+    const daten = await ruf("GET", basis + "/teams");
+    if (fuer !== org) return;
+    const kanaeleVon = {};
+    for (const k of daten.kanaele) {
+      kanaeleVon[k.konto] = kanaeleVon[k.konto] || {};
+      kanaeleVon[k.konto][k.kanal] = k;
+    }
+    $("teams").replaceChildren(...daten.teams.map((t) => teamZeile(t, basis, kanaeleVon)));
+    $("zahl-teams").textContent = String(daten.teams.length);
+    $("teams").closest(".tabelle-rahmen").hidden = daten.teams.length === 0;
+    $("teams-leer").hidden = daten.teams.length > 0;
+  }
+
   // Laedt die gewaehlte Organisation. Wurde inzwischen eine andere gewaehlt (oder abgemeldet), wird die
   // spaete Antwort verworfen, statt die neue Ansicht zu ueberschreiben.
   async function laden() {
@@ -504,6 +614,7 @@
     orgDaten = daten.organization;
     orgBereiche = ohneRolle(daten.organization.bereiche);
     bekannt[orgDaten.slug] = { anzahl: daten.mitglieder.length, gesperrt: orgDaten.gesperrt };
+    mitgliederDaten = daten.mitglieder;
     $("mitglieder").replaceChildren(...daten.mitglieder.map((m) => mitgliedZeile(m, basis)));
     $("mitglieder").closest(".tabelle-rahmen").hidden = daten.mitglieder.length === 0;
     $("mitglieder-leer").hidden = daten.mitglieder.length > 0;
@@ -519,19 +630,22 @@
     $("schluessel-leer").hidden = liste.schluessel.length > 0;
     kopfZeigen();
     ansichtZeigen();
+    await teamsLaden();
   }
 
-  // "Mitglied einladen" und "Schluessel anlegen": ein Knopf oeffnet ein kleines Formular.
+  // "Mitglied einladen", "Schluessel anlegen" und "Team anlegen": ein Knopf oeffnet ein kleines Formular.
   function formular(name, auf) {
     $(name + "-neu").hidden = !auf;
     $(name + "-neu-zeigen").hidden = auf;
     if (!auf) $(name + "-neu").reset();
   }
-  function formulareZu() { formular("mitglied", false); formular("schluessel", false); }
+  function formulareZu() { formular("mitglied", false); formular("schluessel", false); formular("team", false); }
   $("mitglied-neu-zeigen").addEventListener("click", () => { formular("mitglied", true); $("neu-mail").focus(); });
   $("mitglied-neu-abbrechen").addEventListener("click", () => formular("mitglied", false));
   $("schluessel-neu-zeigen").addEventListener("click", () => { formular("schluessel", true); $("schluessel-name").focus(); });
   $("schluessel-neu-abbrechen").addEventListener("click", () => formular("schluessel", false));
+  $("team-neu-zeigen").addEventListener("click", () => { formular("team", true); $("team-kurzname").focus(); });
+  $("team-neu-abbrechen").addEventListener("click", () => formular("team", false));
 
   $("mitglied-neu").addEventListener("submit", (ereignis) => {
     ereignis.preventDefault();
@@ -554,6 +668,17 @@
       einmalZeigen("Schlüssel „" + neu.schluessel.name + "“", neu.klartext, "Er wird nur jetzt angezeigt. Gespeichert ist nur sein Fingerabdruck.");
       $("einmal").scrollIntoView({ block: "nearest" });
       await laden();
+    });
+  });
+
+  $("team-neu").addEventListener("submit", (ereignis) => {
+    ereignis.preventDefault();
+    versuchen(async () => {
+      await ruf("POST", "/v1/verwaltung/" + org + "/teams",
+        { kurzname: $("team-kurzname").value, name: $("team-name").value });
+      formular("team", false);
+      await teamsLaden();
+      melden("Team angelegt.", false);
     });
   });
 
