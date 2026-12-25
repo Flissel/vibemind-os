@@ -18,9 +18,11 @@ from pathlib import Path
 from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
+from spaces.zugang import kanaele as kanal_form
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.anmeldung import AnmeldungUngueltig, Konto, Pruefer
 from spaces.zugang.einstellungen import Einstellungen
@@ -33,7 +35,7 @@ from spaces.zugang.regeln import (
     wirksam_ueber,
 )
 from spaces.zugang.speicher import (MARKE_KURZNAME, TEAM_KURZNAME, GibtEsSchon, KontoIstAdmin, KurznameUngueltig,
-                                    Mitglied, Org, Schluessel, Speicher, Team, kette_von)
+                                    Kanal, Mitglied, Org, Schluessel, Speicher, Team, kette_von)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, SupabaseAuth,
                                          SupabaseNichtErreichbar)
 
@@ -153,6 +155,10 @@ class TeamAendern(_Streng):
     name: str = Field(min_length=1, max_length=200)
 
 
+class WhatsappEin(_Streng):
+    nummer: str = Field(min_length=1, max_length=40)
+
+
 class Bremse:
     """Zaehlt Versuche je Schluessel in einem Zeitfenster. Nur im Speicher des Prozesses."""
 
@@ -202,6 +208,13 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         antwort.headers["Referrer-Policy"] = "no-referrer"
         antwort.headers["Content-Security-Policy"] = _CSP
         return antwort
+
+    @app.exception_handler(RequestValidationError)
+    async def eingabe_ungueltig(request: Request, fehler: RequestValidationError):
+        # Wie die Vorgabe von FastAPI, aber ohne "input" und "ctx": Dort stuende die Eingabe selbst, etwa
+        # eine Nummer, eine Telegram-Kennung oder ein Code.
+        return JSONResponse(status_code=422, content={"detail": [
+            {"type": e.get("type"), "loc": list(e.get("loc", ())), "msg": e.get("msg")} for e in fehler.errors()]})
 
     @app.exception_handler(SupabaseNichtErreichbar)
     async def supabase_weg(request: Request, fehler: SupabaseNichtErreichbar):
@@ -732,10 +745,16 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         # Nur die zugeordneten Mitglieder: Admins stehen ohnehin in jedem Team.
         return {"kurzname": t.kurzname, "name": t.name, "mitglieder": speicher.team_mitglieder(o.id, t.kurzname)}
 
+    def kanal_bild(k: Kanal, mit_kennung: bool) -> dict:
+        return {"kanal": k.kanal, "kennung": k.kennung if mit_kennung else None, "bestaetigt_am": int(k.bestaetigt_am)}
+
     @app.get("/v1/verwaltung/{org}/teams")
     def teams(request: Request, org: str) -> dict:
         _, o = verwalter(request, org)
-        return {"teams": [team_bild(o, t) for t in speicher.teams(o.id)]}
+        # Die Telegram-Kennung braucht der Admin nicht: Sie steht hier nie, nur ob und seit wann verknuepft.
+        return {"teams": [team_bild(o, t) for t in speicher.teams(o.id)],
+                "kanaele": [{"konto": k.konto_kennung, **kanal_bild(k, k.kanal == "whatsapp")}
+                            for k in speicher.kanaele(o.id)]}
 
     @app.post("/v1/verwaltung/{org}/teams", status_code=201)
     def team_anlegen(request: Request, org: str, ein: TeamNeu) -> dict:
@@ -794,6 +813,54 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         log.info("Team-Mitglied entfernt: org=%s team=%s konto=%s durch=%s", o.kurzname, gefunden.kurzname,
                  mitglied.konto_kennung, wer.kennung)
         return Response(status_code=204)
+
+    # --- Verwaltung: Kanaele --------------------------------------------------------------------
+    # Nummern, Telegram-Kennungen und Codes stehen nie im Log und nie in einer Fehlermeldung.
+    def kanal_mitglied(request: Request, org: str, konto: str) -> tuple[Konto, Org, Mitglied]:
+        """Verwalter und Mitglied; die Kanaele eines Admins pflegt nur die Organisation selbst."""
+        wer, o = verwalter(request, org)
+        mitglied = mitglied_oder_404(o, konto)
+        if mitglied.admin:
+            darf_admin_vergeben(request, org)
+        return wer, o, mitglied
+
+    @app.put("/v1/verwaltung/{org}/mitglieder/{konto}/kanaele/whatsapp")
+    def whatsapp_eintragen(request: Request, org: str, konto: str, ein: WhatsappEin) -> dict:
+        wer, o, mitglied = kanal_mitglied(request, org, konto)
+        try:
+            nummer = kanal_form.nummer_normalisieren(ein.nummer)
+        except kanal_form.NummerUngueltig:
+            raise _fehler(422, "Das ist keine Telefonnummer in internationaler Schreibweise (+49...)") from None
+        jetzt = uhr()
+        try:
+            speicher.kanal_setzen(o.id, mitglied.konto_kennung, "whatsapp", nummer, jetzt)
+        except GibtEsSchon:
+            raise _fehler(409, "Diese Nummer ist schon einem anderen Konto zugeordnet") from None
+        log.info("Kanal eingetragen: org=%s konto=%s kanal=%s durch=%s", o.kurzname, mitglied.konto_kennung,
+                 "whatsapp", wer.kennung)
+        return {"kanal": kanal_bild(Kanal(o.id, mitglied.konto_kennung, "whatsapp", nummer, jetzt), True)}
+
+    @app.delete("/v1/verwaltung/{org}/mitglieder/{konto}/kanaele/{kanal}", status_code=204)
+    def kanal_entfernen(request: Request, org: str, konto: str, kanal: str) -> Response:
+        wer, o, mitglied = kanal_mitglied(request, org, konto)
+        if kanal not in kanal_form.KANAELE:
+            raise _fehler(404, "Diesen Kanal gibt es nicht")
+        speicher.kanal_entfernen(o.id, mitglied.konto_kennung, kanal)
+        log.info("Kanal entfernt: org=%s konto=%s kanal=%s durch=%s", o.kurzname, mitglied.konto_kennung, kanal,
+                 wer.kennung)
+        return Response(status_code=204)
+
+    @app.post("/v1/verwaltung/{org}/mitglieder/{konto}/kanaele/telegram/code", status_code=201)
+    def telegram_code(request: Request, org: str, konto: str) -> dict:
+        # Eine Telegram-Kennung traegt niemand von Hand ein: Das Mitglied schickt diesen Code an den Bot.
+        wer, o, mitglied = kanal_mitglied(request, org, konto)
+        code, hash_wert = kanal_form.code_erzeugen()
+        jetzt = uhr()
+        bis = jetzt + kanal_form.CODE_GILT_SEKUNDEN
+        speicher.kanal_code_anlegen(o.id, mitglied.konto_kennung, hash_wert, bis, jetzt)
+        log.info("Telegram-Code ausgestellt: org=%s konto=%s durch=%s", o.kurzname, mitglied.konto_kennung,
+                 wer.kennung)
+        return {"code": code, "gueltig_bis": int(bis)}
 
     # --- Verwaltung: Custom Spaces in den Bereichen einer Marke ---------------------------------
     def custom_bereich_pruefen(request: Request, kurzname: str, kennung: str) -> tuple[str, Org]:
