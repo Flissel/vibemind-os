@@ -116,7 +116,12 @@ Route `404`, das Log zeigt dann je Takt „API-Fehler 404“, und das Auftragsbu
    `letzter_lauf` zeigt (danach ruht er bis zum nächsten Takt). Dann `taskkill /T /F /PID <Wurzel>` und
    `Start-ScheduledTask -TaskName 'VibeMind Marketing (Waechter)'`.
 
-**Prüfen** (liest nur): `curl.exe -s http://127.0.0.1:8147/` zeigt ein `letzter_lauf` nach dem Neustart. Mit allen
+**Prüfen** (liest nur): Zuerst den Befehl aus Punkt 2 noch einmal. Erwartung: wieder genau **eine** Wurzel (zwei
+Zeilen, Starter und Kind), mit neuer `ProcessId`. Zwei Wurzeln heißen: zwei Arbeiter laufen nebeneinander und geben
+doppelt ab. Dann die neuere Wurzel samt Kind beenden (`taskkill /T /F /PID <Wurzel>`) und den Betreiber
+informieren. Der neue Stand bindet den Port 8147 unter Windows exklusiv. Ein zweiter Arbeiter bricht dann beim
+Start ab, statt still mitzulaufen. Die alte Wurzel tat das nicht. Danach zeigt `curl.exe -s http://127.0.0.1:8147/`
+ein `letzter_lauf` nach dem Neustart. Mit allen
 Schaltern aus ist `letztes_ergebnis` dasselbe Ergebnis des Auftragsbuchs wie vorher, nicht `fehler: …`. Im Log des
 Arbeiters (`logs\marketing\marketing_auftrag_arbeiter.log` und `.err.log`) keine Zeile „API-Fehler 404“ und keine
 „API-Fehler 401“. Eine `401` heißt: `MARKETING_BILD_KEY` des Arbeiters passt nicht zur API. Das betrifft auch das
@@ -147,8 +152,19 @@ Heißen die Spalten von `sales.kanal_status` anders, die Tabelle erst mit `\d sa
 die zweite Abfrage meist `0` und `0`, denn der Stichtag liegt beim Einschalten.
 
 **c) Einstellungen setzen.** Die Werte gehören in `<umgebung-arbeiter>`. Den JSON-Wert in **einfache** Anführungszeichen
-setzen: systemd (`EnvironmentFile`) und die Umgebungsdatei am PC lassen den Inhalt dann wörtlich. Doppelte
-Anführungszeichen im Wert ohne Hülle entfernt systemd.
+setzen: systemd (`EnvironmentFile`) lässt den Inhalt dann wörtlich. Doppelte Anführungszeichen im Wert ohne Hülle
+entfernt systemd.
+
+**Am PC gelesen (Behebungsrunde), nicht am Rechner geprüft:** Die API am PC holt aus der Repo-`.env` nur die
+Schlüssel in `_ENV_KEYS` (`spaces/marketing/api/server.py`, `_load_env_fallback`). Das sind `MARKETING_API_KEY`,
+`MARKETING_PROPOSAL_API_KEY`, `MARKETING_N8N_API_KEY`, `MARKETING_UNSUB_SECRET`, `MARKETING_PULT_KEY` und
+`MARKETING_AGENT_KEY`. `MARKETING_VERTEILER*`, `MARKETING_KALENDER` und `MARKETING_BESTELLEN` sind **nicht** dabei.
+Das Startskript (`claw/scripts/marketing-dienste-starten.ps1`) setzt für `marketing_api` keine Werte (`Env = @{}`).
+Am PC liest die API diese Schalter also nur aus der Umgebung ihres Prozesses, eine Zeile in der `.env` allein wirkt
+dort nicht. Für die Schlüssel, die der Lader holt, schneidet er den Wert mit `.strip().strip('"').strip("'")` zu: Er
+entfernt außen Leerzeichen, dann doppelte, dann einfache Anführungszeichen. Ein Wert in einfachen Anführungszeichen
+käme dort also ohne Hülle an. Wo die Werte am PC hingehören, entscheidet die Anleitung des PC-Betriebs. Gibt es dort
+keinen Weg, gilt am PC `MARKETING_VERTEILER=aus`. Das ist fail-closed, der Verteiler tut dann nichts.
 
 ```
 MARKETING_VERTEILER_MARKEN='{"<marke>": {"kanaele": ["bluesky_post", "mastodon_post", "telegram_kanal_post", "discord_post", "devto_post", "linkedin_post", "youtube_post"], "link": "<link>", "schlagworte": [], "bild": "", "newsletter_vorlage": ""}}'
@@ -177,6 +193,12 @@ einfachen Anführungszeichen über stdin geben:
 Erwartung: genau `<marke>`, mit allen gewünschten Kanälen und dem Link. Eine leere Ausgabe `{}` oder ein fehlender
 Kanal heißt: unlesbares JSON, unbekannter Kanal oder ein Link ohne `https://`. Der Verteiler täte dann für diese
 Marke nichts.
+
+**Was der Dienst wirklich liest:** ungeprüft, beim Ausrollen am Verhalten prüfen. Es gibt keine Statusroute, die
+nur zählt und keine Werte zeigt. `GET /stuecke` und `GET /kalender/faellig` geben Inhalte aus. Am Verhalten heißt:
+Nach 3 e) zeigt das Log des Arbeiters beim ersten fertigen Stück eine Zeile „Abgegeben: …“ für die eingetragenen
+Kanäle. Bleibt es trotz eines fertigen Stücks nach dem Stichtag bei leeren Runden, hat der Dienst den Wert nicht
+(siehe den Absatz zum PC in 3 c).
 
 **e) API neu starten**, wie in Abschnitt 1 (VM: `sudo systemctl restart marketing-api`; PC: wie 1 a) Punkt 2). Den
 Arbeiter nicht neu starten: Er braucht keine neue Einstellung.
@@ -347,5 +369,11 @@ Inhalte, Vermerke und erledigte Einträge bleiben stehen.
 - Wie Sales die Entwürfe je Kanal anzeigt und ob jeder Kanal die Längen aus `claw/kanaele.py` annimmt.
 - Die Chat-Runde des Kalenders mit dem echten Chat-Arbeiter und Modell, und ob ihr Ergebnis die Schönheitsprüfung
   besteht.
-- Der Wert `MARKETING_VERTEILER_MARKEN` in der echten Umgebungsdatei (Anführungszeichen, siehe 3 c).
+- Der Wert `MARKETING_VERTEILER_MARKEN` in der echten Umgebungsdatei (Anführungszeichen, siehe 3 c), und ob der
+  Dienst am PC ihn überhaupt bekommt (3 c, 3 d).
+- **Offen (Behebungsrunde):** Zwei gleichzeitige Abgaben desselben Stücks auf denselben Kanal können zwei
+  Versandaufträge anlegen. Die Sperre der Marke müsste als eigene Anweisung vor der Abgabe in derselben Transaktion
+  stehen. Der DB-Helfer (`sync/_db.query_via_docker`) führt aber nur eine Anweisung im Autocommit aus. Belegt ist das
+  durch `test_live_zwei_gleichzeitige_abgaben_ein_auftrag` (strikt erwarteter Fehlschlag). Heute schützen davor der
+  eine Arbeiter mit exklusivem Port (Abschnitt 2) und der Takt, der ein Stück nach dem anderen abgibt.
 - Die Spaltennamen von `sales.kanal_status` in 3 b).
