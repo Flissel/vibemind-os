@@ -193,3 +193,25 @@ def test_versionsausnahme_nur_ohne_rest_und_ip_ist_fremd(text):
                                   "Note 9.5/10.", "Kapitel 3.2.1 lesen."])
 def test_versionen_bleiben(text):
     assert fa.fremd(text, MARKE) is False
+
+
+# ---------------------------------------------------------------- Haertung 3/4: Host beginnt an jedem neuen Wort
+
+@pytest.mark.parametrize("text", ["Infos/bit.ly/abc", "Mehr...bit.ly/abc", "und/fremd.com", "Ende.fremd.com/x",
+                                  "(siehe fremd.com)", "x/y/fremd.com/z", "Mehr.bit.ly/abc"])
+def test_host_nach_schraegstrich_oder_punkt_wird_geprueft(text):
+    assert fa.fremd(text, MARKE) is True
+
+
+@pytest.mark.parametrize("text", ["Mehr: example.invalid/a/b.com/c", "Mehr: https://example.invalid/a/notes.md",
+                                  "Mehr: example.invalid/a/bericht.zip", "[Mehr](example.invalid/a/x.de)"])
+def test_pfad_der_eigenen_adresse_schlaegt_nicht_selbst_an(text):
+    assert fa.fremd(text, MARKE) is False
+
+
+@pytest.mark.parametrize("text", ["Schreib an hallo@example.invalid", "https://x@example.invalid/a",
+                                  "https://example.invalid@fremd.com/a", "example.invalid/a@fremd.com",
+                                  "https://:@example.invalid/a", "https://example.invalid/a?an=x@y"])
+def test_at_zeichen_ist_immer_fremd_auch_mit_eigenem_host(text):
+    """Bewusst: eine E-Mail-Adresse und jeder Nutzerteil sind fremd, auch mit dem Host der Marke."""
+    assert fa.fremd(text, MARKE) is True

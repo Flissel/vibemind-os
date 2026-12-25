@@ -15,8 +15,6 @@ ENDUNGSDATEI = Path(__file__).with_name("endungen.txt")
 ENDUNGEN = frozenset(z.strip() for z in ENDUNGSDATEI.read_text(encoding="ascii").splitlines()
                      if z.strip() and not z.startswith("#"))
 
-_ERWAEHNUNG = re.compile(r"\B@[A-Za-z0-9_]")     # @name, nicht die Mitte einer Mail-Adresse
-_MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _ZEICHEN = r"[^\s<>\"'()\[\]]"
 # Schema ueberall, auch direkt hinter einem Wortzeichen ("unterhttps://", "Mehr_https://") - Haertung 2/2
 _SCHEMA = re.compile(rf"[a-z][a-z0-9+.-]*://{_ZEICHEN}*", re.IGNORECASE)
@@ -24,8 +22,9 @@ _SCHEMA_OHNE = re.compile(r"\b(?:mailto|tel):", re.IGNORECASE)
 _RELATIV = re.compile(rf"(?<![\w:/])//{_ZEICHEN}+")
 _WWW = re.compile(rf"\bwww\.{_ZEICHEN}+", re.IGNORECASE)
 _MD_ZIEL = re.compile(r"\]\(\s*<?([^)\s>]*)")
-# Nackter Host: Stufen mit Punkt, danach wahlweise :Port und ein Rest ab /, ? oder #
-_NACKT = re.compile(rf"(?<![\w.@/-])((?:[\w-]+\.)+[\w-]+)((?::\d+)?(?:[/?#]{_ZEICHEN}*)?)")
+# Nackter Host: an jedem neuen Wort (Haertung 3/4, auch direkt nach "/" oder "."), Stufen mit Punkt, danach
+# wahlweise :Port und ein Rest ab /, ? oder #. Der Rest verbraucht die Pfade der eigenen Adresse.
+_NACKT = re.compile(rf"(?<![\w-])((?:[\w-]+\.)+[\w-]+)((?::\d+)?(?:[/?#]{_ZEICHEN}*)?)")
 # Namen mit Punkt, die wie ein Host aussehen (nur ohne Port und Rest)
 AUSNAHMEN = frozenset({"asp.net", "vb.net", "ado.net", "co.kg"})
 # Einzelne Dateinamen (genau ein Name vor der Endung, ohne Port und Rest). zip und mov nur mit Unterstrich im Namen:
@@ -72,12 +71,12 @@ def _zerlegen(adresse: str) -> tuple[str, str, int, str] | None:
 
 
 def _unsicher(adresse: str) -> bool:
-    """Haertung 3/1: fail-closed vor jedem Vergleich - Rueckstrich oder ein Pfadsegment "." / "..", jeweils auch
-    prozentkodiert."""
+    """Haertung 3/1: fail-closed vor jedem Vergleich - Rueckstrich, "@" oder ein Pfadsegment "." / "..", jeweils
+    auch prozentkodiert."""
     dek = adresse
     for _ in range(3):
         dek = unquote(dek)
-    if "\\" in dek:
+    if "\\" in dek or "@" in dek:
         return True
     hinten = re.sub(r"^(?:[a-z][a-z0-9+.-]*:)?//", "", dek, flags=re.IGNORECASE)
     pfad = re.split(r"[?#]", hinten, maxsplit=1)[0].partition("/")[2]
@@ -162,7 +161,9 @@ def fremd(text: str, link: str = "") -> bool:
     E-Mail-Adresse oder eine @-Erwaehnung. So etwas schleust das Modell nie ein."""
     if not text:
         return False
-    if _ERWAEHNUNG.search(text) or _MAIL.search(text) or _SCHEMA_OHNE.search(text):
+    if "@" in text:                # Haertung 3/4: jedes @ (Erwaehnung, E-Mail-Adresse, Nutzerteil) ist fremd
+        return True
+    if _SCHEMA_OHNE.search(text):
         return True
     eigen = _zerlegen(link) if link else None
     if eigen is not None and eigen[0] != "https":
