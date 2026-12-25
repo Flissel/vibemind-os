@@ -2412,11 +2412,15 @@ def erklaer_marke(werk: dict) -> tuple[str, str, str] | None:
 
 
 def erklaer_an(werk: dict) -> bool:
-    """Ist der Erklaer-Rahmen fuer dieses Werk an? Je Auftrag mit eingabe.stil = "erklaer" oder fuer alle mit
-    WERKBANK_ERKLAER=1 (Vorgabe: aus). Gilt fuer den Rahmen und fuer den Stil der Erklaer-Marke (`stil_mandant`)."""
+    """Ist der Erklaer-Rahmen fuer dieses Werk an? Reihenfolge Auftrag vor Marke vor Rechner (video_setup.werte):
+    eingabe.stil = "erklaer" schaltet ihn ein; sonst der gespeicherte Foliensatz der Marke ("erklaer" an, "standard"
+    aus); ohne gespeicherte Wahl (kein Setup, Foliensatz leer oder ein Skill, Setup nicht lesbar) WERKBANK_ERKLAER=1
+    fuer alle (Vorgabe: aus), wie bisher. Gilt fuer den Rahmen und fuer den Stil der Erklaer-Marke (`stil_mandant`)."""
     try:
         eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
-        return eingabe.get("stil") == "erklaer" or os.environ.get("WERKBANK_ERKLAER", "").strip() == "1"
+        if eingabe.get("stil") == "erklaer":
+            return True
+        return video_setup.werte(werk).rahmen is True
     except Exception:  # noqa: BLE001 - kaputtes Werk: Rahmen aus
         return False
 
