@@ -89,6 +89,9 @@ class VerteilerApi(_Api):
     def abgeschlossen(self, art: str, kennung: str) -> dict:
         return self._anfrage("POST", "/abgeschlossen", {"art": art, "kennung": kennung})
 
+    def aufraeumen(self) -> dict:
+        return self._anfrage("POST", "/aufraeumen")
+
     def faellig(self, limit: int = 5) -> list[dict]:
         return self._anfrage("GET", f"/kalender/faellig?limit={int(limit)}").get("eintraege") or []
 
@@ -347,6 +350,24 @@ def verteiler_runde(vapi, fragen=shim_fragen, marke=marke_laden, warte=time.slee
         return "fehler"
 
 
+def aufraeumen_runde(vapi) -> str:
+    """Eigene Reel-Auftraege, deren Versandauftraege Sales alle beantwortet hat, auf fertig setzen (die API prueft
+    alles in einer Anweisung). Rueckgabe leer | fertig | fehler."""
+    try:
+        r = vapi.aufraeumen()
+    except ApiFehler as e:
+        LOG.warning("Aufraeumen: API-Fehler %s", e.code)
+        return "fehler"
+    except Exception as e:  # noqa: BLE001 - Typname genuegt
+        LOG.warning("Aufraeumen: %s", type(e).__name__)
+        return "fehler"
+    n = r.get("fertig") if isinstance(r, dict) and r.get("ok") is True else 0
+    if isinstance(n, int) and n > 0:
+        LOG.info("Aufraeumen: %d eigene Auftraege fertig", n)
+        return "fertig"
+    return "leer"
+
+
 # ---------------------------------------------------------------- Kalender-Ausfuehrung (Spec 7.5)
 
 EINTRAEGE_JE_RUNDE = 5        # so viele faellige Eintraege liest eine Runde, um einen nicht gemerkten zu finden
@@ -403,6 +424,7 @@ def takt(api, vapi, fragen=shim_fragen, marke=marke_laden, warte=time.sleep) -> 
     ergebnis: dict[str, str] = {}
     schritte = (("auftrag", lambda: ein_durchlauf(api, fragen, warte, marke=marke)),
                 ("verteiler", lambda: verteiler_runde(vapi, fragen, marke, warte)),
+                ("aufraeumen", lambda: aufraeumen_runde(vapi)),
                 ("kalender", lambda: kalender_runde(vapi)))
     for name, schritt in schritte:
         try:

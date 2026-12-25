@@ -329,8 +329,9 @@ def test_takt_ruft_kalender_nach_verteiler(monkeypatch):
     folge = []
     monkeypatch.setattr(aa, "ein_durchlauf", lambda *a, **kw: folge.append("auftrag") or "leer")
     monkeypatch.setattr(aa, "verteiler_runde", lambda *a, **kw: folge.append("verteiler") or "leer")
+    monkeypatch.setattr(aa, "aufraeumen_runde", lambda *a, **kw: "leer")
     monkeypatch.setattr(aa, "kalender_runde", lambda *a, **kw: folge.append("kalender") or "bild")
-    assert aa.takt(None, Vapi()) == {"auftrag": "leer", "verteiler": "leer", "kalender": "bild"}
+    assert aa.takt(None, Vapi()) == {"auftrag": "leer", "verteiler": "leer", "aufraeumen": "leer", "kalender": "bild"}
     assert folge == ["auftrag", "verteiler", "kalender"]
 
 
@@ -341,3 +342,39 @@ def test_verteiler_api_kalender_pfade(monkeypatch):
     assert v.faellig() == [1]
     v.bild(PID)
     assert gesehen == [("GET", "/kalender/faellig?limit=5", None), ("POST", f"/kalender/{PID}/bild", None)]
+
+
+# ---------------------------------------------------------------- Task 5: eigene Reel-Auftraege aufraeumen
+
+def test_takt_raeumt_nach_dem_verteiler_auf(monkeypatch):
+    folge = []
+    monkeypatch.setattr(aa, "ein_durchlauf", lambda *a, **kw: folge.append("auftrag") or "leer")
+    monkeypatch.setattr(aa, "verteiler_runde", lambda *a, **kw: folge.append("verteiler") or "leer")
+    monkeypatch.setattr(aa, "aufraeumen_runde", lambda *a, **kw: folge.append("aufraeumen") or "leer")
+    monkeypatch.setattr(aa, "kalender_runde", lambda *a, **kw: folge.append("kalender") or "leer")
+    assert list(aa.takt(None, Vapi())) == ["auftrag", "verteiler", "aufraeumen", "kalender"]
+    assert folge == ["auftrag", "verteiler", "aufraeumen", "kalender"]
+
+
+@pytest.mark.parametrize("antwort, erwartet", [({"ok": True, "fertig": 2}, "fertig"), ({"ok": True, "fertig": 0}, "leer"),
+                                               ({"ok": False, "grund": "aus"}, "leer")])
+def test_aufraeumen_runde(antwort, erwartet):
+    class A:
+        def aufraeumen(self):
+            return antwort
+    assert aa.aufraeumen_runde(A()) == erwartet
+
+
+def test_aufraeumen_runde_api_fehler_gibt_fehler():
+    class A:
+        def aufraeumen(self):
+            raise aa.ApiFehler(503, "weg")
+    assert aa.aufraeumen_runde(A()) == "fehler"
+
+
+def test_verteiler_api_aufraeumen_pfad(monkeypatch):
+    gesehen = []
+    v = aa.VerteilerApi("https://example.invalid", "k")
+    monkeypatch.setattr(v, "_anfrage", lambda m, p, d=None: gesehen.append((m, p, d)) or {"ok": True})
+    v.aufraeumen()
+    assert gesehen == [("POST", "/aufraeumen", None)]

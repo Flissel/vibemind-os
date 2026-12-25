@@ -42,8 +42,8 @@ def db(monkeypatch, tmp_path):
     monkeypatch.delenv("MARKETING_MEDIEN_ORDNER", raising=False)
     monkeypatch.setattr(server, "API_KEY", AK)
     f.sichten = {}
-    monkeypatch.setattr(medien_mandant, "sicht", lambda m: f.sichten.get(m) or {
-        "name": m, "eigene": set(), "gemeinsam": set(), "fremde": set()})
+    monkeypatch.setattr(medien_mandant, "sicht", lambda m: f.sichten.get(m) or {      # das Bild gehoert marke-a
+        "name": m, "eigene": {BILD} if m == "marke-a" else set(), "gemeinsam": set(), "fremde": set()})
     monkeypatch.setenv("MARKETING_VERTEILER", "an")
     monkeypatch.setenv("MARKETING_KALENDER", "an")
     monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(MARKEN))
@@ -245,6 +245,13 @@ def test_stuecke_bildbeitrag_noch_platzhalter_kein_stueck(db, c, nur_bild):
 def test_stuecke_bildbeitrag_fremdes_bild_geht_nicht_mit(db, c, nur_bild):
     _datei(db)
     db.sichten["marke-a"] = {"name": "marke-a", "eigene": set(), "gemeinsam": set(), "fremde": {BILD}}
+    db.antworten = [[BEITRAG_ZEILE]]
+    assert stuecke(c).json() == {"stuecke": []}
+
+
+def test_stuecke_bildbeitrag_niemandem_zugeordnet_geht_nicht_mit(db, c, nur_bild):
+    _datei(db)
+    db.sichten["marke-a"] = {"name": "marke-a", "eigene": set(), "gemeinsam": set(), "fremde": set()}
     db.antworten = [[BEITRAG_ZEILE]]
     assert stuecke(c).json() == {"stuecke": []}
 

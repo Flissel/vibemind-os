@@ -440,3 +440,259 @@ def test_notiz_mit_satz_nur_einmal():
 def test_notiz_mit_ueber_1000_gibt_none():
     assert verteiler.notiz_mit("x" * 990, "Ein langer Satz.") is None
     assert verteiler.notiz_mit("x" * 980, "Kurz.") == "x" * 980 + "\nKurz."
+
+
+# ---------------------------------------------------------------- Task 5: Newsletter-Anriss, Reels, eigene Auftraege
+
+IID = "0123abcd-8888-8888-8888-888888888888"
+VID = "0123abcd-5555-5555-5555-555555555555"
+AID = "0123abcd-4444-4444-4444-444444444444"
+NL_BILD = "winter.jpg"
+VIDEO = f"vid-{VID[:8]}-reel.mp4"
+NL_DOK = {"root": {"type": "EmailLayout", "data": {"childrenIds": ["h", "gruss", "t", "b", "k"]}},
+          "h": {"type": "Heading", "data": {"props": {"text": "Neu im Winter"}}},
+          "gruss": {"type": "Text", "data": {"props": {"text": "Hallo {vorname},"}}},
+          "t": {"type": "Text", "data": {"props": {"text": "Alles **Wichtige** in Kuerze."}}},
+          "b": {"type": "Image", "data": {"props": {"url": f"medien:{NL_BILD}"}}},
+          "k": {"type": "Button", "data": {"props": {"text": "Mehr", "url": "https://example.invalid/mehr"}}}}
+TEASER_ZEILE = {"id": IID, "mandant": "marke-a", "titel": "Winterbrief", "format": "bloecke",
+                "felder": {"betreff": "Neu im Winter", "vorschautext": "Was sich aendert."}, "bloecke": NL_DOK,
+                "seite": None}
+REEL_ZEILE = {"id": VID, "mandant": "marke-a", "titel": "Reel zum Winter", "datei": VIDEO, "dauer_s": 30,
+              "briefing": {"thema": "Winter", "hook": "Schon gesehen?", "sprechertext": "Alles neu im Winter."}}
+AUFTRAG_ZEILE = {"id": AID, "mandant": "marke-a", "von": "marketing", "an": "marketing", "datei": VIDEO,
+                 "dauer_s": 30, "ergebnis": {"video": VID, "datei": VIDEO, "titel": "Reel aus dem Kalender",
+                                             "text_lang": "Langer Text.", "text_kurz": "Kurzer Text."}}
+
+
+def _sicht(monkeypatch, eigene=(), gemeinsam=(), fremde=()):
+    monkeypatch.setattr(medien_mandant, "sicht", lambda m: {"name": m, "eigene": set(eigene),
+                                                            "gemeinsam": set(gemeinsam), "fremde": set(fremde)})
+
+
+def _ablegen(ordner, name, groesse=2048):
+    (ordner / name).write_bytes(b"\xff" * groesse)
+
+
+@pytest.fixture
+def nur(monkeypatch):
+    def setzen(*arten):
+        monkeypatch.setattr(verteiler, "REIHENFOLGE", arten)
+    return setzen
+
+
+def test_stuecke_reihenfolge_der_arten(db, c, monkeypatch):
+    assert verteiler.REIHENFOLGE == ("auftrag", "reel", "teaser", "bildbeitrag", "textbeitrag")
+    for art in verteiler.REIHENFOLGE:
+        assert art in verteiler.LESER and art in verteiler.LISTEN
+    gesehen = []
+    for art in verteiler.REIHENFOLGE:
+        monkeypatch.setitem(verteiler.LISTEN, art, lambda n, a=art: gesehen.append(a) or [])
+    stuecke(c, limit=5)
+    assert gesehen == list(verteiler.REIHENFOLGE)
+
+
+def test_stuecke_teaser_nur_freigegeben_nach_stichtag(db, c, nur):
+    nur("teaser")
+    db.antworten = [[]]
+    assert stuecke(c).json() == {"stuecke": []}
+    sql = db.sql[0]
+    assert "i.art = 'newsletter'" in sql and "i.status = 'freigegeben'" in sql
+    assert "f.fassung = i.freigegebene_fassung" in sql
+    assert "i.entschieden_am > '2026-12-24T00:00:00+01:00'::timestamptz" in sql
+    assert "i.mandant IN ('marke-a')" in sql and "ORDER BY i.entschieden_am" in sql
+
+
+def test_stuecke_teaser_ohne_stichtag_leer(db, monkeypatch):
+    monkeypatch.setenv("MARKETING_VERTEILER_AB", "")
+    assert verteiler.LISTEN["teaser"](5) == [] and verteiler.LESER["teaser"](IID) is None
+    assert db.sql == []
+
+
+def test_stuecke_teaser_texte_aus_versandfassung(db, c, nur, monkeypatch, tmp_path):
+    nur("teaser")
+    _sicht(monkeypatch, eigene={NL_BILD})
+    _ablegen(tmp_path, NL_BILD)
+    db.antworten = [[TEASER_ZEILE], []]
+    (st,) = stuecke(c).json()["stuecke"]
+    assert st["art"] == "teaser" and st["kennung"] == IID and st["marke"] == "marke-a"
+    assert st["texte"] == {"titel": "Neu im Winter", "text_kurz": "Was sich aendert.",
+                           "text_lang": "Neu im Winter\n\nAlles Wichtige in Kuerze.\n\nMehr: https://example.invalid/mehr"}
+    assert "{vorname}" not in json.dumps(st) and "--" not in st["texte"]["text_lang"]
+    assert st["medium"] == {"name": NL_BILD, "art": "bild", "bytes": 2048}
+    assert [(k["kanal"], k["mit_medium"]) for k in st["kanaele"]] == [("bluesky_post", True), ("mastodon_post", True)]
+    assert f"'verteiler:marke-a:teaser:{IID}'" in db.sql[1]
+
+
+def test_stuecke_teaser_texte_gekuerzt(db, c, nur):
+    nur("teaser")
+    dok = {**NL_DOK, "t": {"type": "Text", "data": {"props": {"text": "Wort " * 400}}}}
+    db.antworten = [[{**TEASER_ZEILE, "bloecke": dok}], []]
+    (st,) = stuecke(c).json()["stuecke"]
+    assert len(st["texte"]["text_lang"]) <= 1300 and st["texte"]["text_lang"].endswith("…")
+
+
+def test_stuecke_teaser_bild_zu_gross_kanal_ohne_bild(db, c, nur, monkeypatch, tmp_path):
+    nur("teaser")
+    _sicht(monkeypatch, eigene={NL_BILD})
+    _ablegen(tmp_path, NL_BILD, 1_000_001)                         # Bluesky nimmt hoechstens 1 MB
+    db.antworten = [[TEASER_ZEILE], []]
+    (st,) = stuecke(c).json()["stuecke"]
+    assert [(k["kanal"], k["mit_medium"]) for k in st["kanaele"]] == [("bluesky_post", False), ("mastodon_post", True)]
+    assert st["kanaele"][0]["grenze"] == 300
+
+
+def test_stuecke_fremdes_bild_geht_nicht_mit(db, c, nur, monkeypatch, tmp_path):
+    nur("teaser")
+    _ablegen(tmp_path, NL_BILD)
+    for sicht in ({"fremde": {NL_BILD}}, {"eigene": {NL_BILD}, "fremde": {NL_BILD.upper()}}, {}):
+        _sicht(monkeypatch, **sicht)                                # fremd, fremd in anderer Schreibung, niemandem
+        db.sql.clear()
+        db.antworten = [[TEASER_ZEILE], []]
+        (st,) = stuecke(c).json()["stuecke"]
+        assert st["medium"] is None
+        assert all(k["mit_medium"] is False for k in st["kanaele"])
+    _sicht(monkeypatch, gemeinsam={NL_BILD})                       # gemeinsam geht mit
+    db.antworten = [[TEASER_ZEILE], []]
+    assert stuecke(c).json()["stuecke"][0]["medium"]["name"] == NL_BILD
+
+
+def test_stuecke_teaser_ohne_datei_ohne_bild(db, c, nur, monkeypatch):
+    nur("teaser")
+    _sicht(monkeypatch, eigene={NL_BILD})
+    db.antworten = [[TEASER_ZEILE], []]
+    (st,) = stuecke(c).json()["stuecke"]
+    assert st["medium"] is None and [k["mit_medium"] for k in st["kanaele"]] == [False, False]
+
+
+def test_leser_teaser_nennt_kennung(db):
+    db.antworten = [[TEASER_ZEILE]]
+    st = verteiler.LESER["teaser"](IID)
+    assert st["kennung"] == IID and f"i.id = '{IID}'::uuid" in db.sql[0]
+    db.antworten = [[]]
+    assert verteiler.LESER["teaser"](IID) is None
+
+
+def test_stuecke_reel_ohne_auftrag_nur_fertig_und_nicht_archiviert(db, c, nur, monkeypatch, tmp_path):
+    nur("reel")
+    _sicht(monkeypatch, eigene={VIDEO})
+    _ablegen(tmp_path, VIDEO, 4096)
+    db.antworten = [[REEL_ZEILE], []]
+    (st,) = stuecke(c).json()["stuecke"]
+    sql = db.sql[0]
+    assert "v.status = 'fertig'" in sql and "NOT v.archiviert" in sql and "v.datei IS NOT NULL" in sql
+    assert "v.geaendert_am > '2026-12-24T00:00:00+01:00'::timestamptz" in sql and "v.mandant IN ('marke-a')" in sql
+    assert st["art"] == "reel" and st["kennung"] == VID and st["titel"] == "Reel zum Winter"
+    assert st["texte"] == {"titel": "Reel zum Winter", "text_kurz": "Schon gesehen? Winter",
+                           "text_lang": "Alles neu im Winter."}
+    assert st["medium"] == {"name": VIDEO, "art": "video", "bytes": 4096, "dauer_s": 30.0, "hochkant": True}
+    assert st["zeigt_person"] is False
+    assert [k["kanal"] for k in st["kanaele"]] == ["mastodon_post"]          # Bluesky nimmt kein Video
+
+
+def test_stuecke_reel_mit_briefing_auftrag_ausgeschlossen(db, c, nur, monkeypatch, tmp_path):
+    nur("reel")
+    _sicht(monkeypatch, eigene={VIDEO})
+    _ablegen(tmp_path, VIDEO)
+    db.antworten = [[{**REEL_ZEILE, "briefing": {**REEL_ZEILE["briefing"], "auftrag": AID}}]]
+    assert stuecke(c).json() == {"stuecke": []}
+    assert "NOT (v.briefing ? 'auftrag')" in db.sql[0]
+
+
+def test_stuecke_reel_ohne_datei_oder_fremd_kein_stueck(db, c, nur, monkeypatch, tmp_path):
+    nur("reel")
+    _sicht(monkeypatch, eigene={VIDEO})
+    db.antworten = [[REEL_ZEILE]]
+    assert stuecke(c).json() == {"stuecke": []}                    # Datei fehlt
+    _ablegen(tmp_path, VIDEO)
+    _sicht(monkeypatch, fremde={VIDEO})
+    db.antworten = [[REEL_ZEILE]]
+    assert stuecke(c).json() == {"stuecke": []}
+    _sicht(monkeypatch, eigene={VIDEO})
+    db.antworten = [[{**REEL_ZEILE, "datei": "vid-ffffffff-reel.mp4"}]]   # Datei eines anderen Auftrags
+    _ablegen(tmp_path, "vid-ffffffff-reel.mp4")
+    assert stuecke(c).json() == {"stuecke": []}
+
+
+@pytest.mark.parametrize("dauer, youtube", [(180, True), (181, False)])
+def test_stuecke_reel_youtube_nur_bis_180_s(db, c, nur, monkeypatch, tmp_path, dauer, youtube):
+    nur("reel")
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps(
+        {"marke-a": {"kanaele": ["mastodon_post", "youtube_post"]}}))
+    _sicht(monkeypatch, eigene={VIDEO})
+    _ablegen(tmp_path, VIDEO)
+    db.antworten = [[{**REEL_ZEILE, "dauer_s": dauer}], []]
+    (st,) = stuecke(c).json()["stuecke"]
+    assert ("youtube_post" in [k["kanal"] for k in st["kanaele"]]) is youtube
+
+
+def test_stuecke_auftrag_nur_von_marketing(db, c, nur, monkeypatch, tmp_path):
+    nur("auftrag")
+    _sicht(monkeypatch, eigene={VIDEO})
+    _ablegen(tmp_path, VIDEO, 4096)
+    db.antworten = [[AUFTRAG_ZEILE], []]
+    (st,) = stuecke(c).json()["stuecke"]
+    sql = db.sql[0]
+    assert "a.von = 'marketing'" in sql and "a.an = 'marketing'" in sql
+    assert "a.art = 'reel'" in sql and "a.stand = 'erzeugt'" in sql and "v.status = 'fertig'" in sql
+    assert "a.geaendert > '2026-12-24T00:00:00+01:00'::timestamptz" in sql and "a.mandant IN ('marke-a')" in sql
+    assert "'sales'" not in sql
+    assert st["art"] == "auftrag" and st["kennung"] == AID
+    assert st["texte"] == {"titel": "Reel aus dem Kalender", "text_lang": "Langer Text.", "text_kurz": "Kurzer Text."}
+    assert st["medium"] == {"name": VIDEO, "art": "video", "bytes": 4096, "dauer_s": 30.0, "hochkant": True}
+    assert f"'verteiler:marke-a:auftrag:{AID}'" in db.sql[1]
+
+
+def test_stuecke_auftrag_von_sales_nie(db, monkeypatch, tmp_path):
+    _sicht(monkeypatch, eigene={VIDEO})
+    _ablegen(tmp_path, VIDEO)
+    for zeile in ({**AUFTRAG_ZEILE, "von": "sales"}, {**AUFTRAG_ZEILE, "an": "sales"},
+                  {**AUFTRAG_ZEILE, "ergebnis": {**AUFTRAG_ZEILE["ergebnis"], "datei": "vid-ffffffff-x.mp4"}},
+                  {**AUFTRAG_ZEILE, "ergebnis": {**AUFTRAG_ZEILE["ergebnis"], "text_lang": ""}}):
+        db.antworten = [[zeile]]
+        assert verteiler.LESER["auftrag"](AID) is None
+    assert all("a.von = 'marketing'" in s for s in db.sql)
+
+
+def test_abgeschlossen_auftrag_setzt_wartet_freigabe(db, c, monkeypatch, tmp_path):
+    _sicht(monkeypatch, eigene={VIDEO})
+    _ablegen(tmp_path, VIDEO)
+    monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", json.dumps({"marke-a": {"kanaele": ["mastodon_post"]}}))
+    db.antworten = [[AUFTRAG_ZEILE], [{"ok": True}]]
+    r = c.post("/api/verteiler/arbeiter/abgeschlossen", json={"art": "auftrag", "kennung": AID}, headers=B)
+    assert r.status_code == 200 and r.json() == {"ok": True, "stand": "wartet_freigabe"}
+    sql = db.sql[1]
+    assert "auftrag.stand_setzen(a.id, 'erzeugt', 'wartet_freigabe')" in sql
+    assert "a.stand = 'erzeugt'" in sql and "a.von = 'marketing'" in sql
+    assert "unnest(ARRAY['mastodon_post']::text[])" in sql
+    assert f"v.quelle = 'verteiler:marke-a:auftrag:{AID}' AND v.kanal = w.kanal" in sql
+    db.antworten = [[AUFTRAG_ZEILE], [{"ok": None}]]
+    r = c.post("/api/verteiler/arbeiter/abgeschlossen", json={"art": "auftrag", "kennung": AID}, headers=B)
+    assert r.json() == {"ok": False, "grund": "offen"}
+
+
+def test_abgeschlossen_reel_und_teaser_brauchen_keinen_abschluss(db, c, monkeypatch, tmp_path):
+    _sicht(monkeypatch, eigene={VIDEO})
+    _ablegen(tmp_path, VIDEO)
+    db.antworten = [[REEL_ZEILE]]
+    r = c.post("/api/verteiler/arbeiter/abgeschlossen", json={"art": "reel", "kennung": VID}, headers=B)
+    assert r.json() == {"ok": True, "stand": ""} and len(db.sql) == 1
+
+
+def test_auftrag_fertig_erst_wenn_kein_versandauftrag_offen(db, c):
+    db.antworten = [[{"n": 2}]]
+    r = c.post("/api/verteiler/arbeiter/aufraeumen", headers=B)
+    assert r.status_code == 200 and r.json() == {"ok": True, "fertig": 2}
+    (sql,) = db.sql
+    assert "auftrag.stand_setzen(a.id, 'wartet_freigabe', 'fertig')" in sql
+    assert "a.stand = 'wartet_freigabe'" in sql and "a.von = 'marketing'" in sql and "a.an = 'marketing'" in sql
+    assert "a.art = 'reel'" in sql and "'sales'" not in sql
+    assert "'verteiler:' || a.mandant || ':auftrag:' || a.id::text" in sql
+    assert "v.status = 'offen'" in sql and "NOT EXISTS" in sql and "EXISTS (SELECT 1" in sql
+
+
+def test_aufraeumen_schalter_aus_und_schluessel(db, c, monkeypatch):
+    assert c.post("/api/verteiler/arbeiter/aufraeumen").status_code == 401
+    monkeypatch.setenv("MARKETING_VERTEILER", "aus")
+    assert c.post("/api/verteiler/arbeiter/aufraeumen", headers=B).json() == {"ok": False, "grund": "aus"}
+    assert db.sql == []

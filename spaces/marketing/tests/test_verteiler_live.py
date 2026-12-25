@@ -1,0 +1,122 @@
+"""Leser fuer Newsletter-Anriss, Reel und eigenen Reel-Auftrag samt Abschluss und Aufraeumen gegen die echte Kette
+(Wegwerf-Postgres, Task 5). Ohne MARKETING_TEST_PG_BIN uebersprungen wie die Nachbarn; nie gegen eine echte DB."""
+import json
+
+from spaces.marketing.api import medien_mandant, verteiler
+from spaces.marketing.claw import kanaele
+from spaces.marketing.tests.test_migration_122 import api, pg  # noqa: F401 - Fixtures
+
+VID = "0123abcd-5555-5555-5555-555555555555"
+VID2 = "0123abce-5555-5555-5555-555555555555"
+AID = "0123abcd-4444-4444-4444-444444444444"
+VIDEO = f"vid-{VID[:8]}-live.mp4"
+VIDEO2 = f"vid-{VID2[:8]}-live.mp4"
+NL_BILD = "winter-live.jpg"
+BRIEFING = {"thema": "Winter", "hook": "Schon gesehen?", "sprechertext": "Alles neu im Winter.", "dauer_s": 30}
+
+
+def _ablegen(ordner, name, groesse=4096):
+    (ordner / name).write_bytes(b"\x00" * groesse)
+
+
+def _nur(monkeypatch, art):
+    monkeypatch.setattr(verteiler, "REIHENFOLGE", (art,))
+
+
+def _stuecke(api, art):
+    return [s for s in api.get("/api/verteiler/arbeiter/stuecke?limit=10").json()["stuecke"] if s["art"] == art]
+
+
+def _video_sql(vid: str, datei: str, briefing: dict, titel: str) -> str:
+    roh = json.dumps(briefing).replace("'", "''")
+    return ("INSERT INTO marketing.video_auftraege (id, mandant, art, titel, briefing, angelegt_von, status, datei, "
+            f"dauer_s, bytes) VALUES ('{vid}', 'marke_a', 'bilder', '{titel}', '{roh}'::jsonb, 'betreiber', 'fertig', "
+            f"'{datei}', 30, 4096) ON CONFLICT (id) DO NOTHING;")
+
+
+def test_live_reel_ohne_auftrag(pg, api, monkeypatch):
+    _nur(monkeypatch, "reel")
+    pg.roh(_video_sql(VID, VIDEO, BRIEFING, "Reel live"))
+    _ablegen(api.ordner, VIDEO)
+    assert _stuecke(api, "reel") == []                              # noch niemandem zugeordnet
+    medien_mandant.zuordnen([VIDEO], "marke_a")
+    (st,) = [s for s in _stuecke(api, "reel") if s["kennung"] == VID]
+    assert st["medium"] == {"name": VIDEO, "art": "video", "bytes": 4096, "dauer_s": 30.0, "hochkant": True}
+    assert st["texte"]["text_kurz"] == "Schon gesehen? Winter"
+    assert [k["kanal"] for k in st["kanaele"]] == ["mastodon_post"]
+    r = api.post("/api/verteiler/arbeiter/abgeben", json={"art": "reel", "kennung": VID, "kanal": "mastodon_post",
+                                                         "nachricht": "Schon gesehen?", "betreff": "Reel live"})
+    assert r.json()["ok"] is True
+    assert pg.roh(f"SELECT medien_datei FROM marketing.versandauftraege WHERE quelle = "
+                  f"'verteiler:marke_a:reel:{VID}';").strip() == VIDEO
+    assert [s for s in _stuecke(api, "reel") if s["kennung"] == VID] == []          # kein Kanal mehr offen
+    pg.roh(f"UPDATE marketing.video_auftraege SET archiviert = true WHERE id = '{VID}';")
+
+
+def test_live_eigener_auftrag_bis_fertig(pg, api, monkeypatch):
+    _nur(monkeypatch, "auftrag")
+    pg.roh(_video_sql(VID2, VIDEO2, {**BRIEFING, "auftrag": AID}, "Reel zum Auftrag"))
+    ergebnis = json.dumps({"video": VID2, "datei": VIDEO2, "titel": "Reel aus dem Kalender",
+                           "text_lang": "Langer Text.", "text_kurz": "Kurzer Text."})
+    pg.roh("INSERT INTO auftrag.auftraege (id, von, an, laden, mandant, art, eingabe, wurzel_id, stand, frist_bis, "
+           f"ergebnis) VALUES ('{AID}', 'marketing', 'marketing', 'marke_a', 'marke_a', 'reel', '{{}}', '{AID}', "
+           f"'erzeugt', now() + interval '2 hours', '{ergebnis}'::jsonb);")
+    _ablegen(api.ordner, VIDEO2)
+    medien_mandant.zuordnen([VIDEO2], "marke_a")
+    monkeypatch.setattr(verteiler, "REIHENFOLGE", ("reel",))
+    assert [s for s in _stuecke(api, "reel") if s["kennung"] == VID2] == []        # laeuft ueber den Auftrag
+    _nur(monkeypatch, "auftrag")
+    (st,) = _stuecke(api, "auftrag")
+    assert st["kennung"] == AID and st["texte"]["titel"] == "Reel aus dem Kalender"
+    abschluss = {"art": "auftrag", "kennung": AID}
+    assert api.post("/api/verteiler/arbeiter/abgeschlossen", json=abschluss).json() == {"ok": False, "grund": "offen"}
+    r = api.post("/api/verteiler/arbeiter/abgeben", json={**abschluss, "kanal": "mastodon_post",
+                                                         "nachricht": "Langer Text.", "betreff": "Reel"})
+    assert r.json()["ok"] is True
+    assert api.post("/api/verteiler/arbeiter/abgeschlossen", json=abschluss).json() == {
+        "ok": True, "stand": "wartet_freigabe"}
+    assert api.post("/api/verteiler/arbeiter/aufraeumen").json() == {"ok": True, "fertig": 0}     # noch offen
+    vid = pg.roh(f"SELECT id FROM marketing.versandauftraege WHERE quelle = 'verteiler:marke_a:auftrag:{AID}';").strip()
+    pg.roh(f"SELECT marketing.versandauftrag_erledigen('{vid}'::uuid, 'angenommen', 'entwurf-1', NULL);")
+    assert api.post("/api/verteiler/arbeiter/aufraeumen").json() == {"ok": True, "fertig": 1}
+    assert pg.roh(f"SELECT stand FROM auftrag.auftraege WHERE id = '{AID}';").strip() == "fertig"
+    assert api.post("/api/verteiler/arbeiter/aufraeumen").json() == {"ok": True, "fertig": 0}
+
+
+def test_live_auftrag_von_sales_nie(pg, api, monkeypatch):
+    _nur(monkeypatch, "auftrag")
+    sid = "0123abcd-3333-3333-3333-333333333333"
+    ergebnis = json.dumps({"video": VID2, "datei": VIDEO2, "titel": "T", "text_lang": "L", "text_kurz": "K"})
+    pg.roh("INSERT INTO auftrag.auftraege (id, von, an, laden, mandant, art, eingabe, wurzel_id, stand, frist_bis, "
+           f"ergebnis) VALUES ('{sid}', 'sales', 'marketing', 'laden', 'marke_a', 'reel', '{{}}', '{sid}', "
+           f"'erzeugt', now() + interval '2 hours', '{ergebnis}'::jsonb);")
+    assert [s for s in _stuecke(api, "auftrag") if s["kennung"] == sid] == []
+    r = api.post("/api/verteiler/arbeiter/abgeben", json={"art": "auftrag", "kennung": sid, "kanal": "mastodon_post",
+                                                         "nachricht": "x", "betreff": "x"})
+    assert r.status_code == 404
+
+
+def test_live_newsletter_anriss(pg, api, monkeypatch):
+    _nur(monkeypatch, "teaser")
+    dok = kanaele.bildbeitrag_dokument("Winterbrief", "Hallo {vorname},\n\nAlles neu im Winter.", "1:1")
+    dok["bild"]["data"]["props"]["url"] = f"medien:{NL_BILD}"
+    roh = json.dumps(dok).replace("'", "''")
+    pg.roh("INSERT INTO marketing.inhalte (mandant, art, titel) VALUES ('marke_a', 'newsletter', 'Winterbrief live');")
+    iid = pg.roh("SELECT id FROM marketing.inhalte WHERE titel = 'Winterbrief live';").strip()
+    pg.roh("INSERT INTO marketing.inhalt_fassungen (inhalt, fassung, felder, layout, layout_fassung, urheber, format, "
+           f"bloecke) VALUES ('{iid}', 1, '{{\"betreff\":\"Neu im Winter\",\"vorschautext\":\"Was sich aendert.\"}}', "
+           "'dunkel', (SELECT fassung FROM marketing.layout_vorlagen WHERE name = 'dunkel'), 'betreiber', 'bloecke', "
+           f"'{roh}'::jsonb);")
+    assert [s for s in _stuecke(api, "teaser") if s["kennung"] == iid] == []         # Entwurf geht nie
+    pg.roh(f"SELECT marketing.pult_einreichen('{iid}'::uuid, 'betreiber');")
+    assert [s for s in _stuecke(api, "teaser") if s["kennung"] == iid] == []         # eingereicht auch nicht
+    pg.roh(f"SELECT marketing.pult_entscheiden('{iid}'::uuid, 1, 'freigeben', 'betreiber', NULL);")
+    _ablegen(api.ordner, NL_BILD)
+    medien_mandant.zuordnen([NL_BILD], "marke_a")
+    (st,) = [s for s in _stuecke(api, "teaser") if s["kennung"] == iid]
+    assert st["texte"] == {"titel": "Neu im Winter", "text_kurz": "Was sich aendert.",
+                           "text_lang": "Winterbrief\n\nAlles neu im Winter."}
+    assert st["medium"] == {"name": NL_BILD, "art": "bild", "bytes": 4096}
+    r = api.post("/api/verteiler/arbeiter/abgeben", json={"art": "teaser", "kennung": iid, "kanal": "bluesky_post",
+                                                         "nachricht": "Neu im Winter", "betreff": "Neu im Winter"})
+    assert r.json()["ok"] is True

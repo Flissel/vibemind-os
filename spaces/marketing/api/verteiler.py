@@ -24,7 +24,7 @@ from fastapi import APIRouter, Body, Header, HTTPException, Query
 from spaces.marketing.api import medien_mandant
 from spaces.marketing.api.bilder import _bild_schluessel, _bilddatei_name_ok, _im_ordner
 from spaces.marketing.api.pult import _lesen, _lesen_einer, _schreiben, lit
-from spaces.marketing.claw import bildplaetze, kanaele
+from spaces.marketing.claw import bildplaetze, bloecke_mjml, kanaele, seite, seite_mail
 
 router = APIRouter(prefix="/api/verteiler/arbeiter")
 
@@ -278,28 +278,50 @@ LISTEN["textbeitrag"] = _textbeitraege
 
 # ---------------------------------------------------------------- Bildbeitrag (Task 4, Migration 122)
 
-def _bild_ordner() -> list[str]:
-    """Wo der Bild-Arbeiter ablegt (MARKETING_BILD_ORDNER) und die Medien liegen - wie pult._datei_existiert."""
-    return [o.strip() for o in (os.environ.get("MARKETING_BILD_ORDNER", ""),
-                                os.environ.get("MARKETING_MEDIEN_ORDNER", "")) if o.strip()]
+def _ordner() -> list[str]:
+    """Wo Medien liegen: erzeugte und hochgeladene (MARKETING_MEDIEN_ORDNER) und die des Bild-Arbeiters
+    (MARKETING_BILD_ORDNER) - wie pult._datei_existiert und video._medien_pfad."""
+    return [o.strip() for o in (os.environ.get("MARKETING_MEDIEN_ORDNER", ""),
+                                os.environ.get("MARKETING_BILD_ORDNER", "")) if o.strip()]
 
 
-def _bildmedium(name: str, marke: str) -> dict | None:
-    """Das eingesetzte Bild als Medium {name, art, bytes} - nur mit gueltigem Namen und Bild-Endung, wenn GENAU
-    diese Datei in einem Ordner liegt und sie fuer die Marke nicht fremd ist (medien_mandant). Sonst None."""
-    if not _bilddatei_name_ok(name) or not name.lower().endswith(kanaele.BILD_ENDUNGEN):
+def _sichtbar(name: str, marke: str) -> bool:
+    """Die Datei gehoert der Marke oder ist gemeinsam (medien_mandant) und ist fuer keine andere eingetragen. Eine
+    niemandem zugeordnete Datei geht nicht mit (Spec 7.4: nur zugeordnet oder gemeinsam)."""
+    try:
+        sicht = medien_mandant.sicht(marke)
+    except HTTPException:
+        return False
+    if medien_mandant.ist_fremd(name, marke, sicht):
+        return False
+    n = name.casefold()
+    return any(n == e.casefold() for e in (*sicht["eigene"], *sicht["gemeinsam"]))
+
+
+def _datei_groesse(name: str, marke: str, endungen: tuple[str, ...]) -> int | None:
+    """Groesse der Datei, wenn der Name schlicht ist (kein Pfad), die Endung passt, GENAU diese Datei in einem
+    Medienordner liegt und sie fuer die Marke sichtbar ist. Sonst None."""
+    if not isinstance(name, str) or not name or len(name) > 255 or name.startswith(".") or ".." in name \
+            or any(z in name for z in "/\\:\x00") or any(ord(z) < 32 for z in name) \
+            or not name.lower().endswith(endungen):
         return None
-    pfad = next((p for p in (_im_ordner(o, name) for o in _bild_ordner()) if p), None)
+    pfad = next((p for p in (_im_ordner(o, name) for o in _ordner()) if p), None)
     if pfad is None:
         return None
     try:
         groesse = os.path.getsize(pfad)
-        sicht = medien_mandant.sicht(marke)
-    except (OSError, HTTPException):
+    except OSError:
         return None
-    if groesse <= 0 or medien_mandant.ist_fremd(name, marke, sicht):
+    return groesse if groesse > 0 and _sichtbar(name, marke) else None
+
+
+def _bildmedium(name: str, marke: str) -> dict | None:
+    """Ein Bild als Medium {name, art, bytes} - nur mit gueltigem Bildnamen (bilder._bilddatei_name_ok), wenn die
+    Datei liegt und fuer die Marke sichtbar ist. Sonst None."""
+    if not _bilddatei_name_ok(name):
         return None
-    return {"name": name, "art": "bild", "bytes": groesse}
+    groesse = _datei_groesse(name, marke, kanaele.BILD_ENDUNGEN)
+    return {"name": name, "art": "bild", "bytes": groesse} if groesse else None
 
 
 def _bildbeitrag_sql(limit: int, kennung: str | None = None) -> str | None:
@@ -354,6 +376,214 @@ def _bildbeitrag_lesen(kennung: str) -> dict | None:
 
 LESER["bildbeitrag"] = _bildbeitrag_lesen
 LISTEN["bildbeitrag"] = _bildbeitraege
+
+
+# ---------------------------------------------------------------- Newsletter-Anriss (Task 5)
+
+_PLATZHALTER = ("{vorname}", "{abmeldelink}")      # setzt Sales je Empfaenger ein; auf einem Kanal gibt es keinen
+
+
+def _wann(spalte: str) -> str | None:
+    ab = stichtag()
+    return f"{spalte} > {lit(ab)}::timestamptz" if ab is not None else None
+
+
+def _nur(spalte: str, kennung: str | None) -> str:
+    return f" AND {spalte} = {lit(kennung)}::uuid" if kennung is not None else ""
+
+
+def _ohne_fuss(text: str) -> str:
+    """Textfassung ohne den Pflicht-Fuss ('--' und alles danach) und ohne Absaetze mit Platzhaltern."""
+    absaetze: list[str] = []
+    for teil in (text or "").split("\n\n"):
+        if teil.strip() == "--":
+            break
+        if teil.strip() and not any(p in teil for p in _PLATZHALTER):
+            absaetze.append(teil.strip())
+    return "\n\n".join(absaetze)
+
+
+def _teaser_sql(limit: int, kennung: str | None = None) -> str | None:
+    """Freigegebene Newsletter (die Schoenheitspruefung lief beim Einreichen), entschieden nach dem Stichtag, Marke
+    eingerichtet; dazu die freigegebene Fassung - nie ein Entwurf. None ohne Stichtag oder Marke."""
+    wann, namen = _wann("i.entschieden_am"), _marken_liste(marken())
+    if wann is None or not namen:
+        return None
+    return ("SELECT i.id::text AS id, i.mandant, i.titel, f.format, f.felder, f.bloecke, f.seite "
+            "FROM marketing.inhalte i "
+            "JOIN marketing.inhalt_fassungen f ON f.inhalt = i.id AND f.fassung = i.freigegebene_fassung "
+            f"WHERE i.art = 'newsletter' AND i.status = 'freigegeben' AND {wann} AND i.mandant IN {namen}"
+            f"{_nur('i.id', kennung)} ORDER BY i.entschieden_am, i.id LIMIT {int(limit)}")
+
+
+def _json(wert):
+    if isinstance(wert, str):
+        try:
+            return json.loads(wert)
+        except ValueError:
+            return None
+    return wert
+
+
+def _teaser(z: dict) -> dict | None:
+    marke = str(z.get("mandant") or "")
+    felder = _json(z.get("felder"))
+    felder = felder if isinstance(felder, dict) else {}
+    betreff = str(felder.get("betreff") or "").strip()
+    vorschau = str(felder.get("vorschautext") or "").strip()
+    medium = None
+    try:
+        if z.get("format") == "bloecke" and isinstance(dok := _json(z.get("bloecke")), dict):
+            text = bloecke_mjml.text_fassung(dok, {})
+            bilder = bloecke_mjml.versand_medien(dok)
+            if bilder:                                  # nur das ERSTE Bild, und nur, wenn die Marke es sehen darf
+                medium = _bildmedium(str(bilder[0].get("name") or ""), marke)
+        elif z.get("format") == "seite" and isinstance(s := _json(z.get("seite")), dict):
+            text = seite_mail.text_fassung(s, {})       # Collagen gehen ohne Bild: ihre Stuecke sind Ausschnitte
+        else:
+            return None
+    except (seite.SeiteFehler, bloecke_mjml.RenderFehler, KeyError, TypeError, ValueError):
+        return None
+    titel = betreff or str(z.get("titel") or "").strip()
+    kurz = vorschau or titel
+    lang = _ohne_fuss(text) or kurz
+    if not titel:
+        return None
+    return {"art": "teaser", "kennung": str(z.get("id")), "marke": marke, "titel": titel, "kampagne": "",
+            "texte": {"titel": titel, "text_kurz": kanaele.kuerzen(kurz, TEXT_KURZ_MAX),
+                      "text_lang": kanaele.kuerzen(lang, TEXT_LANG_MAX)},
+            "medium": medium, "zeigt_person": False}
+
+
+def _teaser_liste(limit: int, kennung: str | None = None) -> list[dict]:
+    sql = _teaser_sql(limit, kennung)
+    if sql is None:
+        return []
+    return [st for z in _lesen(lambda: sql) if isinstance(z, dict) and z.get("id") and (st := _teaser(z))]
+
+
+def _erstes(liste: Callable[..., list[dict]]) -> Callable[[str], dict | None]:
+    def lesen(kennung: str) -> dict | None:
+        gefunden = liste(1, kennung)
+        return gefunden[0] if gefunden else None
+    return lesen
+
+
+LESER["teaser"] = _erstes(_teaser_liste)
+LISTEN["teaser"] = _teaser_liste
+
+
+# ---------------------------------------------------------------- Reels (Task 5)
+
+_VIDEO_NAME = re.compile(r"^vid-([0-9a-f]{8})-[a-z0-9-]{1,40}\.mp4$")      # wie db/072
+
+
+def _videomedium(name, kennung: str, marke: str, dauer) -> dict | None:
+    """Das fertige Video als Medium. Der Name muss zum Video-Auftrag passen (vid-<erste 8 Zeichen der Kennung>-),
+    die Datei liegen und fuer die Marke sichtbar sein. Reels sind 9:16, also hochkant."""
+    treffer = _VIDEO_NAME.fullmatch(name) if isinstance(name, str) else None
+    if treffer is None or treffer.group(1) != kennung.replace("-", "")[:8]:
+        return None
+    groesse = _datei_groesse(name, marke, kanaele.VIDEO_ENDUNGEN)
+    if not groesse:
+        return None
+    try:
+        sekunden = float(dauer) if dauer is not None and not isinstance(dauer, bool) else None
+    except (TypeError, ValueError):
+        sekunden = None
+    return {"name": name, "art": "video", "bytes": groesse, "dauer_s": sekunden, "hochkant": True}
+
+
+def _reel_sql(limit: int, kennung: str | None = None) -> str | None:
+    """Fertige Reels ohne Auftrag (Pult, Agent): nicht archiviert, ohne Schluessel auftrag im Briefing (die laufen
+    ueber das Auftragsbuch), fertig geworden nach dem Stichtag, Marke eingerichtet."""
+    wann, namen = _wann("v.geaendert_am"), _marken_liste(marken())
+    if wann is None or not namen:
+        return None
+    return ("SELECT v.id::text AS id, v.mandant, v.titel, v.datei, v.dauer_s, v.briefing "
+            "FROM marketing.video_auftraege v "
+            "WHERE v.status = 'fertig' AND NOT v.archiviert AND v.datei IS NOT NULL "
+            f"AND NOT (v.briefing ? 'auftrag') AND {wann} AND v.mandant IN {namen}{_nur('v.id', kennung)} "
+            f"ORDER BY v.geaendert_am, v.id LIMIT {int(limit)}")
+
+
+def _reel(z: dict) -> dict | None:
+    briefing = _json(z.get("briefing"))
+    if not isinstance(briefing, dict) or "auftrag" in briefing:
+        return None
+    marke, kennung = str(z.get("mandant") or ""), str(z.get("id") or "")
+    medium = _videomedium(z.get("datei"), kennung, marke, z.get("dauer_s"))
+    titel = str(z.get("titel") or "").strip()
+    if medium is None or not titel:
+        return None
+    hook, thema = (str(briefing.get(k) or "").strip() for k in ("hook", "thema"))
+    kurz = " ".join(t for t in (hook, thema) if t) or titel
+    lang = str(briefing.get("sprechertext") or "").strip() or kurz
+    return {"art": "reel", "kennung": kennung, "marke": marke, "titel": titel, "kampagne": "",
+            "texte": {"titel": titel, "text_kurz": kanaele.kuerzen(kurz, TEXT_KURZ_MAX),
+                      "text_lang": kanaele.kuerzen(lang, TEXT_LANG_MAX)},
+            "medium": medium, "zeigt_person": False}
+
+
+def _reel_liste(limit: int, kennung: str | None = None) -> list[dict]:
+    sql = _reel_sql(limit, kennung)
+    if sql is None:
+        return []
+    return [st for z in _lesen(lambda: sql) if isinstance(z, dict) and z.get("id") and (st := _reel(z))]
+
+
+LESER["reel"] = _erstes(_reel_liste)
+LISTEN["reel"] = _reel_liste
+
+
+# ---------------------------------------------------------------- Eigene Reel-Auftraege (Task 5)
+
+_EIGENE = "a.von = 'marketing' AND a.an = 'marketing' AND a.art = 'reel'"     # nie ein Auftrag von Sales
+
+
+def _auftrag_sql(limit: int, kennung: str | None = None) -> str | None:
+    """Eigene Reel-Auftraege (Marketing an Marketing, etwa aus dem Kalender) im Stand erzeugt: Video fertig,
+    Beitragstexte im Ergebnis. Geaendert nach dem Stichtag, Marke eingerichtet."""
+    wann, namen = _wann("a.geaendert"), _marken_liste(marken())
+    if wann is None or not namen:
+        return None
+    return ("SELECT a.id::text AS id, a.mandant, a.von, a.an, a.ergebnis, v.id::text AS video, v.datei, v.dauer_s "
+            "FROM auftrag.auftraege a "
+            "JOIN marketing.video_auftraege v ON v.id::text = a.ergebnis->>'video' "
+            f"WHERE {_EIGENE} AND a.stand = 'erzeugt' AND v.status = 'fertig' AND v.mandant = a.mandant "
+            f"AND {wann} AND a.mandant IN {namen}{_nur('a.id', kennung)} "
+            f"ORDER BY a.geaendert, a.id LIMIT {int(limit)}")
+
+
+def _auftrag(z: dict) -> dict | None:
+    if z.get("von") != "marketing" or z.get("an") != "marketing":
+        return None
+    ergebnis = _json(z.get("ergebnis"))
+    if not isinstance(ergebnis, dict) or ergebnis.get("datei") != z.get("datei"):
+        return None
+    texte = {k: str(ergebnis.get(k) or "").strip() for k in ("titel", "text_lang", "text_kurz")}
+    if not all(texte.values()):
+        return None
+    marke = str(z.get("mandant") or "")
+    medium = _videomedium(z.get("datei"), str(z.get("video") or ergebnis.get("video") or ""), marke,
+                          z.get("dauer_s"))
+    if medium is None:
+        return None
+    return {"art": "auftrag", "kennung": str(z.get("id")), "marke": marke, "titel": texte["titel"], "kampagne": "",
+            "texte": {"titel": texte["titel"], "text_kurz": kanaele.kuerzen(texte["text_kurz"], TEXT_KURZ_MAX),
+                      "text_lang": kanaele.kuerzen(texte["text_lang"], TEXT_LANG_MAX)},
+            "medium": medium, "zeigt_person": False}
+
+
+def _auftrag_liste(limit: int, kennung: str | None = None) -> list[dict]:
+    sql = _auftrag_sql(limit, kennung)
+    if sql is None:
+        return []
+    return [st for z in _lesen(lambda: sql) if isinstance(z, dict) and z.get("id") and (st := _auftrag(z))]
+
+
+LESER["auftrag"] = _erstes(_auftrag_liste)
+LISTEN["auftrag"] = _auftrag_liste
 
 
 def _belegte_kanaele(st: dict, kanaele_mit: dict[str, bool]) -> set[str]:
@@ -447,7 +677,43 @@ def _datum_heute() -> str:
     return datetime.now(ZoneInfo(ZONE)).date().isoformat()
 
 
-ABSCHLUSS: dict[str, Callable[[dict, list[str]], dict]] = {"textbeitrag": _abschluss_textbeitrag}
+def _abschluss_auftrag(st: dict, kanal_namen: list[str]) -> dict:
+    """Eigener Reel-Auftrag erzeugt -> wartet_freigabe in EINER Anweisung, nur wenn fuer jeden passenden Kanal ein
+    Versandauftrag mit der quelle existiert. Fertig wird er erst in /aufraeumen."""
+    q = quelle(st["marke"], st["art"], st["kennung"])
+    liste = "ARRAY[" + ", ".join(lit(k) for k in kanal_namen) + "]::text[]"
+    zeile = _schreiben(lambda:
+        f"SELECT CASE WHEN {_EIGENE} AND a.stand = 'erzeugt' "
+        f"AND NOT EXISTS (SELECT 1 FROM unnest({liste}) AS w(kanal) WHERE NOT EXISTS ("
+        f"SELECT 1 FROM marketing.versandauftraege v WHERE v.quelle = {lit(q)} AND v.kanal = w.kanal)) "
+        "THEN auftrag.stand_setzen(a.id, 'erzeugt', 'wartet_freigabe') END AS ok "
+        f"FROM auftrag.auftraege a WHERE a.id = {lit(st['kennung'])}::uuid")
+    if zeile.get("ok") is True:
+        return {"ok": True, "stand": "wartet_freigabe"}
+    return _nein("offen")
+
+
+ABSCHLUSS: dict[str, Callable[[dict, list[str]], dict]] = {"textbeitrag": _abschluss_textbeitrag,
+                                                           "auftrag": _abschluss_auftrag}
+
+
+@router.post("/aufraeumen")
+def aufraeumen(x_bild_key: str | None = Header(None)):
+    """Eigene Reel-Auftraege wartet_freigabe -> fertig, sobald es Versandauftraege mit ihrer quelle gibt und keiner
+    mehr offen ist (Sales hat jeden angenommen oder abgelehnt). Eine Anweisung; {ok, fertig: Anzahl}."""
+    _bild_schluessel(x_bild_key)
+    if not verteiler_an():
+        return _nein("aus")
+    q = f"'{QUELLE}:' || a.mandant || ':auftrag:' || a.id::text"
+    zeile = _schreiben(lambda:
+        "SELECT count(*) FILTER (WHERE auftrag.stand_setzen(a.id, 'wartet_freigabe', 'fertig')) AS n "
+        f"FROM auftrag.auftraege a WHERE {_EIGENE} AND a.stand = 'wartet_freigabe' "
+        f"AND EXISTS (SELECT 1 FROM marketing.versandauftraege v WHERE v.quelle = {q}) "
+        f"AND NOT EXISTS (SELECT 1 FROM marketing.versandauftraege v WHERE v.quelle = {q} AND v.status = 'offen')")
+    try:
+        return {"ok": True, "fertig": int(zeile.get("n") or 0)}
+    except (TypeError, ValueError):
+        return {"ok": True, "fertig": 0}
 
 
 @router.post("/abgeschlossen")

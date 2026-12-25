@@ -427,6 +427,12 @@ Einträge (bei drei Videos ≤ 18 Aufrufe `marketing-chat` und 6 `marketing-vide
    Firmen-ID (`marketing.mandanten.id`, darf Unterstriche enthalten).
 2. Sollen fertige Reels ohne Auftrag (Pult, Agent) automatisch verteilt werden? Sie stehen an der Stelle des
    „Werkbank-Videos ohne Auftrag", das es nicht gibt.
+   **Entschieden (Koordination, 25.12.):** Ja. Fertige, nicht archivierte Reels ohne Auftrag gehen automatisch an
+   den Verteiler, sobald `MARKETING_VERTEILER=an` ist und sie nach dem Stichtag fertig wurden. Einen eigenen Schalter
+   dafür gibt es nicht. Reels mit Auftrag laufen über ihren Auftrag (eigene) oder gar nicht (die von Sales).
+   Umsetzung: Ein Bild oder Video geht nur mit, wenn `medien_mandant` es der Marke zuordnet oder es gemeinsam ist.
+   Eine niemandem zugeordnete Datei bleibt zu Hause. Der Newsletter-Anriss nimmt nur die Absätze vor dem
+   Pflicht-Fuß und lässt Absätze mit `{vorname}` oder `{abmeldelink}` weg. Eine Collage geht ohne Bild.
 3. Kalender-Videos als Reel hinter dem Kosten-Schalter – oder soll der Kalender auch ohne `MARKETING_BESTELLEN=an`
    Reels über das Auftragsbuch anlegen dürfen?
 4. Bild zum Post je Marke fest (`bild`) statt je Kampagne – reicht das, bis eine Kampagne ein eigenes Feld bekommt?
