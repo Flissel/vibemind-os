@@ -49,6 +49,8 @@ VERSUCHE_MAX = 5
 VERSUCHE_FENSTER = 300
 EINLADEN_MAX = 30
 EINLADEN_FENSTER = 3600
+TEAM_SCHLUESSEL_VERSUCHE_MAX = 30
+TEAM_SCHLUESSEL_FENSTER = 3600
 BEARER_MAX = 8192
 _KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
 _KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -161,6 +163,11 @@ class WhatsappEin(_Streng):
     nummer: str = Field(min_length=1, max_length=40)
 
 
+class TelegramEinloesen(_Streng):
+    kennung: str = Field(min_length=1, max_length=16)
+    code: str = Field(min_length=1, max_length=40)
+
+
 class Bremse:
     """Zaehlt Versuche je Schluessel in einem Zeitfenster. Nur im Speicher des Prozesses."""
 
@@ -200,6 +207,7 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     app = FastAPI(title="zugang", docs_url=None, redoc_url=None, openapi_url=None)
     bremse = Bremse(uhr)
     einladen_bremse = Bremse(uhr, EINLADEN_MAX, EINLADEN_FENSTER)
+    team_schluessel_bremse = Bremse(uhr, TEAM_SCHLUESSEL_VERSUCHE_MAX, TEAM_SCHLUESSEL_FENSTER)
     vorsatz = einstellungen.schluessel_vorsatz
 
     @app.middleware("http")
@@ -551,6 +559,48 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
                                "blocked": sperre_bild(zugang)})
         return {"organization": {"id": o.id, "slug": o.kurzname},
                 "team": {"kurzname": t.kurzname, "name": t.name}, "mitglieder": mitglieder}
+
+    @app.post("/v1/team/{org}/{team}/telegram")
+    def telegram_einloesen(request: Request, org: str, team: str, ein: TelegramEinloesen) -> dict:
+        """Der Bot des Teams loest den Code eines Mitglieds ein; damit ist dessen Telegram-Konto verknuepft.
+
+        Code und Kennung stehen in keinem Log und keiner Fehlermeldung. Gebremst je Telegram-Kennung
+        (Raten ueber den Bot) und je Team-Schluessel (Raten mit wechselnden Kennungen).
+        """
+        s, o, t = team_schluessel(request, org, team)
+        if not kanal_form.telegram_kennung_gueltig(ein.kennung):
+            raise _fehler(422, "Ungueltige Telegram-Kennung")
+        wer_tg = "telegram:" + ein.kennung
+        if not bremse.erlaubt(wer_tg) or not team_schluessel_bremse.erlaubt("team-schluessel:" + s.id):
+            raise _fehler(429, "Zu viele Versuche. Bitte in einigen Minuten erneut.")
+        wert = kanal_form.code_normalisieren(ein.code)
+        code = None
+        if wert is not None:
+            hash_wert = schluessel_form.hash_von(wert)
+            code = speicher.kanal_code_nach_hash(o.id, hash_wert)
+            ueber = ueber_fuer(o)
+            if code is None and ueber is not None:
+                # Die Kanaele der Admins der uebergeordneten pflegt die uebergeordnete: dort liegt ihr Code.
+                code = speicher.kanal_code_nach_hash(ueber.id, hash_wert)
+        if code is None:
+            raise _fehler(404, "Diesen Code gibt es nicht")
+        jetzt = uhr()
+        if code.verbraucht or code.gueltig_bis <= jetzt:
+            raise _fehler(410, "Dieser Code gilt nicht mehr")
+        person = next((m for m in team_personen(o, t)
+                       if m.org_id == code.org_id and m.konto_kennung == code.konto_kennung), None)
+        if person is None:
+            raise _fehler(404, "Diesen Code gibt es nicht")       # der Code bleibt offen
+        try:
+            verknuepft = speicher.telegram_verknuepfen(code.org_id, code.id, code.konto_kennung, ein.kennung, jetzt)
+        except GibtEsSchon:
+            raise _fehler(409, "Dieses Telegram-Konto ist schon einem anderen Konto zugeordnet") from None
+        if not verknuepft:
+            raise _fehler(410, "Dieser Code gilt nicht mehr")
+        bremse.vergessen(wer_tg)
+        log.info("Telegram verknuepft: org=%s team=%s konto=%s durch=schluessel:%s", o.kurzname, t.kurzname,
+                 person.konto_kennung, s.id)
+        return {"konto": person.konto_kennung, "name": person.mail}
 
     # --- Anmelden -------------------------------------------------------------------------------
     @app.post("/v1/anmelden")
