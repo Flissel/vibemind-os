@@ -103,6 +103,17 @@ def test_kennung_nur_einmal_ueber_alle_organisationen(w):
     assert s.kanaele(w.acme.id) == [Kanal(w.acme.id, w.ben, "whatsapp", N1, jetzt + 1)]
 
 
+def test_vergebene_kennung_laesst_die_eigene_zeile_stehen(w):
+    # Wie in PgSpeicher: Die eigene Zeile wird zuerst entfernt, scheitert das Einfuegen, rollt das zurueck.
+    s = w.speicher
+    jetzt = w.zeit[0]
+    s.kanal_setzen(w.acme.id, w.ada, "whatsapp", N1, jetzt)
+    s.kanal_setzen(w.acme.id, w.ben, "whatsapp", N2, jetzt)
+    with pytest.raises(GibtEsSchon):
+        s.kanal_setzen(w.acme.id, w.ben, "whatsapp", N1, jetzt + 1)
+    assert Kanal(w.acme.id, w.ben, "whatsapp", N2, jetzt) in s.kanaele(w.acme.id)
+
+
 def test_kanal_in_falscher_form_nennt_die_kennung_nicht(w):
     for kanal, kennung in (("whatsapp", "0000000001"), ("telegram", "+490000000001"), ("fax", N1)):
         with pytest.raises(ValueError) as fehler:

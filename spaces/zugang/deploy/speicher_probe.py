@@ -171,6 +171,11 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         speicher.kanal_entfernen(org.id, k1, "whatsapp")
         schritt("kanal entfernen", speicher.kanaele(org.id) == [])
         speicher.kanal_setzen(org.id, k1, "whatsapp", nummer, jetzt)
+        speicher.kanal_setzen(org.id, k2, "whatsapp", nummer2, jetzt)
+        schritt("vergebene kennung laesst die eigene zeile stehen",
+                _doppelt(lambda: speicher.kanal_setzen(org.id, k2, "whatsapp", nummer, jetzt + 1))
+                and Kanal(org.id, k2, "whatsapp", nummer2, jetzt) in speicher.kanaele(org.id))
+        speicher.kanal_entfernen(org.id, k2, "whatsapp")
 
         speicher.kanal_code_anlegen(org.id, k1, code_hashes[0], jetzt + 100, jetzt)
         c1 = speicher.kanal_code_nach_hash(org.id, code_hashes[0])

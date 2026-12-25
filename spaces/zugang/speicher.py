@@ -540,14 +540,18 @@ class PgSpeicher:
 
     def kanal_setzen(self, org_id: str, konto_kennung: str, kanal: str, kennung: str, jetzt: float) -> None:
         # Ersetzt je Mitglied und Kanal. Gehoert die Kennung schon einem anderen Konto (auch in einer anderen
-        # Organisation), scheitert der Satz an UNIQUE (kanal, kennung): GibtEsSchon, ohne die Meldung der
-        # Datenbank, denn die nennt die Kennung.
+        # Organisation): GibtEsSchon. Ohne Datenbank-Fehler, denn dessen ERROR-Zeile im Server-Log nennte die
+        # Kennung: erst die eigene Zeile weg, dann einfuegen ohne Konflikt; kommt keine Zeile zurueck, rollt
+        # das Verlassen des Blocks mit der Ausnahme auch das Entfernen zurueck.
         kanal_pruefen(kanal, kennung)
-        self._einmalig(lambda: self._tun(
-            "insert into zugang.mitglied_kanal (org_id, konto_kennung, kanal, kennung, bestaetigt_am)"
-            " values (%s::uuid, %s::uuid, %s, %s, to_timestamp(%s))"
-            " on conflict (org_id, konto_kennung, kanal) do update set kennung = excluded.kennung,"
-            " bestaetigt_am = excluded.bestaetigt_am", (org_id, konto_kennung, kanal, kennung, jetzt)))
+        with self._pool.connection() as conn:
+            conn.execute("delete from zugang.mitglied_kanal where org_id = %s::uuid and konto_kennung = %s::uuid"
+                         " and kanal = %s", (org_id, konto_kennung, kanal))
+            if conn.execute(
+                    "insert into zugang.mitglied_kanal (org_id, konto_kennung, kanal, kennung, bestaetigt_am)"
+                    " values (%s::uuid, %s::uuid, %s, %s, to_timestamp(%s)) on conflict do nothing returning kanal",
+                    (org_id, konto_kennung, kanal, kennung, jetzt)).fetchone() is None:
+                raise GibtEsSchon()
 
     def kanal_entfernen(self, org_id: str, konto_kennung: str, kanal: str) -> None:
         self._tun("delete from zugang.mitglied_kanal where org_id = %s::uuid and konto_kennung = %s::uuid"
@@ -574,23 +578,24 @@ class PgSpeicher:
 
     def telegram_verknuepfen(self, org_id: str, code_id: str, konto_kennung: str, kennung: str,
                              jetzt: float) -> bool:
-        # Beide Saetze in einer Verbindung und damit einer Transaktion: Scheitert der insert an einer schon
-        # vergebenen Kennung, rollt das update mit zurueck und der Code bleibt offen (GibtEsSchon).
+        # Alle Saetze in einer Verbindung und damit einer Transaktion. Ist die Kennung schon vergeben, kommt
+        # aus dem insert keine Zeile (kein Datenbank-Fehler, der sie ins Server-Log schriebe): GibtEsSchon,
+        # und das Verlassen des Blocks rollt update und delete zurueck, der Code bleibt offen.
         kanal_pruefen("telegram", kennung)
-
-        def tun() -> bool:
-            with self._pool.connection() as conn:
-                verbraucht = conn.execute(
-                    "update zugang.kanal_code set verbraucht_am = to_timestamp(%s) where org_id = %s::uuid"
-                    " and id = %s::uuid and konto_kennung = %s::uuid and verbraucht_am is null"
-                    " and gueltig_bis > to_timestamp(%s) returning id",
-                    (jetzt, org_id, code_id, konto_kennung, jetzt))
-                if verbraucht.fetchone() is None:
-                    return False
-                conn.execute(
-                    "insert into zugang.mitglied_kanal (org_id, konto_kennung, kanal, kennung, bestaetigt_am)"
-                    " values (%s::uuid, %s::uuid, 'telegram', %s, to_timestamp(%s))"
-                    " on conflict (org_id, konto_kennung, kanal) do update set kennung = excluded.kennung,"
-                    " bestaetigt_am = excluded.bestaetigt_am", (org_id, konto_kennung, kennung, jetzt))
-                return True
-        return self._einmalig(tun)
+        with self._pool.connection() as conn:
+            verbraucht = conn.execute(
+                "update zugang.kanal_code set verbraucht_am = to_timestamp(%s) where org_id = %s::uuid"
+                " and id = %s::uuid and konto_kennung = %s::uuid and verbraucht_am is null"
+                " and gueltig_bis > to_timestamp(%s) returning id",
+                (jetzt, org_id, code_id, konto_kennung, jetzt))
+            if verbraucht.fetchone() is None:
+                return False
+            conn.execute("delete from zugang.mitglied_kanal where org_id = %s::uuid and konto_kennung = %s::uuid"
+                         " and kanal = 'telegram'", (org_id, konto_kennung))
+            gesetzt = conn.execute(
+                "insert into zugang.mitglied_kanal (org_id, konto_kennung, kanal, kennung, bestaetigt_am)"
+                " values (%s::uuid, %s::uuid, 'telegram', %s, to_timestamp(%s)) on conflict do nothing returning kanal",
+                (org_id, konto_kennung, kennung, jetzt))
+            if gesetzt.fetchone() is None:
+                raise GibtEsSchon()
+            return True

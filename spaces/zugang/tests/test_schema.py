@@ -223,20 +223,45 @@ def test_ernennung_und_einladung_laufen_unter_derselben_kontosperre():
     assert quelle.count("self._konto_sperren(conn, ") == 4
 
 
-def test_telegram_verknuepfen_in_einer_transaktion():
-    # Code verbrauchen und Kanal setzen in einer Verbindung; eine UniqueViolation im insert rollt das update mit zurueck.
+# Eine schon vergebene Kennung darf keinen Datenbank-Fehler ausloesen: Postgres schriebe die ERROR-Zeile samt
+# DETAIL "Key (kanal, kennung)=(...)" und damit die Nummer ins eigene Server-Log. Darum zuerst die eigene Zeile
+# entfernen, dann `on conflict do nothing returning`; kommt keine Zeile zurueck, ist die Kennung vergeben und
+# die Transaktion rollt beim Verlassen des Blocks zurueck (GibtEsSchon).
+_KANAL_WEG = ("delete from zugang.mitglied_kanal where org_id = %s::uuid and konto_kennung = %s::uuid"
+              " and kanal = %s")
+
+
+def test_kanal_setzen_ohne_datenbank_fehler():
+    setzen = ("insert into zugang.mitglied_kanal (org_id, konto_kennung, kanal, kennung, bestaetigt_am)"
+              " values (%s::uuid, %s::uuid, %s, %s, to_timestamp(%s)) on conflict do nothing returning kanal")
+    assert _saetze_von("kanal_setzen") == [_KANAL_WEG, setzen]
+    quelle = inspect.getsource(speicher.PgSpeicher.kanal_setzen)
+    assert "raise GibtEsSchon()" in quelle and "self._einmalig(" not in quelle
+
+
+def test_telegram_verknuepfen_in_einer_transaktion_ohne_datenbank_fehler():
+    # Code verbrauchen und Kanal setzen in einer Verbindung; ist die Kennung vergeben, rollt alles zurueck.
     verbrauchen = ("update zugang.kanal_code set verbraucht_am = to_timestamp(%s) where org_id = %s::uuid and id = %s::uuid"
                    " and konto_kennung = %s::uuid and verbraucht_am is null and gueltig_bis > to_timestamp(%s) returning id")
+    weg = ("delete from zugang.mitglied_kanal where org_id = %s::uuid and konto_kennung = %s::uuid"
+           " and kanal = 'telegram'")
     setzen = ("insert into zugang.mitglied_kanal (org_id, konto_kennung, kanal, kennung, bestaetigt_am)"
-              " values (%s::uuid, %s::uuid, 'telegram', %s, to_timestamp(%s))"
-              " on conflict (org_id, konto_kennung, kanal) do update set kennung = excluded.kennung,"
-              " bestaetigt_am = excluded.bestaetigt_am")
-    assert _saetze_von("telegram_verknuepfen") == [verbrauchen, setzen]
-    assert "self._einmalig(" in inspect.getsource(speicher.PgSpeicher.telegram_verknuepfen)
+              " values (%s::uuid, %s::uuid, 'telegram', %s, to_timestamp(%s)) on conflict do nothing returning kanal")
+    assert _saetze_von("telegram_verknuepfen") == [verbrauchen, weg, setzen]
+    quelle = inspect.getsource(speicher.PgSpeicher.telegram_verknuepfen)
+    assert "raise GibtEsSchon()" in quelle and "self._einmalig(" not in quelle
+    assert quelle.count("self._pool.connection()") == 1
+
+
+def test_kein_insert_auf_mitglied_kanal_ohne_on_conflict_do_nothing():
+    einfuegen = [s for s in sql_saetze() if s.startswith("insert into zugang.mitglied_kanal")]
+    assert len(einfuegen) == 2
+    assert all(s.endswith(" on conflict do nothing returning kanal") for s in einfuegen)
+    # Und kein update, das die Kennung umschreibt und dabei an UNIQUE (kanal, kennung) scheitern koennte.
+    assert not [s for s in sql_saetze() if s.startswith("update zugang.mitglied_kanal")]
 
 
 def test_kanal_fehler_nennen_die_kennung_nie():
-    assert "self._einmalig(" in inspect.getsource(speicher.PgSpeicher.kanal_setzen)
     assert "raise GibtEsSchon() from None" in inspect.getsource(speicher.PgSpeicher._einmalig)
 
 
