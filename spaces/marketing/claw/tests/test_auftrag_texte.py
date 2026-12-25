@@ -120,7 +120,7 @@ def test_kanaltexte_lesen_verwirft_fremde_links_und_erwaehnungen():
     fuer diesen Kanal unbrauchbar (dann nimmt der Arbeiter den festen Ersatz)."""
     link = "https://example.invalid/a"
     antwort = json.dumps({
-        "bluesky_post": {"nachricht": "Jetzt ansehen: https://example.invalid/fremd", "betreff": ""},
+        "bluesky_post": {"nachricht": "Jetzt ansehen: https://fremd.example.invalid/x", "betreff": ""},
         "mastodon_post": {"nachricht": "Danke @fremder@example.invalid fuer den Tipp", "betreff": ""},
         "telegram_kanal_post": {"nachricht": "Mehr unter https://example.invalid/a.", "betreff": ""},
         "discord_post": {"nachricht": "Schreib an info@example.invalid, www.example.invalid hilft", "betreff": ""},
@@ -142,7 +142,7 @@ def test_kanaltexte_lesen_verwirft_nackte_adressen_und_mails():
         "mastodon_post": {"nachricht": "Komm in t.me/kanal", "betreff": ""},
         "telegram_kanal_post": {"nachricht": "Fragen an hallo@example.invalid", "betreff": ""},
         "discord_post": {"nachricht": "Alles unter example.invalid/a.", "betreff": ""},
-        "linkedin_post": {"nachricht": "Jetzt auf example.invalid/b schauen", "betreff": ""}})
+        "linkedin_post": {"nachricht": "Jetzt auf fremd.example.invalid/b schauen", "betreff": ""}})
     kan = [{"kanal": k, "grenze": 500, "titel_max": 0} for k in
            ("bluesky_post", "mastodon_post", "telegram_kanal_post", "discord_post", "linkedin_post")]
     assert set(t.kanaltexte_lesen(antwort, kan, link=link)) == {"discord_post"}
@@ -156,3 +156,74 @@ def test_kanaltexte_lesen_abkuerzungen_und_namen_mit_punkt_bleiben(text):
     antwort = json.dumps({"mastodon_post": {"nachricht": text, "betreff": ""}})
     assert t.kanaltexte_lesen(antwort, kan, link="https://example.invalid/a") == {
         "mastodon_post": {"nachricht": text, "betreff": ""}}
+
+
+# ---------------------------------------------------------------- Haertung 2: fremd weiter gefasst
+
+MARKE = "https://example.invalid/a"
+
+
+@pytest.mark.parametrize("text", [
+    "Lade per ftp://fremd.example.invalid/datei",            # jedes Schema mit //
+    "HTTPS://FREMD.example.invalid/x",                         # Gross/Klein
+    "Schreib an mailto:jemand",                                # mailto: ohne //
+    "Ruf an: tel:0000",                                        # tel:
+    "Hier //fremd.example.invalid/x lesen",                    # protokoll-relativ
+    "Mehr [hier](https://fremd.example.invalid/x).",           # Markdown-Ziel fremd
+    "Mehr [hier](/relativ).",                                  # Markdown-Ziel ohne Host
+    "Mehr [hier](#anker).",
+    "Mehr [hier](fremd.example.com).",
+    "Mehr auf example.com",                                    # nackter Host ohne Pfad
+    "Besuch fremd.example.org!",
+    "Alles unter example.net.",
+    "Alles unter EXAMPLE.COM",
+    "Neu: www.fremd.example.invalid",
+    "https://example.invalid@fremd.example.invalid/x",         # Benutzerteil vor dem Host
+    "https://fremd.example.invalid",                           # anderer Host, auch als Unterdomain
+])
+def test_fremd_erkennt_weitere_formen(text):
+    assert t.fremd(text, MARKE) is True
+
+
+@pytest.mark.parametrize("endung", t.ENDUNGEN)
+def test_fremd_erkennt_jede_endung_der_liste(endung):
+    assert t.fremd(f"Mehr auf example.{endung} lesen", MARKE) is True
+
+
+@pytest.mark.parametrize("text", [
+    "Mehr unter https://example.invalid/b",                    # gleicher Host, anderer Pfad
+    "Mehr unter HTTPS://Example.Invalid/a",
+    "Mehr unter https://www.example.invalid/a",
+    "Alles unter www.example.invalid.",
+    "Alles unter example.invalid/a.",
+    "Mehr [im Beitrag](https://example.invalid/a) lesen.",    # dev.to: Markdown auf den Marken-Link
+    "Mehr [im Beitrag](example.invalid/a) lesen.",
+])
+def test_fremd_laesst_den_host_der_marke_zu(text):
+    assert t.fremd(text, MARKE) is False
+
+
+@pytest.mark.parametrize("text", [
+    "Ende.Der naechste Satz beginnt ohne Leerzeichen.",
+    "Den bericht.pdf gibt es im Anhang.",
+    "Neu in v2.1: schnellere Suche.",
+    "Wir starten um 9.30 Uhr.",
+    "Das kostet nur 9,99 Euro.",
+    "Preise ab 1.299,00 Euro im Monat.",
+    "Das geht z.B. so, u.a. mit Tee, d.h. ohne Zucker.",
+    "Wir lieben Node.js und ASP.NET.",
+    "Gebaut mit Node.js/TypeScript und viel Kaffee.",
+    "Version 2.0 ist da.",
+    "Am 25.12./26.12. geschlossen.",
+    "Ja und/oder nein, das ist hier die Frage.",
+    "Dr. Muster sagt: 9.5/10 Punkte.",
+    "Siehe Kapitel 3.2.1 im Handbuch.",
+    "Hinweis: Das ist neu. Mehr dazu morgen.",
+    "Lies die notes.md und die setup.cfg zuerst.",
+    "Unser Team (drei Leute) baut weiter // bald mehr.",
+    "Tempo 30 km/h vor der Schule.",
+    "Das war es.Info folgt morgen.",                           # Satzende ohne Leerzeichen vor einer Endung
+    "Neu ist die App.Link und Anleitung folgen.",
+])
+def test_fremd_gewoehnliche_saetze_schlagen_nicht_an(text):
+    assert t.fremd(text, MARKE) is False

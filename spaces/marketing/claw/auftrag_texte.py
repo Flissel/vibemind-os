@@ -6,17 +6,32 @@ from __future__ import annotations
 import json
 import math
 import re
+from urllib.parse import urlsplit
 
 TITEL_MAX, THEMA_MAX, SPRECHERTEXT_MAX, HOOK_MAX = 120, 300, 900, 120
 BEITRAG_TITEL_MAX, TEXT_LANG_MAX, TEXT_KURZ_MAX = 90, 1300, 280
 DAUER_MIN, DAUER_MAX, DAUER_VORGABE = 15, 60, 30
 WOERTER_JE_SEKUNDE = 2.5
-_URL = re.compile(r"(?:https?://|www\.)[^\s<>\"']+", re.IGNORECASE)
 _ERWAEHNUNG = re.compile(r"\B@[A-Za-z0-9_]")     # @name, nicht die Mitte einer Mail-Adresse
 _MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # Adresse ohne Schema mit Pfad (bit.ly/abc, t.me/kanal): letzte Stufe aus Buchstaben, dann ein Pfad. "z.B.",
 # "Node.js" oder "9.5/10" treffen das nicht.
 _NACKT = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}/\S+")
+# Haertung 2: jedes Schema mit //, mailto:/tel:, protokoll-relativ //host, www. ohne Schema, Markdown-Linkziele und
+# nackte Hosts ohne Pfad mit einer festen Liste gaengiger Endungen. Verglichen wird nur der Host (ohne www., ohne
+# Gross/Klein) mit dem Host des Marken-Links.
+_ZEICHEN = r"[^\s<>\"'()\[\]]"
+_SCHEMA = re.compile(rf"\b[a-z][a-z0-9+.-]*://{_ZEICHEN}*", re.IGNORECASE)
+_SCHEMA_OHNE = re.compile(r"\b(?:mailto|tel):", re.IGNORECASE)
+_RELATIV = re.compile(rf"(?<![\w:/])//{_ZEICHEN}+")
+_WWW = re.compile(rf"\bwww\.{_ZEICHEN}+", re.IGNORECASE)
+_MD_ZIEL = re.compile(r"\]\(\s*<?([^)\s>]*)")
+ENDUNGEN = ("de", "com", "net", "org", "io", "me", "ly", "co", "app", "dev", "ai", "eu", "at", "ch", "info", "link",
+            "gg", "tv")
+_HOST = re.compile(r"(?<![\w.@/-])((?:[\w-]+\.)+(?:" + "|".join(ENDUNGEN) + r"))(?![\w-]|\.\w)", re.IGNORECASE)
+# Namen und Abkuerzungen mit Punkt, die wie ein Host aussehen; dazu jeder "Host" auf .js (Node.js, Vue.js)
+AUSNAHMEN = frozenset({"asp.net", "vb.net", "ado.net", "z.b.", "u.a.", "d.h."})
+_RAND = ".,;:!?)]}"
 _BLOCK = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
@@ -171,19 +186,55 @@ def kanaltexte_prompt(stueck: dict, marke: str) -> tuple[str, str]:
     return system, "\n\n".join(teile)
 
 
+def _host(adresse: str) -> str:
+    """Host einer Adresse mit oder ohne Schema, klein und ohne www.; "" wenn keiner da ist (relativ, Anker)."""
+    adresse = adresse.strip().rstrip(_RAND)
+    if not re.match(r"[a-z][a-z0-9+.-]*://|//", adresse, re.IGNORECASE):
+        adresse = "//" + adresse
+    try:
+        host = urlsplit(adresse).hostname or ""
+    except ValueError:
+        return ""
+    host = host.rstrip(".").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def _ausnahme(host: str) -> bool:
+    return host in AUSNAHMEN or host.endswith(".js")
+
+
 def fremd(text: str, link: str = "") -> bool:
-    """Eine URL, die nicht der Link der Marke ist, eine Adresse ohne Schema mit Pfad (ausser dem Link der Marke ohne
-    Schema), eine E-Mail-Adresse oder eine @-Erwaehnung: so etwas schleust das Modell nie ein."""
+    """Eine Adresse, deren Host nicht der des Marken-Links ist (jedes Schema mit //, protokoll-relativ, www., ohne
+    Schema mit Pfad, nackter Host mit gaengiger Endung, Markdown-Linkziel), mailto:/tel:, eine E-Mail-Adresse oder
+    eine @-Erwaehnung: so etwas schleust das Modell nie ein. Ohne Link der Marke ist jede Adresse fremd."""
     if not text:
         return False
-    if _ERWAEHNUNG.search(text) or _MAIL.search(text):
+    if _ERWAEHNUNG.search(text) or _MAIL.search(text) or _SCHEMA_OHNE.search(text):
         return True
-    rand = ".,;:!?)]}"
-    if any(u.rstrip(rand) != link for u in _URL.findall(text)):
+    eigen = _host(link) if link else ""
+
+    def anders(adresse: str) -> bool:
+        host = _host(adresse)
+        return not host or host != eigen
+
+    if any(anders(ziel) for ziel in _MD_ZIEL.findall(text)):
         return True
-    ohne_schema = re.sub(r"^https?://(?:www\.)?", "", link, flags=re.IGNORECASE) if link else ""
-    rest = _URL.sub(" ", text)                       # Links mit Schema sind oben geprueft
-    return any(n.rstrip(rand) != ohne_schema for n in _NACKT.findall(rest))
+    rest = text
+    for muster in (_SCHEMA, _RELATIV, _WWW):
+        if any(anders(u) for u in muster.findall(rest)):
+            return True
+        rest = muster.sub(" ", rest)
+    if any(not _ausnahme(_host(n)) and anders(n) for n in _NACKT.findall(rest)):
+        return True
+    return any(not _satzanfang(h) and h.lower() not in AUSNAHMEN and not _ausnahme(_host(h)) and anders(h)
+               for h in _HOST.findall(rest))
+
+
+def _satzanfang(host: str) -> bool:
+    """"es.Info", "App.Link": Satzende ohne Leerzeichen vor einem gross geschriebenen Wort, keine Endung. Eine Endung
+    steht klein oder ganz gross (example.com, EXAMPLE.COM)."""
+    endung = host.rsplit(".", 1)[-1]
+    return endung[:1].isupper() and endung[1:].islower()
 
 
 _fremd = fremd

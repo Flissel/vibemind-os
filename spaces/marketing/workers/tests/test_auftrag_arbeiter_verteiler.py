@@ -513,14 +513,14 @@ def test_einreichen_runde(antwort, erwartet):
 
 def test_verteiler_runde_fremder_link_im_modelltext_nimmt_ersatz():
     """Behebungsrunde 5: eine Modellantwort mit fremder URL oder @-Erwaehnung geht fuer diesen Kanal nie hinaus."""
-    antwort = json.dumps({"bluesky_post": {"nachricht": "Hier: https://example.invalid/fremd", "betreff": ""},
+    antwort = json.dumps({"bluesky_post": {"nachricht": "Hier: https://fremd.example.invalid/x", "betreff": ""},
                           "devto_post": {"nachricht": "Frag @jemand", "betreff": "Titel"}})
     vapi = Vapi([STUECK])
     assert runde(vapi, Claude(antwort, antwort)) == "verteilt"
     abgaben = vapi.abgaben()
     assert abgaben["bluesky_post"][0].startswith("Kurzer Ausgangstext.")
     assert abgaben["devto_post"][0].startswith("Ein langer Ausgangstext.")
-    assert not any("example.invalid/fremd" in n or "@jemand" in n for n, _ in abgaben.values())
+    assert not any("fremd.example.invalid/x" in n or "@jemand" in n for n, _ in abgaben.values())
 
 
 # ---------------------------------------------------------------- Behebungsrunde 8

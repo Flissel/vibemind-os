@@ -820,9 +820,9 @@ def test_stand_unlesbare_marken_gesetzt_aber_leer(db, c, monkeypatch):
 
 @pytest.mark.parametrize("art", ["textbeitrag", "reel"])
 @pytest.mark.parametrize("feld, wert", [
-    ("nachricht", "Mehr unter https://example.invalid/fremd"), ("nachricht", "Schreib an @jemand"),
+    ("nachricht", "Mehr unter https://fremd.example.invalid/x"), ("nachricht", "Schreib an @jemand"),
     ("nachricht", "Fragen an hallo@example.invalid"), ("nachricht", "Kurz: t.me/kanal"),
-    ("betreff", "Siehe https://example.invalid/fremd"), ("betreff", "Hallo @jemand")])
+    ("betreff", "Siehe https://fremd.example.invalid/x"), ("betreff", "Hallo @jemand")])
 def test_abgeben_fremder_link_abgelehnt_ohne_auftrag(db, c, leser, art, feld, wert):
     """Die API ist die Vertrauensgrenze: fuer jede Art, Nachricht und Betreff, gleich ob Modell oder Ersatz."""
     r = abgeben(c, art=art, kanal="mastodon_post", **{feld: wert})
@@ -833,7 +833,7 @@ def test_abgeben_fremder_link_abgelehnt_ohne_auftrag(db, c, leser, art, feld, we
 def test_abgeben_link_der_marke_kommt_vom_server_nicht_aus_dem_rumpf(db, c, leser):
     db.antworten = [[{"r": OK}]]
     assert abgeben(c, nachricht="Mehr dazu\nhttps://example.invalid/a").json()["ok"] is True
-    r = abgeben(c, nachricht="Mehr dazu\nhttps://example.invalid/b", link="https://example.invalid/b")
+    r = abgeben(c, nachricht="Mehr dazu\nhttps://fremd.example.invalid/b", link="https://fremd.example.invalid/b")
     assert r.json() == {"ok": False, "grund": "fremder_link"} and len(db.sql) == 1
 
 
