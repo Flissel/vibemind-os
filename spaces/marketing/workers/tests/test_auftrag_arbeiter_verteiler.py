@@ -484,3 +484,24 @@ def test_verteiler_runde_fremder_link_im_modelltext_nimmt_ersatz():
     assert abgaben["bluesky_post"][0].startswith("Kurzer Ausgangstext.")
     assert abgaben["devto_post"][0].startswith("Ein langer Ausgangstext.")
     assert not any("boese.example" in n or "@jemand" in n for n, _ in abgaben.values())
+
+
+# ---------------------------------------------------------------- Behebungsrunde 8
+
+def test_verteiler_runde_wiederholung_gilt_als_erledigt_bis_zum_tageswechsel(monkeypatch):
+    """Ein Treffer der 24-Stunden-Wiederholung legt keinen Auftrag mit eigener quelle an. Der Arbeiter merkt sich den
+    Kanal fuer das Stueck bis zum Tageswechsel (ohne neue Spalte geht es nicht anders) und fragt dafuer nicht neu."""
+    monkeypatch.setattr(aa, "_heute", lambda: "2026-12-25")
+    vapi = Vapi([STUECK], antworten={"bluesky_post": {"ok": True, "id": "x", "wiederholung": True}})
+    claude = Claude(MODELL, MODELL)
+    assert runde(vapi, claude) == "verteilt"
+    assert ("2026-12-25", "textbeitrag", PID, "bluesky_post") in aa.GEMERKT
+    assert ("2026-12-25", "textbeitrag", PID, "devto_post") not in aa.GEMERKT
+    vapi.aufrufe.clear()
+    vapi.antworten["devto_post"] = {"ok": False, "grund": "schon_da"}
+    runde(vapi, claude)
+    assert "bluesky_post" not in vapi.abgaben()                    # bis morgen nicht neu
+    monkeypatch.setattr(aa, "_heute", lambda: "2026-12-26")
+    vapi.aufrufe.clear()
+    runde(vapi, claude)
+    assert "bluesky_post" in vapi.abgaben()

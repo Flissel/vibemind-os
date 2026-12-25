@@ -340,6 +340,12 @@ def verteiler_runde(vapi, fragen=shim_fragen, marke=marke_laden, warte=time.slee
                 raise
             if r.get("ok") is True:
                 abgegeben += 1
+                if r.get("wiederholung") is True:
+                    # derselbe Text lag in 24 h schon auf dem Kanal: kein Auftrag mit der quelle des Stuecks, also
+                    # haelt nur das Gedaechtnis den Kanal fuer heute als erledigt (ohne neue Spalte, Behebungsrunde)
+                    _merken(art, kennung, kanal)
+                    LOG.info("Wiederholung: art=%s kennung=%s kanal=%s", art, kennung, kanal)
+                    continue
                 LOG.info("Abgegeben: art=%s kennung=%s kanal=%s", art, kennung, kanal)
                 continue
             grund = r.get("grund")
