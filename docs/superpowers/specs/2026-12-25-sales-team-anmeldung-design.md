@@ -1,6 +1,7 @@
 # Sales für Teams: ein Agent je Team, Mitglieder aus der VibeMind-Anmeldung
 
-Stand 2026-12-25. Entwurf, noch nicht freigegeben. Gebaut ist nichts.
+Stand 2026-12-25. Die beiden offenen Fragen hat der Betreiber am 25.12. beantwortet; die
+Koordination liest das als Freigabe des Entwurfs. Gebaut ist nichts.
 
 ## Wozu
 
@@ -24,6 +25,8 @@ einer einzigen Stelle: in der VibeMind-Anmeldung. Wer dort gesperrt wird, ist ü
   Freigabe-Rolle gibt es nicht.
 - Die eigene Anmeldung von Sales bleibt, damit der Zugriff vom Handy im Browser weiter geht.
 - Eine Sperre in der VibeMind-Anmeldung wirkt sofort.
+- Der Admin sieht wirklich alles, auch private Termine der Mitglieder im Klartext.
+- Es bleibt bei der heutigen Nummer des Ladens als Team-Nummer.
 
 ## Ziele, Nicht-Ziele, was nie passieren darf
 
@@ -191,8 +194,9 @@ in der Liste steht, bekommt keine Antwort.
 
 `eigene_termine` bekommt `besitzer` (Konto). Jedes Mitglied kann seinen Handy-Kalender verbinden;
 `kalender_konten` trägt dafür schon den Besitzer. Die Ansicht zeigt alle Mitglieder mit je einer
-Farbe und einem Filter je Person. Private Termine anderer bleiben wie heute verdeckt („belegt"), auch für den Admin (Vorschlag,
-siehe „Offen beim Betreiber").
+Farbe und einem Filter je Person. Private Termine anderer bleiben für Mitglieder wie heute verdeckt („belegt"). Der Admin sieht
+sie im Klartext. Wer seinen Handy-Kalender verbindet, bekommt das vorher in einem Satz gesagt
+und kann einzelne Kalender weglassen.
 Legt der Agent einen Termin an, gehört er dem Mitglied, das ihn bestellt hat.
 
 ## Was „sofort" bei der Sperre heißt
@@ -213,21 +217,14 @@ Legt der Agent einen Termin an, gehört er dem Mitglied, das ihn bestellt hat.
   Der Admin darf dasselbe in jedem Team.
 - Das „ja" vor dem Versand bleibt. Es ist keine Rolle, sondern die Bestätigung des eigenen
   Entwurfs.
-- Für das erste Team wird keine neue Nummer gekauft: Die Mitglieder schreiben an die heutige
-  Nummer des Ladens. Eine eigene Team-Nummer kostet Geld und ist eine Entscheidung des Betreibers.
+- Die heutige Nummer des Ladens gehört einer Person. Alle Unterhaltungen der Mitglieder mit dem
+  Agenten liegen damit auch auf deren Handy. Jedes Mitglied bekommt das beim Eintragen seiner
+  Nummer gesagt. Der Hinweis beim Verbinden eines Kalenders (Teil 5) kommt ebenfalls von der
+  Koordination.
 - Ein zweiter Laden ist ein zweites Team. Ob in derselben oder einer anderen Organisation, steht
   je Laden in dessen Einstellungen und muss jetzt nicht entschieden werden.
 - Nummern und Telegram-Kennungen der Mitglieder sind persönliche Daten. Sie stehen nur im
   Zugangsdienst und in der Kopie des Ladens, nie in Logs, Tests oder Doku.
-
-## Offen beim Betreiber
-
-1. **Private Termine.** „Der Admin sieht alles" und „private Termine bleiben verdeckt"
-   widersprechen sich. Vorschlag: Auch der Admin sieht private Termine der Mitglieder nur als
-   „belegt".
-2. **Welche Nummer.** Bleibt es bei der heutigen Nummer des Ladens, liegen alle Unterhaltungen
-   der Mitglieder mit dem Agenten auch auf dem Handy dessen, dem die Nummer gehört. Vorschlag:
-   für den ersten Versuch die heutige Nummer, für den echten Betrieb eine eigene Team-Nummer.
 
 ## Was dem Bau überlassen bleibt
 
