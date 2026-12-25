@@ -14,7 +14,8 @@ from typing import Any, Iterator
 import pytest
 from PIL import Image
 
-from spaces.video.regie.katalog.eintrag import KatalogFehler, eintrag_lesen, quelle_schreiben
+from spaces.video.regie.katalog import eintrag as eintrag_modul
+from spaces.video.regie.katalog.eintrag import KatalogFehler, aus_datei, eintrag_lesen, quelle_schreiben
 from spaces.video.regie.katalog.holer import SATZ_START, HolenAbgebrochen, HolenEndgueltig, LadeProgrammFehlt
 from spaces.video.regie.katalog.messen import MessFehler
 from spaces.video.regie.skills.ablage import katalog_ordner
@@ -124,6 +125,8 @@ class Welt:
     def fragen(self, tuer: str, anfrage: dict) -> str:
         self.schritte.append("fragen")
         for kuerzel in katalog_ordner(self.ablage).iterdir():
+            if (kuerzel / "quelle.json").exists() and eintrag_lesen(kuerzel)["rechte"] != ablauf.RECHTE:
+                continue                                                   # ein Eintrag, der nicht von hier ist
             assert not list(kuerzel.glob("video.*")), "die Kopie muss vor dem Ansehen weg sein"
         self.anfragen.append(anfrage)
         antwort = self.antworten.pop(0)
@@ -539,13 +542,13 @@ def test_arbeiter_stirbt_beim_messen(welt: Welt, monkeypatch: pytest.MonkeyPatch
     sperre.write_text(json.dumps({"pid": 999_999_999, "start": 1.0}), encoding="utf-8")
     kopie = katalog_ordner(welt.ablage) / welt.zustand()["eintrag"] / "video.mp4"
     kopie.write_bytes(b"\x00" * 10)
-    (katalog_ordner(welt.ablage) / ".holen-rest").mkdir()
+    (katalog_ordner(welt.ablage) / ".holen-vorbild-rest").mkdir()
     (uebernahme_ordner(welt.ablage) / ".laura-rest").mkdir()
     beendet: list[tuple[int, float]] = []
     monkeypatch.setattr(ablauf, "verwaist_beenden", lambda pid, start: beendet.append((pid, start)) or True)
     nach_neustart(welt.einstellungen, welt.werkzeuge())
     assert not kopie.exists()
-    assert not (katalog_ordner(welt.ablage) / ".holen-rest").exists()
+    assert not (katalog_ordner(welt.ablage) / ".holen-vorbild-rest").exists()
     assert not (uebernahme_ordner(welt.ablage) / ".laura-rest").exists()
     assert beendet == [(4242, 1.0)]
     assert welt.zustand()["stand"] == "wartet"
@@ -814,3 +817,95 @@ def test_geschriebene_bauanleitung_wird_ohne_neue_anfrage_abgeschlossen(welt: We
     welt.lauf(monkeypatch)
     assert welt.zustand()["stand"] == "fertig" and welt.stand_der_datei() == "uebernommen"
     assert welt.schritte.count("fragen") == 1
+
+
+# --- Pruefung, Fund 1: Kopie nach einem Absturz ------------------------------------------------
+
+
+class _Tod(BaseException):
+    """Der Prozess stirbt: kein except und kein finally raeumt mehr auf."""
+
+
+def _ohne_aufraeumen_sterben(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beim Kopieren in den Eintrag stirbt der Prozess; ``video.teil`` bleibt liegen wie nach einem echten Absturz."""
+    import shutil as echtes_shutil
+    import types
+
+    def kopieren(quelle: Any, ziel: Any, *_: object) -> None:
+        ziel.write(quelle.read(10))
+        ziel.flush()
+        raise _Tod()
+
+    monkeypatch.setattr(eintrag_modul, "shutil", types.SimpleNamespace(
+        copyfileobj=kopieren, rmtree=lambda *a, **b: None, move=echtes_shutil.move))
+
+
+def _fremder_eintrag(welt: Welt, tmp_path: Path) -> Path:
+    """Ein Eintrag, den nicht die Uebernahme angelegt hat, noch nicht gemessen, mit Video; dazu ein fremder
+    Wegwerf-Ordner."""
+    datei = tmp_path / "eigen.mp4"
+    datei.write_bytes(b"\x00" * 20)
+    ordner = aus_datei(datei, rechte="Eigenes Video des Betreibers.", format="reel", wurzel=welt.ablage)
+    (katalog_ordner(welt.ablage) / ".holen-fremd").mkdir()
+    return ordner
+
+
+def test_absturz_beim_kopieren_neustart_findet_die_kopie(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                        tmp_path: Path) -> None:
+    fremd = _fremder_eintrag(welt, tmp_path)
+    welt.waehlen()
+    with monkeypatch.context() as m:
+        _ohne_aufraeumen_sterben(m)
+        with pytest.raises(_Tod):
+            welt.lauf(monkeypatch)
+    teile = [p for p in katalog_ordner(welt.ablage).glob("*/video.teil")]
+    assert len(teile) == 1                                   # die halbe Kopie liegt
+    (uebernahme_ordner(welt.ablage) / "sperre").write_text(json.dumps({"pid": 999_999_999, "start": 1.0}),
+                                                           encoding="utf-8")
+    nach_neustart(welt.einstellungen, welt.werkzeuge())
+    assert not teile[0].exists() and not teile[0].parent.exists()
+    assert "eintrag" not in welt.zustand()
+    assert (fremd / "video.mp4").exists() and (katalog_ordner(welt.ablage) / ".holen-fremd").exists()
+    welt.lauf(monkeypatch)
+    assert welt.anleitung().exists() and (fremd / "video.mp4").exists()
+    assert [p for p in welt.videos() if p.parent != fremd] == []
+
+
+def test_absturz_beim_speichern_nach_dem_laden(welt: Welt, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    fremd = _fremder_eintrag(welt, tmp_path)
+    welt.waehlen()
+    echt = Zustand.speichern
+
+    def speichern(self: Zustand) -> None:
+        if self.eintrag("muster-2@2026-12-25T08:00:00Z").get("schritt") == "messen":
+            raise _Tod()
+        echt(self)
+
+    with monkeypatch.context() as m:
+        m.setattr(Zustand, "speichern", speichern)
+        with pytest.raises(_Tod):
+            welt.lauf(monkeypatch)
+    kopien = [p for p in katalog_ordner(welt.ablage).glob("reel-*/video.mp4") if p.parent != fremd]
+    assert len(kopien) == 1
+    nach_neustart(welt.einstellungen, welt.werkzeuge())
+    assert not kopien[0].parent.exists()
+    assert (fremd / "video.mp4").exists() and (katalog_ordner(welt.ablage) / ".holen-fremd").exists()
+
+
+def test_neustart_laesst_gemessene_eintraege_der_uebernahme(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.lauf(monkeypatch)
+    eintrag = katalog_ordner(welt.ablage) / welt.zustand()["eintrag"]
+    nach_neustart(welt.einstellungen, welt.werkzeuge())
+    assert (eintrag / "messung.json").exists() and (eintrag / "transkript.json").exists()
+
+
+def test_neustart_raeumt_nur_eintraege_mit_den_rechten_der_uebernahme(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                                     tmp_path: Path) -> None:
+    """Steht im Zustand ein Kuerzel, das inzwischen ein fremder Eintrag traegt, bleibt der unberuehrt."""
+    fremd = _fremder_eintrag(welt, tmp_path)
+    zustand = Zustand.laden(uebernahme_ordner(welt.ablage))
+    zustand.setzen("muster-2@2026-12-25T08:00:00Z", stand="läuft", eintrag=fremd.name, eintraege=[fremd.name])
+    zustand.speichern()
+    nach_neustart(welt.einstellungen, welt.werkzeuge())
+    assert (fremd / "video.mp4").exists() and (fremd / "quelle.json").exists()

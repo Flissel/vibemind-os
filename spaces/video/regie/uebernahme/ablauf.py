@@ -32,7 +32,7 @@ from typing import Any
 
 import psutil
 
-from spaces.video.regie.katalog.eintrag import ENDUNGEN, KatalogFehler, aus_adresse, eintrag_lesen
+from spaces.video.regie.katalog.eintrag import ENDUNGEN, QUELLE, TEIL, KatalogFehler, aus_adresse, eintrag_lesen
 from spaces.video.regie.katalog.holer import (
     SATZ_ANMELDUNG,
     SATZ_WEG,
@@ -69,7 +69,7 @@ from .grenzen import (
 from .kontaktbogen import KontaktbogenFehler, boegen_bauen
 from .laura_lauf import PYTHON_VARIABLE, LauraLauf, LauraStartFehler, verwaist_beenden
 from .notiz import NOTIZ, Zeile, notiz_schreiben
-from .wissen import WissenUnsicher, im_wissen
+from .wissen import WissenUnsicher, im_wissen, umweg
 from .zustand import Sperre, SperreBelegt, Zustand, fassung_anlegen, uebernahme_ordner
 
 LOG = logging.getLogger("regie.uebernahme.ablauf")
@@ -78,6 +78,7 @@ SCHALTER = "VORBILD_UEBERNAHME"
 WISSEN_VARIABLE = "VORBILD_WISSEN"
 WISSEN_VORGABE = Path.home() / ".rowboat" / "knowledge"
 RUNDEN = ANFRAGEN_JE_VERSUCH
+HOLEN_VORSATZ = ".holen-vorbild-"     # eigene Wegwerf-Ordner im Katalog; nur die raeumt der Neustart
 
 # Zustaende in zustand.json und in der Stand-Notiz
 WARTET, LAEUFT, FERTIG, GESCHEITERT, ZURUECK = "wartet", "läuft", "fertig", "gescheitert", "zurückgenommen"
@@ -257,6 +258,45 @@ def _eintrag_ordner(einstellungen: Einstellungen, kuerzel: object) -> Path | Non
     return katalog_ordner(einstellungen.ablage) / kuerzel
 
 
+def _von_der_uebernahme(ordner: Path) -> bool:
+    """Hat die Uebernahme diesen Eintrag angelegt? Mit ``quelle.json``: deren Rechte-Satz ist ``RECHTE`` und die
+    Herkunft eine Adresse. Ohne (Absturz beim Kopieren): der Ordner enthaelt nichts ausser ``video.teil``, einer
+    Videodatei und einem leeren ``bilder/``. Eine Verknuepfung ist es nie."""
+    if umweg(ordner) or not ordner.is_dir():
+        return False
+    if os.path.lexists(ordner / QUELLE):
+        try:
+            quelle = eintrag_lesen(ordner)
+        except KatalogFehler:
+            return False
+        herkunft = quelle.get("herkunft")
+        return quelle.get("rechte") == RECHTE and isinstance(herkunft, dict) and herkunft.get("art") == "adresse"
+    try:
+        inhalt = list(ordner.iterdir())
+    except OSError:
+        return False
+    for teil in inhalt:
+        if teil.name == "bilder" and teil.is_dir() and not umweg(teil):
+            try:
+                if any(teil.iterdir()):
+                    return False
+            except OSError:
+                return False
+        elif not (teil.is_file() and not umweg(teil) and (teil.name == TEIL or (
+                teil.stem == "video" and teil.suffix.lower() in ENDUNGEN))):
+            return False
+    return True
+
+
+def _eigene_eintraege(eintrag: Mapping[str, object]) -> list[str]:
+    """Alle Katalog-Kuerzel, die die Uebernahme fuer diese Auswahl angelegt hat (Fund 1)."""
+    namen = [n for n in (eintrag.get("eintraege") or []) if isinstance(n, str)] if isinstance(
+        eintrag.get("eintraege"), list) else []
+    if isinstance(eintrag.get("eintrag"), str) and eintrag["eintrag"] not in namen:
+        namen.append(eintrag["eintrag"])
+    return [n for n in namen if KUERZEL.fullmatch(n)]
+
+
 def _gemessen(ordner: Path | None) -> bool:
     if ordner is None:
         return False
@@ -385,10 +425,15 @@ class _Lauf:
         self.zustand.setzen(self.s, stand=LAEUFT, satz="", schritt="laden")
         self._speichern()
         self._notiz()
+        def angelegt(neu: Path) -> None:                # Fund 1: der Name steht im Zustand vor dem Kopieren
+            bisher = _eigene_eintraege(self.zustand.eintrag(self.s))
+            self.zustand.setzen(self.s, eintrag=neu.name, eintraege=[*bisher, neu.name])
+            self._speichern()
+
         try:
             ordner = aus_adresse(self.a.adresse, rechte=RECHTE, format=FORMAT,
                                  holer=self.w.holer(erlaubt=self.a.laden_erlaubt),
-                                 wurzel=self.e.ablage)
+                                 wurzel=self.e.ablage, angelegt=angelegt, vorsatz=HOLEN_VORSATZ)
         except HolenEndgueltig as fehler:
             return self._gescheitert(self._satz(fehler))
         except LadeProgrammFehlt as fehler:              # Fund 12b: nichts geladen, kein Versuch, kein Tag
@@ -398,7 +443,7 @@ class _Lauf:
             return self._versuch_gescheitert(self._satz(fehler))
         except Exception as fehler:                      # Fund 8: zaehlt als Versuch, bleibt nie auf „läuft“
             return self._versuch_gescheitert(self._satz(fehler))
-        self.zustand.setzen(self.s, eintrag=ordner.name, schritt="messen")
+        self.zustand.setzen(self.s, schritt="messen")
         self._speichern()
         if not _gilt_noch(self.e, self.a):
             _videos_weg(ordner)
@@ -639,7 +684,12 @@ def _reste_weg(ordner: Path, vorsatz: str) -> None:
 
 def nach_neustart(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> None:
     """Beim Start des Arbeiters: verwaiste Laura beenden, liegende Videokopien und Wegwerf-Ordner loeschen, eine
-    laufende Uebernahme auf ``wartet`` setzen (der Schritt wird wiederholt)."""
+    laufende Uebernahme auf ``wartet`` setzen (der Schritt wird wiederholt).
+
+    Pruefung, Fund 1: Jeder Katalog-Eintrag, den die Uebernahme angelegt hat (sein Name steht im Zustand, bevor
+    kopiert wird) und der nicht fertig gemessen ist, verschwindet ganz, samt ``video.teil``. Ein Eintrag, der nicht
+    von der Uebernahme stammt (``_von_der_uebernahme``), wird nie angefasst; Wegwerf-Ordner nur mit eigenem
+    Vorsatz."""
     if not schalter_an():
         return
     ordner = uebernahme_ordner(einstellungen.ablage)
@@ -652,13 +702,29 @@ def nach_neustart(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> None:
                         laura.get("start"), (int, float)):
                     verwaist_beenden(laura["pid"], float(laura["start"]))
                 zustand.entfernen(schluessel, "laura")
-                kopie = _eintrag_ordner(einstellungen, eintrag.get("eintrag"))
-                if kopie is not None:
-                    _videos_weg(kopie)
+                bleiben = []
+                for kuerzel in _eigene_eintraege(eintrag):
+                    kopie = _eintrag_ordner(einstellungen, kuerzel)
+                    if kopie is None or not kopie.exists():
+                        continue
+                    if not _von_der_uebernahme(kopie):
+                        LOG.warning("%s gehoert nicht der Uebernahme; unberuehrt", kuerzel)
+                        continue
+                    if _gemessen(kopie):
+                        _videos_weg(kopie)
+                        bleiben.append(kuerzel)
+                    else:
+                        shutil.rmtree(kopie, ignore_errors=True)
+                        if kopie.exists():
+                            _videos_weg(kopie)
+                            bleiben.append(kuerzel)
+                zustand.setzen(schluessel, eintraege=bleiben)
+                if eintrag.get("eintrag") not in bleiben:
+                    zustand.entfernen(schluessel, "eintrag")
                 if eintrag.get("stand") == LAEUFT:
                     zustand.setzen(schluessel, stand=WARTET, satz=SATZ_NEUSTART)
             _reste_weg(ordner, ".laura-")
-            _reste_weg(katalog_ordner(einstellungen.ablage), ".holen-")
+            _reste_weg(katalog_ordner(einstellungen.ablage), HOLEN_VORSATZ)
             zustand.speichern()
     except SperreBelegt:
         LOG.warning("Nach dem Neustart haelt noch ein anderer Prozess die Sperre")

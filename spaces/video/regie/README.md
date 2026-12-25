@@ -237,7 +237,7 @@ still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `n
   letzter_versuch=False) -> Annahme`: `angenommen`, `fehler`, `ordner`; siehe „Annahme“.
 #### Katalog
 - `spaces.video.regie.katalog.eintrag.aus_adresse(adresse, *, rechte, format='erklaervideo', holer=None, wurzel=None,
-  heute=None) -> Path`: ohne `holer` lehnt `KeinDownload` ab (`HolenAbgelehnt`); einen gegebenen nimmt sie an.
+  heute=None, angelegt=None, vorsatz='.holen-') -> Path`: ohne `holer` lehnt `KeinDownload` ab; `angelegt` vorab.
 - Signatur an der Funktion im Code: `eintrag.aus_datei`, `eintrag.hingelegt_annehmen`, `eintrag.eintraege`,
   `eintrag.eintrag_lesen`, `laura_client.client_aus_umgebung`, `messen.messen`, `messen.gemessen_lesen` (Transkript
   und Messung eines gemessenen Eintrags, sonst `KatalogFehler`), `messwerte.messwerte` (reine Rechnung).
