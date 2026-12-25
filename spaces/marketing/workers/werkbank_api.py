@@ -126,6 +126,11 @@ class WerkbankApi:
         video_setup.ordner_melden, mit Adresse und Schluessel dieses Zugangs. Wirft nie; False bei einem Fehler."""
         return video_setup.ordner_melden(self.basis, self.schluessel, list(bild), list(code), oeffnen=oeffnen)
 
+    def clip_figur(self, sid: str, variante: int, figur: str | None, oeffnen=None) -> bool:
+        """Video-Setup-Anschluss: mit welcher Figur der Clip gebaut wurde (None: ohne), ueber
+        video_setup.clip_figur_melden. Wirft nie; False bei einem Fehler."""
+        return video_setup.clip_figur_melden(self.basis, self.schluessel, sid, variante, figur, oeffnen=oeffnen)
+
     def figur_bild(self, kennung: str, bild: str, oeffnen=None) -> bytes | None:
         """Ein Bild (zu, halb, offen) einer hochgeladenen Figur ueber video_setup.figur_bild_holen, mit Adresse und
         Schluessel dieses Zugangs. Wirft nie; None bei einem Fehler."""

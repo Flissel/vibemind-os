@@ -27,8 +27,9 @@ anderen Marke gehoeren).
 Fuer den Anschluss:
 - Die vier Aufrufer von video_slides.figur_dateien (drei in claw/video_slides.py: Erklaer-Rahmen, grosse Figur,
   Bewegung; einer in workers/video_rendern.py) reichen das Ergebnis von `figur_ablage` weiter, je Werk einmal geholt.
-- Figur am Clip: marketing.video_clip_figur_setzen direkt nach video_szene_clip_setzen; dafuer gibt es noch keine
-  API-Funktion und keine Route, der Anschluss baut sie.
+- Figur am Clip: marketing.video_clip_figur_setzen direkt nach video_szene_clip_setzen, ueber die Route /clip-figur
+  (`clip_figur_melden`); der Werkbank-Arbeiter meldet sie gleich nach dem Clip (die Figur des Rahmens, wenn der Clip
+  sie zeigt, sonst null). Scheitert die Meldung, bleibt die Szene fertig.
 - Stimmen des Kontos (konto:<kennung>) nur auf dem direkten Weg (siehe `stimme_fuer`); der direkte Weg ruft
   `stimme_fuer` mit standard_ersatz=True.
 - setup_nicht_lesbar in `hinweise` heisst: das Werk wartet.
@@ -65,6 +66,7 @@ PFAD_FIGUR_VORSCHLAG = PRAEFIX + "/figur-vorschlag"
 PFAD_FIGUR_BILD = PRAEFIX + "/figuren/{kennung}/{bild}"
 PFAD_FIGUR_CLIP = PRAEFIX + "/figuren/{kennung}/clip"
 PFAD_PERSONEN = PRAEFIX + "/personen"
+PFAD_CLIP_FIGUR = PRAEFIX + "/clip-figur"
 
 ZEIT_S = 60                              # wie WerkbankApi._senden
 ANTWORT_MAX = 1024 * 1024                # JSON-Antwort; das Setup ist klein
@@ -366,6 +368,12 @@ def foliensaetze_melden(api: str, schluessel: str, saetze: list[dict], oeffnen=N
 def ordner_melden(api: str, schluessel: str, bild: list[str], code: list[str], oeffnen=None) -> bool:
     """Die Namen der Bild- und Code-Ordner dieses Rechners (video_bild.namen, video_code.namen), nie Pfade."""
     return _gemeldet(api, schluessel, PFAD_ORDNER, {"bild": bild, "code": code}, oeffnen)
+
+
+def clip_figur_melden(api: str, schluessel: str, szene: str, variante: int, figur: str | None, oeffnen=None) -> bool:
+    """Mit welcher Figur der Clip der Szene in dieser Variante gebaut wurde (None: ohne Figur), direkt nach der
+    Meldung des Clips; die API setzt es mit video_clip_figur_setzen. True, wenn es gesetzt wurde."""
+    return _gemeldet(api, schluessel, PFAD_CLIP_FIGUR, {"szene": szene, "variante": variante, "figur": figur}, oeffnen)
 
 
 def konto_stimmen_melden(api: str, schluessel: str, stimmen: list[dict], oeffnen=None) -> bool:

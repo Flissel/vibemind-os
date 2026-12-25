@@ -74,6 +74,7 @@ ARBEITER_ROUTEN = [
     ("get", f"{ARB}/figuren/eule/zu"),
     ("get", f"{ARB}/figuren/eule/clip"),
     ("get", f"{ARB}/personen"),
+    ("post", f"{ARB}/clip-figur"),
 ]
 
 
@@ -126,6 +127,7 @@ def test_pult_mit_schluessel_ohne_api_key(db, c, monkeypatch):
     ("GET", f"{ARB}/figuren/eule/zu"),
     ("GET", f"{ARB}/figuren/eule/clip"),
     ("GET", f"{ARB}/personen"),
+    ("POST", f"{ARB}/clip-figur"),
 ])
 def test_jeder_weg_trifft_dieses_modul(methode, pfad):
     # eingehaengt ueber die Router von marke.py (dort /{aid}/...-Muster): der erste volle Treffer in der echten App
@@ -231,6 +233,45 @@ def test_ordner_leere_listen_erlaubt(db, c):
     r = c.post(f"{ARB}/ordner", headers=B, json={"bild": [], "code": []})
     assert r.status_code == 200 and r.json() == {"ok": True, "bild": 0, "code": 0}
     assert _eintraege(db.sql[0], "bild_ordner") == [] and _eintraege(db.sql[0], "code_ordner") == []
+
+
+# --- Figur am Clip (Video-Setup-Anschluss, Teil 5) ---------------------------------------------------------------
+
+@pytest.mark.parametrize("figur, sql_figur", [("eule", "'eule'"), (None, "NULL")])
+def test_clip_figur_setzt_die_figur(db, c, figur, sql_figur):
+    db.antworten = [[{"ok": True}]]
+    r = c.post(f"{ARB}/clip-figur", headers=B, json={"szene": VID, "variante": 3, "figur": figur})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert db.sql == [f"SELECT marketing.video_clip_figur_setzen('{VID}'::uuid, 3, {sql_figur}) AS ok"]
+
+
+def test_clip_figur_nicht_gesetzt_ok_false(db, c):
+    db.antworten = [[{"ok": False}]]
+    r = c.post(f"{ARB}/clip-figur", headers=B, json={"szene": VID, "variante": 0, "figur": "eule"})
+    assert r.status_code == 200 and r.json() == {"ok": False}
+
+
+@pytest.mark.parametrize("body", [
+    {"szene": "keine-uuid", "variante": 1, "figur": "eule"},
+    {"szene": VID, "variante": True, "figur": "eule"},
+    {"szene": VID, "variante": -1, "figur": "eule"},
+    {"szene": VID, "variante": "1", "figur": "eule"},
+    {"szene": VID, "variante": 1, "figur": "Eule"},
+    {"szene": VID, "variante": 1, "figur": "../x"},
+    {"szene": VID, "variante": 1, "figur": 5},
+    {"szene": VID, "variante": 1},
+    {"szene": 5, "variante": 1, "figur": None},
+    {},
+])
+def test_clip_figur_form_422_ohne_sql(db, c, body):
+    r = c.post(f"{ARB}/clip-figur", headers=B, json=body)
+    assert r.status_code == 422 and not db.sql
+
+
+def test_clip_figur_kaputte_antwort_503(db, c):
+    db.antworten = [[{"ok": "ja"}]]
+    r = c.post(f"{ARB}/clip-figur", headers=B, json={"szene": VID, "variante": 1, "figur": None})
+    assert r.status_code == 503
 
 
 def test_foliensaetze_melden(db, c):

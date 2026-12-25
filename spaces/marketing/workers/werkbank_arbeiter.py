@@ -2746,6 +2746,7 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
             if person:      # VOR der Meldung: geht die Antwort verloren, steht die Person doch im Vermerk (wirft nie)
                 _person_vermerken(c, aid, figur)
             c.api.szene_clip(sid, variante, name, round(float(dauer), 2), stimme, engine)
+            _clip_figur_melden(c, sid, variante, rahmen)      # wirft nie: die Szene ist gemeldet
             c.selbst(aid)                     # Selbstlauf (112): der Clip-Vorschlag wird sofort entschieden
         except ApiFehler as e:
             if phase == "melden" and e.code == 409 and STALE_CLIP in e.grund:
@@ -2769,6 +2770,25 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
         _ton_behalten(aid, nr, ordner, gesprochen, _ton_meta(variante, zeile, stimme, takt))
     _szene_ordner_weg(ordner, person)
     return "clip"
+
+
+def _clip_figur_melden(c: _Lauf, sid: str, variante: int, rahmen: dict | None) -> None:
+    """Video-Setup-Anschluss (F15): direkt nach der Meldung des Clips, mit welcher Figur er gebaut wurde
+    (api.clip_figur -> video_clip_figur_setzen): die Figur des Rahmens, wenn der Clip sie zeigt
+    (video_slides.figur_von), sonst None. Schreibt nur diese Spalte, aendert an keinem Video etwas. Scheitert es (auch
+    eine API ohne die Meldung), bleibt die Szene fertig; die Logzeile kommt einmal je Fehlerart (Gedaechtnis
+    clip_figur_fehler) und nennt nie Kennung oder Namen der Figur. Wirft nie."""
+    fehler = None
+    try:
+        figur = rahmen.get("figur") if isinstance(rahmen, dict) and video_slides.figur_von(rahmen) else None
+        if not c.api.clip_figur(sid, variante, figur if isinstance(figur, str) else None):
+            fehler = "abgelehnt"
+    except Exception as e:  # noqa: BLE001
+        fehler = type(e).__name__
+    gemeldet = c.gedaechtnis.setdefault("clip_figur_fehler", set())
+    if fehler and fehler not in gemeldet:
+        gemeldet.add(fehler)
+        LOG.warning("Figur am Clip nicht gemeldet: %s", fehler)
 
 
 def _szene_scheitert(c: _Lauf, sid: str, phase: str, e: Exception) -> str:

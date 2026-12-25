@@ -383,6 +383,29 @@ def ordner_melden(payload: dict = Body(...), x_bild_key: str | None = Header(Non
     return {"ok": True, "bild": _anzahl(zeile, "bild"), "code": _anzahl(zeile, "code")}
 
 
+@arbeiter_router.post("/clip-figur")
+def clip_figur(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
+    """{szene: uuid, variante: int >= 0, figur: Kennung oder null}: mit welcher Figur der Clip gebaut wurde, direkt
+    nach der Meldung des Clips (video_clip_figur_setzen; die Funktion setzt nur an einer Szene dieser Variante mit
+    Clip). Alle drei Schluessel Pflicht; eine falsche Form 422 ohne SQL. -> {ok}"""
+    _bild_schluessel(x_bild_key)
+    szene, variante, figur = payload.get("szene"), payload.get("variante"), payload.get("figur", ...)
+    try:
+        szene = str(uuid.UUID(szene)) if isinstance(szene, str) else None
+    except ValueError:
+        szene = None
+    if (szene is None or isinstance(variante, bool) or not isinstance(variante, int) or variante < 0
+            or (figur is not None and (not isinstance(figur, str) or not FIGUR_MUSTER.fullmatch(figur)))):
+        raise HTTPException(422, MELDUNG_UNGUELTIG)
+    zeile = _schreiben_117(lambda:
+        f"SELECT marketing.video_clip_figur_setzen({lit(szene)}::uuid, {variante}, "
+        f"{'NULL' if figur is None else lit(figur)}) AS ok")
+    ok = zeile.get("ok")
+    if not isinstance(ok, bool):
+        raise HTTPException(503, _NICHT_ERREICHBAR)
+    return {"ok": ok}
+
+
 def _foliensatz(e) -> dict:
     """{kennung: name, angaben: {format, fuehrt_zu?, mandant}}. mandant Pflicht: 'allgemein' (alle Marken) oder die
     Kennung einer Marke (Muster wie medienablage.firma_ok; die Marke muss nicht bestehen). Anders als bei den Ordnern

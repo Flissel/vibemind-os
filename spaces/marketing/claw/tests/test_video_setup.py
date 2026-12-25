@@ -534,6 +534,19 @@ def test_ordner_melden():
     assert g["rumpf"] == {"bild": ["doku", "bilder_a"], "code": ["src"]}
 
 
+SZENE_ID = "0b7f4c2e-1111-4222-8333-944455556666"
+
+
+@pytest.mark.parametrize("figur", ["eule", None])
+def test_clip_figur_melden(figur):
+    """Video-Setup-Anschluss, Teil 5: die Figur am Clip (video_clip_figur_setzen ueber /clip-figur), ohne Figur null."""
+    netz = Netz({"ok": True})
+    assert video_setup.clip_figur_melden(API, SCHLUESSEL, SZENE_ID, 2, figur, oeffnen=netz) is True
+    g = netz.gesehen[0]
+    assert (g["methode"], g["adresse"], g["schluessel"]) == ("POST", BASIS + "/clip-figur", SCHLUESSEL)
+    assert g["rumpf"] == {"szene": SZENE_ID, "variante": 2, "figur": figur}
+
+
 def test_konto_stimmen_melden():
     stimmen = [{"kennung": "Abcd1234Efgh", "name": "Anna", "art": "premade", "sprache": "de",
                 "probe": "https://storage.googleapis.com/probe/anna.mp3"}]
@@ -560,6 +573,7 @@ def test_figur_vorschlagen():
     ("ordner", lambda o: video_setup.ordner_melden(API, SCHLUESSEL, [], [], oeffnen=o)),
     ("stimmen", lambda o: video_setup.konto_stimmen_melden(API, SCHLUESSEL, [], oeffnen=o)),
     ("vorschlag", lambda o: video_setup.figur_vorschlagen(API, SCHLUESSEL, "acme", "x", "", "", oeffnen=o)),
+    ("clip-figur", lambda o: video_setup.clip_figur_melden(API, SCHLUESSEL, SZENE_ID, 2, "eule", oeffnen=o)),
 ])
 def test_melden_fehler_false(name, aufruf):
     assert aufruf(Netz({"detail": "x"}, status=503)) is False
