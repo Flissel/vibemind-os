@@ -509,8 +509,8 @@
   function teamZeile(t, basis, kanaeleVon) {
     const tpfad = basis + "/teams/" + t.kurzname;
     const zugeordnet = new Set(t.mitglieder);
-    const admins = mitgliederDaten.filter((m) => m.admin).map((m) => m.konto);
-    const personen = new Set([...zugeordnet, ...admins]).size;
+    // Die Zahl zaehlt der Dienst: samt den Admins der uebergeordneten, die in dieser Liste nicht stehen.
+    const personen = t.personen;
     const name = el("input", { type: "text", maxLength: 200, value: t.name });
     const nachladen = async (text) => { await teamsLaden(); melden(text, false); };
     const zeilen = mitgliederDaten.map((m) => {
@@ -562,7 +562,7 @@
       [el("span", { className: "zeile-name", textContent: t.name, title: t.name }),
         el("span", { className: "zeile-zu", textContent: t.kurzname, title: t.kurzname }),
         el("span", { className: "pillen" }, pille(personen === 1 ? "1 Person" : personen + " Personen", "leise",
-          "Zugeordnete und Admins"))],
+          "Zugeordnete und Admins, auch die der übergeordneten Organisation"))],
       [el("div", { className: "reihe" },
         el("label", null, "Name ", name),
         knopf("Name speichern", "still", async () => {

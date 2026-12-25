@@ -895,8 +895,10 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         return team
 
     def team_bild(o: Org, t: Team) -> dict:
-        # Nur die zugeordneten Mitglieder: Admins stehen ohnehin in jedem Team.
-        return {"kurzname": t.kurzname, "name": t.name, "mitglieder": speicher.team_mitglieder(o.id, t.kurzname)}
+        # `mitglieder`: nur die zugeordneten, Admins stehen ohnehin in jedem Team. `personen`: so viele, wie die
+        # Team-Liste nennt, samt den Admins der uebergeordneten bei Mitarbeit (die die Seite nicht kennt).
+        return {"kurzname": t.kurzname, "name": t.name, "mitglieder": speicher.team_mitglieder(o.id, t.kurzname),
+                "personen": len(team_personen(o, t))}
 
     def kanal_bild(k: Kanal, mit_kennung: bool) -> dict:
         return {"kanal": k.kanal, "kennung": k.kennung if mit_kennung else None, "bestaetigt_am": int(k.bestaetigt_am)}

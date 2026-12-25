@@ -55,10 +55,10 @@ def test_loeschen_nur_verwalter(w):
 def test_team_anlegen_und_liste(w):
     antwort = w.client.post(T, json={"kurzname": "laden2", "name": "Laden 2"}, headers=w.als(w.ada))
     assert antwort.status_code == 201
-    assert antwort.json() == {"team": {"kurzname": "laden2", "name": "Laden 2", "mitglieder": []}}
+    assert antwort.json() == {"team": {"kurzname": "laden2", "name": "Laden 2", "mitglieder": [], "personen": 1}}
     liste = w.client.get(T, headers=w.als(w.ada)).json()["teams"]
-    assert liste == [{"kurzname": "laden1", "name": "Laden 1", "mitglieder": []},
-                     {"kurzname": "laden2", "name": "Laden 2", "mitglieder": []}]
+    assert liste == [{"kurzname": "laden1", "name": "Laden 1", "mitglieder": [], "personen": 1},
+                     {"kurzname": "laden2", "name": "Laden 2", "mitglieder": [], "personen": 1}]
 
 
 def test_name_wird_gekuerzt(w):
@@ -91,7 +91,7 @@ def test_umbenennen(w):
     kopf = w.als(w.ada)
     antwort = w.client.patch(f"{T}/laden1", json={"name": "Neu"}, headers=kopf)
     assert antwort.status_code == 200 and antwort.json() == {"team": {"kurzname": "laden1", "name": "Neu",
-                                                                      "mitglieder": []}}
+                                                                      "mitglieder": [], "personen": 1}}
     assert w.client.patch(f"{T}/laden1", json={"name": "  "}, headers=kopf).status_code == 422
     assert w.client.patch(f"{T}/gibtsnicht", json={"name": "X"}, headers=kopf).status_code == 404
     assert w.client.patch(f"{T}/Laden1", json={"name": "X"}, headers=kopf).status_code == 404
@@ -157,3 +157,22 @@ def test_admin_der_ueber_loescht_kein_team_und_ordnet_keinen_admin_zu():
     assert s.team_mitglieder(w.markeb.id, "laden1") == [w.cas]
     assert w.client.delete(f"{mt}/laden1", headers=w.als(w.opa)).status_code == 204
     assert s.team(w.markeb.id, "laden1") is None
+
+
+def test_personen_zaehlt_wie_die_team_liste():
+    # Die Zahl kommt aus team_personen: Zugeordnete, direkte Admins und die Admins der uebergeordneten bei
+    # Mitarbeit (ben); ein direkter Admin, der auch dort Admin ist, zaehlt einmal.
+    w = UeberWelt()
+    s = w.speicher
+    s.mitglied_anlegen(w.markeb.id, w.cas, "cas@example.invalid", True, True)
+    s.mitglied_anlegen(w.markeb.id, w.ada, "ada@example.invalid", False, True)
+    s.team_anlegen(w.markeb.id, "laden1", "Laden 1")
+    kopf = w.als(w.opa)
+    zahl = lambda: w.client.get("/v1/verwaltung/markeb/teams", headers=kopf).json()["teams"][0]["personen"]
+    assert zahl() == 2                                               # cas direkt, ben ueber die uebergeordnete
+    s.team_mitglied_setzen(w.markeb.id, "laden1", w.ada)
+    assert zahl() == 3
+    s.mitglied_anlegen(w.plattform.id, w.cas, "cas@example.invalid", True, True)
+    assert zahl() == 3
+    s.team_anlegen(w.markec.id, "laden1", "Laden 1")                # ohne Mitarbeit: ben zaehlt nicht
+    assert w.client.get("/v1/verwaltung/markec/teams", headers=kopf).json()["teams"][0]["personen"] == 0

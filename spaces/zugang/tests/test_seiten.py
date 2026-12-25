@@ -470,3 +470,11 @@ def test_team_schluessel_aus_dem_team_anlegen():
     zeile = _funktion(skript, "function teamZeile(")
     assert "team_auskunft: t.kurzname" in zeile and "einmalZeigen(" in zeile
     assert "if (s.team_auskunft) auswahl.knoten.hidden = true;" in _funktion(skript, "function schluesselZeile(")
+
+
+def test_personen_zahl_kommt_von_der_schnittstelle():
+    # Die Seite zaehlt nicht selbst: Die Admins der uebergeordneten Organisation stehen nicht in ihrer
+    # Mitgliederliste, zaehlen aber mit.
+    zeile = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "function teamZeile(")
+    assert "const personen = t.personen;" in zeile
+    assert "zugeordnet.has(" in zeile and ".size" not in zeile
