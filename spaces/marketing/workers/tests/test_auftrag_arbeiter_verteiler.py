@@ -630,3 +630,17 @@ def test_stand_fragt_die_api_des_arbeiters(monkeypatch, capsys):
     assert gefragt == [("/api/verteiler/arbeiter/stand", "GET")]
     aus = capsys.readouterr().out
     assert '"verteiler": "aus"' in aus and "k" not in aus.replace("marken", "").replace("verteiler", "")
+
+
+@pytest.mark.parametrize("grund", ["fremder_link", "ki_zeile_fehlt"])
+def test_verteiler_runde_inhaltsabsage_merkt_den_kanal_ohne_neuen_modellaufruf(grund, caplog):
+    """Haertung 1: die neue Absage der API wie die bestehenden - Kanal fuer heute gemerkt, kein Dauerversuch, kein
+    Modellaufruf je Takt; im Protokoll das feste Wort, nicht "db"."""
+    nein = {"ok": False, "grund": grund}
+    vapi = Vapi([STUECK], antworten={k["kanal"]: nein for k in STUECK["kanaele"]})
+    claude = Claude(MODELL)
+    with caplog.at_level("WARNING"):
+        runde(vapi, claude)
+    assert f"({grund})" in caplog.text
+    fragen = len(claude.fragen)
+    assert runde(vapi, claude) == "leer" and len(claude.fragen) == fragen == 1

@@ -814,3 +814,39 @@ def test_stand_unlesbare_marken_gesetzt_aber_leer(db, c, monkeypatch):
     monkeypatch.setenv("MARKETING_VERTEILER_MARKEN", "{kaputt")
     j = c.get("/api/verteiler/arbeiter/stand", headers=B).json()
     assert j["marken_gesetzt"] is True and j["marken"] == {}
+
+
+# ---------------------------------------------------------------- Haertung 1: Inhaltsregeln am Server
+
+@pytest.mark.parametrize("art", ["textbeitrag", "reel"])
+@pytest.mark.parametrize("feld, wert", [
+    ("nachricht", "Mehr unter https://example.invalid/fremd"), ("nachricht", "Schreib an @jemand"),
+    ("nachricht", "Fragen an hallo@example.invalid"), ("nachricht", "Kurz: t.me/kanal"),
+    ("betreff", "Siehe https://example.invalid/fremd"), ("betreff", "Hallo @jemand")])
+def test_abgeben_fremder_link_abgelehnt_ohne_auftrag(db, c, leser, art, feld, wert):
+    """Die API ist die Vertrauensgrenze: fuer jede Art, Nachricht und Betreff, gleich ob Modell oder Ersatz."""
+    r = abgeben(c, art=art, kanal="mastodon_post", **{feld: wert})
+    assert r.status_code == 200 and r.json() == {"ok": False, "grund": "fremder_link"}
+    assert db.sql == []
+
+
+def test_abgeben_link_der_marke_kommt_vom_server_nicht_aus_dem_rumpf(db, c, leser):
+    db.antworten = [[{"r": OK}]]
+    assert abgeben(c, nachricht="Mehr dazu\nhttps://example.invalid/a").json()["ok"] is True
+    r = abgeben(c, nachricht="Mehr dazu\nhttps://example.invalid/b", link="https://example.invalid/b")
+    assert r.json() == {"ok": False, "grund": "fremder_link"} and len(db.sql) == 1
+
+
+def test_abgeben_person_ohne_ki_zeile_abgelehnt(db, c, monkeypatch):
+    person = {**STUECK, "zeigt_person": True}
+    monkeypatch.setitem(verteiler.LESER, "textbeitrag", lambda k: dict(person) if k == PID else None)
+    r = abgeben(c, nachricht="Kurz.")
+    assert r.json() == {"ok": False, "grund": "ki_zeile_fehlt"} and db.sql == []
+    assert abgeben(c, nachricht="Kurz. KI-generiert ist das").json()["grund"] == "ki_zeile_fehlt"   # eigene Zeile
+    db.antworten = [[{"r": OK}]]
+    assert abgeben(c, nachricht=f"Kurz.\n{kanaele.KI_ZEILE}").json()["ok"] is True
+
+
+def test_abgeben_ohne_person_braucht_keine_ki_zeile(db, c, leser):
+    db.antworten = [[{"r": OK}]]
+    assert abgeben(c, nachricht="Kurz.").json()["ok"] is True

@@ -26,7 +26,7 @@ from spaces.marketing.api import kostenschalter, medien_mandant, seite_mail_dien
 from spaces.marketing.api import pult as _pult
 from spaces.marketing.api.bilder import _bild_schluessel, _bilddatei_name_ok, _im_ordner
 from spaces.marketing.api.pult import _lesen, _lesen_einer, _schreiben, lit, mit_formatsperre
-from spaces.marketing.claw import bildplaetze, bloecke_mjml, kanaele, schoenheit, seite, seite_mail
+from spaces.marketing.claw import auftrag_texte, bildplaetze, bloecke_mjml, kanaele, schoenheit, seite, seite_mail
 
 router = APIRouter(prefix="/api/verteiler/arbeiter")
 
@@ -173,6 +173,20 @@ def _ergebnis(roh) -> dict:
     if roh.get("ok") is True:
         return {"ok": True, "id": str(roh.get("id") or ""), "wiederholung": roh.get("wiederholung") is True}
     return {"ok": False, "grund": str(roh.get("grund") or "abgelehnt")[:300]}
+
+
+def _inhalt_absage(st: dict, nachricht: str, betreff: str) -> str | None:
+    """Inhaltsregeln am Server (Haertung 1): die API ist die Vertrauensgrenze, der Schluessel der Arbeiter ist
+    geteilt. Fuer jede Art, Nachricht und Betreff, gleich ob Modell oder Ersatz: kein fremder Link, keine Mail,
+    keine @-Erwaehnung (verglichen mit dem Link der Marke aus der Einstellung am Server, nie aus dem Rumpf); zeigt
+    das Stueck eine Person, muss die KI-Zeile als eigene Zeile in der Nachricht stehen."""
+    m = marken().get(str(st.get("marke") or ""))
+    link = m.link if m is not None else ""
+    if auftrag_texte.fremd(nachricht, link) or auftrag_texte.fremd(betreff, link):
+        return "fremder_link"
+    if st.get("zeigt_person") is True and kanaele.KI_ZEILE not in (z.strip() for z in nachricht.splitlines()):
+        return "ki_zeile_fehlt"
+    return None
 
 
 def _nein(grund: str) -> dict:
@@ -834,7 +848,7 @@ def abgeschlossen(payload: dict = Body(...), x_bild_key: str | None = Header(Non
 def abgeben(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
     """Rumpf {art, kennung, kanal, nachricht, betreff}. Ein Versandauftrag fuer genau diesen Kanal, wenn alles
     passt. Absagen sind 200 mit ok=false und festem Grund (aus, unbekannt, kanal_nicht_erlaubt, schon_da,
-    tagesgrenze) oder dem Grund der DB-Funktion; zu lange Texte 422, unbekanntes Stueck 404."""
+    tagesgrenze, fremder_link, ki_zeile_fehlt) oder dem Grund der DB-Funktion; zu lange Texte 422, unbekanntes Stueck 404."""
     _bild_schluessel(x_bild_key)
     if not verteiler_an():
         return _nein("aus")
@@ -851,6 +865,9 @@ def abgeben(payload: dict = Body(...), x_bild_key: str | None = Header(None)):
     mit_medium = passend[kanal]
     nachricht = _text(payload, "nachricht", kanaele.grenze(kanal, mit_medium))
     betreff = _text(payload, "betreff", kanaele.KANAELE[kanal].titel_max or kanaele.BETREFF_MAX)
+    absage = _inhalt_absage(st, nachricht, betreff)
+    if absage:
+        return _nein(absage)
     grenze = tag_je_marke()
     if grenze <= 0:
         return _nein("tagesgrenze")
