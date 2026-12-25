@@ -93,6 +93,8 @@ _OHNE_SPRACHE, _OHNE_SZENEN = "Laura hat kein Transkript geliefert", "Laura hat 
 SATZ_IN_DER_REIHE = "In der Reihe."
 SATZ_TAG = f"Heute sind schon {TAG_MAX} Vorbilder geladen worden; es geht morgen weiter."
 SATZ_SPEICHER = f"Zu wenig freier Speicher (mindestens {SPEICHER_MIN_GB:g} GB); die Übernahme wartet."
+SATZ_ABLAGE = ("Ein Ordner der Übernahme in der Ablage ist eine Verknüpfung oder Junction; dort wird nichts "
+               "geschrieben oder gelöscht.")
 SATZ_AUFRAEUMEN_FEHLER = "Ein Eintrag ließ sich nicht aufräumen; das nächste Aufräumen versucht es wieder."
 SATZ_ZWEITER = "Ein zweiter Versuch folgt beim nächsten Durchgang."
 SATZ_ZWEIMAL = "Die Antwort hat die Prüfung zweimal nicht bestanden; die Antworten liegen in den Fassungen."
@@ -307,11 +309,25 @@ def _eigene_eintraege(eintrag: Mapping[str, object]) -> list[str]:
     return [n for n in namen if KUERZEL.fullmatch(n)]
 
 
+def _fassungen_ort(einstellungen: Einstellungen, schluessel: str) -> Path:
+    """``<Ablage>/uebernahme/<kurzname>-<nr>``, geprueft wie ein Weg im Wissen (Nachpruefung B): ist er eine
+    Verknuepfung oder Junction, ``WissenUnsicher``, und dort wird nichts geschrieben oder geloescht."""
+    try:
+        return im_wissen(uebernahme_ordner(einstellungen.ablage), _fassungs_name(schluessel))
+    except WissenUnsicher:
+        raise WissenUnsicher(SATZ_ABLAGE) from None
+
+
 def _material_weg(einstellungen: Einstellungen, schluessel: str, eintrag: Mapping[str, object], *,
                   fassungen_ganz: bool) -> None:
     """Fremdes Material einer Auswahl loeschen (Pruefung, Fund 3): in jedem eigenen Katalog-Eintrag Transkript,
     Standbilder und Videodateien (ein nicht fertig gemessener Eintrag verschwindet ganz); Messung und
-    ``quelle.json`` bleiben. Die Fassungen ganz (Zuruecknahme) oder bis auf ``messwerte.json`` (nach der Frist)."""
+    ``quelle.json`` bleiben. Die Fassungen ganz (Zuruecknahme) oder bis auf ``messwerte.json`` (nach der Frist).
+    Ist der Ort der Fassungen nicht sicher, bleiben sie, und am Ende kommt ``WissenUnsicher``."""
+    try:
+        basis: Path | None = _fassungen_ort(einstellungen, schluessel)
+    except WissenUnsicher:
+        basis = None
     for kuerzel in _eigene_eintraege(eintrag):
         katalog = _eintrag_ordner(einstellungen, kuerzel)
         if katalog is None or not katalog.is_dir() or not _von_der_uebernahme(katalog):
@@ -326,7 +342,9 @@ def _material_weg(einstellungen: Einstellungen, schluessel: str, eintrag: Mappin
                 if bild.is_file() and not umweg(bild):
                     bild.unlink(missing_ok=True)
         _videos_weg(katalog)
-    basis = uebernahme_ordner(einstellungen.ablage) / _fassungs_name(schluessel)
+    if basis is None:
+        LOG.warning(SATZ_ABLAGE)
+        raise WissenUnsicher(SATZ_ABLAGE)
     namen = eintrag.get("fassungen")
     for name in namen if isinstance(namen, list) else []:
         if not isinstance(name, str) or "/" in name or "\\" in name or name.startswith(".") or not name:
@@ -350,7 +368,7 @@ def _zuruecknehmen(einstellungen: Einstellungen, zustand: Zustand, schluessel: s
     try:
         _material_weg(einstellungen, schluessel, zustand.eintrag(schluessel), fassungen_ganz=True)
         zustand.setzen(schluessel, aufgeraeumt=True)
-    except OSError as fehler:
+    except (OSError, WissenUnsicher) as fehler:
         LOG.warning("Material nach der Zuruecknahme nicht ganz geloescht (%s); die Frist raeumt es",
                     type(fehler).__name__)
 
@@ -399,6 +417,8 @@ class _Lauf:
         self.s = auswahl.schluessel
         self._notiz = notiz
         self.fassung: Path | None = None
+        if not isinstance(zustand.eintrag(self.s).get("begonnen"), str):   # Nachpruefung B: einmal, nie erneuert
+            zustand.setzen(self.s, begonnen=werkzeuge.jetzt().isoformat())
 
     # Zustand fortschreiben ----------------------------------------------------------------------
 
@@ -579,6 +599,10 @@ class _Lauf:
             return self._wartet(modell.SATZ_BUDGET)
         if (warten := self._bereit()) is not None:
             return warten
+        try:
+            _fassungen_ort(self.e, self.s)
+        except WissenUnsicher:
+            return self._wartet(SATZ_ABLAGE)
         self.zustand.setzen(self.s, stand=LAEUFT, satz="", schritt="ansehen",
                             ansehen=_zahl(eintrag.get("ansehen")) + 1)
         self.zustand.entfernen(self.s, "warten_bis")
@@ -629,7 +653,10 @@ class _Lauf:
                 or name.startswith(".") or "/" in name or "\\" in name
                 or not isinstance(runde, int) or not 1 <= runde <= RUNDEN):
             return None
-        fassung = uebernahme_ordner(self.e.ablage) / _fassungs_name(self.s) / name
+        try:
+            fassung = _fassungen_ort(self.e, self.s) / name
+        except WissenUnsicher:
+            return None
         datei = fassung / f"antwort-{runde}.md"
         try:
             if umweg(fassung) or umweg(datei) or not datei.is_file() or datei.stat().st_size > 4 * modell.ANTWORT_MAX:
@@ -644,6 +671,7 @@ class _Lauf:
         if gemerkt is not None:
             self.fassung, antwort = gemerkt
             return self._schreiben(antwort, messung)
+        _fassungen_ort(self.e, self.s)                   # Nachpruefung B; wirft WissenUnsicher
         self.fassung = fassung_anlegen(uebernahme_ordner(self.e.ablage), _fassungs_name(self.s), self.w.jetzt())
         fassungen = self.zustand.eintrag(self.s).get("fassungen") or []
         self.zustand.setzen(self.s, fassungen=[*fassungen, self.fassung.name])
@@ -889,6 +917,7 @@ def aufraeumen(einstellungen: Einstellungen, jetzt: datetime) -> int:
     aufgeraeumten Uebernahmen.
 
     Pruefung, Fund 3: Jeder Ausgang zaehlt ab ``abgeschlossen``; ein alter Stand ohne Zeitpunkt ab ``aktualisiert``.
+    Nachpruefung B: Eine nicht abgeschlossene Auswahl zaehlt ab ``begonnen`` (einmal gesetzt, nie erneuert).
     Eine Auswahl, die seit 28 Tagen nicht weiterkam, wird mit festem Satz beendet und ebenso aufgeraeumt. Laeuft wie
     ``nach_neustart`` unabhaengig vom Schalter, nur mit eigenem ``zustand.json``."""
     ordner = uebernahme_ordner(einstellungen.ablage)
@@ -903,7 +932,10 @@ def aufraeumen(einstellungen: Einstellungen, jetzt: datetime) -> int:
                 if eintrag.get("aufgeraeumt"):
                     continue
                 stand = eintrag.get("stand")
-                ende = _zeitpunkt(eintrag.get("abgeschlossen")) or _zeitpunkt(eintrag.get("aktualisiert"))
+                if stand in (FERTIG, GESCHEITERT, ZURUECK):
+                    ende = _zeitpunkt(eintrag.get("abgeschlossen")) or _zeitpunkt(eintrag.get("aktualisiert"))
+                else:
+                    ende = _zeitpunkt(eintrag.get("begonnen")) or _zeitpunkt(eintrag.get("aktualisiert"))
                 if ende is None or jetzt - ende < frist:
                     continue
                 if stand not in (FERTIG, GESCHEITERT, ZURUECK):
@@ -912,7 +944,7 @@ def aufraeumen(einstellungen: Einstellungen, jetzt: datetime) -> int:
                     zustand.setzen(schluessel, abgeschlossen=ende.isoformat())
                 try:                                 # Nachpruefung K: ein Fehler gilt nur fuer diesen Eintrag
                     _material_weg(einstellungen, schluessel, zustand.eintrag(schluessel), fassungen_ganz=False)
-                except OSError:
+                except (OSError, WissenUnsicher):
                     LOG.warning(SATZ_AUFRAEUMEN_FEHLER)
                     continue
                 zustand.setzen(schluessel, aufgeraeumt=True)
@@ -927,7 +959,7 @@ EIGENE_SAETZE = frozenset({*HOLEN_SAETZE.values(), SATZ_LADEPROGRAMM, SATZ_LADEN
                            SATZ_LAURA_START, SATZ_OHNE_SPRACHE, SATZ_OHNE_SZENEN, SATZ_MESSEN, SATZ_MESSUNG_LESEN,
                            SATZ_BOGEN, SATZ_MODELL_WARTET, SATZ_MODELL, SATZ_UNERWARTET, SATZ_LIEGT_SCHON,
                            SATZ_ZWEIMAL, SATZ_VERSUCHE, SATZ_TAG, SATZ_SPEICHER, SATZ_NEUSTART, SATZ_ANFRAGEN,
-                           SATZ_UNKLAR, SATZ_ALT,
+                           SATZ_UNKLAR, SATZ_ALT, SATZ_ABLAGE,
                            *modell.EIGENE_SAETZE})
 
 __all__ = ["Einstellungen", "Werkzeuge", "aufraeumen", "durchgang", "einstellungen_aus_umgebung", "nach_neustart",

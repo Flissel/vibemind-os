@@ -1189,7 +1189,7 @@ def test_aufraeumen_auch_ohne_abschluss_nach_28_tagen(welt: Welt, monkeypatch: p
     zustand = Zustand.laden(uebernahme_ordner(welt.ablage))
     schluessel = "muster-2@2026-12-25T08:00:00Z"
     roh = json.loads((uebernahme_ordner(welt.ablage) / "zustand.json").read_text(encoding="utf-8"))
-    roh["auswahlen"][schluessel]["aktualisiert"] = "2026-11-20T08:00:00Z"
+    roh["auswahlen"][schluessel]["begonnen"] = "2026-11-20T08:00:00Z"       # Nachpruefung B: ab begonnen
     (uebernahme_ordner(welt.ablage) / "zustand.json").write_text(json.dumps(roh), encoding="utf-8")
     monkeypatch.delenv(ablauf.SCHALTER, raising=False)               # auch bei Schalter aus
     assert aufraeumen(welt.einstellungen, ZEIT) == 1
@@ -1247,3 +1247,52 @@ def test_aufraeumen_faengt_fehler_je_eintrag(welt: Welt, monkeypatch: pytest.Mon
     assert ablauf.SATZ_AUFRAEUMEN_FEHLER in caplog.text and "verweigert" not in caplog.text
     monkeypatch.setattr(ablauf, "_material_weg", echt)
     assert aufraeumen(welt.einstellungen, ZEIT + timedelta(days=30)) == 1
+
+
+# --- Nachpruefung B: Fristen ab begonnen, keine Umleitung unter der Ablage ----------------------
+
+
+def test_frist_zaehlt_ab_begonnen_nicht_ab_aktualisiert(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.werkzeug_satz = "Server gefunden."                  # bleibt bei jedem Durchgang wartend
+    welt.lauf(monkeypatch)
+    schluessel = "muster-2@2026-12-25T08:00:00Z"
+    assert welt.zustand()["stand"] == "wartet" and welt.zustand()["begonnen"] == ZEIT.isoformat()
+    welt.jetzt = ZEIT + timedelta(days=5)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["begonnen"] == ZEIT.isoformat()   # nie erneuert
+    pfad = uebernahme_ordner(welt.ablage) / "zustand.json"
+    roh = json.loads(pfad.read_text(encoding="utf-8"))
+    roh["auswahlen"][schluessel]["aktualisiert"] = (ZEIT + timedelta(days=28)).isoformat()   # gestern erneuert
+    pfad.write_text(json.dumps(roh), encoding="utf-8")
+    assert aufraeumen(welt.einstellungen, ZEIT + timedelta(days=29)) == 1
+    z = welt.zustand()
+    assert z["stand"] == "gescheitert" and z["satz"] == ablauf.SATZ_ALT
+
+
+def test_junction_unter_der_ablage_nichts_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                    tmp_path: Path) -> None:
+    draussen = tmp_path / "draussen"
+    uebernahme_ordner(welt.ablage).mkdir(parents=True)
+    _junction(uebernahme_ordner(welt.ablage) / "muster-2", draussen)
+    welt.waehlen()
+    welt.lauf(monkeypatch)
+    assert list(draussen.rglob("*")) == []
+    assert welt.zustand()["stand"] == "wartet"
+    assert not welt.anleitung().exists()
+
+
+def test_junction_unter_der_ablage_nichts_loeschen(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                   tmp_path: Path) -> None:
+    welt.waehlen()
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig"
+    draussen = tmp_path / "draussen"
+    draussen.mkdir()
+    echt = uebernahme_ordner(welt.ablage) / "muster-2"
+    echt.rename(draussen / "echt")
+    _junction(echt, draussen / "echt")
+    vorher = sorted(str(p.relative_to(draussen)) for p in draussen.rglob("*"))
+    assert len(vorher) > 3
+    assert aufraeumen(welt.einstellungen, ZEIT + timedelta(days=29)) == 0
+    assert sorted(str(p.relative_to(draussen)) for p in draussen.rglob("*")) == vorher

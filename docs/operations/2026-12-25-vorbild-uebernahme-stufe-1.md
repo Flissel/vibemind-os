@@ -156,7 +156,7 @@ Höchstens 3 Ladevorgänge am Tag, 2 Versuche je Auswahl, eine Übernahme zur se
 des Betriebssystems auf `<Ablage>/uebernahme/sperre`; die Datei bleibt liegen, nicht löschen). Modell-Anfragen: höchstens 2 je Versuch des Ansehens, 2 solche Versuche und hart 4
 Anfragen je Auswahl; jede Anfrage steht im Zustand, bevor sie hinausgeht. Weist die Tür wegen der Tagesgrenze ab,
 wartet die Auswahl bis zum nächsten Tag und scheitert nach 7 solchen Abweisungen. 28 Tage nach jedem Ausgang (fertig,
-gescheitert, zurückgenommen; eine Auswahl, die 28 Tage nicht weiterkam, wird mit Satz beendet) löscht der Arbeiter
+gescheitert, zurückgenommen; eine Auswahl, die 28 Tage nach ihrem Beginn nicht abgeschlossen ist, wird mit Satz beendet) löscht der Arbeiter
 Transkript, Standbilder und Fassungen außer `messwerte.json`; Messung, `quelle.json` und Bauanleitung bleiben. Bei
 einer Zurücknahme geschieht das sofort, die Fassungen gehen ganz; eine Meldung aufs Handy gibt es dafür nicht.
 Zurückgenommen ist eine Auswahl erst, wenn ihre Datei beim Wiederlesen nach einer kurzen Pause oder zwei Durchgänge
