@@ -268,3 +268,99 @@ def test_start_scheitert(tmp_path: Path) -> None:
 def test_saetze_sind_fest() -> None:
     for satz in (SATZ_BEFEHL, SATZ_MESSUNG, SATZ_WERKZEUGE):
         assert satz.endswith("die Übernahme wartet.")
+
+
+# --- Merken im laufenden Prozess (B) -----------------------------------------------------------------
+
+
+class _Zaehler:
+    def __init__(self, satz: str | None = None) -> None:
+        self.satz, self.aufrufe = satz, 0
+
+    def __call__(self, argv: list[str], umgebung: dict, arbeit: Path, konfig: Path | None,
+                 zeitlimit_s: float) -> cli_messung.Ergebnis:
+        self.aufrufe += 1
+        return cli_messung.Ergebnis(self.satz, 1)
+
+
+def _merken(tmp_path: Path, lauf: _Zaehler, merk: dict, uhr: list[float]) -> cli_messung.Ergebnis:
+    cli = tmp_path / "claude.exe"
+
+    def befehl(system: str, bilder: str) -> TuerBefehl:
+        return TuerBefehl(argv=[str(cli), "-p"], umgebung={})
+
+    return messen(befehl, merkliste=merk, uhr=lambda: uhr[0], lauf=lauf, ordner=str(tmp_path))
+
+
+def test_bestanden_gilt_sechs_stunden_fuer_dieselbe_datei(tmp_path: Path) -> None:
+    (tmp_path / "claude.exe").write_bytes(b"eins")
+    lauf, merk, uhr = _Zaehler(), {}, [1000.0]
+    assert _merken(tmp_path, lauf, merk, uhr).bestanden and lauf.aufrufe == 1
+    uhr[0] += cli_messung.GILT_S - 1
+    ergebnis = _merken(tmp_path, lauf, merk, uhr)
+    assert ergebnis.bestanden and ergebnis.gemerkt and lauf.aufrufe == 1
+    uhr[0] += 2
+    assert _merken(tmp_path, lauf, merk, uhr).bestanden and lauf.aufrufe == 2
+
+
+def test_geaenderte_cli_wird_neu_gemessen(tmp_path: Path) -> None:
+    cli = tmp_path / "claude.exe"
+    cli.write_bytes(b"eins")
+    lauf, merk, uhr = _Zaehler(), {}, [1000.0]
+    _merken(tmp_path, lauf, merk, uhr)
+    cli.write_bytes(b"zwei, laenger")                                   # neue Groesse
+    _merken(tmp_path, lauf, merk, uhr)
+    assert lauf.aufrufe == 2
+    stand = cli.stat()
+    os.utime(cli, ns=(stand.st_atime_ns, stand.st_mtime_ns + 5_000_000_000))   # neue Aenderungszeit
+    _merken(tmp_path, lauf, merk, uhr)
+    assert lauf.aufrufe == 3
+    _merken(tmp_path, lauf, merk, uhr)
+    assert lauf.aufrufe == 3
+
+
+def test_nicht_bestanden_wird_nie_gemerkt(tmp_path: Path) -> None:
+    (tmp_path / "claude.exe").write_bytes(b"eins")
+    lauf, merk, uhr = _Zaehler(SATZ_WERKZEUGE), {}, [1000.0]
+    assert _merken(tmp_path, lauf, merk, uhr).satz == SATZ_WERKZEUGE
+    assert _merken(tmp_path, lauf, merk, uhr).satz == SATZ_WERKZEUGE
+    assert lauf.aufrufe == 2 and merk == {}
+
+
+def test_ohne_lesbare_cli_datei_wird_nicht_gemerkt(tmp_path: Path) -> None:
+    lauf, merk, uhr = _Zaehler(), {}, [1000.0]                          # claude.exe gibt es nicht
+    _merken(tmp_path, lauf, merk, uhr)
+    _merken(tmp_path, lauf, merk, uhr)
+    assert lauf.aufrufe == 2 and merk == {}
+
+
+def test_im_arbeiter_mit_der_merkliste_des_prozesses(monkeypatch: pytest.MonkeyPatch) -> None:
+    gesehen: list[dict] = []
+
+    def fake(befehl: object, **benannt: Any) -> cli_messung.Ergebnis:
+        gesehen.append({"befehl": befehl, **benannt})
+        return cli_messung.Ergebnis(SATZ_MESSUNG)
+
+    monkeypatch.setattr(cli_messung, "messen", fake)
+    befehl = Befehl.__call__
+    assert cli_messung.im_arbeiter_pruefen(befehl) == SATZ_MESSUNG
+    (aufruf,) = gesehen
+    assert aufruf["befehl"] is befehl and aufruf["merkliste"] is cli_messung.IM_PROZESS
+    assert aufruf.get("konfig_leer", True) is True
+
+
+def test_uebernahme_importiert_nichts_aus_marketing_und_fragt_nie_mcp_list() -> None:
+    import ast
+
+    ordner = Path(cli_messung.__file__).resolve().parent
+    for datei in sorted(ordner.glob("*.py")):
+        text = datei.read_text(encoding="utf-8")
+        assert "mcp list" not in text and '"mcp", "list"' not in text, datei.name
+        for knoten in ast.walk(ast.parse(text)):
+            if isinstance(knoten, ast.Import):
+                namen = [teil.name for teil in knoten.names]
+            elif isinstance(knoten, ast.ImportFrom):
+                namen = [knoten.module or ""]
+            else:
+                continue
+            assert not any("marketing" in name for name in namen), datei.name

@@ -1,9 +1,8 @@
-"""Anfrage an die Modell-Tuer und Pruefung der Werkzeuge der CLI, ohne Modell und ohne echte CLI."""
+"""Anfrage an die Modell-Tuer, ohne Modell und ohne echte CLI."""
 from __future__ import annotations
 
 import base64
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -17,7 +16,6 @@ from spaces.video.regie.uebernahme.modell import (
     anfrage_bauen,
     fragen,
     ohne_bilder,
-    cli_mit_tuer_einstellungen_ohne_server,
 )
 
 MESSUNG = {"version": 1, "dauer_s": 42.5, "szenen": 3, "szene_s": {"mittel": 14.2, "min": 10.0, "max": 20.0},
@@ -147,83 +145,6 @@ def test_unbrauchbare_antwort(roh: bytes) -> None:
     with pytest.raises(ModellGescheitert) as fehler:
         fragen(TUER, {}, senden=lambda *a: (200, roh))
     assert "xxx" not in str(fehler.value)
-
-
-# --- cli_mit_tuer_einstellungen_ohne_server (Nachpruefung D) -------------------------------------------------
-
-STRENG = ["--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}']
-
-
-class _Lauf:
-    def __init__(self, ende: int | list[int] = 0,
-                 aus: str = "No MCP servers configured. Use `claude mcp add` to add a server.\n",
-                 fehler: BaseException | None = None) -> None:
-        self.enden = ende if isinstance(ende, list) else [ende, ende]
-        self.aus, self.fehler = aus, fehler
-        self.aufrufe: list[dict] = []
-
-    def __call__(self, argv: list[str], **benannt: object) -> subprocess.CompletedProcess:
-        self.aufrufe.append({"argv": argv, **benannt})
-        cwd = Path(str(benannt["cwd"]))
-        assert cwd.is_dir() and list(cwd.iterdir()) == []
-        if self.fehler is not None:
-            raise self.fehler
-        return subprocess.CompletedProcess(argv, self.enden[len(self.aufrufe) - 1], self.aus, "")
-
-
-@pytest.mark.parametrize("vorher", [None, "true", "false"], ids=["fehlt", "an", "aus"])
-def test_pruefung_mit_den_einstellungen_der_tuer(monkeypatch: pytest.MonkeyPatch, vorher: str | None) -> None:
-    """Nachpruefung D: dieselbe Variable und dieselbe strenge leere Liste wie die Tuer fuer marketing_ohne_werkzeuge;
-    blockiert wird nur, wenn dann noch etwas eingetragen ist."""
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "nicht-weitergeben")
-    if vorher is None:
-        monkeypatch.delenv("ENABLE_CLAUDEAI_MCP_SERVERS", raising=False)
-    else:
-        monkeypatch.setenv("ENABLE_CLAUDEAI_MCP_SERVERS", vorher)
-    lauf = _Lauf()
-    assert cli_mit_tuer_einstellungen_ohne_server(cli="C:/cli/claude.exe", ausfuehren=lauf) is None
-    (aufruf,) = lauf.aufrufe
-    assert aufruf["argv"] == ["C:/cli/claude.exe", *STRENG, "mcp", "list"]
-    umgebung = aufruf["env"]
-    assert umgebung["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false"
-    assert "ANTHROPIC_API_KEY" not in umgebung
-    assert "shell" not in aufruf
-
-
-def test_nimmt_mcp_list_die_strenge_liste_nicht_an_dann_ohne(monkeypatch: pytest.MonkeyPatch) -> None:
-    lauf = _Lauf(ende=[1, 0])
-    assert cli_mit_tuer_einstellungen_ohne_server(cli="C:/cli/claude.exe", ausfuehren=lauf) is None
-    assert [a["argv"] for a in lauf.aufrufe] == [["C:/cli/claude.exe", *STRENG, "mcp", "list"],
-                                                ["C:/cli/claude.exe", "mcp", "list"]]
-    assert all(a["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"] == "false" for a in lauf.aufrufe)
-
-
-def test_name_und_beschreibung_sagen_was_belegt_ist() -> None:
-    text = " ".join((modell.cli_mit_tuer_einstellungen_ohne_server.__doc__ or "").split())
-    assert "Umgebung des Arbeiters" in text and "Einstellungen der Tuer" in text
-    assert "bindenden Beleg" in text and "Test der Tuer" in text and "CLI-Probe" in text
-    assert not hasattr(modell, "werkzeuge_frei") and not hasattr(modell, "cli_des_arbeiters_ohne_server")
-
-
-@pytest.mark.parametrize("lauf", [
-    _Lauf(aus="Checking MCP server health...\n\nfilesystem: npx fs - ✓ Connected\n"),
-    _Lauf(aus="claude.ai Gmail: https://example.invalid - ✓ Connected\n"),
-    _Lauf(aus="etwas ganz anderes\n"),
-    _Lauf(ende=1),
-    _Lauf(ende=[1, 1]),
-    _Lauf(fehler=subprocess.TimeoutExpired("claude", 1)),
-    _Lauf(fehler=FileNotFoundError()),
-])
-def test_werkzeuge_gefunden_oder_unklar(lauf: _Lauf) -> None:
-    satz = cli_mit_tuer_einstellungen_ohne_server(cli="C:/cli/claude.exe", ausfuehren=lauf)
-    assert isinstance(satz, str) and satz
-    assert "Gmail" not in satz and "filesystem" not in satz
-
-
-def test_ohne_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(modell, "cli_finden", lambda: None)
-    satz = cli_mit_tuer_einstellungen_ohne_server(ausfuehren=lambda *a, **b: pytest.fail("darf nicht laufen"))
-    assert satz and "CLI" in satz
 
 
 # --- Pruefung, Fund 8: Arten, die der Ablauf zaehlt oder nicht -------------------------------

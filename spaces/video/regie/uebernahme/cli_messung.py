@@ -19,6 +19,9 @@ Was das belegt und was nicht: Im Arbeiter laeuft die Messung mit leerer Konfigur
 dass die Argumente der Tuer bei dieser CLI-Fassung halten, nicht, was ein angemeldetes Konto zusaetzlich mitbraechte.
 Dafuer stehen die Variable ``ENABLE_CLAUDEAI_MCP_SERVERS=false`` in der Tuer und die Probe von Hand mit
 ``VORBILD_UEBERNAHME_CLI_PROBE=echt`` (echte Konfiguration des Benutzers, Ausroll-Anleitung Schritt 5).
+
+Ein bestandenes Ergebnis gilt im laufenden Prozess ``GILT_S`` (6 Stunden), gebunden an Pfad, Groesse und
+Aenderungszeit der CLI-Datei; ein nicht bestandenes wird nie gemerkt.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -41,6 +45,7 @@ from .modell import SYSTEM
 LOG = logging.getLogger("regie.uebernahme.cli_messung")
 
 ZEITLIMIT_S = 120.0
+GILT_S = 6 * 3600.0
 ANFRAGE_MAX = 16 * 1024 * 1024
 TIEFE_MAX = 64
 PLATZHALTER_SCHLUESSEL = "platzhalter-kein-schluessel"
@@ -82,6 +87,7 @@ class Ergebnis:
     satz: str | None
     anfragen: int = 0
     namen: tuple[tuple[str, ...], ...] = ()
+    gemerkt: bool = False
 
     @property
     def bestanden(self) -> bool:
@@ -326,11 +332,28 @@ def laufen(argv: list[str], umgebung: dict[str, str], arbeit: Path, konfig: Path
 
 # --- Messung ---------------------------------------------------------------------------------------
 
-def messen(befehl: TuerBefehlBauen | None, *, konfig_leer: bool = True, zeitlimit_s: float = ZEITLIMIT_S,
-           ordner: str | None = None, lauf: Callable[..., Ergebnis] | None = None) -> Ergebnis:
+IM_PROZESS: dict[tuple[str, int, int], float] = {}     # Schluessel der CLI-Datei -> Zeitpunkt (monoton) des Bestehens
+
+
+def _cli_schluessel(programm: str) -> tuple[str, int, int] | None:
+    """Pfad, Groesse und Aenderungszeit der CLI-Datei; ``None``, wenn sie sich nicht lesen laesst."""
+    try:
+        pfad = programm if os.path.isfile(programm) else shutil.which(programm)
+        if not pfad:
+            return None
+        stand = os.stat(pfad)
+    except (OSError, ValueError):
+        return None
+    return os.path.normcase(os.path.abspath(pfad)), stand.st_size, stand.st_mtime_ns
+
+
+def messen(befehl: TuerBefehlBauen | None, *, konfig_leer: bool = True,
+           merkliste: dict[tuple[str, int, int], float] | None = None, uhr: Callable[[], float] = time.monotonic,
+           zeitlimit_s: float = ZEITLIMIT_S, ordner: str | None = None,
+           lauf: Callable[..., Ergebnis] | None = None) -> Ergebnis:
     """Misst, was mit dem Befehl der Tuer bei der CLI ankommt (siehe Modul). ``konfig_leer`` ``False`` nur fuer die
-    Probe von Hand mit der echten Konfiguration; ``ordner`` ist der Ort des Wegwerf-Ordners (Vorgabe: der
-    temporaere Ordner)."""
+    Probe von Hand mit der echten Konfiguration. Mit ``merkliste`` gilt ein Bestehen ``GILT_S`` lang fuer dieselbe
+    CLI-Datei; ``ordner`` ist der Ort des Wegwerf-Ordners (Vorgabe: der temporaere Ordner)."""
     if befehl is None:
         return Ergebnis(SATZ_BEFEHL)
     lauf = lauf or laufen
@@ -350,9 +373,16 @@ def messen(befehl: TuerBefehlBauen | None, *, konfig_leer: bool = True, zeitlimi
         except Exception as fehler:  # noqa: BLE001 - jeder Fehler beim Bauen heisst: nicht bestanden
             LOG.warning("Der Befehl der Modell-Tuer liess sich nicht bauen (%s).", type(fehler).__name__)
             return Ergebnis(SATZ_BEFEHL)
+        schluessel = _cli_schluessel(argv[0]) if merkliste is not None else None
+        if merkliste is not None and schluessel is not None:
+            seit = merkliste.get(schluessel)
+            if seit is not None and 0 <= uhr() - seit < GILT_S:
+                return Ergebnis(None, gemerkt=True)
         ergebnis = lauf(argv, umgebung, arbeit, konfig if konfig_leer else None, zeitlimit_s)
         LOG.info("Messung der Claude-CLI: %s, %s Anfragen", "bestanden" if ergebnis.bestanden else "nicht bestanden",
                  ergebnis.anfragen)
+        if ergebnis.bestanden and merkliste is not None and schluessel is not None:
+            merkliste[schluessel] = uhr()
         return ergebnis
     finally:
         for pfad in gebaut.aufraeumen if gebaut is not None else ():
@@ -362,3 +392,8 @@ def messen(befehl: TuerBefehlBauen | None, *, konfig_leer: bool = True, zeitlimi
                 LOG.warning("Eine Datei des Befehls liess sich nicht loeschen.")
         shutil.rmtree(wegwerf, ignore_errors=True)
 
+
+def im_arbeiter_pruefen(befehl: TuerBefehlBauen | None) -> str | None:
+    """Fuer den Ablauf (vor dem Laden und vor dem Ansehen): ``None`` oder ein fester Satz; leere Konfiguration, ein
+    Bestehen gilt im laufenden Prozess ``GILT_S``."""
+    return messen(befehl, merkliste=IM_PROZESS).satz

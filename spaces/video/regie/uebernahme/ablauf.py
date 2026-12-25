@@ -54,7 +54,7 @@ from spaces.video.regie.skills.ablage import ablage as ablage_aus_umgebung
 from spaces.video.regie.skills.ablage import katalog_ordner
 from spaces.video.regie.skills.grenzen import KUERZEL
 
-from . import modell
+from . import cli_messung, modell
 from .anleitung import SATZ_LIEGT_SCHON, AnleitungLiegtSchon, bauen, dateiname, pruefen, schreiben
 from .auswahl import FEHLT, GUT, OFFEN, UEBERNOMMEN, Auswahl, Liegen, auswahlen, eine_lesen, stand_setzen
 from .grenzen import (
@@ -223,7 +223,7 @@ class Werkzeuge:
     laura: Callable[..., AbstractContextManager[Any]]     # laura(python, ordner, gestartet=...)
     messen: Callable[[Path, Any], Any]
     fragen: Callable[[str, dict], str]
-    cli_ohne_server: Callable[[], str | None]   # modell.cli_mit_tuer_einstellungen_ohne_server
+    cli_messen: Callable[[], str | None]        # cli_messung.im_arbeiter_pruefen mit dem Befehl der Tuer
     speicher_frei_gb: Callable[[], float]
     melden: Callable[[str], None]
     jetzt: Callable[[], datetime]
@@ -232,9 +232,13 @@ class Werkzeuge:
     tuer_pruefen: Callable[[str], str | None] = modell.tuer_erreichbar   # Nachpruefung A
 
 
-def werkzeuge_aus_umgebung(melden: Callable[[str], None]) -> Werkzeuge:
+def werkzeuge_aus_umgebung(melden: Callable[[str], None], *,
+                           tuer_befehl: cli_messung.TuerBefehlBauen | None = None) -> Werkzeuge:
+    """Die echten Werkzeuge. ``tuer_befehl`` baut den Befehl der Tuer fuer die Messung der CLI; der Arbeiter reicht
+    ihn hinein, denn dieser Code importiert nichts aus ``spaces/marketing``. Ohne ihn wartet jede Messung."""
     return Werkzeuge(holer=LadeHoler, laura=LauraLauf, messen=katalog_messen, fragen=modell.fragen,
-                     cli_ohne_server=modell.cli_mit_tuer_einstellungen_ohne_server, speicher_frei_gb=_speicher_frei_gb, melden=melden,
+                     cli_messen=lambda: cli_messung.im_arbeiter_pruefen(tuer_befehl),
+                     speicher_frei_gb=_speicher_frei_gb, melden=melden,
                      jetzt=lambda: datetime.now().astimezone(), voraussetzungen=voraussetzungen_pruefen)
 
 
@@ -508,9 +512,9 @@ class _Lauf:
         return self._wartet(SATZ_FEHLT_GERADE)
 
     def _bereit(self) -> str | None:
-        """Pruefung der Werkzeuge vor jedem Modell-Lauf; findet sie etwas, wartet die Auswahl und es geht eine
-        Meldung (nur beim Wechsel in diesen Satz)."""
-        satz = self.w.cli_ohne_server()
+        """Messung der CLI vor dem Laden und vor dem Ansehen (``cli_messung``): besteht sie nicht, wartet die
+        Auswahl und es geht eine Meldung (nur beim Wechsel in diesen Satz)."""
+        satz = self.w.cli_messen()
         return self._wartet(satz, melden=True) if satz else None
 
     # Schritte -------------------------------------------------------------------------------------
