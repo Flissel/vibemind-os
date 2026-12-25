@@ -344,6 +344,14 @@ auch die daraus gezogenen Fakten entfernt, ist vor dem Einschalten zu pruefen.
   `HINDSIGHT_API_RERANKER_ONNX_MODEL_PATH`), Telemetrie aus;
 - gemessen am PC mit Hindsight 1.4.1: rund 0,7 GB RAM samt Datenbank.
 
+**Hindsight ruft das Sprachmodell auch von selbst.** Nach einer Aufnahme verdichtet es im Hintergrund
+(`consolidation`), und nach einem Neustart holt es liegen gebliebene Verdichtungen nach, ohne dass
+`rowboat-wissen` etwas anstoesst. Bei der Probe am 26.12.2026 waren das nach dem Start ueber 30
+Anfragen in wenigen Minuten (alle gescheitert, weil die Abo-Anmeldung abgelaufen war). Wer das nicht
+will, schaltet es in Hindsight ab: `HINDSIGHT_API_ENABLE_AUTO_CONSOLIDATION=false` oder
+`HINDSIGHT_API_ENABLE_OBSERVATIONS=false`. Die Messwerte oben entstanden mit der Vorgabe (an); ohne
+Verdichtung ist nichts gemessen. Die Kosten je Notiz (2 bis 3 Aufrufe) schliessen sie ein.
+
 Auf Linux und auf dem Mini-PC ist Hindsight nicht erprobt.
 
 ### Diagnose im Container

@@ -585,6 +585,7 @@ def test_aufnahme_nur_geaenderte_kopfzeile_kostet_nichts(wurzel, buch):
     schreiben(wurzel, "Doku/Dienst.md", kopf.format("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"))
     g = FakeGedaechtnis()
     aufnahme_runde(wurzel, DOKU, buch, g, KEINE)
+    assert "Doku/Dienst.md" in g.dokumente             # der Kopf des Doku-Generators sperrt die Notiz nicht
     g.aufrufe.clear()
     schreiben(wurzel, "Doku/Dienst.md", kopf.format("b1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"))
     aufnahme_runde(wurzel, DOKU, buch, g, KEINE)

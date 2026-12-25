@@ -183,7 +183,8 @@ def aufnahme_runde(wurzel: Path, ordner: tuple[str, ...], buch: AufnahmeBuch, ge
             continue
         drin = bool(e and e.im_gedaechtnis)
         zu_lang = len(text) > max_zeichen                  # vor der Pruefung: sie ist bei Riesentexten langsam
-        funde = [] if zu_lang else gruende(pfad + "\n" + text, sperrwoerter)
+        # Pfad und Text getrennt: nur so erkennt die Pruefung den Kopf des Doku-Generators am Textanfang.
+        funde = [] if zu_lang else list(dict.fromkeys(gruende(pfad, sperrwoerter) + gruende(text, sperrwoerter)))
         if funde or zu_lang:
             if drin and not aus_dem_gedaechtnis(pfad):
                 continue                                    # naechste Runde noch einmal
