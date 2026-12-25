@@ -89,7 +89,7 @@ Nach der Nachprüfung (Punkte A bis K) dazu:
 | `spaces/video/regie/uebernahme/laura_lauf.py` (neu) | Laura für einen Lauf starten, bereit warten, beenden, verwaiste Läufe finden |
 | `spaces/video/regie/uebernahme/notiz.py` (neu) | Stand-Notiz ganz neu schreiben |
 | `spaces/video/regie/uebernahme/ablauf.py` (neu) | `Einstellungen`, `Werkzeuge`, `durchgang`, Aufräumen nach Neustart und nach 28 Tagen |
-| `spaces/marketing/workers/vorbild_arbeiter.py` (neu) | Dauerläufer: Gesundheit auf `127.0.0.1:8162`, alle 300 s `durchgang` |
+| `spaces/marketing/workers/vorbild_arbeiter.py` (neu) | Dauerläufer: Gesundheit auf `127.0.0.1:8166`, alle 300 s `durchgang` |
 | `spaces/rowboat/deploy/headless/vorbilder/server.py` | `herunterladen_erlaubt: true`, neue Sätze in Antwort, Beschreibung und Docstring |
 | `spaces/rowboat/deploy/headless/skills/vorbilder/SKILL.md` | beide Stellen „es wird nichts geladen“ neu, Verweis auf die Stand-Notiz |
 | `spaces/rowboat/deploy/headless/README.md` | ein Satz im Abschnitt Vorbilder |
@@ -240,7 +240,7 @@ Nach der Nachprüfung (Punkte A bis K) dazu:
 
 **Interfaces:**
 - Consumes: `ablauf.schalter_an`, `ablauf.einstellungen_aus_umgebung`, `ablauf.durchgang`, `ablauf.nach_neustart`, `ablauf.aufraeumen`
-- Produces: `PORT = 8162`, `TAKT_S = 300`; `ein_takt(...) -> str`; `telegram(text) -> None`; `main()`; `GET /health` → `{"ok": true, "schalter": ..., "letzter_lauf": ..., "letztes_ergebnis": ...}`.
+- Produces: `PORT = 8166`, `TAKT_S = 300`; `ein_takt(...) -> str`; `telegram(text) -> None`; `main()`; `GET /health` → `{"ok": true, "schalter": ..., "letzter_lauf": ..., "letztes_ergebnis": ...}`.
 
 - [ ] Tests: Schalter aus → `ein_takt` ruft nichts aus `ablauf` außer `schalter_an`; Ausnahme im Durchgang tötet die Schleife nicht und steht nur mit Typnamen im Stand; Gesundheit antwortet, Ergebnis ohne fremden Text; Telegram über `[sys.executable, <Vibemind_V1>/scripts/notify_telegram.py, text]` mit Zeitlimit.
 - [ ] Rot, bauen, grün, Commit `feat(marketing): Arbeiter fuer die Vorbild-Uebernahme`.

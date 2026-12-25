@@ -16,15 +16,17 @@ Test mit der echten CLI (`spaces/video/tests/test_regie_uebernahme_cli_probe.py`
 
 Jeder Schritt mit **Wort** braucht das Wort des Betreibers, vorher geschieht er nicht.
 
-### 1. Lade-Programm in eigener Umgebung (Wort)
+### 1. Lade-Programm aus Lauras Umgebung
 
-- Eigene Python-Umgebung nur für das Lade-Programm `yt-dlp`, außerhalb der Repos und außerhalb der Ablage. Fassung
-  festhalten (genaue Versionsnummer hier nachtragen).
-- Mit `<umgebung>\Scripts\yt-dlp.exe --help` prüfen, dass die Fassung jedes Argument kennt, das `katalog/holer.py`
+- Genutzt wird die Kopie von `yt-dlp`, die Lauras Umgebung schon mitbringt
+  (`spaces\video\laura\services\local-api\.venv\Scripts\yt-dlp.exe` im Betriebs-Checkout). Es wird nichts
+  eingerichtet (Entscheidung des Betreibers am 25.12.2026). Fassung beim Ausrollen: 2026.12.12.
+- Nach jeder Aktualisierung von Lauras Umgebung mit `<umgebung>\Scripts\yt-dlp.exe --help` prüfen, dass die Fassung jedes Argument kennt, das `katalog/holer.py`
   übergibt (`--ignore-config`, `--no-playlist`, `--no-cookies`, `--no-cookies-from-browser`, `--no-cache-dir`,
   `--socket-timeout`, `--dump-json`, `--skip-download`, `--no-warnings`, `--no-progress`, `--no-write-subs`,
   `--no-write-auto-subs`, `--no-write-thumbnail`, `--no-write-info-json`, `--no-write-description`, `--no-mtime`,
-  `--retries`, `--max-filesize`, `-f`, `-o`). Fehlt eines, nicht einschalten, sondern den Holer anpassen.
+  `--retries`, `--max-filesize`, `-f`, `-o`). Fehlt eines, nicht einschalten, sondern den Holer anpassen. Geprüft am
+  25.12.2026 mit Fassung 2026.12.12: alle da.
 - Nicht geprüft: ob die gewählte Fassung für YouTube zusätzlich ein Programm braucht. Das zeigt erst der erste Lauf.
 - `VORBILD_LADEPROGRAMM` (siehe Schritt 4) zeigt auf die `.exe`. Ohne die Variable scheitert der Holer mit Satz,
   und die Auswahl wartet, ohne dass ein Versuch zählt.
@@ -70,25 +72,25 @@ Zwei Einträge in `spaces/marketing/claw/scripts/marketing-dienste-starten.ps1`,
     Cwd  = $Root
     Env  = @{
         VIBEMIND_AGENT              = 'vorbild-uebernahme'
-        VIBEMIND_BUDGET_MODUL       = '<Vibemind_V1>\scripts\claude_budget.py'
+        VIBEMIND_BUDGET_MODUL       = (Join-Path $Root 'scripts\claude_budget.py')
         ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
     }
     Was  = 'Modell-Tuer :8160 nur fuer die Vorbild-Uebernahme (Budget vorbild-uebernahme)'
 },
 @{
     Name = 'marketing_vorbild_arbeiter'
-    Port = 8162
+    Port = 8166
     Args = @('-u', '-m', 'spaces.marketing.workers.vorbild_arbeiter')
     Cwd  = $OsRoot
     Env  = @{
         VORBILD_UEBERNAHME      = 'aus'          # Schritt 6 stellt auf 'an'
-        VORBILD_LADEPROGRAMM    = '<umgebung>\Scripts\yt-dlp.exe'
-        VORBILD_LAURA_PYTHON    = '<laura>\services\local-api\.venv\Scripts\python.exe'
+        VORBILD_LADEPROGRAMM    = (Join-Path $LauraVenv 'yt-dlp.exe')
+        VORBILD_LAURA_PYTHON    = (Join-Path $LauraVenv 'python.exe')
         VORBILD_UEBERNAHME_TUER = 'http://127.0.0.1:8160'
         VIDEO_SKILL_ABLAGE      = '<Ablage der Regie>'
         VORBILD_WISSEN          = '<Wissensordner am PC, Vorgabe ~\.rowboat\knowledge>'
     }
-    Was  = 'Vorbild-Uebernahme: laden, vermessen, Kopie loeschen, Bauanleitung (Gesundheit :8162)'
+    Was  = 'Vorbild-Uebernahme: laden, vermessen, Kopie loeschen, Bauanleitung (Gesundheit :8166)'
 },
 ```
 
@@ -96,7 +98,8 @@ Zwei Einträge in `spaces/marketing/claw/scripts/marketing-dienste-starten.ps1`,
   `marketing_ohne_werkzeuge: true`; erreichbar ist nur das Lesen der Kontaktbögen.
 - Der Marketing-Wächter kennt den Arbeiter ohne eigenen Eintrag (nur Port, nie wegen Stille beendet). Neustarts zählt
   er; die Ausroll-Runde am PC darum bündeln.
-- Vor dem Eintragen mit der Skill `port-hygiene` prüfen, dass 8160 und 8162 frei sind.
+- Vor dem Eintragen mit der Skill `port-hygiene` prüfen, dass 8160 und 8166 frei sind (8162, die erste Wahl, trug am
+  PC schon ein anderer Dienst).
 
 ### 5. Werkzeuge: Sperre in der Tür, Probe gegen die Tür (Pflicht vor Schritt 8)
 

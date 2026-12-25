@@ -56,6 +56,7 @@ $OsRoot    = Split-Path -Parent (Split-Path -Parent $SpaceRoot)      # vibemind-
 $Root      = Split-Path -Parent $OsRoot                             # Vibemind_V1
 $Venv      = Join-Path $Root '.venv\Scripts\python.exe'
 $LogDir    = Join-Path $Root 'logs\marketing'
+$LauraVenv = Join-Path $OsRoot 'spaces\video\laura\services\local-api\.venv\Scripts'   # Laura-Umgebung (Vorbild-Uebernahme)
 
 $Dienste = @(
     @{
@@ -285,6 +286,40 @@ $Dienste = @(
         Cwd  = $OsRoot
         Env  = @{}
         Was  = 'Higgsfield-Arbeiter der Werkbank (schlaegt Uebergaenge vor, bestellt nur nach Freigabe je Clip)'
+    },
+    # Vorbild-Uebernahme (25.12.2026, docs/operations/2026-12-25-vorbild-uebernahme-stufe-1.md): eigene Modell-Tuer
+    # mit eigenem Budget-Namen, ohne Werkzeug-Server (kein SHIM_EXTRA_MCP_CONFIG, kein CAPTAIN_ARTIFACT_ROOT), und der
+    # Arbeiter, der ein vom Betreiber ausgewaehltes Vorbild laedt, mit Laura vermisst, die Kopie loescht und eine
+    # Bauanleitung ablegt. Das Lade-Programm ist die Kopie aus Lauras Umgebung; es wird nichts eigens eingerichtet.
+    # 8166, nicht 8162: 8162 trug am PC schon ein anderer Dienst.
+    @{
+        Name = 'marketing_vorbild_shim'
+        Port = 8160
+        Args = @((Join-Path $SpaceRoot 'claw\shim\marketing_shim.py'),
+                 '--host', '127.0.0.1', '--port', '8160', '--timeout', '900')
+        Cwd  = $Root
+        Env  = @{
+            VIBEMIND_AGENT              = 'vorbild-uebernahme'
+            VIBEMIND_BUDGET_MODUL       = (Join-Path $Root 'scripts\claude_budget.py')
+            ENABLE_CLAUDEAI_MCP_SERVERS = 'false'
+        }
+        Was  = 'Modell-Tuer :8160 nur fuer die Vorbild-Uebernahme (Budget vorbild-uebernahme)'
+    },
+    @{
+        Name = 'marketing_vorbild_arbeiter'
+        Port = 8166
+        Args = @('-u', '-m', 'spaces.marketing.workers.vorbild_arbeiter')
+        Cwd  = $OsRoot
+        # VORBILD_UEBERNAHME: nur der genaue Wert 'an' schaltet ein; sonst liest und laedt der Arbeiter nichts.
+        Env  = @{
+            VORBILD_UEBERNAHME      = 'aus'
+            VORBILD_LADEPROGRAMM    = (Join-Path $LauraVenv 'yt-dlp.exe')
+            VORBILD_LAURA_PYTHON    = (Join-Path $LauraVenv 'python.exe')
+            VORBILD_UEBERNAHME_TUER = 'http://127.0.0.1:8160'
+            VIDEO_SKILL_ABLAGE      = 'E:\video-skills'
+            VORBILD_WISSEN          = (Join-Path $env:USERPROFILE '.rowboat\knowledge')
+        }
+        Was  = 'Vorbild-Uebernahme: laden, vermessen, Kopie loeschen, Bauanleitung (Gesundheit :8166)'
     }
 )
 

@@ -141,9 +141,11 @@ Das Katalog-Format folgt dem Feld `format` der Auswahl-Datei, nicht der Dauer: `
 Auch ein hochkantes Kurzvideo von 90 Sekunden ist damit ein Reel und bekommt nur eine Bauanleitung. `erklaervideo` gibt es
 erst mit Stufe 2.
 
-Das Lade-Programm liegt in einer eigenen, festgehaltenen Fassung in einer eigenen Umgebung der Übernahme, nicht in Lauras.
-Einrichten und jede Aktualisierung sind ein Schritt des Ausrollens und brauchen das Wort des Betreibers, weil dabei fremder
-Code auf den PC kommt. Verlangt YouTube eine Anmeldung oder eine Prüfung, scheitert der Lauf; Anmeldedaten oder Cookies des
+Das Lade-Programm ist die Kopie, die Lauras Umgebung am PC schon mitbringt (Entscheidung des Betreibers beim Ausrollen am
+25.12.2026: Bestehendes nutzen, nichts Neues einrichten; der erste Entwurf sah eine eigene Umgebung vor). Der Holer ruft
+sie mit seinen eigenen festen Argumenten und Grenzen auf, nicht über Lauras Import. Wer Lauras Umgebung aktualisiert,
+ändert damit auch die Fassung des Lade-Programms; danach die Argumente wie in der Ausroll-Anleitung neu prüfen. Jede
+andere Quelle für das Programm braucht das Wort des Betreibers, weil dabei fremder Code auf den PC kommt. Verlangt YouTube eine Anmeldung oder eine Prüfung, scheitert der Lauf; Anmeldedaten oder Cookies des
 Betreibers werden nie benutzt.
 
 ### 3 Vermessen

@@ -15,7 +15,7 @@ from spaces.video.regie.uebernahme import ablauf
 
 
 def test_fester_port_und_takt() -> None:
-    assert vorbild_arbeiter.PORT == 8162
+    assert vorbild_arbeiter.PORT == 8166
     assert vorbild_arbeiter.TAKT_S == 300
 
 

@@ -1,7 +1,7 @@
 """Arbeiter der Vorbild-Uebernahme am PC (Stufe 1, Entwurf 2026-12-25). Alle fuenf Minuten ein Durchgang von
 ``spaces.video.regie.uebernahme.ablauf``: hoechstens eine Auswahl aus ``knowledge/Vorbilder/Auswahl`` wird geladen,
 vermessen, die Kopie geloescht, angesehen und als Bauanleitung abgelegt. Gestartet von
-``marketing-dienste-starten.ps1``; Gesundheits-Port 8162 (``GET /health``, JSON).
+``marketing-dienste-starten.ps1``; Gesundheits-Port 8166 (``GET /health``, JSON).
 
 Regeln, die hier gelten:
 - Nur bei ``VORBILD_UEBERNAHME=an`` liest oder schreibt der Arbeiter etwas; sonst meldet er ``aus`` und wartet.
@@ -32,7 +32,7 @@ from spaces.video.regie.uebernahme.ablauf import (
 )
 
 LOG = logging.getLogger("vorbild_arbeiter")
-PORT = 8162
+PORT = 8166            # 8162 traegt am PC schon ein anderer Dienst (25.12.2026)
 TAKT_S = 300
 OS_WURZEL = Path(__file__).resolve().parents[3]           # vibemind-os
 WURZEL = OS_WURZEL.parent                                  # Vibemind_V1
