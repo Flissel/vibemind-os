@@ -209,3 +209,36 @@ def test_ohne_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(modell, "cli_finden", lambda: None)
     satz = cli_des_arbeiters_ohne_server(ausfuehren=lambda *a, **b: pytest.fail("darf nicht laufen"))
     assert satz and "CLI" in satz
+
+
+# --- Pruefung, Fund 8: Arten, die der Ablauf zaehlt oder nicht -------------------------------
+
+
+def test_429_ist_budget() -> None:
+    with pytest.raises(modell.ModellBudget):
+        fragen(TUER, {}, senden=lambda *a: (429, b""))
+
+
+@pytest.mark.parametrize("fehler", [ConnectionRefusedError(), __import__("urllib.error").error.URLError(
+    ConnectionRefusedError())], ids=["direkt", "urllib"])
+def test_abgewiesene_verbindung_ist_nicht_gesendet(fehler: Exception) -> None:
+    def senden(*_: object) -> tuple[int, bytes]:
+        raise fehler
+
+    with pytest.raises(modell.ModellNichtGesendet):
+        fragen(TUER, {}, senden=senden)
+
+
+def test_ungueltige_tuer_ist_nicht_gesendet() -> None:
+    with pytest.raises(modell.ModellNichtGesendet):
+        fragen("http://10.0.0.1:1", {}, senden=lambda *a: pytest.fail("darf nicht senden"))
+
+
+@pytest.mark.parametrize("fehler", [TimeoutError(), OSError("abgerissen")], ids=["zeit", "abgerissen"])
+def test_zeitueberschreitung_kann_gesendet_sein(fehler: Exception) -> None:
+    def senden(*_: object) -> tuple[int, bytes]:
+        raise fehler
+
+    with pytest.raises(ModellWartet) as gefangen:
+        fragen(TUER, {}, senden=senden)
+    assert not isinstance(gefangen.value, (modell.ModellNichtGesendet, modell.ModellBudget))

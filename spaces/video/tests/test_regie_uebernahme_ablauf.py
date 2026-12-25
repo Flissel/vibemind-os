@@ -690,3 +690,127 @@ def test_lade_programm_fehlt_wartet_ohne_versuch_und_ohne_tagesgrenze(welt: Welt
     for _ in range(3):                                    # danach gehen alle drei Ladevorgaenge des Tages noch
         welt.lauf(monkeypatch)
     assert all(welt.anleitung(n).exists() for n in range(1, 4))
+
+
+# --- Pruefung, Fund 8: Modell-Anfragen hart begrenzt -------------------------------------------
+
+
+def test_anfragen_stehen_im_zustand(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.antworten = [_antwort("Siehe https://example.invalid"), _antwort()]
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["anfragen"] == 2 and z["ansehen"] == 1
+
+
+@pytest.mark.parametrize("fehler", [RuntimeError("kaputt"), ValueError("kaputt"), KeyError("kaputt")])
+def test_unerwartete_ausnahme_der_tuer_zaehlt_als_versuch(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                         fehler: Exception) -> None:
+    welt.waehlen()
+    welt.antworten = [fehler] * 10
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["ansehen"] == 1 and z["satz"].startswith(ablauf.SATZ_UNERWARTET)
+    for _ in range(5):
+        welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "gescheitert" and z["satz"].startswith(ablauf.SATZ_UNERWARTET)
+    assert welt.schritte.count("fragen") == 2
+    assert welt.meldungen == ["Vorbild muster Nummer 2: gescheitert."]
+
+
+@pytest.mark.parametrize("ort", ["pruefen", "bauen", "schreiben", "stand_setzen"])
+def test_unerwartete_ausnahme_nach_der_antwort_zaehlt_als_versuch(welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                                  ort: str) -> None:
+    welt.waehlen()
+    welt.antworten = [_antwort()] * 10
+
+    def kaputt(*_: object, **__: object) -> Any:
+        raise RuntimeError("kaputt")
+
+    monkeypatch.setattr(ablauf, ort, kaputt)
+    for _ in range(6):
+        welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "gescheitert" and z["satz"].startswith(ablauf.SATZ_UNERWARTET)
+    assert welt.schritte.count("fragen") <= 2 and z["anfragen"] <= 2
+
+
+def test_tuer_dauerhaft_unbrauchbar_ist_begrenzt(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.antworten = [ModellWartet(modell.SATZ_ABO_UNBRAUCHBAR)] * 20
+    for _ in range(10):
+        welt.lauf(monkeypatch)
+    assert welt.schritte.count("fragen") == 2
+    assert welt.zustand()["stand"] == "gescheitert"
+
+
+def test_hoechstens_vier_anfragen_je_auswahl(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.antworten = [_antwort("Siehe https://example.invalid")] * 20
+    for _ in range(10):
+        welt.lauf(monkeypatch)
+    assert welt.schritte.count("fragen") == 2               # zweimal nicht bestanden: gescheitert nach einem Versuch
+    zustand = Zustand.laden(uebernahme_ordner(welt.ablage))
+    schluessel = "muster-2@2026-12-25T08:00:00Z"
+    zustand.setzen(schluessel, stand="wartet", ansehen=0, anfragen=4)  # auch von Hand zurueckgesetzt: keine fuenfte
+    zustand.speichern()
+    welt.lauf(monkeypatch)
+    assert welt.schritte.count("fragen") == 2 and welt.zustand()["stand"] == "gescheitert"
+
+
+def test_budget_wartet_bis_morgen_und_ist_begrenzt(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.antworten = [modell.ModellBudget(modell.SATZ_BUDGET)] * 20
+    welt.lauf(monkeypatch)
+    welt.lauf(monkeypatch)
+    assert welt.schritte.count("fragen") == 1
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z.get("anfragen", 0) == 0 and z.get("ansehen", 0) == 0
+    for tag in range(1, 12):
+        welt.jetzt = ZEIT + timedelta(days=tag)
+        welt.lauf(monkeypatch)
+        welt.lauf(monkeypatch)
+    assert welt.schritte.count("fragen") == ablauf.ABWEISUNGEN_MAX
+    assert welt.zustand()["stand"] == "gescheitert"
+
+
+def test_nicht_gesendet_zaehlt_nicht(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.antworten = [modell.ModellNichtGesendet(modell.SATZ_TUER_WEG)] * 5 + [_antwort()]
+    for _ in range(6):
+        welt.lauf(monkeypatch)
+    assert welt.anleitung().exists()
+    z = welt.zustand()
+    assert z["anfragen"] == 1 and z["ansehen"] == 1
+
+
+def test_unerwartete_ausnahme_beim_laden_bleibt_nicht_auf_laeuft(welt: Welt,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    welt.holen_fehler = [RuntimeError("kaputt"), RuntimeError("kaputt")]
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["versuche"] == 1
+    welt.lauf(monkeypatch)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "gescheitert" and welt.schritte.count("laden") == 2
+
+
+def test_geschriebene_bauanleitung_wird_ohne_neue_anfrage_abgeschlossen(welt: Welt,
+                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.waehlen()
+    echt = ablauf.stand_setzen
+    fehler = [RuntimeError("einmal")]
+
+    def einmal_kaputt(*a: Any, **b: Any) -> Any:
+        if fehler:
+            raise fehler.pop()
+        return echt(*a, **b)
+
+    monkeypatch.setattr(ablauf, "stand_setzen", einmal_kaputt)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet" and welt.anleitung().exists()
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and welt.stand_der_datei() == "uebernommen"
+    assert welt.schritte.count("fragen") == 1

@@ -54,7 +54,18 @@ from spaces.video.regie.skills.grenzen import KUERZEL
 from . import modell
 from .anleitung import SATZ_LIEGT_SCHON, AnleitungLiegtSchon, bauen, dateiname, pruefen, schreiben
 from .auswahl import OFFEN, UEBERNOMMEN, Auswahl, Liegen, auswahlen, stand_setzen
-from .grenzen import AUFBEWAHRUNG_TAGE, FORMAT, RECHTE, SPEICHER_MIN_GB, TAG_MAX, VERSUCHE_MAX
+from .grenzen import (
+    ABWEISUNGEN_MAX,
+    ANFRAGEN_JE_VERSUCH,
+    ANFRAGEN_MAX,
+    ANSEHEN_MAX,
+    AUFBEWAHRUNG_TAGE,
+    FORMAT,
+    RECHTE,
+    SPEICHER_MIN_GB,
+    TAG_MAX,
+    VERSUCHE_MAX,
+)
 from .kontaktbogen import KontaktbogenFehler, boegen_bauen
 from .laura_lauf import PYTHON_VARIABLE, LauraLauf, LauraStartFehler, verwaist_beenden
 from .notiz import NOTIZ, Zeile, notiz_schreiben
@@ -66,7 +77,7 @@ LOG = logging.getLogger("regie.uebernahme.ablauf")
 SCHALTER = "VORBILD_UEBERNAHME"
 WISSEN_VARIABLE = "VORBILD_WISSEN"
 WISSEN_VORGABE = Path.home() / ".rowboat" / "knowledge"
-RUNDEN = 2
+RUNDEN = ANFRAGEN_JE_VERSUCH
 
 # Zustaende in zustand.json und in der Stand-Notiz
 WARTET, LAEUFT, FERTIG, GESCHEITERT, ZURUECK = "wartet", "läuft", "fertig", "gescheitert", "zurückgenommen"
@@ -99,6 +110,8 @@ SATZ_BOGEN = "Aus den Standbildern ließ sich kein Kontaktbogen bauen."
 SATZ_MODELL_WARTET = "Die Modell-Tür antwortet gerade nicht brauchbar; die Übernahme wartet."
 SATZ_MODELL = "Die Modell-Tür hat keine brauchbare Antwort geliefert."
 SATZ_UNERWARTET = "Ein unerwarteter Fehler ist aufgetreten; der Grund steht im Protokoll."
+SATZ_ANFRAGEN = f"Die Grenze von {ANFRAGEN_MAX} Modell-Anfragen für diese Auswahl ist erreicht."
+SATZ_ABWEISUNGEN = f"Die Tür hat {ABWEISUNGEN_MAX}-mal wegen der Tagesgrenze abgewiesen."
 
 
 def _satz(fehler: BaseException) -> str:
@@ -258,6 +271,10 @@ def _gilt_noch(einstellungen: Einstellungen, auswahl: Auswahl) -> bool:
     return any(a.schluessel == auswahl.schluessel and a.stand == OFFEN for a in gut)
 
 
+def _zahl(wert: object) -> int:
+    return wert if isinstance(wert, int) and not isinstance(wert, bool) and wert > 0 else 0
+
+
 def _json_schreiben(datei: Path, daten: object) -> None:
     datei.write_text(json.dumps(daten, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -329,8 +346,19 @@ class _Lauf:
 
     def ausfuehren(self) -> str:
         ordner = _eintrag_ordner(self.e, self.zustand.eintrag(self.s).get("eintrag"))
-        if im_wissen(self.e.wissen, "Bauanleitungen", dateiname(self.a.marke, self.a.nummer)).exists():
-            return self._gescheitert(SATZ_LIEGT_SCHON)
+        name = dateiname(self.a.marke, self.a.nummer)
+        if im_wissen(self.e.wissen, "Bauanleitungen", name).exists():
+            if self.zustand.eintrag(self.s).get("bauanleitung") != name.removesuffix(".md"):
+                return self._gescheitert(SATZ_LIEGT_SCHON)
+            versuche = _zahl(self.zustand.eintrag(self.s).get("ansehen"))
+            if versuche >= ANSEHEN_MAX:
+                return self._gescheitert(SATZ_VERSUCHE)
+            self.zustand.setzen(self.s, ansehen=versuche + 1)    # auch dieser Schritt zaehlt (Fund 8)
+            self._speichern()
+            try:                                         # die eigene, schon geschriebene: nur noch Schritt 7
+                return self._abschliessen()
+            except Exception as fehler:
+                return self._ansehen_gescheitert(self._satz(fehler))
         if not _gemessen(ordner):
             ordner_oder_ende = self._laden_und_messen()
             if isinstance(ordner_oder_ende, str):
@@ -368,6 +396,8 @@ class _Lauf:
             return self._wartet(self._satz(fehler))
         except KatalogFehler as fehler:
             return self._versuch_gescheitert(self._satz(fehler))
+        except Exception as fehler:                      # Fund 8: zaehlt als Versuch, bleibt nie auf „läuft“
+            return self._versuch_gescheitert(self._satz(fehler))
         self.zustand.setzen(self.s, eintrag=ordner.name, schritt="messen")
         self._speichern()
         if not _gilt_noch(self.e, self.a):
@@ -391,9 +421,10 @@ class _Lauf:
             if satz in (SATZ_OHNE_SPRACHE, SATZ_OHNE_SZENEN):
                 return self._gescheitert(satz)
             return self._versuch_gescheitert(satz)
-        except Exception:
+        except Exception as fehler:
             _videos_weg(ordner)
-            raise
+            self.zustand.entfernen(self.s, "laura")
+            return self._versuch_gescheitert(self._satz(fehler))
         finally:
             _videos_weg(ordner)              # Schritt 4: die Kopie ist weg, sobald gemessen ist (oder nicht)
         self.zustand.entfernen(self.s, "laura")
@@ -404,16 +435,64 @@ class _Lauf:
         return ordner
 
     def _ansehen(self, ordner: Path) -> str:
+        """Schritte 5 bis 7. Pruefung, Fund 8: Jeder Versuch und jede Anfrage steht im Zustand, bevor sie beginnt;
+        hoechstens ``ANSEHEN_MAX`` Versuche, ``ANFRAGEN_JE_VERSUCH`` Anfragen je Versuch und ``ANFRAGEN_MAX`` je
+        Auswahl. Jede unerwartete Ausnahme zaehlt als Versuch."""
         try:
             transkript, messung = gemessen_lesen(ordner)
         except KatalogFehler as fehler:
             LOG.warning("%s: %s", self.a.anzeige, _grund(fehler))
             return self._gescheitert(SATZ_MESSUNG_LESEN)
+        eintrag = self.zustand.eintrag(self.s)
+        if _zahl(eintrag.get("ansehen")) >= ANSEHEN_MAX:
+            return self._gescheitert(SATZ_VERSUCHE)
+        if _zahl(eintrag.get("anfragen")) >= ANFRAGEN_MAX:
+            return self._gescheitert(SATZ_ANFRAGEN)
+        bis = eintrag.get("warten_bis")
+        if isinstance(bis, str) and self.w.jetzt().date().isoformat() < bis:
+            return self._wartet(modell.SATZ_BUDGET)
         if (warten := self._bereit()) is not None:
             return warten
-        self.zustand.setzen(self.s, stand=LAEUFT, satz="", schritt="ansehen")
+        self.zustand.setzen(self.s, stand=LAEUFT, satz="", schritt="ansehen",
+                            ansehen=_zahl(eintrag.get("ansehen")) + 1)
+        self.zustand.entfernen(self.s, "warten_bis")
         self._speichern()
         self._notiz()
+        try:
+            return self._ansehen_versuch(ordner, transkript, messung)
+        except Exception as fehler:
+            satz = self._satz(fehler)
+            self._ergebnis(WARTET, satz, _grund(fehler))
+            return self._ansehen_gescheitert(satz)
+
+    def _ansehen_gescheitert(self, satz: str) -> str:
+        if _zahl(self.zustand.eintrag(self.s).get("ansehen")) >= ANSEHEN_MAX:
+            return self._gescheitert(f"{satz} {SATZ_VERSUCHE}")
+        return self._wartet(f"{satz} {SATZ_ZWEITER}")
+
+    def _anfrage_zaehlen(self, delta: int) -> int:
+        anzahl = max(0, _zahl(self.zustand.eintrag(self.s).get("anfragen")) + delta)
+        self.zustand.setzen(self.s, anfragen=anzahl)
+        self._speichern()
+        return anzahl
+
+    def _nicht_gelaufen(self, fehler: modell.ModellWartet, runde: int) -> str:
+        """Die Anfrage hat das Modell nicht erreicht (nicht gesendet oder Tagesgrenze): sie zaehlt nicht, und war es
+        die erste Runde, zaehlt auch der Versuch nicht."""
+        self._anfrage_zaehlen(-1)
+        if runde == 1:
+            self.zustand.setzen(self.s, ansehen=max(0, _zahl(self.zustand.eintrag(self.s).get("ansehen")) - 1))
+        satz = self._satz(fehler)
+        self._ergebnis(WARTET, satz, _grund(fehler))
+        if isinstance(fehler, modell.ModellBudget):
+            abweisungen = _zahl(self.zustand.eintrag(self.s).get("abweisungen")) + 1
+            self.zustand.setzen(self.s, abweisungen=abweisungen,
+                                warten_bis=(self.w.jetzt().date() + timedelta(days=1)).isoformat())
+            if abweisungen >= ABWEISUNGEN_MAX:
+                return self._gescheitert(f"{satz} {SATZ_ABWEISUNGEN}", ergebnis=False)
+        return self._wartet(satz)
+
+    def _ansehen_versuch(self, ordner: Path, transkript: str, messung: dict) -> str:
         self.fassung = fassung_anlegen(uebernahme_ordner(self.e.ablage), _fassungs_name(self.s), self.w.jetzt())
         fassungen = self.zustand.eintrag(self.s).get("fassungen") or []
         self.zustand.setzen(self.s, fassungen=[*fassungen, self.fassung.name])
@@ -427,15 +506,20 @@ class _Lauf:
         saetze: list[str] | None = None
         antwort = ""
         for runde in range(1, RUNDEN + 1):
+            if _zahl(self.zustand.eintrag(self.s).get("anfragen")) >= ANFRAGEN_MAX:
+                return self._gescheitert(SATZ_ANFRAGEN)
             anfrage = modell.anfrage_bauen(messung=messung, transkript=transkript, wunsch=self.a.wunsch,
                                            boegen=boegen, saetze=saetze)
             _json_schreiben(self.fassung / f"anfrage-{runde}.json", modell.ohne_bilder(anfrage))
+            self._anfrage_zaehlen(+1)                    # steht im Zustand, bevor die Anfrage hinausgeht
             try:
                 antwort = self.w.fragen(self.e.tuer, anfrage)
+            except (modell.ModellNichtGesendet, modell.ModellBudget) as fehler:
+                return self._nicht_gelaufen(fehler, runde)
             except modell.ModellWartet as fehler:
                 satz = self._satz(fehler)
                 self._ergebnis(WARTET, satz, _grund(fehler))
-                return self._wartet(satz)
+                return self._ansehen_gescheitert(satz)
             except modell.ModellGescheitert as fehler:
                 satz = self._satz(fehler)
                 self._ergebnis(GESCHEITERT, satz, _grund(fehler))
@@ -457,9 +541,14 @@ class _Lauf:
             schreiben(im_wissen(self.e.wissen, "Bauanleitungen"), name, text)
         except AnleitungLiegtSchon as fehler:
             return self._gescheitert(self._satz(fehler))
+        self.zustand.setzen(self.s, bauanleitung=name.removesuffix(".md"))
+        self._speichern()
+        return self._abschliessen()
+
+    def _abschliessen(self) -> str:
+        """Schritt 7 nach geschriebener Bauanleitung (auch beim naechsten Durchgang, ohne neue Anfrage)."""
         stand_setzen(self.a, UEBERNOMMEN)
-        self.zustand.setzen(self.s, stand=FERTIG, satz="", bauanleitung=name.removesuffix(".md"),
-                            abgeschlossen=self.w.jetzt().isoformat())
+        self.zustand.setzen(self.s, stand=FERTIG, satz="", abgeschlossen=self.w.jetzt().isoformat())
         self._ergebnis(FERTIG)
         self.w.melden(f"Vorbild {self.a.marke} Nummer {self.a.nummer}: fertig.")
         LOG.info("%s fertig", self.a.anzeige)
@@ -625,7 +714,7 @@ def aufraeumen(einstellungen: Einstellungen, jetzt: datetime) -> int:
 EIGENE_SAETZE = frozenset({*HOLEN_SAETZE.values(), SATZ_LADEPROGRAMM, SATZ_LADEN, SATZ_LADEN_ABGELEHNT, SATZ_KATALOG,
                            SATZ_LAURA_START, SATZ_OHNE_SPRACHE, SATZ_OHNE_SZENEN, SATZ_MESSEN, SATZ_MESSUNG_LESEN,
                            SATZ_BOGEN, SATZ_MODELL_WARTET, SATZ_MODELL, SATZ_UNERWARTET, SATZ_LIEGT_SCHON,
-                           SATZ_ZWEIMAL, SATZ_VERSUCHE, SATZ_TAG, SATZ_SPEICHER, SATZ_NEUSTART,
+                           SATZ_ZWEIMAL, SATZ_VERSUCHE, SATZ_TAG, SATZ_SPEICHER, SATZ_NEUSTART, SATZ_ANFRAGEN,
                            *modell.EIGENE_SAETZE})
 
 __all__ = ["Einstellungen", "Werkzeuge", "aufraeumen", "durchgang", "einstellungen_aus_umgebung", "nach_neustart",

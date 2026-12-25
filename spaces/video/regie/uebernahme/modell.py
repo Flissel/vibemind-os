@@ -96,6 +96,14 @@ class ModellWartet(RuntimeError):
     """Die Tuer antwortet gerade nicht brauchbar (abgemeldet, Tagesgrenze, nicht erreichbar); spaeter wieder."""
 
 
+class ModellNichtGesendet(ModellWartet):
+    """Die Anfrage hat die Tuer nicht erreicht (Tuer nicht eingerichtet, Verbindung abgewiesen); nichts lief."""
+
+
+class ModellBudget(ModellWartet):
+    """Die Tuer weist ab, weil die Tagesgrenze erreicht ist (429); das Modell lief nicht."""
+
+
 class ModellGescheitert(RuntimeError):
     """Die Anfrage oder die Antwort taugt nicht; ein Warten aendert daran nichts."""
 
@@ -222,15 +230,18 @@ def fragen(tuer: str, anfrage: dict, *, senden: Callable[[str, bytes, float], tu
            zeitlimit_s: float = ZEITLIMIT_S) -> str:
     """Sendet die Anfrage an ``<tuer>/v1/chat/completions`` und gibt den Text der Antwort zurueck."""
     if not tuer_gueltig(tuer):
-        raise ModellWartet(SATZ_TUER_FEHLT)
+        raise ModellNichtGesendet(SATZ_TUER_FEHLT)
     daten = json.dumps(anfrage, ensure_ascii=False).encode("utf-8")
     try:
         status, roh = senden(f"{tuer}/v1/chat/completions", daten, zeitlimit_s)
-    except (OSError, TimeoutError, ValueError):
-        raise ModellWartet(SATZ_TUER_WEG) from None
+    except (OSError, TimeoutError, ValueError) as fehler:
+        if isinstance(fehler, ConnectionRefusedError) or isinstance(getattr(fehler, "reason", None),
+                                                                    ConnectionRefusedError):
+            raise ModellNichtGesendet(SATZ_TUER_WEG) from None
+        raise ModellWartet(SATZ_TUER_WEG) from None      # Zeitueberschreitung: die Anfrage kann gelaufen sein
     LOG.info("Modell-Tuer antwortet %s", status)
     if status == 429:
-        raise ModellWartet(SATZ_BUDGET)
+        raise ModellBudget(SATZ_BUDGET)
     if status == 400:
         raise ModellGescheitert(SATZ_ABGELEHNT)
     if status != 200:

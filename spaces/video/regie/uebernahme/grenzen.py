@@ -18,6 +18,11 @@ WUNSCH_MAX = 500                      # wie WUNSCH_MAX im Vorbilder-Dienst
 TAG_MAX = 3                           # begonnene Ladevorgaenge je Kalendertag und Rechner
 VERSUCHE_MAX = 2                      # je Auswahl (Marke, Nummer, gewaehlt_am)
 SPEICHER_MIN_GB = 6.0
+# Pruefung, Fund 8: Modell-Anfragen, im Zustand gezaehlt, bevor die Anfrage hinausgeht
+ANFRAGEN_JE_VERSUCH = 2               # zwei Runden: Antwort und eine Nachbesserung
+ANSEHEN_MAX = 2                       # Versuche des Schritts Ansehen/Schreiben je Auswahl
+ANFRAGEN_MAX = 4                      # Anfragen je Auswahl, hart
+ABWEISUNGEN_MAX = 7                   # Abweisungen wegen der Tagesgrenze der Tuer (je eine am Tag), dann gescheitert
 AUFBEWAHRUNG_TAGE = 28
 
 KURZNAME = re.compile(r"[a-z][a-z0-9]{1,30}")
