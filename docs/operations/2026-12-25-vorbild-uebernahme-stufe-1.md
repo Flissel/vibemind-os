@@ -28,6 +28,11 @@ Jeder Schritt mit **Wort** braucht das Wort des Betreibers, vorher geschieht er 
 - Nicht geprüft: ob die gewählte Fassung für YouTube zusätzlich ein Programm braucht. Das zeigt erst der erste Lauf.
 - `VORBILD_LADEPROGRAMM` (siehe Schritt 4) zeigt auf die `.exe`. Ohne die Variable scheitert der Holer mit Satz,
   und die Auswahl wartet, ohne dass ein Versuch zählt.
+- Format-Wahl: Der Holer verlangt eine fertige Datei, in der Bild und Ton schon zusammen liegen (`-f
+  b[height<=720][ext=mp4]/b[height<=720]`). YouTube bietet so eine Datei in der Regel nur in kleiner Bildgröße an.
+  Für das Vermessen genügt das: Schnitte, Szenenlängen, Sprechtempo und die Standbilder für die Kontaktbögen
+  brauchen keine große Auflösung. Ein Zusammenfügen getrennter Bild- und Tonspuren ist bewusst nicht gebaut; es
+  bräuchte ein weiteres Programm und mehr Speicher. Gibt es keine solche Datei, scheitert die Auswahl mit Satz.
 
 ### 2. Budget-Zeile (Wort)
 
@@ -148,12 +153,20 @@ schaltet ein.
 ## Grenzen im Betrieb
 
 Höchstens 3 Ladevorgänge am Tag, 2 Versuche je Auswahl, eine Übernahme zur selben Zeit (Sperre
-`<Ablage>/uebernahme/sperre`). Nach 28 Tagen löscht der Arbeiter Transkript, Standbilder und Fassungen außer
-`messwerte.json`; Messung, `quelle.json` und Bauanleitung bleiben.
+`<Ablage>/uebernahme/sperre`). Modell-Anfragen: höchstens 2 je Versuch des Ansehens, 2 solche Versuche und hart 4
+Anfragen je Auswahl; jede Anfrage steht im Zustand, bevor sie hinausgeht. Weist die Tür wegen der Tagesgrenze ab,
+wartet die Auswahl bis zum nächsten Tag und scheitert nach 7 solchen Abweisungen. 28 Tage nach jedem Ausgang (fertig,
+gescheitert, zurückgenommen; eine Auswahl, die 28 Tage nicht weiterkam, wird mit Satz beendet) löscht der Arbeiter
+Transkript, Standbilder und Fassungen außer `messwerte.json`; Messung, `quelle.json` und Bauanleitung bleiben. Bei
+einer Zurücknahme geschieht das sofort, die Fassungen gehen ganz; eine Meldung aufs Handy gibt es dafür nicht.
+Zurückgenommen ist eine Auswahl erst, wenn ihre Datei beim Wiederlesen nach einer kurzen Pause oder zwei Durchgänge
+in Folge fehlt; eine unlesbare oder halbe Datei heißt „wartet“.
 
 ## Rückweg
 
-1. `VORBILD_UEBERNAHME = 'aus'`, Arbeiter neu starten. Er liest und schreibt dann nichts mehr.
+1. `VORBILD_UEBERNAHME = 'aus'`, Arbeiter neu starten. Er liest dann nichts im Wissen und lädt nichts mehr; nur
+   das eigene Aufräumen läuft weiter (beim Start: eigene verwaiste Laura beenden, eigene Kopien löschen; einmal am
+   Tag die 28-Tage-Frist), und nur, wenn es `<Ablage>/uebernahme/zustand.json` gibt.
 2. Die beiden Einträge aus dem Startskript nehmen; die Budget-Zeile kann bleiben.
 3. Vorbilder-Dienst an der Zentrale auf den vorigen Stand zurückbauen; dann schreibt er wieder `false`, und der
    Arbeiter lädt nichts, selbst wenn er liefe.
