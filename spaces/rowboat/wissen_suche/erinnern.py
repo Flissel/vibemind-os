@@ -32,7 +32,7 @@ from pathlib import Path, PurePosixPath
 from .einbetten import Einbetter, EingabeAbgelehnt, PcNichtErreichbar
 from .fakten import Fakt, Gedaechtnis, GedaechtnisGestoert
 from .index import WissensIndex
-from .indexer import bestand_scannen
+from .indexer import bestand_scannen, datei_pfad
 from .lokal import Nachsortierer, nachsortieren
 from .suche import (GESAMT_FRIST_S, HINWEIS_OFFEN, HINWEIS_UNVOLLSTAENDIG, MIN_STICHWORT_S,
                     SORTIER_FRIST_S, STICHWORT_ERGAENZUNG, _hinweise, _stichwort)
@@ -52,13 +52,13 @@ VORGABE_ANZAHL = 3
 MAX_ANZAHL = 10
 FAKTEN_ANZAHL = 8
 # So lange wartet ``erinnern`` ab Beginn der Anfrage auf das Gedaechtnis; danach gibt es nur Abschnitte.
-FAKTEN_FRIST_S = 10.0
+FAKTEN_FRIST_S = 12.0
 MAX_FAKT_ZEICHEN = 500
 
 
 def _ordner(roh: str) -> str:
     """``knowledge/Doku`` oder ``\\Doku\\`` -> ``Doku/``; leer, wenn nichts Brauchbares uebrig bleibt."""
-    teile = [t for t in roh.strip().replace("\\", "/").split("/") if t]
+    teile = [t for t in unicodedata.normalize("NFC", roh).strip().replace("\\", "/").split("/") if t]
     if teile[:1] == ["knowledge"]:
         teile = teile[1:]
     if not teile or any(t in (".", "..") for t in teile):
@@ -80,7 +80,9 @@ def freigegebene(wurzel: Path, bestand: dict, ordner: tuple[str, ...], grenze: s
     """Pfade aus ``bestand``, die in einem freigegebenen Ordner liegen (und in ``grenze``, falls gesetzt).
 
     Auch der wirkliche Ort der Datei muss freigegeben sein: ein Verweis aus einem freigegebenen
-    Ordner auf eine Notiz ausserhalb zaehlt nicht.
+    Ordner auf eine Notiz ausserhalb zaehlt nicht, auch nicht auf eine Datei, die der Bestand gar
+    nicht fuehrt (versteckter oder ausgeschlossener Ordner). Aufgeloest wird der Name, wie er auf der
+    Platte steht (er kann NFD sein, der Schluessel ist NFC).
     """
     if not ordner:
         return set()
@@ -95,10 +97,11 @@ def freigegebene(wurzel: Path, bestand: dict, ordner: tuple[str, ...], grenze: s
 
     def wirklich_frei(rel: str) -> bool:
         try:
-            echt = (wurzel / rel).resolve().relative_to(wurzel_echt).as_posix()
+            echt = datei_pfad(wurzel, rel).resolve().relative_to(wurzel_echt).as_posix()
         except (OSError, ValueError):
             return False
-        return echt == rel or frei(echt)
+        echt = unicodedata.normalize("NFC", echt)
+        return echt == rel or (echt in bestand and frei(echt))
 
     return {rel for rel in bestand if frei(rel) and wirklich_frei(rel)}
 

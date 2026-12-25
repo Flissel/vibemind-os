@@ -146,7 +146,7 @@ def test_hindsight_abrufen():
 
 def test_hindsight_aufnehmen_und_loeschen():
     o = Oeffner([_Antwort({"success": True, "items_count": 1}), _Antwort({"success": True}),
-                 urllib.error.HTTPError("u", 404, "fehlt", {}, io.BytesIO(b"{}"))])
+                 urllib.error.HTTPError("u", 404, "fehlt", {}, io.BytesIO(b'{"detail":"Document not found"}'))])
     g = HindsightGedaechtnis("http://localhost:28421/", oeffnen=o)
     g.aufnehmen("Doku/Über uns/A b.md", "Text der Notiz", "A b")
     g.loeschen("Doku/Über uns/A b.md")
@@ -425,8 +425,6 @@ def test_aufnahme_startet_nur_mit_sperrliste(tmp_path, wurzel):
     assert baue_aufnahme(einstellungen_laden(_env(tmp_path, wurzel)), g) is None   # nichts freigegeben
     assert baue_aufnahme(einstellungen_laden(_env(tmp_path, wurzel, ERINNERN_ORDNER="Doku/",
                                                   AUFNAHME_ABSTAND_S="0")), g) is None
-    with pytest.raises(SperrlisteFehlt):
-        baue_aufnahme(ohne, g)
     datei = tmp_path / "sperr.txt"
     datei.write_text("mustermann\n", encoding="utf-8")
     faden = baue_aufnahme(einstellungen_laden(_env(tmp_path, wurzel, ERINNERN_ORDNER="Doku/",
@@ -437,3 +435,284 @@ def test_aufnahme_startet_nur_mit_sperrliste(tmp_path, wurzel):
         assert faden.runde() is None and len(g.dokumente) == 3                 # ohne Sperrliste laeuft nichts
     finally:
         faden.buch.close()
+
+
+# --- Funde der unabhaengigen Pruefung (26.12.2026) --------------------------------------------------
+
+import http.server  # noqa: E402
+import threading  # noqa: E402
+import unicodedata  # noqa: E402
+
+from wissen_suche.erinnern import freigegebene, ordner_liste  # noqa: E402
+from wissen_suche.indexer import bestand_scannen  # noqa: E402
+
+
+@pytest.mark.parametrize("eintrag, text", [
+    ("müller-lüdenscheidt", "Herr Müller-Lüdenscheidt ruft an."),
+    ("kunde42", "Der Auftrag von Kunde42 liegt vor."),
+    ("beispiel.de", "Die Seite beispiel.de ist neu."),
+    ("o'brien", "Frau O'Brien hat unterschrieben."),
+    ("rené", "René hat geliefert."),
+    ("müller", "Herr Mueller ruft an."),                       # Umschrift
+    ("mustermann", "Die MustermannGmbH zahlt."),                # zusammengeschrieben
+    ("mustermann", "Firma mustermanngmbh zahlt."),
+    ("erika muster", "Muster, Erika hat bestellt."),            # umgekehrte Folge
+    ("erika muster", "Erika Musters Auftrag."),                 # Genitiv
+    ("mustermann", "Frau MUSTERMANN hat bestellt."),
+    ("müller", unicodedata.normalize("NFD", "Herr Müller ruft an.")),
+])
+def test_sperrliste_trifft_auch_schwierige_schreibweisen(eintrag, text):
+    assert gruende(text, frozenset({eintrag})) == ["name"]
+
+
+def test_sperrliste_kurze_eintraege_nur_als_ganzes_wort():
+    assert gruende("Der Abt kam vorbei.", frozenset({"abt"})) == ["name"]
+    assert gruende("Die Abteilung tagt.", frozenset({"abt"})) == []
+
+
+def test_sperrliste_mit_bom_und_nfd(tmp_path):
+    datei = tmp_path / "sperr.txt"
+    datei.write_bytes(b"\xef\xbb\xbf" + unicodedata.normalize("NFD", "Müller\nMustermann\n").encode("utf-8"))
+    liste = sperrliste_laden(datei)
+    assert gruende("Frau Mustermann hat bestellt.", liste) == ["name"]
+    assert gruende("Herr Müller ruft an.", liste) == ["name"]
+
+
+@pytest.mark.parametrize("text, grund", [
+    ("Erreichbar unter fe80::1c2d:3e4f im Netz.", "ipv6"),
+    ("Tailnet fd7a:115c:a1e0::1 antwortet.", "ipv6"),
+    ("Der Speicher heisst nas.intern im Haus.", "hostname"),
+    ("Der Wirt pve.home.arpa ist an.", "hostname"),
+    ("Freigabe unter \\\\NAS01\\kunden liegt bereit.", "hostname"),
+    ("Schreib an info@müller-büro.de bitte.", "email"),
+    ("Schreib an erika (at) beispiel.de bitte.", "email"),
+    ("Ruf an unter 089 12 34 56 78 bitte.", "telefon"),
+    ("Ruf an unter +49 (0) 89 1234567 bitte.", "telefon"),
+    ("Mobil 0171-12 34 567 abends.", "telefon"),
+    ("Karte 4111 1111 1111 1111 hinterlegt.", "nummer"),
+    ("Steuer-ID: 12 345 678 901 liegt vor.", "nummer"),
+    ("Sie ist geb. 01.02.1980 und wohnt hier.", "persoenlich"),
+    ("Passwort: hunter2", "schluessel"),
+    ("Passwort: S!cher#99", "schluessel"),
+    ("PW: abc12345xyz", "schluessel"),
+    ("Kopf Authorization: Bearer abcdefgh12345", "schluessel"),
+    ("Sie wohnt im Musterweg 3 oben.", "anschrift"),
+    ("Termin beim Zahnarzt am Montag.", "persoenlich"),
+    ("Die Schufa hat geantwortet.", "persoenlich"),
+])
+def test_pruefung_erkennt_weitere_formen(text, grund):
+    assert grund in gruende(text, KEINE)
+
+
+@pytest.mark.parametrize("text", [
+    "Die Notiz darf hoechstens 12000 Zeichen haben.",
+    "Ollama lauscht auf Port 11434 Ollama-seitig, Puffer 65536 Bytes.",
+    "Der Dienst lauscht auf 127.0.0.1:3240 und localhost:3240, gebunden an 0.0.0.0.",
+    "Einstellungen stehen in .claude/settings.local.json und in .env.local.",
+    "Der Lauf begann bei 1766620800 und endete spaeter.",
+    "Die Kundennummer wird automatisch vergeben.",
+])
+def test_pruefung_laesst_technische_doku_durch(text):
+    assert gruende(text, KEINE) == []
+
+
+def test_pruefung_kopf_nur_am_anfang_und_mit_crlf():
+    hexwert = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"
+    assert gruende(f'---\r\ncommit: "{hexwert}"\r\n---\r\n\r\nQdrant speichert Vektoren.\r\n', KEINE) == []
+    assert gruende(f'---\ntitel: "x"\n---\n\nText davor.\n\ncommit: "{hexwert}"\n', KEINE) == ["zufallswert"]
+
+
+def test_pruefung_bleibt_schnell_bei_langen_zeichenketten():
+    start = time.monotonic()
+    gruende("a" * 12000 + " " + "-" * 12000, KEINE)
+    assert time.monotonic() - start < 1.0
+
+
+def test_aufnahme_prueft_auch_pfad_und_titel(wurzel, buch):
+    schreiben(wurzel, "Doku/Kunden/Mustermann Angebot.md", "# Angebot\n\nDas Angebot ist fertig." + FUELL + "\n")
+    schreiben(wurzel, "Doku/Zugang 10.0.0.7.md", "# Zugang\n\nDer Zugang steht." + FUELL + "\n")
+    g = FakeGedaechtnis()
+    aufnahme_runde(wurzel, DOKU, buch, g, frozenset({"mustermann"}))
+    assert set(g.dokumente) == {QDRANT, REDIS, SPACE}
+    assert dict(buch.gesperrte()) == {"Doku/Kunden/Mustermann Angebot.md": "name", "Doku/Zugang 10.0.0.7.md": "ip"}
+
+
+class Halbtot(FakeGedaechtnis):
+    """Nimmt auf, aber die Antwort kommt nicht an (Frist abgelaufen)."""
+
+    def aufnehmen(self, dokument, text, titel, zeit=None):
+        super().aufnehmen(dokument, text, titel, zeit)
+        if dokument in self.antwort_fehlt:
+            raise GedaechtnisGestoert("Frist")
+
+
+def test_aufnahme_unklarer_ausgang_wird_spaeter_geloescht(wurzel, buch):
+    g = Halbtot()
+    g.antwort_fehlt = {REDIS}
+    aufnahme_runde(wurzel, DOKU, buch, g, KEINE)
+    assert REDIS in g.dokumente and buch.eintraege()[REDIS].im_gedaechtnis      # vielleicht drin = drin
+    (wurzel / REDIS).unlink()
+    aufnahme_runde(wurzel, DOKU, buch, g, KEINE)
+    assert REDIS not in g.dokumente
+
+
+def test_aufnahme_ueberlebt_eine_ausnahme_in_einem_auftrag(wurzel, buch):
+    class Kaputt(FakeGedaechtnis):
+        def aufnehmen(self, dokument, text, titel, zeit=None):
+            if dokument == REDIS:
+                raise ValueError("unerwartet")
+            super().aufnehmen(dokument, text, titel, zeit)
+
+    g = Kaputt()
+    erg = aufnahme_runde(wurzel, DOKU, buch, g, KEINE)
+    assert erg["aufgenommen"] == 2 and erg["fehler"] == 1
+    assert buch.eintraege()[QDRANT].status == "aufgenommen" and buch.eintraege()[REDIS].status == "offen"
+
+
+def test_aufnahme_versucht_gescheiterte_notizen_nach_einem_tag_wieder(wurzel, buch):
+    g = FakeGedaechtnis(scheitert_an={REDIS})
+    for _ in range(3):
+        aufnahme_runde(wurzel, DOKU, buch, g, KEINE, jetzt=1000.0)
+    g.scheitert_an.clear()
+    aufnahme_runde(wurzel, DOKU, buch, g, KEINE, jetzt=1000.0 + 3600)
+    assert buch.eintraege()[REDIS].status == "fehler"
+    aufnahme_runde(wurzel, DOKU, buch, g, KEINE, jetzt=1000.0 + 90000)
+    assert buch.eintraege()[REDIS].status == "aufgenommen"
+
+
+def test_aufnahme_nur_geaenderte_kopfzeile_kostet_nichts(wurzel, buch):
+    kopf = '---\ncommit: "{}"\n---\n\n# Dienst\n\nDer Dienst laeuft.' + FUELL + "\n"
+    schreiben(wurzel, "Doku/Dienst.md", kopf.format("a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"))
+    g = FakeGedaechtnis()
+    aufnahme_runde(wurzel, DOKU, buch, g, KEINE)
+    g.aufrufe.clear()
+    schreiben(wurzel, "Doku/Dienst.md", kopf.format("b1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0"))
+    aufnahme_runde(wurzel, DOKU, buch, g, KEINE)
+    assert [a for a in g.aufrufe if a[0] != "gesund"] == []
+
+
+def test_aufnahme_loescht_nicht_massenhaft(wurzel, buch):
+    for n in range(20):
+        schreiben(wurzel, f"Doku/Viele/N{n}.md", f"# N{n}\n\nNotiz Nummer {n} beschreibt einen Dienst." + FUELL + "\n")
+    g = FakeGedaechtnis()
+    aufnahme_runde(wurzel, DOKU, buch, g, KEINE)
+    erg = aufnahme_runde(wurzel, ("Doku/Spaces/",), buch, g, KEINE)
+    assert erg["loeschen_ausgesetzt"] and erg["geloescht"] == 0 and len(g.dokumente) == 23
+    erg = aufnahme_runde(wurzel, ("Doku/Spaces/",), buch, g, KEINE, loesch_schutz=False)
+    assert erg["geloescht"] == 22 and set(g.dokumente) == {SPACE}
+
+
+def test_aufnahme_ersetzt_immer_durch_loeschen_und_aufnehmen(wurzel, buch):
+    g = FakeGedaechtnis()
+    aufnahme_runde(wurzel, ("Doku/Spaces/",), buch, g, KEINE)
+    assert [a for a in g.aufrufe if a[0] != "gesund"] == [("loeschen", SPACE), ("aufnehmen", SPACE)]
+
+
+def test_aufnahme_notiz_mit_nfd_namen(wurzel, buch):
+    nfd = unicodedata.normalize("NFD", "Über.md")
+    schreiben(wurzel, "Doku/" + nfd, "# Ueber\n\nUeber den Dienst." + FUELL + "\n")
+    if not (wurzel / "Doku" / nfd).exists() or (wurzel / "Doku" / unicodedata.normalize("NFC", nfd)).exists():
+        pytest.skip("Dateisystem gleicht Schreibweisen an")
+    g = FakeGedaechtnis()
+    aufnahme_runde(wurzel, DOKU, buch, g, KEINE)
+    assert unicodedata.normalize("NFC", "Doku/Über.md") in g.dokumente
+
+
+def test_freigabe_verweis_mit_nfd_namen_und_auf_versteckten_ordner(wurzel):
+    schreiben(wurzel, "Doku/.versteckt/Intern.md", "# Intern\n\nNur intern." + FUELL + "\n")
+    try:
+        (wurzel / "Doku" / unicodedata.normalize("NFD", "Über.md")).symlink_to(wurzel / KUNDE)
+        (wurzel / "Doku" / "Versteckt.md").symlink_to(wurzel / "Doku" / ".versteckt" / "Intern.md")
+    except OSError:
+        pytest.skip("hier lassen sich keine Verweise anlegen")
+    frei = freigegebene(wurzel, bestand_scannen(wurzel), DOKU)
+    assert frei == {QDRANT, REDIS, SPACE}
+
+
+def test_freigabe_ordner_in_nfd():
+    assert ordner_liste(unicodedata.normalize("NFD", "Über uns/")) == (unicodedata.normalize("NFC", "Über uns/"),)
+
+
+class _Wirt(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"status": "healthy"}')
+
+    def log_message(self, *_):
+        pass
+
+
+def test_hindsight_umgeht_einen_proxy_aus_der_umgebung(monkeypatch):
+    wirt = http.server.HTTPServer(("127.0.0.1", 0), _Wirt)
+    threading.Thread(target=wirt.serve_forever, daemon=True).start()
+    try:
+        for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+            monkeypatch.setenv(name, "http://127.0.0.1:9")
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        assert HindsightGedaechtnis(f"http://127.0.0.1:{wirt.server_address[1]}").gesund() is True
+    finally:
+        wirt.shutdown()
+        wirt.server_close()
+
+
+def test_hindsight_gesund_und_adresse_genau():
+    assert HindsightGedaechtnis("http://127.0.0.1:1", oeffnen=Oeffner([_Antwort({"status": "unhealthy"})])).gesund() is False
+    for url in ("http://127.0.0.1:8888/pfad", "http://127.0.0.1:8888?x=1", "http://nutzer@127.0.0.1:8888"):
+        with pytest.raises(ValueError):
+            HindsightGedaechtnis(url)
+
+
+def test_hindsight_pausiert_den_abruf_nach_einer_stoerung():
+    o = Oeffner([urllib.error.URLError("zu"), _Antwort({"results": []})])
+    uhr = [100.0]
+    g = HindsightGedaechtnis("http://127.0.0.1:1", oeffnen=o, uhr=lambda: uhr[0])
+    with pytest.raises(GedaechtnisGestoert):
+        g.abrufen("frage")
+    with pytest.raises(GedaechtnisGestoert):
+        g.abrufen("frage")                                     # in der Pause: gar keine Anfrage
+    assert len(o.anfragen) == 1
+    uhr[0] += 61
+    assert g.abrufen("frage") == [] and len(o.anfragen) == 2
+
+
+def test_dienst_startet_auch_ohne_sperrliste_aber_ohne_aufnahme(tmp_path, wurzel, caplog):
+    g = FakeGedaechtnis()
+    e = einstellungen_laden(_env(tmp_path, wurzel, ERINNERN_ORDNER="Doku/"))
+    faden = baue_aufnahme(e, g)
+    try:
+        assert faden is not None and faden.runde() is None and g.dokumente == {}
+        assert any("SPERRLISTE_DATEI" in r.getMessage() for r in caplog.records)
+    finally:
+        faden.buch.close()
+
+
+def test_hindsight_loeschen_unterscheidet_fehlendes_dokument_von_fehlender_route():
+    def fehlt(koerper):
+        return urllib.error.HTTPError("u", 404, "fehlt", {}, io.BytesIO(koerper))
+
+    g = HindsightGedaechtnis("http://127.0.0.1:1", oeffnen=Oeffner([fehlt(b'{"detail":"Document not found"}')]))
+    g.loeschen(QDRANT)                                         # so antwortet Hindsight 1.4.1: schon weg = gut
+    for koerper in (b'{"detail":"Not Found"}', b"", b"<html>404</html>"):
+        g = HindsightGedaechtnis("http://127.0.0.1:1", oeffnen=Oeffner([fehlt(koerper)]))
+        with pytest.raises(GedaechtnisGestoert):               # die Adresse gibt es nicht: NICHT geloescht
+            g.loeschen(QDRANT)
+
+
+@pytest.mark.parametrize("text", [
+    "Diagnose im Container: zuerst die Logs lesen.",
+    "Der Filter schwärzt Namen im Log und schwärzte frueher auch Pfade.",
+    "Technische Schulden bauen wir im naechsten Schritt ab.",
+])
+def test_pruefung_schlagworte_treffen_keine_technik(text):
+    assert gruende(text, KEINE) == []
+
+
+@pytest.mark.parametrize("text", [
+    "Termin beim Hausarzt am Montag.",
+    "Die Ärztin hat angerufen.",
+    "Die Schulden bei der Bank sind getilgt.",
+])
+def test_pruefung_schlagworte_treffen_persoenliches(text):
+    assert gruende(text, KEINE) == ["persoenlich"]

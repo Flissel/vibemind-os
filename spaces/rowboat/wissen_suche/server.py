@@ -23,7 +23,7 @@ from .fakten import Gedaechtnis, HindsightGedaechtnis
 from .index import WissensIndex
 from .indexer import Indexer
 from .lokal import ModellFehlt, Nachsortierer, OnnxEinbetter, OnnxNachsortierer
-from .pruefung import sperrliste_laden
+from .pruefung import SperrlisteFehlt, sperrliste_laden
 from .suche import wissen_stand, wissen_suchen
 
 log = logging.getLogger(__name__)
@@ -136,12 +136,17 @@ def baue_gedaechtnis(e: Einstellungen) -> Gedaechtnis | None:
 def baue_aufnahme(e: Einstellungen, gedaechtnis: Gedaechtnis | None) -> Aufnahme | None:
     """Der Faden fuer die Aufnahme, falls Gedaechtnis und Freigabe gesetzt sind und der Abstand > 0 ist.
 
-    Fehlt die Sperrliste, endet der Start (``SperrlisteFehlt``): ohne sie gingen Namen ungeprueft hinaus.
+    Fehlt die Sperrliste, startet der Dienst trotzdem (Suche und Abruf laufen), aber jede Runde der
+    Aufnahme setzt mit einer Fehlermeldung aus: ohne Sperrliste gingen Namen ungeprueft hinaus.
     """
     ordner = ordner_liste(e.erinnern_ordner)
     if gedaechtnis is None or not ordner or e.aufnahme_abstand_s <= 0:
         return None
-    sperrliste_laden(e.sperrliste_datei)
+    try:
+        if not sperrliste_laden(e.sperrliste_datei):
+            log.warning("Aufnahme: die Sperrliste %s ist leer - Namen werden nicht erkannt", e.sperrliste_datei)
+    except SperrlisteFehlt as exc:
+        log.error("Aufnahme setzt aus, bis die Sperrliste da ist: %s", exc)
     return Aufnahme(Path(e.wissen_ordner), ordner, AufnahmeBuch(buch_datei(e.index_datei)), gedaechtnis,
                     e.sperrliste_datei, e.aufnahme_abstand_s, e.aufnahme_hoechstens, e.aufnahme_parallel)
 
