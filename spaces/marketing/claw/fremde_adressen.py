@@ -28,9 +28,10 @@ _MD_ZIEL = re.compile(r"\]\(\s*<?([^)\s>]*)")
 _NACKT = re.compile(rf"(?<![\w.@/-])((?:[\w-]+\.)+[\w-]+)((?::\d+)?(?:[/?#]{_ZEICHEN}*)?)")
 # Namen mit Punkt, die wie ein Host aussehen; Abkuerzungen ("Co.KG")
 AUSNAHMEN = frozenset({"asp.net", "vb.net", "ado.net", "co.kg", "z.b.", "u.a.", "d.h."})
-# Dateiendungen, die zugleich Endungen sind: als Dateiname nur ohne Port und Rest. Bewusst NICHT darunter: zip und
-# mov (beliebte Taeuschung), ai, pl, so, cc (viele echte Adressen).
+# Einzelne Dateinamen (genau ein Name vor der Endung, ohne Port und Rest). zip und mov nur mit Unterstrich im Namen:
+# so einen Namen vergibt keine Stelle als Adresse ("mein_bericht.zip"), "daten.zip" bleibt eine Adresse.
 DATEI_ENDUNGEN = frozenset({"md", "py", "rs", "sh", "java"})
+DATEI_ENDUNGEN_MIT_UNTERSTRICH = frozenset({"zip", "mov"})
 _VERSION = re.compile(r"v?\d+(?:\.\d+)+(?:\.[a-z][\w-]*)?", re.IGNORECASE)    # 2.1.0, v3.2.final
 _RAND = ".,;:!?)]}"
 
@@ -97,19 +98,20 @@ def _erlaubt(adresse: str, eigen: tuple[str, str, int, str] | None) -> bool:
 
 
 def _nackter_host(host: str, rest: str) -> bool:
-    """Ist das Wort mit Punkt ein Host? Mit Port oder Rest (/, ?, #) genuegt eine Endung aus Buchstaben, ohne nur
-    eine bekannte Endung. Keine Hosts: Stufen mit _ oder Bindestrich am Rand, Namen auf .js, Ausnahmen, Versionen,
-    Dateinamen mit einer der DATEI_ENDUNGEN (nur ohne Port und Rest)."""
+    """Ist das Wort mit Punkt ein Host? "_" und "-" am Rand des Wortes fallen weg, im Wort sind sie Host-Zeichen
+    (Haertung 3/2). Mit Port oder Rest (/, ?, #) genuegt eine Endung aus Buchstaben, ohne nur eine bekannte Endung.
+    Keine Hosts: Namen auf .js, Ausnahmen, Versionen, einzelne Dateinamen (nur ohne Port und Rest)."""
+    host = host.strip("_-")
     stufen = host.split(".")
-    endung = stufen[-1]
-    if any(not s or "_" in s or s.startswith("-") or s.endswith("-") for s in stufen):
+    endung, klein = stufen[-1].lower(), host.lower()
+    if len(stufen) < 2:
         return False
-    klein = host.lower()
     if klein in AUSNAHMEN or klein.endswith(".js") or _VERSION.fullmatch(host):
         return False
     if rest:
         return ist_endung(endung) or bool(re.fullmatch(r"[^\W\d_]{2,}|xn--[a-z0-9-]+", endung, re.IGNORECASE))
-    if endung.lower() in DATEI_ENDUNGEN:
+    if len(stufen) == 2 and (endung in DATEI_ENDUNGEN or (endung in DATEI_ENDUNGEN_MIT_UNTERSTRICH
+                                                          and "_" in stufen[0])):
         return False
     # Haertung 2/1: die Schreibweise der Endung ist keine Ausnahme ("fremd.Com"); "es.Info" trennt der Arbeiter
     return ist_endung(endung)
@@ -171,7 +173,7 @@ def fremd(text: str, link: str = "") -> bool:
             return True
         rest = muster.sub(" ", rest)
     for m in _NACKT.finditer(rest):
-        host, schwanz = m.group(1), m.group(2).rstrip(_RAND)
+        host, schwanz = m.group(1).strip("_-"), m.group(2).rstrip(_RAND)
         gleich = eigen is not None and _zerlegen(host) is not None and _zerlegen(host)[1] == eigen[1]
         # ungekuerzt auf Punkt-Segmente pruefen: das Satzzeichen-Kuerzen machte aus "/a/.." sonst "/a"
         if (gleich or _nackter_host(host, schwanz)) and (anders(host + schwanz) or _unsicher(host + m.group(2))):

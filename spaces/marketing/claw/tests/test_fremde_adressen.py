@@ -161,3 +161,20 @@ def test_punkt_segmente_und_rueckstrich_sind_fremd(pfad):
     for vorne in ("https://example.invalid", "example.invalid", "//example.invalid"):
         assert fa.fremd(f"Mehr: {vorne}{pfad} lesen", MARKE) is True, vorne + pfad
     assert fa.fremd(f"Mehr: https://example.invalid{pfad}", "https://example.invalid") is True
+
+
+# ---------------------------------------------------------------- Haertung 3/2: Unterstrich und Bindestrich am Rand
+
+@pytest.mark.parametrize("text", [
+    "Mehr: _fremd.com", "Mehr: fremd.com_", "Mehr: -fremd.com-", "Mehr: __fremd.com/x", "Mehr: a_b.fremd.com",
+    "Mehr: a_b.fremd.com/x", "Mehr: mein_bericht.zip/x", "Mehr: mein_bericht.zip:8080", "Mehr: mein_bericht.zip?x",
+    "Mehr: mein_bericht.zip#x", "Mehr: a.mein_bericht.zip", "Mehr: notes.md/x", "Mehr: a.notes.md",
+])
+def test_rand_zeichen_sind_kein_beweis_gegen_einen_host(text):
+    assert fa.fremd(text, MARKE) is True
+
+
+@pytest.mark.parametrize("text", ["Der Bericht liegt unter mein_bericht.zip im Teamordner.", "Siehe README.md.",
+                                  "Lies setup.py und main.rs, dann build.sh."])
+def test_einzelne_dateinamen_mit_gelisteter_endung_bleiben(text):
+    assert fa.fremd(text, MARKE) is False
