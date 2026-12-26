@@ -19,7 +19,7 @@ sys.path.insert(0, str(ORDNER))
 import vorbilder_ablage  # noqa: E402
 from vorbilder_ablage import (  # noqa: E402
     ABGELEHNT, AUSGEWAEHLT, ERKLAERVIDEO, FORMATE, OFFEN, REEL, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Ablage,
-    AblageFehler, Suchstand, brauchbar, reihum)
+    VORSATZ_ERKLAER, AblageFehler, Suchstand, brauchbar, reihum)
 from vorbilder_themen import Suchsatz  # noqa: E402
 from vorbilder_youtube import Video  # noqa: E402
 
@@ -285,6 +285,33 @@ def test_aelteste_zuerst(ablage: Ablage):
     ablage.zaehle_suche(*spaet, JETZT)
     ablage.zaehle_suche(*frueh, JETZT - timedelta(hours=10))
     assert ablage.aelteste_zuerst([spaet, nie[0], frueh, nie[1]]) == [*nie, frueh, spaet]
+
+
+def test_zaehlung_je_klasse(ablage: Ablage):
+    """Zuletzt gesucht je Satz und Klasse; die Tagesmenge zaehlt beide zusammen."""
+    satz = Suchsatz(SATZ, "de")
+    ablage.zaehle_suche("radhaus", satz, JETZT)
+    ablage.zaehle_suche("radhaus", satz, JETZT + timedelta(minutes=1), ERKLAERVIDEO)
+    assert ablage.laeufe["gesucht"] == {"radhaus": {"de:Rad im Winter": "2026-12-22T06:00:00Z",
+                                                    "*erklaer:de:Rad im Winter": "2026-12-22T06:01:00Z"}}
+    assert ablage.suchaufrufe_frei(JETZT) == 78 and VORSATZ_ERKLAER == "*erklaer:"
+
+
+def test_aelteste_zuerst_je_klasse(ablage: Ablage):
+    """Die zweite Klasse hat ihre eigene Reihenfolge; ein Kurzvideo-Satz zaehlt dort als nie gesucht."""
+    kette, winter = ("radhaus", Suchsatz("Kette", "de")), ("radhaus", Suchsatz(SATZ, "de"))
+    ablage.zaehle_suche(*kette, JETZT)
+    ablage.zaehle_suche(*winter, JETZT - timedelta(hours=1))
+    ablage.zaehle_suche(*winter, JETZT, ERKLAERVIDEO)
+    assert ablage.aelteste_zuerst([kette, winter]) == [winter, kette]
+    assert ablage.aelteste_zuerst([winter, kette], ERKLAERVIDEO) == [kette, winter]
+
+
+def test_vorsatz_ist_kein_suchsatz():
+    """Ein Satz aus dem Profil beginnt nie mit dem Vorsatz; so bleiben die Schluessel eindeutig."""
+    from vorbilder_themen import themen_lesen
+    themen = themen_lesen("## Themen\n- *erklaer: Kette\n* *erklaer:x\n-*-erklaer:y\nen: *erklaer:z\n")
+    assert themen.saetze and not any(s.satz.startswith(VORSATZ_ERKLAER[0]) for s in themen.saetze)
 
 
 # --- Sperre und Auffrischen ------------------------------------------------------------------------------------

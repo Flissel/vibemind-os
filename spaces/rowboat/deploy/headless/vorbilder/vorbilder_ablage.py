@@ -31,6 +31,8 @@ from vorbilder_youtube import Video
 FASSUNG = 2                                          # 1: vor der zweiten Klasse, wird beim Laden umgestellt
 REEL, ERKLAERVIDEO = "reel", "erklaervideo"          # die zwei Klassen der Suche, so auch in der Auswahldatei
 FORMATE = (REEL, ERKLAERVIDEO)
+VORSATZ_ERKLAER = "*erklaer:"                        # vor dem Schluessel eines Satzes der zweiten Klasse; kein Suchsatz
+                                                     # beginnt mit "*", kein Schluessel der Kurzvideos ohne "de:"/"en:"
 SEKUNDEN = {REEL: (10, 180), ERKLAERVIDEO: (240, 900)}                   # je Klasse, beide Grenzen gehoeren dazu
 AUFRUFE_MIN = {"de": 5_000, "en": 20_000}            # je Sprache des Suchsatzes, fuer beide Klassen
 TONSPUREN = {REEL: frozenset({"de", "en", "zxx"}),   # zxx: ohne Sprache
@@ -304,14 +306,16 @@ class Ablage:
     def suchaufrufe_frei(self, jetzt: datetime) -> int:
         return max(0, SUCHAUFRUFE_MAX - self._suchaufrufe(jetzt))
 
-    def zaehle_suche(self, marke: str, satz: Suchsatz, jetzt: datetime) -> None:
+    def zaehle_suche(self, marke: str, satz: Suchsatz, jetzt: datetime, format: str = REEL) -> None:
+        """Ein Suchaufruf mehr fuer den Tag (beide Klassen zusammen), dazu "zuletzt gesucht" je Satz und Klasse."""
         self.laeufe["suchaufrufe"] = {"tag": _pazifiktag(jetzt), "zahl": self._suchaufrufe(jetzt) + 1}
-        self.laeufe["gesucht"].setdefault(marke, {})[_satzname(satz)] = utc(jetzt)
+        self.laeufe["gesucht"].setdefault(marke, {})[_satzname(satz, format)] = utc(jetzt)
 
-    def aelteste_zuerst(self, marke_saetze: list[tuple[str, Suchsatz]]) -> list[tuple[str, Suchsatz]]:
-        """Nie gesuchte Saetze zuerst, dann nach letztem Zeitpunkt; sonst bleibt die Reihenfolge."""
+    def aelteste_zuerst(self, marke_saetze: list[tuple[str, Suchsatz]],
+                        format: str = REEL) -> list[tuple[str, Suchsatz]]:
+        """Nie gesuchte Saetze zuerst, dann nach letztem Zeitpunkt in dieser Klasse; sonst bleibt die Reihenfolge."""
         gesucht = self.laeufe["gesucht"]
-        return sorted(marke_saetze, key=lambda paar: gesucht.get(paar[0], {}).get(_satzname(paar[1]), ""))
+        return sorted(marke_saetze, key=lambda paar: gesucht.get(paar[0], {}).get(_satzname(paar[1], format), ""))
 
     def _suchaufrufe(self, jetzt: datetime) -> int:
         stand = self.laeufe["suchaufrufe"]
@@ -352,8 +356,8 @@ def _nur_kennung(fund: Fund, stand: str) -> None:
     fund.thema = fund.grund = fund.abgerufen_am = ""
 
 
-def _satzname(satz: Suchsatz) -> str:
-    return f"{satz.sprache}:{satz.satz}"
+def _satzname(satz: Suchsatz, format: str = REEL) -> str:
+    return f"{VORSATZ_ERKLAER if format == ERKLAERVIDEO else ''}{satz.sprache}:{satz.satz}"
 
 
 def _pazifiktag(zeit: datetime) -> str:
