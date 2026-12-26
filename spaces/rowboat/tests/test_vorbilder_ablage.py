@@ -18,8 +18,8 @@ sys.path.insert(0, str(ORDNER))
 
 import vorbilder_ablage  # noqa: E402
 from vorbilder_ablage import (  # noqa: E402
-    ABGELEHNT, AUSGEWAEHLT, OFFEN, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Ablage, AblageFehler, Suchstand,
-    brauchbar, reihum)
+    ABGELEHNT, AUSGEWAEHLT, ERKLAERVIDEO, FORMATE, OFFEN, REEL, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Ablage,
+    AblageFehler, Suchstand, brauchbar, reihum)
 from vorbilder_themen import Suchsatz  # noqa: E402
 from vorbilder_youtube import Video  # noqa: E402
 
@@ -67,6 +67,28 @@ def vorschlagen(a: Ablage, marke: str, *kennungen: str, jetzt: datetime = JETZT)
     ({"tonspur": "de-AT"}, "en", True), ({"tonspur": None}, "de", True), ({"tonspur": "zxx"}, "de", True)])
 def test_brauchbar(abw, sprache, ok):
     assert brauchbar(video(**abw), sprache) is ok
+    assert brauchbar(video(**abw), sprache, REEL) is ok
+
+
+QUER = {"breite": 720, "hoehe": 405, "sekunden": 600}
+
+
+@pytest.mark.parametrize("abw,sprache,ok", [
+    ({}, "de", True), ({"breite": 405, "hoehe": 720}, "de", False), ({"breite": 720, "hoehe": 720}, "de", False),
+    ({"sekunden": 239}, "de", False), ({"sekunden": 240}, "de", True), ({"sekunden": 900}, "de", True),
+    ({"sekunden": 901}, "de", False), ({"sekunden": 45}, "de", False), ({"aufrufe": 4999}, "de", False),
+    ({"aufrufe": 5000}, "de", True), ({"aufrufe": 5000}, "en", False), ({"aufrufe": 20000}, "en", True),
+    ({"aufrufe": None}, "de", False), ({"oeffentlich": False}, "de", False), ({"tonspur": "zxx"}, "de", False),
+    ({"tonspur": "ZXX"}, "de", False), ({"tonspur": None}, "de", True), ({"tonspur": "de-AT"}, "en", True),
+    ({"tonspur": "en-IN"}, "de", True), ({"tonspur": "hi"}, "de", False)])
+def test_brauchbar_erklaervideo(abw, sprache, ok):
+    """Querformat von 240 bis 900 s, Tonspur de oder en; ohne Angabe zur Tonspur urteilt der Agent."""
+    assert brauchbar(video(**{**QUER, **abw}), sprache, ERKLAERVIDEO) is ok
+
+
+def test_kurzvideo_ist_kein_erklaervideo():
+    assert not brauchbar(video(), "de", ERKLAERVIDEO) and not brauchbar(video(**QUER), "de", REEL)
+    assert FORMATE == (REEL, ERKLAERVIDEO) == ("reel", "erklaervideo")
 
 
 def test_reihum_laesst_keinen_satz_verdraengen():

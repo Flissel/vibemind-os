@@ -25,9 +25,12 @@ from vorbilder_themen import Suchsatz
 from vorbilder_youtube import Video
 
 FASSUNG = 1
-SEKUNDEN_MIN, SEKUNDEN_MAX = 10, 180
-AUFRUFE_MIN = {"de": 5_000, "en": 20_000}            # je Sprache des Suchsatzes
-TONSPUREN = frozenset({"de", "en", "zxx"})           # zxx: ohne Sprache
+REEL, ERKLAERVIDEO = "reel", "erklaervideo"          # die zwei Klassen der Suche, so auch in der Auswahldatei
+FORMATE = (REEL, ERKLAERVIDEO)
+SEKUNDEN = {REEL: (10, 180), ERKLAERVIDEO: (240, 900)}                   # je Klasse, beide Grenzen gehoeren dazu
+AUFRUFE_MIN = {"de": 5_000, "en": 20_000}            # je Sprache des Suchsatzes, fuer beide Klassen
+TONSPUREN = {REEL: frozenset({"de", "en", "zxx"}),   # zxx: ohne Sprache
+             ERKLAERVIDEO: frozenset({"de", "en"})}  # ohne Sprache scheitert das Messen
 JA_MAX = 3                                           # je Marke und Lauf
 GRUND_MAX = 200
 VORSCHLAEGE_MAX = 20
@@ -80,14 +83,17 @@ class AblageFehler(Exception):
 
 # --- Kandidaten -----------------------------------------------------------------------------------------------
 
-def brauchbar(v: Video, sprache: str) -> bool:
-    """Oeffentliches Hochformat in Laenge und Aufrufen; ``sprache`` ist die des Suchsatzes, nicht die des Videos.
+def brauchbar(v: Video, sprache: str, format: str = REEL) -> bool:
+    """Oeffentlich, in Laenge, Bildlage und Aufrufen der Klasse; ``sprache`` ist die des Suchsatzes, nicht die des Videos.
 
-    Eine fehlende Angabe zur Tonspur laesst das Video durch, darueber urteilt der Agent.
+    Kurzvideos sind hochkant, Erklaervideos quer. Eine fehlende Angabe zur Tonspur laesst das Video durch, darueber
+    urteilt der Agent.
     """
-    return (v.oeffentlich and v.breite < v.hoehe and SEKUNDEN_MIN <= v.sekunden <= SEKUNDEN_MAX
+    kuerzeste, laengste = SEKUNDEN[format]
+    lage = v.breite < v.hoehe if format == REEL else v.breite > v.hoehe
+    return (v.oeffentlich and lage and kuerzeste <= v.sekunden <= laengste
             and v.aufrufe is not None and v.aufrufe >= AUFRUFE_MIN[sprache]
-            and (v.tonspur is None or v.tonspur.lower().split("-")[0] in TONSPUREN))
+            and (v.tonspur is None or v.tonspur.lower().split("-")[0] in TONSPUREN[format]))
 
 
 def reihum(je_satz: list[list[Video]], grenze: int = 10) -> list[Video]:
