@@ -12,7 +12,8 @@ RECHTE = ("Fremdes Video, vom Betreiber als Vorbild ausgewählt; nur zum Vermess
 HERKUNFT_SATZ = "Übernommen ist die Machart, nicht der Inhalt."
 NEU_VERSUCHEN = "Neu versuchen: im Chat zurücknehmen und neu auswählen."
 
-FORMAT = "reel"                       # Stufe 1 uebernimmt nur Reels; erklaervideo kommt mit Stufe 2
+REEL, ERKLAERVIDEO = "reel", "erklaervideo"
+FORMATE = (REEL, ERKLAERVIDEO)        # reel ergibt eine Bauanleitung (6a), erklaervideo einen Skill-Entwurf (6b)
 AUSWAHL_MAX_BYTES = 64 * 1024
 WUNSCH_MAX = 500                      # wie WUNSCH_MAX im Vorbilder-Dienst
 TAG_MAX = 3                           # begonnene Ladevorgaenge je Kalendertag und Rechner

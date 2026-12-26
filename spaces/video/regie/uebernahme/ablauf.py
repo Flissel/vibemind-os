@@ -51,11 +51,14 @@ from spaces.video.regie.katalog.holer import (
 from spaces.video.regie.katalog.messen import MESSUNG, TRANSKRIPT, MessFehler, gemessen_lesen
 from spaces.video.regie.katalog.messen import messen as katalog_messen
 from spaces.video.regie.skills.ablage import ablage as ablage_aus_umgebung
-from spaces.video.regie.skills.ablage import katalog_ordner
-from spaces.video.regie.skills.grenzen import KUERZEL
+from spaces.video.regie.skills.ablage import katalog_ordner, skills_ordner
+from spaces.video.regie.skills.annahme import Entwurf, entwurf_annehmen, entwurf_pruefen
+from spaces.video.regie.skills.freigabe import freigaben_lesen
+from spaces.video.regie.skills.grenzen import ALLGEMEIN, KUERZEL
 
-from . import cli_messung, modell
+from . import cli_messung, eigentum, modell, skill_anfrage
 from .anleitung import SATZ_LIEGT_SCHON, AnleitungLiegtSchon, bauen, dateiname, pruefen, schreiben
+from .antwort import zerlegen
 from .auswahl import FEHLT, GUT, OFFEN, UEBERNOMMEN, Auswahl, Liegen, auswahlen, eine_lesen, stand_setzen
 from .grenzen import (
     ABWEISUNGEN_MAX,
@@ -63,14 +66,14 @@ from .grenzen import (
     ANFRAGEN_MAX,
     ANSEHEN_MAX,
     AUFBEWAHRUNG_TAGE,
-    FORMAT,
+    ERKLAERVIDEO,
     KURZNAME,
     RECHTE,
     SPEICHER_MIN_GB,
     TAG_MAX,
     VERSUCHE_MAX,
 )
-from .kontaktbogen import KontaktbogenFehler, boegen_bauen
+from .kontaktbogen import KACHEL_HOCH, KACHEL_QUER, KontaktbogenFehler, boegen_bauen
 from .laura_lauf import PYTHON_VARIABLE, LauraLauf, LauraStartFehler, verwaist_beenden
 from .notiz import NOTIZ, Zeile, notiz_schreiben
 from .wissen import WissenUnsicher, im_wissen, umweg
@@ -127,6 +130,19 @@ SATZ_FEHLT_GERADE = "Die Auswahl-Datei fehlt gerade; die Übernahme wartet."
 ZURUECK_ZEIGEN_TAGE = 7                  # so lange zeigt die Stand-Notiz eine zurueckgenommene Auswahl
 SATZ_ANFRAGEN = f"Die Grenze von {ANFRAGEN_MAX} Modell-Anfragen für diese Auswahl ist erreicht."
 SATZ_ABWEISUNGEN = f"Die Tür hat {ABWEISUNGEN_MAX}-mal wegen der Tagesgrenze abgewiesen."
+# Stufe 2: Skill-Entwurf eines Erklaervideos (Schritt 6b)
+SATZ_NAME_LANG = ("Der Name des Skill-Entwurfs wäre länger, als die Regie erlaubt (die Nummer hat zu viele Stellen); "
+                  "geladen wird nichts.")
+SATZ_FREIGEGEBEN = "Ein Skill dieses Namens ist freigegeben; die Übernahme ändert ihn nicht."
+SATZ_ORDNER_FREMD = ("Unter dem Namen des Skill-Entwurfs liegt ein Ordner, der nicht der eigene unveränderte Entwurf "
+                     "ist; nichts angefasst.")
+SATZ_REGIE_UNLESBAR = ("Die Ablage der Regie, ihr Ordner der Skills oder ihr Freigabe-Register ist gerade nicht "
+                       "lesbar; die Übernahme wartet.")
+SATZ_KATALOG_WARTET = "Der Eintrag des Vorbilds im Katalog ist gerade nicht lesbar; die Übernahme wartet."
+SATZ_ZWEIMAL_SKILL = ("Der Skill-Entwurf hat die Prüfung zweimal nicht bestanden; im Ordner der Skills liegt nichts, "
+                      "die Antworten liegen in den Fassungen.")
+SATZ_SCHREIBEN = ("Der geprüfte Skill-Entwurf ließ sich gerade nicht ablegen; der nächste Durchgang legt dieselbe "
+                  "Antwort ab.")
 
 
 def _satz(fehler: BaseException) -> str:
@@ -449,6 +465,7 @@ class _Lauf:
         self.s = auswahl.schluessel
         self._notiz = notiz
         self.fassung: Path | None = None
+        self._ordner: Path | None = None                 # Katalog-Eintrag, sobald angesehen wird
         if not isinstance(zustand.eintrag(self.s).get("begonnen"), str):   # Nachpruefung B: einmal, nie erneuert
             zustand.setzen(self.s, begonnen=werkzeuge.jetzt().isoformat())
 
@@ -517,10 +534,125 @@ class _Lauf:
         satz = self.w.cli_messen()
         return self._wartet(satz, melden=True) if satz else None
 
+    # Stufe 2: Skill-Entwurf ---------------------------------------------------------------------
+
+    @property
+    def _skill(self) -> bool:
+        return self.a.format == ERKLAERVIDEO
+
+    def _eigene_skills(self) -> dict[str, object]:
+        """Alle Eintraege ``skill`` im Zustand (Schluessel der Auswahl -> Eintrag); Eigentum steht nur hier."""
+        return {schluessel: eintrag["skill"] for schluessel, eintrag in self.zustand.eintraege().items()
+                if "skill" in eintrag}
+
+    def _skill_vorpruefen(self) -> str | None:
+        """Schritt 1 der Stufe 2, was nicht am Modell liegt (ohne den Katalog-Eintrag): Name, Ablage, Ordner der
+        Skills, Freigabe-Register, Ordner des Namens. ``None``, wenn es weitergeht; sonst ``wartet`` (nicht lesbar,
+        kein Versuch) oder ``gescheitert`` (Name zu lang, freigegeben, Ordner nicht der eigene unveraenderte
+        Entwurf). In keinem Fall geht eine Anfrage hinaus oder wird etwas angefasst."""
+        name = eigentum.skill_name(self.a.marke, self.a.nummer)
+        if name is None:
+            return self._gescheitert(SATZ_NAME_LANG)
+        skills = skills_ordner(self.e.ablage)
+        try:
+            if umweg(self.e.ablage) or not self.e.ablage.is_dir():
+                return self._wartet(SATZ_REGIE_UNLESBAR)
+            if os.path.lexists(skills) and (umweg(skills) or not skills.is_dir()):
+                return self._wartet(SATZ_REGIE_UNLESBAR)
+            register = freigaben_lesen(self.e.ablage)
+        except Exception as fehler:                      # FreigabeFehler, OSError: nicht lesbar heisst warten
+            LOG.warning("%s: %s", self.a.anzeige, _grund(fehler))
+            return self._wartet(SATZ_REGIE_UNLESBAR)
+        if name in register:
+            return self._gescheitert(SATZ_FREIGEGEBEN)
+        stand, _ = eigentum.ordner_stand(skills / name, self._eigene_skills())
+        if stand == eigentum.UNLESBAR:
+            return self._wartet(SATZ_REGIE_UNLESBAR)
+        if stand == eigentum.FREMD:
+            return self._gescheitert(SATZ_ORDNER_FREMD)
+        return None
+
+    def _skill_frueh(self) -> str | None:
+        """Frueh-Ausstieg der Stufe 2: Der Zustand dieser Auswahl kennt den Entwurf, und der Ordner liegt unveraendert
+        da (angenommen, oder der Arbeiter starb nach dem Schreiben): nur noch Schritt 7. Sonst die Vorpruefung."""
+        name = eigentum.skill_name(self.a.marke, self.a.nummer)
+        eigen = self.zustand.eintrag(self.s).get("skill")
+        if name is not None and eigentum.eintrag_gueltig(eigen) and isinstance(eigen, dict) and eigen["name"] == name:
+            stand, _ = eigentum.ordner_stand(skills_ordner(self.e.ablage) / name, {self.s: eigen})
+            if stand == eigentum.EIGEN:
+                versuche = _zahl(self.zustand.eintrag(self.s).get("ansehen"))
+                if versuche >= ANSEHEN_MAX:
+                    return self._gescheitert(SATZ_VERSUCHE)
+                self.zustand.setzen(self.s, ansehen=versuche + 1, skill={**eigen, "angenommen": True})
+                self._speichern()
+                try:
+                    return self._abschliessen()
+                except Exception as fehler:
+                    return self._ansehen_gescheitert(self._satz(fehler))
+        return self._skill_vorpruefen()
+
+    def _ansehen_zuruecknehmen(self) -> None:
+        """Der Versuch des Ansehens zaehlt nicht (es lag nicht an der Antwort)."""
+        self.zustand.setzen(self.s, ansehen=max(0, _zahl(self.zustand.eintrag(self.s).get("ansehen")) - 1))
+
+    def _antwort_pruefen(self, antwort: str, transkript: str, messung: dict) -> list[str]:
+        """Saetze der Pruefung (leer heisst bestanden); schreibt nichts. Die Saetze koennen Text des Modells tragen:
+        sie gehen nur an das Modell und in die Fassung."""
+        if not self._skill:
+            return pruefen(antwort, transkript)
+        entwurf, saetze = zerlegen(antwort)
+        if entwurf is None:
+            return saetze
+        name = eigentum.skill_name(self.a.marke, self.a.nummer) or ""
+        return entwurf_pruefen(entwurf, name=name, transkript=transkript, messung=messung)
+
+    def _anfrage(self, messung: dict, transkript: str, boegen: list[Path], saetze: list[str] | None) -> dict:
+        if not self._skill:
+            return modell.anfrage_bauen(messung=messung, transkript=transkript, wunsch=self.a.wunsch, boegen=boegen,
+                                        saetze=saetze)
+        return skill_anfrage.anfrage_bauen(name=eigentum.skill_name(self.a.marke, self.a.nummer) or "",
+                                           messung=messung, transkript=transkript, wunsch=self.a.wunsch,
+                                           boegen=boegen, saetze=saetze)
+
+    def _skill_schreiben(self, antwort: str) -> str:
+        """Schritte 3 und 4 der Stufe 2: erneut Eigentum und Register, dann Name, Pruefsumme und erwartete
+        ``herkunft.json`` in den Zustand, dann ``entwurf_annehmen`` (nie ``letzter_versuch``). Lehnt es ab, liegt
+        das nicht an der Antwort: „wartet“, kein Versuch verbraucht; die Saetze stehen nur in der Fassung."""
+        if (ende := self._skill_vorpruefen()) is not None:
+            if ende == WARTET:
+                self._ansehen_zuruecknehmen()
+            return ende
+        entwurf, _ = zerlegen(antwort)
+        name = eigentum.skill_name(self.a.marke, self.a.nummer)
+        assert entwurf is not None and name is not None and self._ordner is not None   # geprueft in Schritt 2
+        heute = self.w.jetzt().date()
+        self.zustand.setzen(self.s, skill=eigentum.eintrag_bauen(name, entwurf, self._ordner.name, heute))
+        self._speichern()                                # steht im Zustand, bevor geschrieben wird
+        annahme = entwurf_annehmen(entwurf, name=name, mandant=ALLGEMEIN, vorbild=self._ordner.name, heute=heute,
+                                   wurzel=self.e.ablage)
+        if not annahme.angenommen:
+            LOG.warning("%s: Skill-Entwurf nicht abgelegt (Saetze in der Fassung)", self.a.anzeige)
+            self._ergebnis(WARTET, SATZ_SCHREIBEN, " ".join("; ".join(annahme.fehler).split())[:2000])
+            self._ansehen_zuruecknehmen()
+            return self._wartet(SATZ_SCHREIBEN)
+        self.zustand.setzen(self.s, skill={**self.zustand.eintrag(self.s)["skill"], "angenommen": True})
+        self._speichern()
+        return self._abschliessen()
+
     # Schritte -------------------------------------------------------------------------------------
 
     def ausfuehren(self) -> str:
         ordner = _eintrag_ordner(self.e, self.zustand.eintrag(self.s).get("eintrag"))
+        if self._skill:
+            if (ende := self._skill_frueh()) is not None:
+                return ende
+            if not _gemessen(ordner):
+                ordner_oder_ende = self._laden_und_messen()
+                if isinstance(ordner_oder_ende, str):
+                    return ordner_oder_ende
+                ordner = ordner_oder_ende
+            assert ordner is not None
+            return self._ansehen(ordner)
         name = dateiname(self.a.marke, self.a.nummer)
         if im_wissen(self.e.wissen, "Bauanleitungen", name).exists():
             if self.zustand.eintrag(self.s).get("bauanleitung") != name.removesuffix(".md"):
@@ -567,7 +699,7 @@ class _Lauf:
             self._speichern()
 
         try:
-            ordner = aus_adresse(self.a.adresse, rechte=RECHTE, format=FORMAT,
+            ordner = aus_adresse(self.a.adresse, rechte=RECHTE, format=self.a.format,
                                  holer=self.w.holer(erlaubt=self.a.laden_erlaubt),
                                  wurzel=self.e.ablage, angelegt=angelegt, vorsatz=HOLEN_VORSATZ)
         except HolenEndgueltig as fehler:
@@ -630,11 +762,16 @@ class _Lauf:
         """Schritte 5 bis 7. Pruefung, Fund 8: Jeder Versuch und jede Anfrage steht im Zustand, bevor sie beginnt;
         hoechstens ``ANSEHEN_MAX`` Versuche, ``ANFRAGEN_JE_VERSUCH`` Anfragen je Versuch und ``ANFRAGEN_MAX`` je
         Auswahl. Jede unerwartete Ausnahme zaehlt als Versuch."""
+        self._ordner = ordner
         try:
             transkript, messung = gemessen_lesen(ordner)
         except KatalogFehler as fehler:
             LOG.warning("%s: %s", self.a.anzeige, _grund(fehler))
+            if self._skill:                              # Stufe 2: nicht lesbar heisst warten, ohne Anfrage
+                return self._wartet(SATZ_KATALOG_WARTET)
             return self._gescheitert(SATZ_MESSUNG_LESEN)
+        if self._skill and (ende := self._skill_vorpruefen()) is not None:
+            return ende                                  # Stufe 2, Schritt 1: vor der ersten Anfrage
         eintrag = self.zustand.eintrag(self.s)
         if _zahl(eintrag.get("ansehen")) >= ANSEHEN_MAX:
             return self._gescheitert(SATZ_VERSUCHE)
@@ -697,7 +834,7 @@ class _Lauf:
                 return self._gescheitert(f"{satz} {SATZ_ABWEISUNGEN}", ergebnis=False)
         return self._wartet(satz)
 
-    def _gemerkte_antwort(self, transkript: str) -> tuple[Path, str] | None:
+    def _gemerkte_antwort(self, transkript: str, messung: dict) -> tuple[Path, str] | None:
         """Eine schon bestandene Antwort (Fund 4: vor dem Schreiben war die Auswahl-Datei unlesbar); sie wird erneut
         geprueft und ohne neue Anfrage verwendet."""
         gemerkt = self.zustand.eintrag(self.s).get("bestanden")
@@ -719,7 +856,7 @@ class _Lauf:
             antwort = datei.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return None
-        return (fassung, antwort) if not pruefen(antwort, transkript) else None
+        return (fassung, antwort) if not self._antwort_pruefen(antwort, transkript, messung) else None
 
     def _offene_fassung(self) -> Path | None:
         """Die Fassung, deren erste Anfrage nicht gesendet wurde (Ort im Zustand), wenn sie noch sicher da ist."""
@@ -735,7 +872,7 @@ class _Lauf:
         return fassung if fassung.is_dir() and not umweg(fassung) else None
 
     def _ansehen_versuch(self, ordner: Path, transkript: str, messung: dict) -> str:
-        gemerkt = self._gemerkte_antwort(transkript)
+        gemerkt = self._gemerkte_antwort(transkript, messung)
         if gemerkt is not None:
             self.fassung, antwort = gemerkt
             return self._schreiben(antwort, messung)
@@ -753,7 +890,9 @@ class _Lauf:
             _json_schreiben(self.fassung / "messwerte.json", {k: v for k, v in messung.items() if k != "bilder"})
         if not boegen:
             try:
-                boegen = [b.datei for b in boegen_bauen(ordner, messung.get("bilder", []), self.fassung)]
+                kachel = KACHEL_QUER if self._skill else KACHEL_HOCH
+                boegen = [b.datei for b in boegen_bauen(ordner, messung.get("bilder", []), self.fassung,
+                                                        kachel=kachel)]
             except KontaktbogenFehler as fehler:
                 return self._gescheitert(self._satz(fehler))
 
@@ -762,8 +901,7 @@ class _Lauf:
         for runde in range(1, RUNDEN + 1):
             if _zahl(self.zustand.eintrag(self.s).get("anfragen")) >= ANFRAGEN_MAX:
                 return self._gescheitert(SATZ_ANFRAGEN)
-            anfrage = modell.anfrage_bauen(messung=messung, transkript=transkript, wunsch=self.a.wunsch,
-                                           boegen=boegen, saetze=saetze)
+            anfrage = self._anfrage(messung, transkript, boegen, saetze)
             _json_schreiben(self.fassung / f"anfrage-{runde}.json", modell.ohne_bilder(anfrage))
             self._anfrage_zaehlen(+1)                    # steht im Zustand, bevor die Anfrage hinausgeht
             try:
@@ -779,14 +917,14 @@ class _Lauf:
                 self._ergebnis(GESCHEITERT, satz, _grund(fehler))
                 return self._gescheitert(satz, ergebnis=False)
             (self.fassung / f"antwort-{runde}.md").write_text(antwort, encoding="utf-8")
-            saetze = pruefen(antwort, transkript)
+            saetze = self._antwort_pruefen(antwort, transkript, messung)
             _json_schreiben(self.fassung / f"pruefung-{runde}.json", saetze)
             if not saetze:
                 self.zustand.setzen(self.s, bestanden={"fassung": self.fassung.name, "runde": runde})
                 self._speichern()
                 break
         else:
-            return self._gescheitert(SATZ_ZWEIMAL)
+            return self._gescheitert(SATZ_ZWEIMAL_SKILL if self._skill else SATZ_ZWEIMAL)
         return self._schreiben(antwort, messung)
 
     def _schreiben(self, antwort: str, messung: dict) -> str:
@@ -794,10 +932,12 @@ class _Lauf:
         if stand == WEG:
             return self._zurueck()
         if stand == FEHLT_GERADE:                        # die bestandene Antwort bleibt gemerkt; kein Versuch
-            self.zustand.setzen(self.s, ansehen=max(0, _zahl(self.zustand.eintrag(self.s).get("ansehen")) - 1))
+            self._ansehen_zuruecknehmen()
             return self._fehlt_gerade()
         if stand == UNLESBAR:                            # die bestandene Antwort bleibt gemerkt
             return self._ansehen_gescheitert(SATZ_UNKLAR)
+        if self._skill:                                  # Stufe 2: Schritt 6b statt 6a, keine Bauanleitung
+            return self._skill_schreiben(antwort)
         name = dateiname(self.a.marke, self.a.nummer)
         text = bauen(antwort, marke=self.a.marke, nummer=self.a.nummer, messung=messung, heute=self.w.jetzt().date())
         try:
@@ -829,7 +969,11 @@ def _zeilen(gut: list[Auswahl], liegen: list[Liegen], zustand: Zustand, jetzt: d
         stand = eintrag.get("stand")
         bauanleitung = eintrag.get("bauanleitung") if isinstance(eintrag.get("bauanleitung"), str) else ""
         satz = eintrag.get("satz") if isinstance(eintrag.get("satz"), str) else ""
-        if stand == FERTIG or auswahl.stand == UEBERNOMMEN:
+        skill = eintrag.get("skill")
+        if (stand == FERTIG or auswahl.stand == UEBERNOMMEN) and eigentum.eintrag_gueltig(skill) and isinstance(
+                skill, dict) and skill["angenommen"]:
+            zeilen.append(Zeile(auswahl.anzeige, FERTIG, skill=skill["name"]))      # Stufe 2: Skill-Entwurf
+        elif stand == FERTIG or auswahl.stand == UEBERNOMMEN:
             zeilen.append(Zeile(auswahl.anzeige, FERTIG, bauanleitung=bauanleitung))
         elif stand == GESCHEITERT:
             zeilen.append(Zeile(auswahl.anzeige, GESCHEITERT, satz))
@@ -1058,6 +1202,8 @@ EIGENE_SAETZE = frozenset({*HOLEN_SAETZE.values(), SATZ_LADEPROGRAMM, SATZ_LADEN
                            SATZ_BOGEN, SATZ_MODELL_WARTET, SATZ_MODELL, SATZ_UNERWARTET, SATZ_LIEGT_SCHON,
                            SATZ_ZWEIMAL, SATZ_VERSUCHE, SATZ_TAG, SATZ_SPEICHER, SATZ_NEUSTART, SATZ_ANFRAGEN,
                            SATZ_UNKLAR, SATZ_ALT, SATZ_ABLAGE, SATZ_FEHLT_GERADE,
+                           SATZ_NAME_LANG, SATZ_FREIGEGEBEN, SATZ_ORDNER_FREMD, SATZ_REGIE_UNLESBAR,
+                           SATZ_KATALOG_WARTET, SATZ_ZWEIMAL_SKILL, SATZ_SCHREIBEN,
                            *modell.EIGENE_SAETZE})
 
 __all__ = ["Einstellungen", "Werkzeuge", "aufraeumen", "durchgang", "einstellungen_aus_umgebung", "nach_neustart",

@@ -84,8 +84,9 @@ def test_temporaerdatei_des_dienstes_wird_uebergangen(tmp_path: Path) -> None:
     ({"gewaehlt_am": "2026-13-45T08:00:00Z"}, "Zeit"),
     ({"wunsch": 5}, "Wunsch"),
     ({"wunsch": "x" * 501}, "Wunsch"),
-    ({"format": "erklaervideo"}, "Stufe 2"),
     ({"format": "podcast"}, "Unbekanntes Format"),
+    ({"format": 5}, "Unbekanntes Format"),
+    ({"format": "Erklaervideo"}, "Unbekanntes Format"),
 ])
 def test_abweichung_bleibt_liegen(tmp_path: Path, aenderung: dict, satzteil: str) -> None:
     _schreiben(tmp_path, "muster-2.json", _daten(**aenderung))
@@ -95,6 +96,14 @@ def test_abweichung_bleibt_liegen(tmp_path: Path, aenderung: dict, satzteil: str
     assert satzteil in liegen[0].satz
     for fremd in ("andere", "PL1", "example", "podcast", "xxxxx"):
         assert fremd not in liegen[0].satz
+
+
+def test_erklaervideo_wird_angenommen(tmp_path: Path) -> None:
+    """Stufe 2 (bewusst angepasst: bisher lag ein Erklaervideo mit dem Satz der Stufe 2)."""
+    _schreiben(tmp_path, "muster-2.json", _daten(format="erklaervideo"))
+    gut, liegen = auswahlen(tmp_path)
+    assert liegen == [] and len(gut) == 1 and gut[0].format == "erklaervideo"
+    assert grenzen.FORMATE == ("reel", "erklaervideo") and not hasattr(grenzen, "FORMAT")
 
 
 def test_fehlendes_feld(tmp_path: Path) -> None:
