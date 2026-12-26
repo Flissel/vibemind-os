@@ -120,6 +120,30 @@ def test_nimm_auf_liefert_nur_neue(ablage: Ablage):
     assert list(ablage.funde["radhaus"]) == ["a", "b"]
 
 
+def test_nimm_auf_mit_format(ablage: Ablage):
+    ablage.nimm_auf("radhaus", videos("a"), JETZT)
+    [neu] = ablage.nimm_auf("radhaus", [(video(id="b", **QUER), SATZ)], JETZT, ERKLAERVIDEO)
+    assert (neu.format, ablage.funde["radhaus"]["a"].format) == (ERKLAERVIDEO, REEL)
+    assert ablage.nimm_auf("radhaus", videos("b"), JETZT) == []            # die Kennung zaehlt ueber beide Klassen
+
+
+def test_nummern_eine_folge_ueber_beide_klassen(ablage: Ablage):
+    ablage.nimm_auf("radhaus", videos("a"), JETZT)
+    ablage.nimm_auf("radhaus", [(video(id="b", kanal_id="kanal-b", **QUER), SATZ)], JETZT, ERKLAERVIDEO)
+    ablage.nimm_auf("radhaus", videos("c"), JETZT)
+    for k in "bac":
+        assert ablage.urteilen("radhaus", k, True, GRUND, JETZT) is None
+    assert [(k, f.nummer, f.format) for k, f in ablage.funde["radhaus"].items()] == [
+        ("a", 2, REEL), ("b", 1, ERKLAERVIDEO), ("c", 3, REEL)]
+
+
+def test_ja_grenze_gilt_fuer_beide_klassen(ablage: Ablage):
+    ablage.nimm_auf("radhaus", videos("a", "b"), JETZT)
+    ablage.nimm_auf("radhaus", [(video(id=k, kanal_id=f"kanal-{k}", **QUER), SATZ) for k in "cd"], JETZT, ERKLAERVIDEO)
+    assert [ablage.urteilen("radhaus", k, True, GRUND, JETZT) for k in "acbd"] == [
+        None, None, None, "Höchstens drei je Marke und Lauf."]
+
+
 def test_gleiches_video_zwei_marken(ablage: Ablage):
     for marke in ("radhaus", "kaffeeeck"):
         assert len(ablage.nimm_auf(marke, videos("a"), JETZT)) == 1
@@ -408,9 +432,82 @@ def _ohne(teil: dict, feld: str) -> None:
     del teil[feld]
 
 
+def _daten_fassung_1() -> dict:
+    """Dieselbe Datei, wie sie ein Dienst der Stufe 1 schrieb: Fassung 1, Funde ohne ``format``."""
+    daten = _daten()
+    daten["fassung"] = 1
+    for funde in daten["funde"].values():
+        for fund in funde.values():
+            del fund["format"]
+    return daten
+
+
+def test_fassung_1_wird_umgestellt(tmp_path: Path):
+    datei = tmp_path / "zustand.json"
+    roh = json.dumps(_daten_fassung_1()).encode()
+    datei.write_bytes(roh)
+    a = Ablage(datei)
+    a.laden()
+    assert a.funde["radhaus"]["a"].format == REEL and a.funde["radhaus"]["a"].stand == OFFEN
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["zustand.json", "zustand.json.fassung-1"]
+    assert (tmp_path / "zustand.json.fassung-1").read_bytes() == roh             # unveraendert daneben
+    gespeichert = json.loads(datei.read_bytes())
+    assert gespeichert["fassung"] == 2 and gespeichert == _daten() == a.als_daten()
+    a.speichern()                                    # nicht gesperrt
+    neu = Ablage(datei)
+    neu.laden()                                      # Fassung 2: keine zweite Umstellung
+    assert neu.als_daten() == a.als_daten() and (tmp_path / "zustand.json.fassung-1").read_bytes() == roh
+
+
+def test_umstellung_laesst_vorhandene_sicherung_stehen(tmp_path: Path):
+    (tmp_path / "zustand.json.fassung-1").write_bytes(b"aeltere Sicherung")
+    (tmp_path / "zustand.json").write_text(json.dumps(_daten_fassung_1()), "utf-8")
+    Ablage(tmp_path / "zustand.json").laden()
+    assert (tmp_path / "zustand.json.fassung-1").read_bytes() == b"aeltere Sicherung"
+    assert json.loads((tmp_path / "zustand.json").read_bytes())["fassung"] == 2
+
+
+@pytest.mark.parametrize("scheitert_bei", ["zustand.json.fassung-1", "zustand.json"])
+def test_umstellung_scheitert_wie_unlesbar(tmp_path: Path, monkeypatch, scheitert_bei):
+    """Laesst sich die Sicherung oder die neue Fassung nicht schreiben, bleibt die alte Datei, wie sie war."""
+    datei = tmp_path / "zustand.json"
+    roh = json.dumps(_daten_fassung_1()).encode()
+    datei.write_bytes(roh)
+    echt = vorbilder_ablage.ersetzen
+
+    def ersetzen(ziel, inhalt, rechte):
+        if ziel.name == scheitert_bei:
+            raise PermissionError(13, "verweigert")
+        echt(ziel, inhalt, rechte)
+    a = Ablage(datei)
+    with monkeypatch.context() as m:
+        m.setattr(vorbilder_ablage, "ersetzen", ersetzen)
+        with pytest.raises(AblageFehler, match="^Die Datenablage ist nicht lesbar.$"):
+            a.laden()
+        with pytest.raises(AblageFehler):
+            a.speichern()
+    assert datei.read_bytes() == roh and not any("beschaedigt" in p.name for p in tmp_path.iterdir())
+    assert a.funde == {}                             # nichts Halbes geladen
+    a.laden()                                        # beim naechsten Aufruf gelingt es
+    assert (tmp_path / "zustand.json.fassung-1").read_bytes() == roh and a.funde["radhaus"]["a"].format == REEL
+
+
+def test_kaputte_fassung_1_ist_beschaedigt(tmp_path: Path):
+    """Passt auch die umgestellte Datei nicht, ist sie beschaedigt wie jede andere; eine Sicherung entsteht nicht."""
+    daten = _daten_fassung_1()
+    daten["funde"]["radhaus"]["a"]["stand"] = "erledigt"
+    (tmp_path / "zustand.json").write_text(json.dumps(daten), "utf-8")
+    with pytest.raises(AblageFehler, match="beiseitegelegt"):
+        Ablage(tmp_path / "zustand.json").laden()
+    assert [p.name.split("-")[0] for p in tmp_path.iterdir()] == ["zustand.json.beschaedigt"]
+
+
 @pytest.mark.parametrize("verderben", [
-    lambda d: d.update(fassung=2),
+    lambda d: d.update(fassung=3),
+    lambda d: d.update(fassung="2"),
     lambda d: _ohne(d, "fassung"),
+    lambda d: d["funde"]["radhaus"]["a"].update(format="kurz"),                      # unbekanntes Format
+    lambda d: _ohne(d["funde"]["radhaus"]["a"], "format"),
     lambda d: d.update(funde=[]),
     lambda d: d["funde"].update(radhaus=None),
     lambda d: d["funde"]["radhaus"].update(b=d["funde"]["radhaus"]["a"]),           # Kennung passt nicht zum Eintrag
