@@ -45,8 +45,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pydantic import Field  # noqa: E402
 
 from vorbilder_ablage import (  # noqa: E402
-    AUSGEWAEHLT, ERKLAERVIDEO, FORMATE, OFFEN, REEL, UEBERNOMMEN, VORGESCHLAGEN, VORSATZ_ERKLAER, Ablage, AblageFehler,
-    Fund, brauchbar, ersetzen, reihum, utc, zeitpunkt)
+    AUFBEWAHRUNG, AUSGEWAEHLT, ERKLAERVIDEO, FORMATE, OFFEN, REEL, UEBERNOMMEN, VORGESCHLAGEN, VORSATZ_ERKLAER, Ablage,
+    AblageFehler, Fund, brauchbar, ersetzen, reihum, utc, zeitpunkt)
 from vorbilder_seite import (  # noqa: E402
     Stand, ab_uhrzeit, adresse, einzeilig, menge, mit_schaden, seite_bauen, tag_und_zeit, warnung, warum_leer)
 from vorbilder_themen import Suchsatz, Themen, abschnitt, themen_lesen  # noqa: E402
@@ -57,7 +57,10 @@ log = logging.getLogger("vorbilder")
 
 HOST = "127.0.0.1"
 PORT_VORGABE = 8161
-SUCHFENSTER = {REEL: timedelta(days=21), ERKLAERVIDEO: timedelta(days=60)}     # lange Videos sammeln langsamer
+# Je Klasse echt kuerzer als die Aufbewahrung der Ablage: Ein abgelehnter oder uebernommener Fund wird nach ihr geloescht;
+# reichte das Fenster bis dahin, kaeme er als neuer Kandidat wieder. YouTube schliesst den Zeitpunkt von publishedAfter
+# ein, darum fehlt dem Fenster der zweiten Klasse eine Sekunde zu 28 Tagen.
+SUCHFENSTER = {REEL: timedelta(days=21), ERKLAERVIDEO: AUFBEWAHRUNG - timedelta(seconds=1)}
 SUCHDAUER = {REEL: "short", ERKLAERVIDEO: "medium"}                           # Filter videoDuration bei YouTube
 ERKLAER_SUCHEN_MAX = 2                               # Suchaufrufe der zweiten Klasse je Marke und Lauf
 SUCHPAUSE = timedelta(hours=3)                       # so lange nach Beginn eines Laufs wird nicht neu gesucht

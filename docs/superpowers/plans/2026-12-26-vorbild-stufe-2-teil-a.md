@@ -78,7 +78,7 @@ Ausgangsstand `29dbaa7a`: 535 bestanden, 2 übersprungen.
 
 ### 6. Suchlauf mit zweiter Klasse (`server.py`)
 
-- Konstanten `SUCHFENSTER = {REEL: 21 Tage, ERKLAERVIDEO: 60 Tage}`, `SUCHDAUER`, `ERKLAER_SUCHEN_MAX = 2`.
+- Konstanten `SUCHFENSTER = {REEL: 21 Tage, ERKLAERVIDEO: 28 Tage weniger 1 s}` (nachgearbeitet: nie länger als die Aufbewahrung), `SUCHDAUER`, `ERKLAER_SUCHEN_MAX = 2`.
 - `Treffer` je `(marke, satz, format)`; `_durchsuchen(paare, zweite, jetzt, anfang) -> (treffer, abbruch, unvollstaendig)`:
   erst alle Kurzvideo-Sätze (älteste zuerst), dann die zweite Klasse (älteste zuerst, je Marke höchstens 2 Aufrufe,
   Zähler im Speicher); ein Abbruch lässt die zweite Klasse ausfallen. `_eine_suche(marke, satz, format, seit, zeit, ...)`.

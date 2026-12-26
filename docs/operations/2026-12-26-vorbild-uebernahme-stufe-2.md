@@ -10,7 +10,7 @@ bestanden hat. Jeder Schritt mit **Wort** braucht das Wort des Betreibers, vorhe
 ## Stufe 2, Teil A ausrollen
 
 Was ausgerollt wird: Der Dienst `rowboat-vorbilder` sucht für die Marken in `VORBILDER_ERKLAER` nach allen
-Kurzvideo-Sätzen auch Erklärvideos (quer, 240 bis 900 Sekunden, Suchfenster 60 Tage, höchstens zwei Suchaufrufe je Lauf
+Kurzvideo-Sätzen auch Erklärvideos (quer, 240 bis 900 Sekunden, Suchfenster 28 Tage, höchstens zwei Suchaufrufe je Lauf
 und Marke, höchstens drei offene Erklärvideos von zehn offenen Kandidaten). Seine Ablage wechselt von Fassung 1 auf
 Fassung 2; die alte Datei legt er dabei als `zustand.json.fassung-1` daneben. Dazu kommen ein neuer Skill-Text
 `vorbilder` und eine neue Anweisung der Hintergrund-Aufgabe.

@@ -725,7 +725,7 @@ Gesucht wird für jede Marke, die in ihrem `knowledge/companys/<Firmenordner>/Ma
 Zeile ein Suchsatz, höchstens sechs, mit `en:` am Anfang auf Englisch.
 
 Zweite Klasse: Für die Marken in `VORBILDER_ERKLAER` sucht der Dienst nach allen Kurzvideo-Sätzen auch Erklärvideos (quer,
-4 bis 15 Minuten, Suchfenster 60 Tage), je Lauf und Marke mit höchstens zwei Suchaufrufen; von den zehn offenen Kandidaten
+4 bis 15 Minuten, Suchfenster 28 Tage), je Lauf und Marke mit höchstens zwei Suchaufrufen; von den zehn offenen Kandidaten
 einer Marke sind höchstens drei Erklärvideos. Die Tagesgrenze von 80 Suchaufrufen gilt für beide Klassen zusammen.
 Ausrollen und Rückweg: `docs/operations/2026-12-26-vorbild-uebernahme-stufe-2.md`.
 

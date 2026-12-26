@@ -62,6 +62,7 @@ class Netz:
         self.abgefragt: list[str] = []               # Kennungen in videos.list
         self.leer: set[str] = set()                  # Pakete mit einer dieser Kennungen kommen leer zurueck
         self.beim_suchen = lambda: None
+        self.ab_zeitpunkt = False                    # True: die Suche beachtet publishedAfter (einschliesslich)
 
     def __call__(self, adresse: str, koepfe: dict[str, str], zeitlimit: float) -> tuple[int, bytes]:
         assert koepfe == {"X-Goog-Api-Key": YT_SCHLUESSEL} and YT_SCHLUESSEL not in adresse
@@ -85,7 +86,8 @@ class Netz:
                 return schritt, json.dumps({"error": fehler}).encode()
         if pfad == "search":
             treffer = self.treffer_mittel if frage["videoDuration"] == "medium" else self.treffer
-            items = [{"id": {"videoId": k}} for k in treffer.get(frage["q"], [])]
+            items = [{"id": {"videoId": k}} for k in treffer.get(frage["q"], [])
+                     if not self.ab_zeitpunkt or self.videos[k]["snippet"]["publishedAt"] >= frage["publishedAfter"]]
         elif pfad == "videos":
             gefragt = frage["id"].split(",")
             self.abgefragt += gefragt
@@ -470,7 +472,49 @@ def test_suchfenster_je_klasse(e, monkeypatch):
                         lambda y, satz, ab, **art: seit.append((ab, art)) or echt(y, satz, ab, **art))
     e.suchen()
     jetzt = e.uhr.jetzt
-    assert seit == [(jetzt - timedelta(days=21), {})] * 2 + [(jetzt - timedelta(days=60), {"dauer": "medium"})] * 2
+    fenster = timedelta(days=28) - timedelta(seconds=1)
+    assert seit == [(jetzt - timedelta(days=21), {})] * 2 + [(jetzt - fenster, {"dauer": "medium"})] * 2
+
+
+@pytest.mark.parametrize("klasse", vorbilder_ablage.FORMATE)
+def test_suchfenster_kuerzer_als_die_aufbewahrung(klasse):
+    """Ein abgelehnter oder uebernommener Fund wird nach der Aufbewahrung geloescht; reichte das Suchfenster bis dahin,
+    kaeme er als neuer Kandidat wieder. YouTube schliesst den Zeitpunkt von publishedAfter ein, deshalb echt kuerzer."""
+    assert server.SUCHFENSTER[klasse] < vorbilder_ablage.AUFBEWAHRUNG
+
+
+@pytest.mark.parametrize("klasse", vorbilder_ablage.FORMATE)
+@pytest.mark.parametrize("sekundenbruch", [0, 999_999])
+def test_geloeschter_fund_kommt_nicht_wieder(e, klasse, sekundenbruch):
+    """Schlimmster Fall: veroeffentlicht im Augenblick des Findens, gesucht im Augenblick des Loeschens."""
+    e.uhr.jetzt = e.uhr.jetzt.replace(microsecond=sekundenbruch)
+    e.netz.ab_zeitpunkt = True
+    neu = erklaervideo if klasse == "erklaervideo" else video
+    e.netz.videos["n1"] = neu("n1")
+    e.netz.videos["n1"]["snippet"]["publishedAt"] = e.uhr.iso()
+    ziel = e.netz.treffer_mittel if klasse == "erklaervideo" else e.netz.treffer
+    ziel["Rad im Winter"] = ["n1"]
+    assert "n1" in kennungen(e.suchen())
+    e.eintragen([nein("n1")])
+    gefunden = datetime.fromisoformat(e.fund("n1")["gefunden_am"].replace("Z", "+00:00"))
+    e.uhr.jetzt = gefunden + vorbilder_ablage.AUFBEWAHRUNG    # sekundengenau gespeichert; genau 28 Tage: geloescht
+    antwort = e.suchen()
+    assert "n1" not in e.zustand()["funde"]["radhaus"] and "n1" not in kennungen(antwort)
+    e.uhr.vor(days=1)
+    assert "n1" not in kennungen(e.suchen())
+
+
+def test_ohne_den_abstand_kaeme_er_wieder(e, monkeypatch):
+    """Gegenprobe: Ein Suchfenster gleich der Aufbewahrung liesse den geloeschten Fund wieder herein."""
+    monkeypatch.setitem(server.SUCHFENSTER, "erklaervideo", vorbilder_ablage.AUFBEWAHRUNG)
+    e.netz.ab_zeitpunkt = True
+    e.netz.videos["n1"] = erklaervideo("n1")
+    e.netz.videos["n1"]["snippet"]["publishedAt"] = e.uhr.iso()
+    e.netz.treffer_mittel["Rad im Winter"] = ["n1"]
+    e.suchen()
+    e.eintragen([nein("n1")])
+    e.uhr.vor(days=28)
+    assert "n1" in kennungen(e.suchen())
 
 
 def test_erklaervideo_filter(e):
