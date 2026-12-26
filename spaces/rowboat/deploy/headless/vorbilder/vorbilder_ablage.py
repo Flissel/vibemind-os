@@ -92,7 +92,7 @@ class AblageFehler(Exception):
 # --- Kandidaten -----------------------------------------------------------------------------------------------
 
 def brauchbar(v: Video, sprache: str, format: str = REEL) -> bool:
-    """Oeffentlich, in Laenge, Bildlage und Aufrufen der Klasse; ``sprache`` ist die des Suchsatzes, nicht die des Videos.
+    """Oeffentlich, in Laenge, Bildlage und Aufrufen der Klasse; ``sprache`` ist die des Suchsatzes, nicht des Videos.
 
     Kurzvideos sind hochkant, Erklaervideos quer. Eine fehlende Angabe zur Tonspur laesst das Video durch, darueber
     urteilt der Agent.

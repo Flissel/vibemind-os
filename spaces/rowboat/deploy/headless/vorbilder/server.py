@@ -449,7 +449,8 @@ class Dienst:
         """Schreibt den Stand der durchsuchten Marken fort und legt ihre neuen Kandidaten an.
 
         Von den ``KANDIDATEN_MAX`` offenen Plaetzen einer Marke bekommt die zweite Klasse zuerst ihre (hoechstens
-        ``ERKLAER_OFFEN_MAX`` offene), die Kurzvideos den Rest; sonst fuellten die Kurzvideos die Liste fast immer allein.
+        ``ERKLAER_OFFEN_MAX`` offene), die Kurzvideos den Rest; sonst fuellten die Kurzvideos die Liste fast immer
+        allein.
         """
         for marke, p in profile.items():
             je_satz = {(satz, klasse): [videos[k] for k in treffer[marke, satz, klasse]
