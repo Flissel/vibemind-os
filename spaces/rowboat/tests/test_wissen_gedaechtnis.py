@@ -730,3 +730,49 @@ def test_hindsight_abruf_in_noch_leerer_sammlung_ist_leer_und_keine_stoerung():
     g = HindsightGedaechtnis("http://127.0.0.1:1", oeffnen=Oeffner([fehlt(b'{"detail":"Not Found"}')]))
     with pytest.raises(GedaechtnisGestoert):                   # die Adresse gibt es nicht: gestoert
         g.abrufen("frage")
+
+
+# --- Trockenlauf: was sperrte die Pruefung, ohne Gedaechtnis und ohne Buch ------------------------
+
+from wissen_suche import aufnahme as aufnahme_modul  # noqa: E402
+from wissen_suche.aufnahme import trockenlauf  # noqa: E402
+
+
+def test_trockenlauf_zaehlt_nach_grund_und_nennt_keine_pfade(wurzel):
+    schreiben(wurzel, "Doku/Kontakt.md", "# Kontakt\n\nSchreib an jemand@beispiel.de, Tel. +49 89 1234567." + FUELL + "\n")
+    schreiben(wurzel, "Doku/Person.md", "# Person\n\nFrau Mustermann hat bestellt." + FUELL + "\n")
+    schreiben(wurzel, "Doku/Lang.md", "# Lang\n\n" + "wort " * 4000)
+    erg = trockenlauf(wurzel, DOKU, frozenset({"mustermann"}))
+    assert erg == {"notizen": 6, "sauber": 3, "gesperrt": 2, "zu_lang": 1,
+                   "gruende": {"email": 1, "name": 1, "telefon": 1}}
+    assert "Doku" not in json.dumps(erg)                    # nur Zahlen, nie Pfade oder Werte
+
+
+def test_trockenlauf_sieht_nur_freigegebene_notizen(wurzel):
+    assert trockenlauf(wurzel, DOKU, KEINE)["notizen"] == 3     # die Kundennotiz zaehlt nicht mit
+    assert trockenlauf(wurzel, (), KEINE)["notizen"] == 0
+
+
+def test_trockenlauf_von_hand_braucht_kein_gedaechtnis_und_legt_kein_buch_an(wurzel, tmp_path, monkeypatch, capsys):
+    liste = tmp_path / "sperrliste.txt"
+    liste.write_text("Mustermann\n", encoding="utf-8")
+    schreiben(wurzel, "Doku/Person.md", "# Person\n\nFrau Mustermann hat bestellt." + FUELL + "\n")
+    for name in ("HINDSIGHT_URL", "EINBETTER_ART"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("WISSEN_ORDNER", str(wurzel))
+    monkeypatch.setenv("WISSEN_INDEX", str(tmp_path / "index" / "w.sqlite"))
+    monkeypatch.setenv("ERINNERN_ORDNER", "Doku/")
+    monkeypatch.setenv("SPERRLISTE_DATEI", str(liste))
+    assert aufnahme_modul.main(["--trocken"]) == 0
+    aus = json.loads(capsys.readouterr().out)
+    assert aus["notizen"] == 4 and aus["gesperrt"] == 1 and aus["gruende"] == {"name": 1}
+    assert not (tmp_path / "index").exists()                # kein Buch, kein Index angelegt
+
+
+def test_trockenlauf_von_hand_ohne_sperrliste_scheitert(wurzel, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("WISSEN_ORDNER", str(wurzel))
+    monkeypatch.setenv("WISSEN_INDEX", str(tmp_path / "index" / "w.sqlite"))
+    monkeypatch.setenv("ERINNERN_ORDNER", "Doku/")
+    monkeypatch.delenv("SPERRLISTE_DATEI", raising=False)
+    assert aufnahme_modul.main(["--trocken"]) == 2          # ohne Namensliste waere die Zahl geschoent
+    assert "SPERRLISTE_DATEI" in capsys.readouterr().err

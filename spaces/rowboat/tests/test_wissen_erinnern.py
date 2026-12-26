@@ -22,7 +22,8 @@ from wissen_suche.erinnern import (  # noqa: E402
 from wissen_suche.index import WissensIndex  # noqa: E402
 from wissen_suche.indexer import abgleichen, einbetten_runde  # noqa: E402
 from wissen_suche.lokal import FakeNachsortierer, ModellFehlt  # noqa: E402
-from wissen_suche.server import baue_nachsortierer, baue_server, einstellungen_laden, _bauteile  # noqa: E402
+from wissen_suche.server import (  # noqa: E402
+    baue_erinnern_server, baue_nachsortierer, baue_server, einstellungen_laden, _bauteile)
 from wissen_suche.suche import HINWEIS_OFFEN, wissen_stand, wissen_suchen  # noqa: E402
 
 FUELL = " Dazu gehoert eine laengere Erlaeuterung, damit der Abschnitt gross genug ist und allein stehen bleibt." * 3
@@ -303,3 +304,35 @@ def test_halbe_angabe_zum_nachsortierer_beendet_den_start(tmp_path, wurzel):
 def test_unbekannte_einbetter_art(tmp_path, wurzel):
     with pytest.raises(ValueError):
         _bauteile(einstellungen_laden(_env(tmp_path, wurzel, EINBETTER_ART="cloud")), None)
+
+
+# -- Zweiter Anschluss: nur ``erinnern`` (fuer fremde Agenten) ---------------------------------
+
+def test_zweiter_anschluss_ist_ohne_port_aus(tmp_path, wurzel, idx):
+    e = einstellungen_laden(_env(tmp_path, wurzel, ERINNERN_ORDNER="Doku/"))
+    assert baue_erinnern_server(e, FakeEinbetter(), idx, FakeNachsortierer()) is None
+
+
+def test_zweiter_anschluss_traegt_nur_erinnern(tmp_path, wurzel, idx):
+    e = einstellungen_laden(_env(tmp_path, wurzel, ERINNERN_ORDNER="Doku/", ERINNERN_PORT="8193"))
+    zweiter = baue_erinnern_server(e, FakeEinbetter(), idx, FakeNachsortierer())
+    assert _namen(zweiter) == {"erinnern"}               # nie wissen_suchen: das sucht ohne Freigabe-Filter
+    assert (zweiter.settings.host, zweiter.settings.port) == ("127.0.0.1", 8193)
+    assert zweiter.settings.streamable_http_path == "/mcp"
+    roh = asyncio.run(zweiter.call_tool("erinnern", {"frage": "Qdrant speichert Vektoren"}))
+    inhalte = roh[0] if isinstance(roh, tuple) else roh
+    erg = json.loads(inhalte[0].text)
+    assert pfade(erg) and all(p.startswith("knowledge/Doku/") for p in pfade(erg))
+    assert "/gesund" in {r.path for r in zweiter.streamable_http_app().routes}
+
+
+def test_zweiter_anschluss_ohne_freigabe_beendet_den_start(tmp_path, wurzel, idx):
+    e = einstellungen_laden(_env(tmp_path, wurzel, ERINNERN_PORT="8193"))
+    with pytest.raises(ValueError, match="ERINNERN_ORDNER"):
+        baue_erinnern_server(e, FakeEinbetter(), idx, FakeNachsortierer())
+
+
+def test_zweiter_anschluss_braucht_einen_eigenen_port(tmp_path, wurzel, idx):
+    e = einstellungen_laden(_env(tmp_path, wurzel, ERINNERN_ORDNER="Doku/", ERINNERN_PORT="3240"))
+    with pytest.raises(ValueError, match="ERINNERN_PORT"):
+        baue_erinnern_server(e, FakeEinbetter(), idx, FakeNachsortierer())
