@@ -1,13 +1,20 @@
-"""Ablauf der Vorbild-Uebernahme, Stufe 1 (Entwurf, Schritte 1 bis 6a und 7).
+"""Ablauf der Vorbild-Uebernahme, Stufe 1 und 2 (Entwurf, Schritte 1 bis 7; Nachtrag, Teil B).
 
 Ein ``durchgang`` bearbeitet hoechstens eine Auswahl, die aelteste offene zuerst:
 
 1. Auswahl lesen und pruefen (``auswahl``).
-2. Laden mit dem Holer in einen Katalog-Eintrag ``reel-NNN`` (``eintrag.aus_adresse``); zaehlt als Versuch.
+2. Laden mit dem Holer in einen Katalog-Eintrag ``reel-NNN`` bzw. ``erklaer-NNN`` (``eintrag.aus_adresse`` mit dem
+   Format der Auswahl); zaehlt als Versuch.
 3. Vermessen mit Laura fuer genau diesen Lauf (``laura_lauf``, ``messen.messen``).
 4. Die Kopie des Videos loeschen, auch wenn das Messen scheitert.
-5. Kontaktboegen bauen, das Modell ueber die eigene Tuer fragen (``kontaktbogen``, ``modell``).
-6a. Antwort pruefen (hoechstens zwei Runden), Bauanleitung schreiben (``anleitung``).
+5. Kontaktboegen bauen (hochkant fuer Reels, quer fuer Erklaervideos), das Modell ueber die eigene Tuer fragen
+   (``kontaktbogen``, ``modell`` bzw. ``skill_anfrage``).
+6a. Reel: Antwort pruefen (hoechstens zwei Runden), Bauanleitung schreiben (``anleitung``).
+6b. Erklaervideo: keine Bauanleitung. Vor dem Laden und vor der ersten Anfrage Name, Ablage, Freigabe-Register und
+   Eigentum am Ordner pruefen (``eigentum``); Antwort in drei Abschnitte zerlegen (``antwort``) und mit
+   ``annahme.entwurf_pruefen`` pruefen (hoechstens zwei Runden); vor dem Schreiben Name, Pruefsumme und erwartete
+   ``herkunft.json`` in den Zustand (Feld ``skill``), dann ``annahme.entwurf_annehmen`` mit Mandant ``allgemein``.
+   Lehnt die Annahme dann noch ab, wartet die Auswahl, ohne einen Versuch zu verbrauchen.
 7. ``stand: uebernommen``, Stand-Notiz, Meldung (Marke, Nummer, fertig oder gescheitert).
 
 Vor dem Laden muessen Lade-Programm, Laura, Tuer, Messung der CLI (``cli_messung``), Tagesgrenze und freier Speicher
