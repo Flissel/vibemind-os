@@ -19,6 +19,10 @@ Pflicht-Umgebung (compose.yml):
     VIBEMIND_BUDGET_DIR=/budget     Zaehldateien im Volume; sonst laege das Konto im Container
                                     und waere nach jedem Neubau leer
     VIBEMIND_BUDGET_CONFIG          Pfad zu agent_budget.yaml (Dockerfile setzt /opt/shim/...)
+Wahlweise:
+    SHIM_NUR_MODELL=claude-code-haiku   jeder Aufruf laeuft mit diesem Modell, egal was der Aufrufer
+                                    verlangt (Zugang des Gedaechtnisses). Ein Name, den der Shim nicht
+                                    kennt, beendet den Start.
 Aufruf:
     python3 rowboat_shim_huelle.py --host 127.0.0.1 --port 8121
 """
@@ -309,6 +313,28 @@ def umhuellen(shim: ModuleType, budget: Any, agent: str) -> None:
     shim.run_claude = run_claude
 
 
+def modell_aus_umgebung(umgebung: Mapping[str, str]) -> str:
+    return (umgebung.get("SHIM_NUR_MODELL") or "").strip()
+
+
+def modell_festlegen(shim: ModuleType, modell: str) -> None:
+    """Jeder Aufruf laeuft mit ``modell`` (ein Name aus der Liste des Shims), was auch immer verlangt wird.
+
+    Ohne das waehlte der Aufrufer das Modell selbst, und ein Aufruf ohne Angabe liefe mit dem Modell
+    des Kontos. Ein unbekannter Name beendet den Start: der Shim reichte ihn sonst still nicht weiter.
+    """
+    if modell not in getattr(shim, "_MODEL_ALIASES", {}):
+        raise SystemExit(f"SHIM_NUR_MODELL {modell!r} kennt der Shim nicht - kein Start")
+    original = shim.run_claude
+
+    @functools.wraps(original)
+    def run_claude(**kwargs: Any) -> Any:
+        kwargs["model"] = modell
+        return original(**kwargs)
+
+    shim.run_claude = run_claude
+
+
 def textaufrufe_abfangen(werkzeuge: ModuleType) -> None:
     """Macht einen als Text geschriebenen Aufruf ('name({...})') zum Fehler, damit der Shim in
     Runde 1 einmal nach einem gueltigen <tool_calls>-Block fragt, statt ihn als Endantwort
@@ -354,12 +380,15 @@ def main() -> None:
     import claude_budget
 
     umhuellen(shim, claude_budget, agent)
+    nur_modell = modell_aus_umgebung(os.environ)
+    if nur_modell:
+        modell_festlegen(shim, nur_modell)
     werkzeuge = None
     if shim.tool_calls_enabled():
         werkzeuge = shim.load_tools_module()
         textaufrufe_abfangen(werkzeuge)
     anhaenge_einrichten(shim, werkzeuge)  # nach umhuellen: Anhang-Pruefung liegt vor dem Budget
-    sys.stderr.write(f"budget-waechter aktiv fuer {agent} (shim: {shim_pfad})\n")
+    sys.stderr.write(f"budget-waechter aktiv fuer {agent} (shim: {shim_pfad}, modell: {nur_modell or 'frei'})\n")
     shim.main()
 
 

@@ -448,3 +448,36 @@ def test_echtes_werkzeugmodul_reicht_bild_weiter(echter_shim):
         _gegen_echten_shim(shim, aufrufe, werkzeuge.render_messages_with_tools)
     finally:
         sys.modules.pop(name, None)
+
+
+# -- Festes Modell (Zugang des Gedaechtnisses: nur Haiku) --------------------------------------
+
+def test_festes_modell_ersetzt_die_wahl_des_aufrufers():
+    shim = FalscherShim()
+    shim._MODEL_ALIASES = {"claude-code-haiku": "haiku", "claude-code-opus": "opus"}
+    huelle.modell_festlegen(shim, "claude-code-haiku")
+    shim.run_claude(model="claude-code-opus", transcript="x")
+    shim.run_claude(transcript="y")                       # ohne Angabe waehlte die CLI das Modell des Kontos
+    assert [a["model"] for a in shim.aufrufe] == ["claude-code-haiku", "claude-code-haiku"]
+
+
+def test_festes_modell_muss_der_shim_kennen():
+    shim = FalscherShim()
+    shim._MODEL_ALIASES = {"claude-code-haiku": "haiku"}
+    with pytest.raises(SystemExit, match="SHIM_NUR_MODELL"):
+        huelle.modell_festlegen(shim, "haiku")           # kein Name des Shims: sonst liefe das Modell des Kontos
+
+
+def test_festes_modell_liegt_unter_dem_budget():
+    shim, budget = FalscherShim(), FalschesBudget(erlaubt=False)
+    shim._MODEL_ALIASES = {"claude-code-haiku": "haiku"}
+    huelle.umhuellen(shim, budget, "rowboat-gedaechtnis")
+    huelle.modell_festlegen(shim, "claude-code-haiku")
+    with pytest.raises(ShimError, match="tagesgrenze"):
+        shim.run_claude(model="claude-code-opus")
+    assert shim.aufrufe == []
+
+
+def test_festes_modell_aus_umgebung():
+    assert huelle.modell_aus_umgebung({}) == ""
+    assert huelle.modell_aus_umgebung({"SHIM_NUR_MODELL": " claude-code-haiku\r"}) == "claude-code-haiku"
