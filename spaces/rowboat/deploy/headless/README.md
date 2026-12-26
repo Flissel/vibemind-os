@@ -301,8 +301,11 @@ Abschnitts-Suche findet sie weiter.
   sperrt zusaetzlich jeden Namensteil ab fuenf Buchstaben einzeln. Was der Betreiber unter der Zeile
   "von Hand" ergaenzt, bleibt beim naechsten Erzeugen stehen; die Fassung davor liegt als `.vorher`
   daneben, und `entfallen` nennt, wie viele bisher gesperrte Eintraege die neue Liste nicht mehr hat.
-  Eine vorhandene Datei ohne diese Zeile oder eine unlesbare Datei wird nie ueberschrieben. Der
-  Betreiber sieht die Datei selbst durch, bevor die Aufnahme startet.
+  Eine vorhandene Datei ohne diese Zeile oder eine unlesbare Datei wird nie ueberschrieben. Ein Lauf,
+  der weniger sperren wuerde, schreibt nicht (Code 1, `"geschrieben": false`): wenn ein genannter
+  Ordner keinen Namen liefert, wenn kein Eintrag uebrig bleibt oder wenn mehr als die Haelfte der
+  bisherigen Eintraege entfiele. Letzteres erlaubt nur `--weniger-erlaubt`. Der Betreiber sieht die
+  Datei selbst durch, bevor die Aufnahme startet.
 - **Grenzen der Pruefung:** Sie ist kein Beweis. Sie erkennt nicht: eine Anschrift ohne Postleitzahl
   und ohne "…strasse/…weg", eine Postleitzahl ueber einen Zeilenumbruch, ein Passwort mitten im Satz,
   einen Lizenzschluessel in Vierergruppen, einen Namen, der nicht in der Sperrliste steht. Deshalb:

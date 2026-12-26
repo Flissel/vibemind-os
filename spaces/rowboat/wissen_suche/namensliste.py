@@ -23,6 +23,11 @@ Marke (dann stammt sie nicht von diesem Skript), endet der Lauf mit einem Fehler
 bleibt als ``<datei>.vorher`` liegen. ``entfallen`` zaehlt Eintraege, die bisher gesperrt waren und
 es nach diesem Lauf nicht mehr sind.
 
+Ein Lauf, der weniger sperren wuerde, schreibt nicht: Liefert ein genannter Ordner keinen Namen
+(leer, falsch eingehaengt) oder bleibt gar kein Eintrag uebrig, endet er mit Code 1 und laesst die
+vorhandene Liste stehen. Dasselbe gilt, wenn mehr als die Haelfte der bisher erzeugten Eintraege
+(ab ``SCHRUMPF_AB``) entfiele; das erlaubt nur ``--weniger-erlaubt``.
+
 Aufruf: ``python -m wissen_suche.namensliste --wissen /wissen --personen People --firmen companys
 --nach DATEI [--ausnahmen DATEI] [--teile-ab 5]``
 """
@@ -39,6 +44,7 @@ from .pruefung import _teile
 
 HAND_MARKE = "# --- von Hand (bleibt beim Erzeugen stehen) ---"
 _NIE = {"readme", "index"}
+SCHRUMPF_AB = 10
 
 
 def _zaehlt(name: str) -> bool:
@@ -123,8 +129,12 @@ def _schreibe_0600(datei: Path, text: str) -> None:
     os.replace(neu, datei)
 
 
-def schreiben(datei: Path, namen: set[str], ausnahmen: set[str]) -> dict[str, int]:
-    """Schreibt die Liste (Modus 0600). Liefert nur Zahlen."""
+def schreiben(datei: Path, namen: set[str], ausnahmen: set[str], weniger_erlaubt: bool = False) -> dict[str, int]:
+    """Schreibt die Liste (Modus 0600). Liefert nur Zahlen.
+
+    ``ValueError``, ohne etwas zu schreiben, wenn mehr als die Haelfte der bisher erzeugten Eintraege
+    entfiele und ``weniger_erlaubt`` nicht gesetzt ist.
+    """
     datei = Path(datei)
     raus = {_gefaltet(a) for a in ausnahmen} - {""}
     bleiben = sorted({n.strip() for n in namen if _gefaltet(n) and _gefaltet(n) not in raus}, key=str.casefold)
@@ -132,12 +142,16 @@ def schreiben(datei: Path, namen: set[str], ausnahmen: set[str]) -> dict[str, in
     erzeugt_bisher, hand, alt = _bisher(datei)
     text = "\n".join(["# Sperrliste der Aufnahme. Erzeugt aus Ordner- und Dateinamen; nie ins Repo, nie in einen Chat.",
                       *bleiben, HAND_MARKE, *hand]) + "\n"
+    gesperrt = {_gefaltet(n) for n in bleiben} | {_gefaltet(z) for z in hand}
+    entfallen = len(erzeugt_bisher - gesperrt)
+    if not weniger_erlaubt and len(erzeugt_bisher) >= SCHRUMPF_AB and entfallen * 2 > len(erzeugt_bisher):
+        raise ValueError(f"{entfallen} von {len(erzeugt_bisher)} bisher gesperrten Eintraegen entfielen, mehr als die Haelfte: "
+                         "nichts geschrieben (bewusst nur mit --weniger-erlaubt)")
     if alt is not None and alt.strip():
         _schreibe_0600(datei.with_name(datei.name + ".vorher"), alt)
     _schreibe_0600(datei, text)
-    gesperrt = {_gefaltet(n) for n in bleiben} | {_gefaltet(z) for z in hand}
     return {"eintraege": len(bleiben), "ausnahmen": len({n for n in namen if _gefaltet(n) in raus}),
-            "von_hand": len(hand), "entfallen": len(erzeugt_bisher - gesperrt)}
+            "von_hand": len(hand), "entfallen": entfallen}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -148,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--nach", required=True, help="Zieldatei der Sperrliste")
     p.add_argument("--ausnahmen", default="", help="Datei mit Eintraegen, die NICHT gesperrt werden")
     p.add_argument("--teile-ab", type=int, default=0, help="Namensteile ab so vielen Buchstaben einzeln sperren")
+    p.add_argument("--weniger-erlaubt", action="store_true",
+                   help="auch schreiben, wenn mehr als die Haelfte der bisherigen Eintraege entfaellt")
     a = p.parse_args(argv)
     personen = [o for o in a.personen.split(",") if o.strip()]
     firmen = [o for o in a.firmen.split(",") if o.strip()]
@@ -160,11 +176,21 @@ def main(argv: list[str] | None = None) -> int:
         ausnahmen = {z for z in Path(a.ausnahmen).read_text(encoding="utf-8-sig").splitlines() if _gefaltet(z)}
     zaehler = {k: len(v) for k, v in gruppen.items()}
     raus = {_gefaltet(x) for x in ausnahmen}
-    if not {n for n in namen if _gefaltet(n) and _gefaltet(n) not in raus} and not Path(a.nach).exists():
-        print(json.dumps({"eintraege": 0, "je_ordner": zaehler}, ensure_ascii=False))
+    bleiben = {n for n in namen if _gefaltet(n) and _gefaltet(n) not in raus}
+    # Im Zweifel bleibt die vorhandene Liste: ein leerer Ordner heisst eher "falsch eingehaengt" als "niemand mehr da".
+    grund = ("ordner_ohne_namen" if not all(zaehler.values()) else "keine_eintraege" if not bleiben else "")
+    if not grund:
+        try:
+            zahlen = schreiben(Path(a.nach), namen, ausnahmen, weniger_erlaubt=a.weniger_erlaubt)
+        except ValueError as fehler:
+            if "Haelfte" not in str(fehler):
+                raise
+            grund = "liste_schrumpft"
+    if grund:
+        print(json.dumps({"geschrieben": False, "grund": grund, "eintraege": len(bleiben), "je_ordner": zaehler},
+                         ensure_ascii=False))
         return 1
-    zahlen = schreiben(Path(a.nach), namen, ausnahmen)
-    print(json.dumps({**zahlen, "je_ordner": zaehler}, ensure_ascii=False))
+    print(json.dumps({"geschrieben": True, **zahlen, "je_ordner": zaehler}, ensure_ascii=False))
     return 0
 
 
