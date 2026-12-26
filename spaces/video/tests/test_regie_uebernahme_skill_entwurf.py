@@ -407,6 +407,28 @@ def test_absturz_nach_dem_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch)
     assert welt.meldungen == ["Vorbild muster Nummer 2: fertig."]
 
 
+def test_letzter_blick_nicht_lesbar(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung C: Beim letzten Blick ist der Ordner nicht lesbar: „wartet“, Eintrag entfernt, kein Versuch
+    verbraucht; der naechste Durchgang legt die gemerkte Antwort ab."""
+    echt_stand = eigentum.ordner_stand
+
+    def stand(pfad: Path, eigene: Any) -> Any:
+        if "skill" in welt.zustand():
+            return eigentum.UNLESBAR, None
+        return echt_stand(pfad, eigene)
+
+    monkeypatch.setattr(eigentum, "ordner_stand", stand)
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["satz"] == ablauf.SATZ_REGIE_UNLESBAR
+    assert "skill" not in z and ablauf.SCHREIBT not in z and z["ansehen"] == 0 and z["versuche"] == 1
+    assert not _ordner(welt).exists()
+    monkeypatch.setattr(eigentum, "ordner_stand", echt_stand)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and len(welt.anfragen) == 1
+
+
 def _genau_der_entwurf(welt: Welt, katalog: str) -> dict[str, bytes | None]:
     """Legt von aussen genau die Dateien des Entwurfs samt passender ``herkunft.json`` in den Ordner des Namens."""
     teil, ordner = entwurf(NAME), _ordner(welt)

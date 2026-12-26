@@ -1151,6 +1151,41 @@ def test_gemerkte_antwort_mit_crlf_bleibt_zeichengleich(welt: Welt, monkeypatch:
     assert "- Frage\n- Antwort" in text and "\n\n\n" not in text       # keine verdoppelten Zeilen
 
 
+def test_reel_mit_gemerkter_antwort_braucht_keine_bereite_tuer(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung C: Eine gemerkte bestandene Antwort eines Reels wird nachgeschrieben, waehrend Tuer und
+    CLI-Messung nicht bereit sind; es geht keine Anfrage hinaus."""
+    datei = welt.waehlen()
+    gut = datei.read_bytes()
+    welt.nach_fragen = lambda: datei.write_bytes(b"{halb")
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet" and not welt.anleitung().exists()
+    welt.nach_fragen = None
+    datei.write_bytes(gut)
+    welt.tuer_satz = "Die Tür ist gerade nicht erreichbar."
+    welt.werkzeug_satz = "Mehr als das Lesen."
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and welt.anleitung().exists()
+    assert welt.schritte.count("fragen") == 1
+
+
+def test_alter_eintrag_ohne_format_bleibt_ein_reel(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung C: Ein Zustandseintrag aus der Zeit vor Stufe 2 (ohne ``format``) wird nicht neu begonnen."""
+    welt.tuer_satz = "Die Tür ist gerade nicht erreichbar."
+    welt.waehlen()
+    welt.lauf(monkeypatch)
+    vorher = welt.zustand()
+    assert vorher["stand"] == "wartet" and vorher["versuche"] == 1
+    pfad = uebernahme_ordner(welt.ablage) / "zustand.json"
+    roh = json.loads(pfad.read_text(encoding="utf-8"))
+    del roh["auswahlen"]["muster-2@2026-12-25T08:00:00Z"]["format"]
+    pfad.write_text(json.dumps(roh), encoding="utf-8")
+    welt.tuer_satz = None
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "fertig" and z["eintrag"] == vorher["eintrag"] and z["versuche"] == 1
+    assert z["format"] == "reel" and welt.schritte.count("laden") == 1 and welt.anleitung().exists()
+
+
 def _wartend(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> Path:
     datei = welt.waehlen()
     welt.speicher = 1.0                                       # wartet, ohne zu laden
