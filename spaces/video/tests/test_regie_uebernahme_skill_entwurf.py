@@ -23,7 +23,7 @@ from spaces.video.regie.skills.ablage import katalog_ordner, skills_ordner  # no
 from spaces.video.regie.skills.annahme import Annahme  # noqa: E402
 from spaces.video.regie.skills.freigabe import fremde_eintraege  # noqa: E402
 from spaces.video.regie.skills.skill import pruefsumme_berechnen  # noqa: E402
-from spaces.video.regie.uebernahme import ablauf, modell, skill_anfrage  # noqa: E402
+from spaces.video.regie.uebernahme import ablauf, eigentum, modell, skill_anfrage  # noqa: E402
 from spaces.video.regie.uebernahme.ablauf import nach_neustart  # noqa: E402
 from spaces.video.regie.uebernahme.antwort import SATZ_KOEPFE  # noqa: E402
 from spaces.video.regie.uebernahme.zustand import Zustand, uebernahme_ordner  # noqa: E402
@@ -375,6 +375,61 @@ def test_fremder_ordner_zwischen_pruefen_und_schreiben(welt: Welt, monkeypatch: 
     assert z["stand"] == "gescheitert" and z["satz"] == ablauf.SATZ_ORDNER_FREMD
     assert aufrufe == [] and len(welt.anfragen) == 1
     assert _bytes(ordner) == {"SKILL.md": b"---\nname: vb-muster-2\n---\nvom Betreiber\n"}
+
+
+def test_ordner_wird_als_letztes_vor_dem_schreiben_geprueft(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nacharbeit 3: erst Eigentum eintragen und speichern, dann den Ordner pruefen, dann sofort schreiben."""
+    folge: list[tuple[str, bool]] = []
+    echt_stand, echt_annehmen = eigentum.ordner_stand, ablauf.entwurf_annehmen
+
+    def stand(ordner: Path, eigene: Any) -> Any:
+        folge.append(("stand", "skill" in welt.zustand()))
+        return echt_stand(ordner, eigene)
+
+    def annehmen(*args: Any, **angaben: Any) -> Annahme:
+        folge.append(("annehmen", "skill" in welt.zustand()))
+        return echt_annehmen(*args, **angaben)
+
+    monkeypatch.setattr(eigentum, "ordner_stand", stand)
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", annehmen)
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig"
+    assert folge[-2:] == [("stand", True), ("annehmen", True)]
+
+
+def test_fremder_ordner_beim_letzten_blick_hinterlaesst_kein_eigentum(welt: Welt,
+                                                                       monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nacharbeit 3: Liegt beim letzten Blick ein fremder Ordner da, verschwindet der eben eingetragene Eigentums-
+    Eintrag wieder. Auch wenn der Betreiber spaeter genau die Dateien des Entwurfs ablegt, gilt der Ordner bei einer
+    neuen Auswahl derselben Nummer nicht als eigener."""
+    ordner = _ordner(welt)
+    teil = entwurf(NAME)
+    echt_stand = eigentum.ordner_stand
+
+    def stand(pfad: Path, eigene: Any) -> Any:
+        if "skill" in welt.zustand() and not pfad.exists():       # genau zwischen Eintrag und letztem Blick
+            pfad.mkdir(parents=True)
+            (pfad / "SKILL.md").write_bytes(b"---\nname: vb-muster-2\n---\nvom Betreiber\n")
+        return echt_stand(pfad, eigene)
+
+    monkeypatch.setattr(eigentum, "ordner_stand", stand)
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "gescheitert" and z["satz"] == ablauf.SATZ_ORDNER_FREMD and "skill" not in z
+    assert _bytes(ordner) == {"SKILL.md": b"---\nname: vb-muster-2\n---\nvom Betreiber\n"}
+    monkeypatch.setattr(eigentum, "ordner_stand", echt_stand)
+    herkunft = eigentum.herkunft_erwartet(z["eintrag"], welt.jetzt.date())       # genau, was die Annahme schriebe
+    for datei, text in (("SKILL.md", teil.skill_md), ("stil.json", teil.stil_json), ("stilblatt.css", teil.stilblatt),
+                        ("herkunft.json", json.dumps(herkunft, ensure_ascii=False, indent=2) + "\n")):
+        (ordner / datei).write_bytes(text.encode("utf-8"))
+    vorher = _bytes(ordner)
+    _waehlen(welt, gewaehlt_am="2026-12-26T08:00:00Z")
+    welt.lauf(monkeypatch)
+    neu = welt.zustand(gewaehlt_am="2026-12-26T08:00:00Z")
+    assert neu["stand"] == "gescheitert" and neu["satz"] == ablauf.SATZ_ORDNER_FREMD
+    assert _bytes(ordner) == vorher and len(welt.anfragen) == 1
 
 
 @pytest.mark.parametrize("art", ["fremd", "datei", "herkunft", "zusatz", "freigegeben", "zustand-verloren"])

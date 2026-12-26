@@ -557,6 +557,22 @@ class _Lauf:
         Skills, Freigabe-Register, Ordner des Namens. ``None``, wenn es weitergeht; sonst ``wartet`` (nicht lesbar,
         kein Versuch) oder ``gescheitert`` (Name zu lang, freigegeben, Ordner nicht der eigene unveraenderte
         Entwurf). In keinem Fall geht eine Anfrage hinaus oder wird etwas angefasst."""
+        return self._skill_rahmen() or self._skill_ordner()
+
+    def _skill_ordner(self) -> str | None:
+        """Der Ordner des Namens fehlt oder ist ein eigener unveraenderter Entwurf (``eigentum.ordner_stand`` gegen
+        alle Eintraege ``skill`` im Zustand); sonst ``wartet`` bzw. ``gescheitert``."""
+        name = eigentum.skill_name(self.a.marke, self.a.nummer)
+        assert name is not None                          # geprueft in _skill_rahmen
+        stand, _ = eigentum.ordner_stand(skills_ordner(self.e.ablage) / name, self._eigene_skills())
+        if stand == eigentum.UNLESBAR:
+            return self._wartet(SATZ_REGIE_UNLESBAR)
+        if stand == eigentum.FREMD:
+            return self._gescheitert(SATZ_ORDNER_FREMD)
+        return None
+
+    def _skill_rahmen(self) -> str | None:
+        """Name, Ablage, Ordner der Skills und Freigabe-Register (alles ausser dem Ordner des Namens)."""
         name = eigentum.skill_name(self.a.marke, self.a.nummer)
         if name is None:
             return self._gescheitert(SATZ_NAME_LANG)
@@ -572,11 +588,6 @@ class _Lauf:
             return self._wartet(SATZ_REGIE_UNLESBAR)
         if name in register:
             return self._gescheitert(SATZ_FREIGEGEBEN)
-        stand, _ = eigentum.ordner_stand(skills / name, self._eigene_skills())
-        if stand == eigentum.UNLESBAR:
-            return self._wartet(SATZ_REGIE_UNLESBAR)
-        if stand == eigentum.FREMD:
-            return self._gescheitert(SATZ_ORDNER_FREMD)
         return None
 
     def _skill_frueh(self) -> str | None:
@@ -622,10 +633,13 @@ class _Lauf:
                                            boegen=boegen, saetze=saetze)
 
     def _skill_schreiben(self, antwort: str) -> str:
-        """Schritte 3 und 4 der Stufe 2: erneut Eigentum und Register, dann Name, Pruefsumme und erwartete
-        ``herkunft.json`` in den Zustand, dann ``entwurf_annehmen`` (nie ``letzter_versuch``). Lehnt es ab, liegt
-        das nicht an der Antwort: „wartet“, kein Versuch verbraucht; die Saetze stehen nur in der Fassung."""
-        if (ende := self._skill_vorpruefen()) is not None:
+        """Schritte 3 und 4 der Stufe 2: erneut Name, Ablage und Register; dann Name, Pruefsumme und erwartete
+        ``herkunft.json`` in den Zustand und speichern; als Letztes der Blick auf den Ordner des Namens; dann sofort
+        ``entwurf_annehmen`` (nie ``letzter_versuch``). Ist der Ordner beim letzten Blick nicht der eigene
+        unveraenderte Entwurf (oder nicht lesbar), verschwindet der eben eingetragene Eintrag wieder, damit kein
+        spaeterer Durchgang einen fremden Ordner als eigenen ansieht. Lehnt die Annahme ab, liegt das nicht an der
+        Antwort: „wartet“, kein Versuch verbraucht; die Saetze stehen nur in der Fassung."""
+        if (ende := self._skill_rahmen()) is not None:
             if ende == WARTET:
                 self._ansehen_zuruecknehmen()
             return ende
@@ -635,6 +649,12 @@ class _Lauf:
         heute = self.w.jetzt().date()
         self.zustand.setzen(self.s, skill=eigentum.eintrag_bauen(name, entwurf, self._ordner.name, heute))
         self._speichern()                                # steht im Zustand, bevor geschrieben wird
+        if (ende := self._skill_ordner()) is not None:   # Nacharbeit 3: als Letztes vor dem Schreiben
+            self.zustand.entfernen(self.s, "skill")
+            if ende == WARTET:
+                self._ansehen_zuruecknehmen()
+            self._speichern()
+            return ende
         annahme = entwurf_annehmen(entwurf, name=name, mandant=ALLGEMEIN, vorbild=self._ordner.name, heute=heute,
                                    wurzel=self.e.ablage)
         if not annahme.angenommen:
