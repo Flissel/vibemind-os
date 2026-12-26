@@ -72,6 +72,23 @@ hart 4 Anfragen je Auswahl; dieselbe Tür, dasselbe Modell, keine eigene Budget-
   und legt dieselbe Antwort im nächsten Durchgang ab. Die Sätze der Annahme stehen nur in `ergebnis.json` der Fassung.
 - Die Übernahme löscht nie einen Skill-Ordner. Die 28-Tage-Frist für Transkript, Standbilder und Fassungen gilt wie in
   Stufe 1; der Skill-Entwurf bleibt.
+- Ändert sich das Format einer Auswahl (Reel ↔ Erklärvideo), ohne dass sie neu gewählt wird, beginnt die Übernahme sie
+  neu wie eine geänderte Auswahl: das alte Material geht, Zähler und Katalog-Eintrag beginnen von vorn.
+
+Ein dauerhaft wartendes Erklärvideo hält die Reihe auf. Jeder Durchgang bearbeitet nur die älteste offene Auswahl.
+Wartet sie dauerhaft, kommt keine spätere Auswahl an die Reihe, bis sie nach 28 Tagen von selbst endet oder der
+Betreiber sie zurücknimmt. Das geschieht etwa bei einem kaputten Katalog-Eintrag, einer dauerhaft nicht lesbaren
+Ablage oder einem Schreibfehler, der nicht vergeht. Dabei wird kein Versuch verbraucht. Sie endet mit dem Satz
+„Nach 28 Tagen ohne Abschluss aufgeräumt.“ In `Uebernahme-Stand.md` sieht man das so: Die älteste Zeile steht über
+mehrere Durchgänge unverändert auf „wartet.“ mit einem dieser Sätze:
+
+- „Der Eintrag des Vorbilds im Katalog ist gerade nicht lesbar; die Übernahme wartet.“
+- „Der geprüfte Skill-Entwurf ließ sich gerade nicht ablegen; der nächste Durchgang legt dieselbe Antwort ab.“
+- „Die Ablage der Regie, ihr Ordner der Skills oder ihr Freigabe-Register ist gerade nicht lesbar; die Übernahme
+  wartet.“
+
+Alle späteren Zeilen stehen auf „wartet. In der Reihe.“ Abhilfe: die Ursache beheben (Katalog-Eintrag oder Rechte der
+Ablage) oder die Auswahl zurücknehmen.
 
 ## Rückweg
 
