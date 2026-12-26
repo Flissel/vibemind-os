@@ -17,7 +17,7 @@ from datetime import UTC, datetime, time, timedelta
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-from vorbilder_ablage import AUSGEWAEHLT, UEBERNOMMEN, VORGESCHLAGEN, Fund
+from vorbilder_ablage import AUSGEWAEHLT, ERKLAERVIDEO, REEL, UEBERNOMMEN, VORGESCHLAGEN, VORSATZ_ERKLAER, Fund
 from vorbilder_themen import SAETZE_MAX, SATZ_MAX
 from vorbilder_youtube import Video
 
@@ -25,6 +25,7 @@ BERLIN = ZoneInfo("Europe/Berlin")
 SATZ_SCHADEN = "Achtung: Die Datenablage ist beschädigt. Die Suche steht, bis jemand sie wiederherstellt."
 FENSTER = timedelta(minutes=20)
 FENSTER_ENDEN = (time(6, 20, tzinfo=UTC), time(16, 20, tzinfo=UTC))
+KLASSEN = {REEL: "Kurzvideo", ERKLAERVIDEO: "Erklärvideo"}
 
 _VERBINDER = "\u200c\u200d"          # halten Schriftzeichen und Bildzeichen zusammen, anders als die uebrigen aus Cf
 _WEG = ("Cc", "Cf", "Cs", "Co")      # nicht Cn: Darunter fallen Bildzeichen, die neuer sind als dieses Python
@@ -40,7 +41,8 @@ _SCHADEN = re.compile(rb"^" + re.escape(SATZ_SCHADEN.encode()) + rb"\r?$", re.M)
 class Stand:
     letzte_suche: datetime | None
     neue: int
-    saetze: list[tuple[str, int]]    # Suchsatz und Zahl seiner passenden Treffer beim letzten Lauf
+    saetze: list[tuple[str, int]]    # Suchsatz und Zahl seiner passenden Treffer beim letzten Lauf; die zweite Klasse
+                                     # mit VORSATZ_ERKLAER vor dem Satz
     ausgelassen: list[str]
     grund: str | None                # fester Satz des Dienstes zur letzten Suche, kein fremder Text
     offen: int                       # noch nicht beurteilte Funde
@@ -49,14 +51,21 @@ class Stand:
 
 
 def seite_bauen(funde: list[Fund], stand: Stand, jetzt: datetime) -> str:
+    """Ausgewaehlte beider Klassen zusammen; vorgeschlagene Erklaervideos unter eigener Ueberschrift, nur wenn es welche
+    gibt. Die Nummern bleiben eine Folge je Marke."""
     ausgewaehlte = _neueste_zuerst(funde, AUSGEWAEHLT, UEBERNOMMEN)
     vorschlaege = _neueste_zuerst(funde, VORGESCHLAGEN)
+    kurz = [f for f in vorschlaege if f.format != ERKLAERVIDEO]
+    erklaer = [f for f in vorschlaege if f.format == ERKLAERVIDEO]
     absaetze = ["# Vorbilder", *_hinweise(stand, mit_grund=bool(vorschlaege)), _kopf(stand, jetzt),
                 *_verschwundene(stand)]
     if ausgewaehlte:
         absaetze += ["## Ausgewählt", *(_eintrag(f) for f in ausgewaehlte)]
-    absaetze += ["## Vorschläge", *([_eintrag(f) for f in vorschlaege] or [_leer(stand)]), *_suchsaetze(stand)]
-    return "\n\n".join(absaetze) + "\n"
+    leer = "Zurzeit keine Kurzvideos." if erklaer else _leer(stand)
+    absaetze += ["## Vorschläge", *([_eintrag(f) for f in kurz] or [leer])]
+    if erklaer:
+        absaetze += ["## Vorschläge: Erklärvideos", *(_eintrag(f) for f in erklaer)]
+    return "\n\n".join([*absaetze, *_suchsaetze(stand)]) + "\n"
 
 
 def mit_schaden(seite: bytes) -> bytes:
@@ -139,9 +148,12 @@ def _kopf(stand: Stand, jetzt: datetime) -> str:
     if stand.letzte_suche is None:
         suche = ["Noch keine Suche gelaufen", naechste]
     else:
+        zweite = sum(satz.startswith(VORSATZ_ERKLAER) for satz, _ in stand.saetze)
+        durchsucht = f"{menge(len(stand.saetze) - zweite, 'Thema', 'Themen')} durchsucht"
+        if zweite:                                   # die zweite Klasse sucht nur Saetze, die es auch kurz gibt
+            durchsucht += f", {zweite} davon auch nach Erklärvideos"
         suche = [f"Letzte Suche: {_berlin(stand.letzte_suche):%d.%m.%Y, %H:%M}",
-                 menge(stand.neue, "neuer Fund", "neue Funde"),
-                 f"{menge(len(stand.saetze), 'Thema', 'Themen')} durchsucht", naechste]
+                 menge(stand.neue, "neuer Fund", "neue Funde"), durchsucht, naechste]
     zeilen = ["Wird automatisch geschrieben, eigene Notizen hier gehen verloren.", " · ".join(suche)]
     if stand.offen:
         zeilen.append(_wartende(stand))
@@ -169,7 +181,8 @@ def _eintrag(fund: Fund) -> str:
         f" · veröffentlicht am {_tag(_zeit(v.veroeffentlicht))}",
         f"Von YouTube, Stand {tag_und_zeit(_zeit(fund.abgerufen_am))}: {zahlen}",
         "Einschätzung von VibeMind (nach Titel und Beschreibung, Video nicht gesehen): " + titel_sicher(fund.grund),
-        f"Thema: {titel_sicher(fund.thema)}"])]
+        f"Thema: {titel_sicher(fund.thema)}",
+        f"Klasse: {KLASSEN[fund.format]} · Länge {v.sekunden // 60}:{v.sekunden % 60:02d}"])]
     return "\n\n".join(absaetze)
 
 
@@ -196,7 +209,7 @@ def _suchsaetze(stand: Stand) -> list[str]:
     absaetze = []
     if stand.saetze:
         absaetze.append("\n".join(["| Suchsatz | Passende Treffer beim letzten Lauf |", "| --- | --- |",
-                                   *(f"| {titel_sicher(satz)} | {zahl} |" for satz, zahl in stand.saetze)]))
+                                   *(f"| {_satz_der_tabelle(satz)} | {zahl} |" for satz, zahl in stand.saetze)]))
     if stand.ausgelassen:
         absaetze += [f"Ausgelassen (höchstens {SAETZE_MAX} Suchsätze mit je {SATZ_MAX} Zeichen):",
                      "\n".join(f"- {titel_sicher(satz)}" for satz in stand.ausgelassen)]
@@ -204,6 +217,12 @@ def _suchsaetze(stand: Stand) -> list[str]:
 
 
 # --- Hilfen ---------------------------------------------------------------------------------------------------
+
+def _satz_der_tabelle(satz: str) -> str:
+    if satz.startswith(VORSATZ_ERKLAER):
+        return f"{titel_sicher(satz.removeprefix(VORSATZ_ERKLAER))} (Erklärvideo)"
+    return titel_sicher(satz)
+
 
 def _neueste_zuerst(funde: list[Fund], *staende: str) -> list[Fund]:
     return sorted((f for f in funde if f.stand in staende), key=lambda f: f.nummer, reverse=True)
