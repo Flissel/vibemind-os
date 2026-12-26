@@ -273,7 +273,7 @@ def test_schreibfehler_verbraucht_keinen_versuch(welt: Welt, monkeypatch: pytest
     assert len(aufrufe) == 3
     assert all(a["mandant"] == "allgemein" and a["name"] == NAME and not a.get("letzter_versuch", False)
                for a in aufrufe)
-    assert not _ordner(welt).exists() and z["skill"]["angenommen"] is False
+    assert not _ordner(welt).exists() and "skill" not in z      # Nachpruefung B: abgelehnt laesst keinen Eintrag
     assert "OSError" in (_fassung(welt) / "ergebnis.json").read_text(encoding="utf-8")
     assert "OSError" not in welt.notiz() and welt.meldungen == []
     monkeypatch.setattr(ablauf, "entwurf_annehmen", echt)
@@ -405,6 +405,61 @@ def test_absturz_nach_dem_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch)
     assert z["stand"] == "fertig" and z["skill"]["angenommen"] is True and len(welt.anfragen) == 1
     assert _bytes(_ordner(welt)) == vorher and welt.stand_der_datei() == "uebernommen"
     assert welt.meldungen == ["Vorbild muster Nummer 2: fertig."]
+
+
+def _genau_der_entwurf(welt: Welt, katalog: str) -> dict[str, bytes | None]:
+    """Legt von aussen genau die Dateien des Entwurfs samt passender ``herkunft.json`` in den Ordner des Namens."""
+    teil, ordner = entwurf(NAME), _ordner(welt)
+    ordner.mkdir(parents=True, exist_ok=True)
+    herkunft = eigentum.herkunft_erwartet(katalog, welt.jetzt.date())
+    for datei, text in (("SKILL.md", teil.skill_md), ("stil.json", teil.stil_json), ("stilblatt.css", teil.stilblatt),
+                        ("herkunft.json", json.dumps(herkunft, ensure_ascii=False, indent=2) + "\n")):
+        (ordner / datei).write_bytes(text.encode("utf-8"))
+    return _bytes(ordner)
+
+
+def test_abgelehnte_annahme_begruendet_kein_eigentum(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung B (1): Die Annahme lehnt ab; danach legt jemand genau die Dateien des Entwurfs ab. Ein nicht
+    angenommener Eintrag macht den Ordner nicht zum eigenen: „gescheitert“, Eintrag entfernt, nichts geaendert."""
+    echt = ablauf.entwurf_annehmen
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", lambda *a, **k: Annahme(
+        False, ["Ordner vb-muster-2: nicht geschrieben (PermissionError)."], None))
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["satz"] == ablauf.SATZ_SCHREIBEN
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", echt)
+    vorher = _genau_der_entwurf(welt, z["eintrag"])
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "gescheitert" and z["satz"] == ablauf.SATZ_ORDNER_FREMD and "skill" not in z
+    assert _bytes(_ordner(welt)) == vorher and len(welt.anfragen) == 1
+
+
+def test_absturz_vor_dem_letzten_blick_begruendet_kein_eigentum(welt: Welt,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung B (2): Der Arbeiter stirbt zwischen dem Speichern des Eintrags und dem letzten Blick; danach legt
+    jemand genau die Dateien des Entwurfs ab. Der Ordner gilt nicht als eigen."""
+    echt_stand = eigentum.ordner_stand
+
+    def stand(pfad: Path, eigene: Any) -> Any:
+        if "skill" in welt.zustand():
+            raise Absturz
+        return echt_stand(pfad, eigene)
+
+    monkeypatch.setattr(eigentum, "ordner_stand", stand)
+    _waehlen(welt)
+    with pytest.raises(Absturz):
+        welt.lauf(monkeypatch)
+    monkeypatch.setattr(eigentum, "ordner_stand", echt_stand)
+    z = welt.zustand()
+    assert z["skill"]["angenommen"] is False and not _ordner(welt).exists()
+    vorher = _genau_der_entwurf(welt, z["eintrag"])
+    nach_neustart(welt.einstellungen, welt.werkzeuge())
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "gescheitert" and z["satz"] == ablauf.SATZ_ORDNER_FREMD and "skill" not in z
+    assert _bytes(_ordner(welt)) == vorher and len(welt.anfragen) == 1
 
 
 def test_schon_erledigt(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:

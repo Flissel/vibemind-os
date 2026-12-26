@@ -551,9 +551,16 @@ class _Lauf:
         return self.a.format == ERKLAERVIDEO
 
     def _eigene_skills(self) -> dict[str, object]:
-        """Alle Eintraege ``skill`` im Zustand (Schluessel der Auswahl -> Eintrag); Eigentum steht nur hier."""
+        """Alle Eintraege ``skill`` im Zustand, die Eigentum begruenden (Schluessel der Auswahl -> Eintrag); Eigentum
+        steht nur hier. Nachpruefung B: ein noch nicht angenommener Eintrag zaehlt nur, solange er schreibt."""
         return {schluessel: eintrag["skill"] for schluessel, eintrag in self.zustand.eintraege().items()
-                if "skill" in eintrag}
+                if _traegt_eigentum(eintrag)}
+
+    def _eintrag_ohne_eigentum_weg(self) -> None:
+        """Ein Eintrag ``skill`` dieser Auswahl, der nicht angenommen ist, geht (samt ``SCHREIBT``)."""
+        skill = self.zustand.eintrag(self.s).get("skill")
+        if not (isinstance(skill, dict) and skill.get("angenommen") is True):
+            self.zustand.entfernen(self.s, "skill", SCHREIBT)
 
     def _skill_vorpruefen(self) -> str | None:
         """Schritt 1 der Stufe 2, was nicht am Modell liegt (ohne den Katalog-Eintrag): Name, Ablage, Ordner der
@@ -571,6 +578,7 @@ class _Lauf:
         if stand == eigentum.UNLESBAR:
             return self._wartet(SATZ_REGIE_UNLESBAR)
         if stand == eigentum.FREMD:
+            self._eintrag_ohne_eigentum_weg()            # Nachpruefung B: kein veralteter Eintrag bleibt stehen
             return self._gescheitert(SATZ_ORDNER_FREMD)
         return None
 
@@ -595,16 +603,19 @@ class _Lauf:
 
     def _skill_frueh(self) -> str | None:
         """Frueh-Ausstieg der Stufe 2: Der Zustand dieser Auswahl kennt den Entwurf, und der Ordner liegt unveraendert
-        da (angenommen, oder der Arbeiter starb nach dem Schreiben): nur noch Schritt 7. Sonst die Vorpruefung."""
+        da (angenommen, oder der Arbeiter starb waehrend des Schreibens, ``SCHREIBT``): nur noch Schritt 7. Ein
+        Eintrag ohne beides begruendet kein Eigentum (Nachpruefung B). Sonst die Vorpruefung."""
         name = eigentum.skill_name(self.a.marke, self.a.nummer)
         eigen = self.zustand.eintrag(self.s).get("skill")
-        if name is not None and eigentum.eintrag_gueltig(eigen) and isinstance(eigen, dict) and eigen["name"] == name:
+        if (name is not None and eigentum.eintrag_gueltig(eigen) and isinstance(eigen, dict) and eigen["name"] == name
+                and _traegt_eigentum(self.zustand.eintrag(self.s))):
             stand, _ = eigentum.ordner_stand(skills_ordner(self.e.ablage) / name, {self.s: eigen})
             if stand == eigentum.EIGEN:
                 versuche = _zahl(self.zustand.eintrag(self.s).get("ansehen"))
                 if versuche >= ANSEHEN_MAX:
                     return self._gescheitert(SATZ_VERSUCHE)
                 self.zustand.setzen(self.s, ansehen=versuche + 1, skill={**eigen, "angenommen": True})
+                self.zustand.entfernen(self.s, SCHREIBT)
                 self._speichern()
                 try:
                     return self._abschliessen()
@@ -653,19 +664,26 @@ class _Lauf:
         self.zustand.setzen(self.s, skill=eigentum.eintrag_bauen(name, entwurf, self._ordner.name, heute))
         self._speichern()                                # steht im Zustand, bevor geschrieben wird
         if (ende := self._skill_ordner()) is not None:   # Nacharbeit 3: als Letztes vor dem Schreiben
-            self.zustand.entfernen(self.s, "skill")
+            self.zustand.entfernen(self.s, "skill", SCHREIBT)
             if ende == WARTET:
                 self._ansehen_zuruecknehmen()
             self._speichern()
             return ende
+        # Nachpruefung B: Erst ab hier begruendet der noch nicht angenommene Eintrag Eigentum (Absturz waehrend des
+        # Schreibens); stirbt der Arbeiter davor, gilt ein spaeter vorgefundener Ordner nicht als eigener.
+        self.zustand.setzen(self.s, **{SCHREIBT: True})
+        self._speichern()
         annahme = entwurf_annehmen(entwurf, name=name, mandant=ALLGEMEIN, vorbild=self._ordner.name, heute=heute,
                                    wurzel=self.e.ablage)
         if not annahme.angenommen:
             LOG.warning("%s: Skill-Entwurf nicht abgelegt (Saetze in der Fassung)", self.a.anzeige)
+            self.zustand.entfernen(self.s, "skill", SCHREIBT)   # die gemerkte Antwort baut ihn neu
             self._ergebnis(WARTET, SATZ_SCHREIBEN, " ".join("; ".join(annahme.fehler).split())[:2000])
             self._ansehen_zuruecknehmen()
+            self._speichern()
             return self._wartet(SATZ_SCHREIBEN)
         self.zustand.setzen(self.s, skill={**self.zustand.eintrag(self.s)["skill"], "angenommen": True})
+        self.zustand.entfernen(self.s, SCHREIBT)
         self._speichern()
         return self._abschliessen()
 
@@ -1069,6 +1087,16 @@ def _verschwundene_zaehlen(einstellungen: Einstellungen, zustand: Zustand, gut: 
                 zustand.setzen(schluessel, fehlt=fehlt)
 
 
+SCHREIBT = "skill_schreibt"                      # Feld der Auswahl: entwurf_annehmen laeuft (Nachpruefung B)
+
+
+def _traegt_eigentum(eintrag: Mapping[str, object]) -> bool:
+    """Begruendet der Eintrag ``skill`` dieser Auswahl Eigentum? Nur, wenn er angenommen ist oder das Schreiben schon
+    begonnen hatte (``SCHREIBT``); ein Eintrag von davor (abgelehnt, Absturz vor dem letzten Blick) nie."""
+    skill = eintrag.get("skill")
+    return isinstance(skill, dict) and (skill.get("angenommen") is True or eintrag.get(SCHREIBT) is True)
+
+
 def _formatwechsel(einstellungen: Einstellungen, zustand: Zustand, auswahl: Auswahl) -> bool:
     """Nacharbeit 4: Traegt eine offene Auswahl bei gleichem ``gewaehlt_am`` ein anderes Format als ihr Eintrag im
     Zustand (ohne Angabe: ``reel``, Stufe 1 kannte nur das), gilt sie als geaenderte Auswahl: das alte Material geht
@@ -1085,7 +1113,7 @@ def _formatwechsel(einstellungen: Einstellungen, zustand: Zustand, auswahl: Ausw
                     type(fehler).__name__)
         zustand.setzen(auswahl.schluessel, stand=WARTET, satz=SATZ_AUFRAEUMEN_FEHLER)
         return False
-    zustand.entfernen(auswahl.schluessel, *[feld for feld in eintrag if feld != "skill"])
+    zustand.entfernen(auswahl.schluessel, *[feld for feld in eintrag if feld not in ("skill", SCHREIBT)])
     zustand.setzen(auswahl.schluessel, format=auswahl.format)
     LOG.info("%s: Format geaendert, die Uebernahme beginnt neu", auswahl.anzeige)
     return True
