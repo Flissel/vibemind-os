@@ -486,6 +486,31 @@ def test_fassung_1_wird_umgestellt(tmp_path: Path):
     assert neu.als_daten() == a.als_daten() and (tmp_path / "zustand.json.fassung-1").read_bytes() == roh
 
 
+EINGEFROREN = Path(__file__).resolve().parent / "vorbilder_zustand_fassung_1.json"
+
+
+def test_eingefrorene_fassung_1_wird_vollstaendig_umgestellt(tmp_path: Path):
+    """Die Datei hat der Code der Stufe 1 geschrieben (Funde in allen Staenden, Nummern, zuletzt gesucht fuer de und en,
+    Gruende, Treffer, Ja-Liste, Vermerke); erfundene Werte. Die Umstellung erhaelt jedes Feld."""
+    roh = EINGEFROREN.read_bytes()
+    alt = json.loads(roh)
+    assert alt["fassung"] == 1
+    assert {f["stand"] for funde in alt["funde"].values() for f in funde.values()} == vorbilder_ablage.STAENDE
+    assert {s.split(":", 1)[0] for s in alt["laeufe"]["gesucht"]["radhaus"]} == {"de", "en"}
+    datei = tmp_path / "zustand.json"
+    datei.write_bytes(roh)
+    a = Ablage(datei)
+    a.laden()
+    erwartet = {**alt, "fassung": 2,
+                "funde": {m: {k: {**f, "format": "reel"} for k, f in funde.items()} for m, funde in alt["funde"].items()}}
+    assert json.loads(datei.read_bytes()) == erwartet == a.als_daten()
+    assert (tmp_path / "zustand.json.fassung-1").read_bytes() == roh             # byte-gleich
+    nachher = datei.read_bytes()
+    Ablage(datei).laden()                            # zweites Laden: nichts mehr umzustellen
+    assert datei.read_bytes() == nachher and (tmp_path / "zustand.json.fassung-1").read_bytes() == roh
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["zustand.json", "zustand.json.fassung-1"]
+
+
 def test_umstellung_laesst_vorhandene_sicherung_stehen(tmp_path: Path):
     (tmp_path / "zustand.json.fassung-1").write_bytes(b"aeltere Sicherung")
     (tmp_path / "zustand.json").write_text(json.dumps(_daten_fassung_1()), "utf-8")

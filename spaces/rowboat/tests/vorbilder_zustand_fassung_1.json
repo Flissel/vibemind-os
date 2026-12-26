@@ -1,0 +1,313 @@
+{
+ "fassung": 1,
+ "nummern": {
+  "radhaus": 7,
+  "kaffeeeck": 1
+ },
+ "laeufe": {
+  "begonnen_am": "2026-12-20T16:04:12Z",
+  "beendet_am": "2026-12-20T16:09:12Z",
+  "ja": {
+   "radhaus": [
+    "kanal-01",
+    "kanal-02",
+    "kanal-05"
+   ],
+   "kaffeeeck": [
+    "kanal-08"
+   ]
+  },
+  "gesucht": {
+   "radhaus": {
+    "de:Rad im Winter": "2026-12-20T16:04:12Z",
+    "en:bike repair": "2026-12-20T16:04:12Z"
+   },
+   "kaffeeeck": {
+    "de:Kaffee kochen": "2026-12-20T16:04:17Z"
+   }
+  },
+  "suchaufrufe": {
+   "tag": "2026-12-20",
+   "zahl": 3
+  },
+  "gesperrt_bis": "2026-12-20T16:39:12Z",
+  "durchsucht": 2,
+  "hinweise": [
+   "kaffeeeck: Zeit abgelaufen, 1 von 2 Themen durchsucht."
+  ],
+  "nicht_gesucht": null
+ },
+ "verschwunden": {
+  "radhaus": [
+   [
+    7,
+    "2026-12-17T16:04:12Z"
+   ]
+  ]
+ },
+ "suchstaende": {
+  "radhaus": {
+   "letzte_suche": "2026-12-20T16:04:12Z",
+   "neue": 3,
+   "saetze": [
+    [
+     "Rad im Winter",
+     4
+    ],
+    [
+     "bike repair",
+     3
+    ]
+   ],
+   "ausgelassen": [
+    "zu lang zu lang "
+   ],
+   "grund": null
+  },
+  "kaffeeeck": {
+   "letzte_suche": "2026-12-20T16:04:12Z",
+   "neue": 1,
+   "saetze": [
+    [
+     "Kaffee kochen",
+     2
+    ]
+   ],
+   "ausgelassen": [],
+   "grund": "Zeit abgelaufen, 1 von 2 Themen durchsucht."
+  }
+ },
+ "funde": {
+  "radhaus": {
+   "beispiel01": {
+    "video": {
+     "id": "beispiel01",
+     "titel": "Beispieltitel 1",
+     "beschreibung": "Beispielbeschreibung 1",
+     "kanal": "Beispielkanal 1",
+     "kanal_id": "kanal-01",
+     "veroeffentlicht": "2026-12-10T08:00:00Z",
+     "tonspur": "de",
+     "sekunden": 31,
+     "breite": 405,
+     "hoehe": 720,
+     "aufrufe": 50001,
+     "likes": 301,
+     "kommentare": 11,
+     "abos": 901,
+     "oeffentlich": true,
+     "einbettbar": true
+    },
+    "id": "beispiel01",
+    "stand": "vorgeschlagen",
+    "gefunden_am": "2026-12-20T16:04:12Z",
+    "thema": "Rad im Winter",
+    "nummer": 1,
+    "grund": "Klarer Aufbau mit schnellem Einstieg.",
+    "abgerufen_am": "2026-12-20T16:04:12Z",
+    "ausgewaehlt_am": null,
+    "uebernommen_am": null
+   },
+   "beispiel02": {
+    "video": {
+     "id": "beispiel02",
+     "titel": "Beispieltitel 2",
+     "beschreibung": "Beispielbeschreibung 2",
+     "kanal": "Beispielkanal 2",
+     "kanal_id": "kanal-02",
+     "veroeffentlicht": "2026-12-10T08:00:00Z",
+     "tonspur": "de",
+     "sekunden": 32,
+     "breite": 405,
+     "hoehe": 720,
+     "aufrufe": 50002,
+     "likes": 302,
+     "kommentare": 12,
+     "abos": 902,
+     "oeffentlich": true,
+     "einbettbar": true
+    },
+    "id": "beispiel02",
+    "stand": "ausgewaehlt",
+    "gefunden_am": "2026-12-20T16:04:12Z",
+    "thema": "Rad im Winter",
+    "nummer": 2,
+    "grund": "Zeigt jeden Schritt in kurzen Schnitten.",
+    "abgerufen_am": "2026-12-20T16:04:12Z",
+    "ausgewaehlt_am": "2026-12-20T18:04:12Z",
+    "uebernommen_am": null
+   },
+   "beispiel03": {
+    "video": null,
+    "id": "beispiel03",
+    "stand": "abgelehnt",
+    "gefunden_am": "2026-12-20T16:04:12Z",
+    "thema": "",
+    "nummer": null,
+    "grund": "",
+    "abgerufen_am": "",
+    "ausgewaehlt_am": null,
+    "uebernommen_am": null
+   },
+   "beispiel04": {
+    "video": {
+     "id": "beispiel04",
+     "titel": "Beispieltitel 4",
+     "beschreibung": "Beispielbeschreibung 4",
+     "kanal": "Beispielkanal 4",
+     "kanal_id": "kanal-04",
+     "veroeffentlicht": "2026-12-10T08:00:00Z",
+     "tonspur": "de",
+     "sekunden": 34,
+     "breite": 405,
+     "hoehe": 720,
+     "aufrufe": 50004,
+     "likes": 304,
+     "kommentare": null,
+     "abos": 904,
+     "oeffentlich": true,
+     "einbettbar": true
+    },
+    "id": "beispiel04",
+    "stand": "offen",
+    "gefunden_am": "2026-12-20T16:04:12Z",
+    "thema": "Rad im Winter",
+    "nummer": null,
+    "grund": "",
+    "abgerufen_am": "2026-12-20T16:04:12Z",
+    "ausgewaehlt_am": null,
+    "uebernommen_am": null
+   },
+   "beispiel05": {
+    "video": {
+     "id": "beispiel05",
+     "titel": "Beispieltitel 5",
+     "beschreibung": "Beispielbeschreibung 5",
+     "kanal": "Beispielkanal 5",
+     "kanal_id": "kanal-05",
+     "veroeffentlicht": "2026-12-10T08:00:00Z",
+     "tonspur": "en",
+     "sekunden": 35,
+     "breite": 405,
+     "hoehe": 720,
+     "aufrufe": 50005,
+     "likes": 305,
+     "kommentare": 15,
+     "abos": 905,
+     "oeffentlich": true,
+     "einbettbar": true
+    },
+    "id": "beispiel05",
+    "stand": "uebernommen",
+    "gefunden_am": "2026-12-20T16:04:12Z",
+    "thema": "bike repair",
+    "nummer": 3,
+    "grund": "Gute Abfolge von Frage und Antwort.",
+    "abgerufen_am": "2026-12-20T16:04:12Z",
+    "ausgewaehlt_am": "2026-12-20T18:04:12Z",
+    "uebernommen_am": "2026-12-20T21:04:12Z"
+   },
+   "beispiel06": {
+    "video": {
+     "id": "beispiel06",
+     "titel": "Beispieltitel 6",
+     "beschreibung": "Beispielbeschreibung 6",
+     "kanal": "Beispielkanal 6",
+     "kanal_id": "kanal-06",
+     "veroeffentlicht": "2026-12-10T08:00:00Z",
+     "tonspur": null,
+     "sekunden": 36,
+     "breite": 405,
+     "hoehe": 720,
+     "aufrufe": 50006,
+     "likes": 306,
+     "kommentare": 16,
+     "abos": 906,
+     "oeffentlich": true,
+     "einbettbar": true
+    },
+    "id": "beispiel06",
+    "stand": "offen",
+    "gefunden_am": "2026-12-20T16:04:12Z",
+    "thema": "bike repair",
+    "nummer": null,
+    "grund": "",
+    "abgerufen_am": "2026-12-20T16:04:12Z",
+    "ausgewaehlt_am": null,
+    "uebernommen_am": null
+   },
+   "beispiel07": {
+    "video": {
+     "id": "beispiel07",
+     "titel": "Beispieltitel 7",
+     "beschreibung": "Beispielbeschreibung 7",
+     "kanal": "Beispielkanal 7",
+     "kanal_id": "kanal-07",
+     "veroeffentlicht": "2026-12-10T08:00:00Z",
+     "tonspur": "en",
+     "sekunden": 37,
+     "breite": 405,
+     "hoehe": 720,
+     "aufrufe": 50007,
+     "likes": 307,
+     "kommentare": 17,
+     "abos": 907,
+     "oeffentlich": true,
+     "einbettbar": true
+    },
+    "id": "beispiel07",
+    "stand": "offen",
+    "gefunden_am": "2026-12-20T16:04:12Z",
+    "thema": "bike repair",
+    "nummer": null,
+    "grund": "",
+    "abgerufen_am": "2026-12-20T16:04:12Z",
+    "ausgewaehlt_am": null,
+    "uebernommen_am": null
+   }
+  },
+  "kaffeeeck": {
+   "beispiel08": {
+    "video": {
+     "id": "beispiel08",
+     "titel": "Beispieltitel 8",
+     "beschreibung": "Beispielbeschreibung 8",
+     "kanal": "Beispielkanal 8",
+     "kanal_id": "kanal-08",
+     "veroeffentlicht": "2026-12-10T08:00:00Z",
+     "tonspur": "de",
+     "sekunden": 38,
+     "breite": 405,
+     "hoehe": 720,
+     "aufrufe": 50008,
+     "likes": 308,
+     "kommentare": 18,
+     "abos": 908,
+     "oeffentlich": true,
+     "einbettbar": true
+    },
+    "id": "beispiel08",
+    "stand": "vorgeschlagen",
+    "gefunden_am": "2026-12-20T16:04:12Z",
+    "thema": "Kaffee kochen",
+    "nummer": 1,
+    "grund": "Ruhiger Aufbau, gut zum Nachmachen.",
+    "abgerufen_am": "2026-12-20T16:04:12Z",
+    "ausgewaehlt_am": null,
+    "uebernommen_am": null
+   },
+   "beispiel09": {
+    "video": null,
+    "id": "beispiel09",
+    "stand": "weggefallen",
+    "gefunden_am": "2026-12-20T16:04:12Z",
+    "thema": "",
+    "nummer": null,
+    "grund": "",
+    "abgerufen_am": "",
+    "ausgewaehlt_am": null,
+    "uebernommen_am": null
+   }
+  }
+ }
+}
