@@ -7,6 +7,15 @@ Reihenfolge laut Nachtrag: erst der PC (der Arbeiter versteht beide Formate), da
 zuletzt `VORBILDER_ERKLAER` für die erste Marke. Stufe 2 wird erst ausgerollt, wenn Stufe 1 ihren ersten echten Lauf
 bestanden hat. Jeder Schritt mit **Wort** braucht das Wort des Betreibers, vorher geschieht er nicht.
 
+**Stand 26.12.2026: ausgerollt, zweite Klasse aus.** Abweichend vom Satz oben ist Teil A am 26.12.2026 an der
+Zentrale ausgerollt worden (Schritte 1 bis 5, Stand master `c39b212e`), bevor Stufe 1 ihren ersten echten Lauf
+hatte, und die Zentrale kam vor dem PC. Festlegung der Koordination: `VORBILDER_ERKLAER` bleibt für alle Marken
+leer, damit findet der Dienst kein Erklärvideo, und der Zweck der Reihenfolge (kein echter Lauf der Stufe 2 vor
+dem ersten Lauf der Stufe 1) bleibt gewahrt. Sicherung an der Zentrale: `~/rowboat-headless/vor-stufe-2-20261226-023300`,
+altes Abbild `rowboat-vorbilder:vor-stufe-2`. Die Ablage steht auf Fassung 2, `zustand.json.fassung-1` liegt daneben
+und gleicht der Sicherung Byte für Byte. Schritte 6 und 7 sind nicht geschehen und brauchen weiter das Wort des
+Betreibers. Der Rückweg unten ist nie ausgeführt worden.
+
 ## Stufe 2, Teil A ausrollen
 
 Was ausgerollt wird: Der Dienst `rowboat-vorbilder` sucht für die Marken in `VORBILDER_ERKLAER` nach allen

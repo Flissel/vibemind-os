@@ -18,6 +18,12 @@ Jeder Schritt mit **Wort** braucht das Wort des Betreibers. Der PC kommt **vor**
 (Teil A): Ein PC auf Stufe 1 lässt jedes Erklärvideo mit „Erklärvideos übernimmt erst Stufe 2.“ liegen. Stufe 2 wird
 erst ausgerollt, wenn Stufe 1 ihren ersten echten Lauf bestanden hat.
 
+**Stand 26.12.2026: am PC nachgezogen.** Abweichend vom Satz oben sind die Schritte 1 bis 3 am 26.12.2026 geschehen
+(Stand master `c39b212e`, nur `spaces/marketing/workers/vorbild_arbeiter.py` und `spaces/video/regie`), nach der
+Zentrale statt vor ihr. Festlegung der Koordination: Die zweite Suchklasse bleibt für alle Marken aus, also kommt
+kein Erklärvideo in die Auswahl. Beim Nachziehen lag keine Auswahl vor, der Arbeiter meldet nach dem Neustart
+„nichts zu tun“. Ein echter Lauf mit einem Erklärvideo ist nicht geschehen.
+
 ### 1. Vorher prüfen
 
 - Unter `knowledge/Vorbilder/Auswahl/` am PC nach Dateien mit `"format": "erklaervideo"` sehen. Mit `stand: offen`
