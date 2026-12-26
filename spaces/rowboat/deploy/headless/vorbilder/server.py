@@ -105,6 +105,7 @@ class Einstellungen:
     zugang: str = field(repr=False)
     youtube_schluessel: str = field(repr=False)      # leer: noch nicht eingerichtet
     port: int
+    erklaer: frozenset[str] = frozenset()            # Kurznamen, fuer die auch Erklaervideos gesucht werden
 
 
 def _zugang_aus(umgebung: Mapping[str, str]) -> str:
@@ -155,15 +156,27 @@ def _marken_aus(umgebung: Mapping[str, str]) -> dict[str, str]:
     return marken
 
 
+def _erklaer_aus(umgebung: Mapping[str, str], marken: dict[str, str]) -> frozenset[str]:
+    """``kurz,kurz``; leer oder nicht gesetzt heisst: fuer keine Marke. Jeder Kurzname muss in ``VORBILDER_MARKEN``
+    stehen, sonst startet der Dienst nicht (ein Tippfehler schaltete die Klasse sonst still nicht ein)."""
+    kurznamen = [t.strip() for t in (umgebung.get("VORBILDER_ERKLAER") or "").split(",") if t.strip()]
+    for kurz in kurznamen:
+        if kurz not in marken:
+            raise StartFehler(f"VORBILDER_ERKLAER: „{kurz}“ steht nicht in VORBILDER_MARKEN.")
+    return frozenset(kurznamen)
+
+
 def einstellungen_aus(umgebung: Mapping[str, str]) -> Einstellungen:
     try:
         port = int((umgebung.get("VORBILDER_PORT") or "").strip() or PORT_VORGABE)
     except ValueError:
         raise StartFehler("VORBILDER_PORT ist keine Zahl.") from None
+    marken = _marken_aus(umgebung)
     return Einstellungen(
-        marken=_marken_aus(umgebung), firmen=_ordner_aus(umgebung, "FIRMEN_ORDNER"),
+        marken=marken, firmen=_ordner_aus(umgebung, "FIRMEN_ORDNER"),
         seiten=_ordner_aus(umgebung, "SEITEN_ORDNER"), ablage=_ordner_aus(umgebung, "ABLAGE_ORDNER"),
-        zugang=_zugang_aus(umgebung), youtube_schluessel=_youtube_schluessel_aus(umgebung), port=port)
+        zugang=_zugang_aus(umgebung), youtube_schluessel=_youtube_schluessel_aus(umgebung), port=port,
+        erklaer=_erklaer_aus(umgebung, marken))
 
 
 # --- Dateien und Profile --------------------------------------------------------------------------------------

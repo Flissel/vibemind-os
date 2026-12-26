@@ -1386,6 +1386,26 @@ def test_start_verweigert_falsche_marken(d, marken, nennt):
     assert f"„{nennt}“" in str(e.value)
 
 
+def test_erklaer_einstellung(d):
+    """Komma-Liste von Kurznamen; leer oder nicht gesetzt heisst: fuer keine Marke."""
+    e = server.einstellungen_aus(d.variablen(VORBILDER_ERKLAER=" radhaus , ,kaffeeeck,radhaus "))
+    assert e.erklaer == frozenset({"radhaus", "kaffeeeck"})
+    for wert in (None, "", " , "):
+        assert server.einstellungen_aus(d.variablen(VORBILDER_ERKLAER=wert)).erklaer == frozenset()
+
+
+@pytest.mark.parametrize("wert,nennt", [
+    ("fremd", "fremd"), ("radhaus,Radhaus", "Radhaus"), ("radhaus;kaffeeeck", "radhaus;kaffeeeck"),
+    ("radhaus=Radhaus GmbH", "radhaus=Radhaus GmbH")])
+def test_start_verweigert_fremde_erklaer_marke(d, wert, nennt):
+    with pytest.raises(server.StartFehler, match="VORBILDER_ERKLAER") as e:
+        server.bauen(d.variablen(VORBILDER_ERKLAER=wert))
+    assert f"„{nennt}“" in str(e.value)
+    d.marken = ""
+    with pytest.raises(server.StartFehler, match="VORBILDER_ERKLAER"):
+        server.bauen(d.variablen(VORBILDER_ERKLAER="radhaus"))
+
+
 def test_einstellungen(d):
     e = server.einstellungen_aus(d.variablen(VORBILDER_MARKEN=" radhaus = Radhaus GmbH ; kaffeeeck=Kaffee = Eck; "))
     assert e.marken == {"radhaus": "Radhaus GmbH", "kaffeeeck": "Kaffee = Eck"} and e.port == 8161
