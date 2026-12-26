@@ -25,6 +25,7 @@ from spaces.video.regie.skills.freigabe import fremde_eintraege  # noqa: E402
 from spaces.video.regie.skills.skill import pruefsumme_berechnen  # noqa: E402
 from spaces.video.regie.uebernahme import ablauf, eigentum, modell, skill_anfrage  # noqa: E402
 from spaces.video.regie.uebernahme.ablauf import nach_neustart  # noqa: E402
+from spaces.video.regie.uebernahme import antwort as antwort_modul  # noqa: E402
 from spaces.video.regie.uebernahme.antwort import SATZ_KOEPFE  # noqa: E402
 from spaces.video.regie.uebernahme.zustand import Zustand, uebernahme_ordner  # noqa: E402
 
@@ -140,6 +141,27 @@ def test_zweite_antwort_besteht(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> 
     pruefung = json.loads((_fassung(welt) / "pruefung-1.json").read_text(encoding="utf-8"))
     assert pruefung and json.loads((_fassung(welt) / "pruefung-2.json").read_text(encoding="utf-8")) == []
     assert _ordner(welt).is_dir()
+
+
+def test_surrogat_in_der_antwort_ist_eine_nicht_bestandene_antwort(welt: Welt,
+                                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nacharbeit 5: ein einzelnes Surrogat schlaegt nicht als Ausnahme durch, auch nicht beim Ablegen der Fassung."""
+    welt.antworten = [antwort(entwurf(NAME)).replace("# ", "# \ud800", 1), antwort(entwurf(NAME))]
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and len(welt.anfragen) == 2
+    pruefung = json.loads((_fassung(welt) / "pruefung-1.json").read_text(encoding="utf-8"))
+    assert pruefung == [antwort_modul.SATZ_ZEICHEN]
+
+
+def test_bom_vor_der_antwort_gibt_dieselbe_pruefsumme(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.antworten = ["\ufeff" + antwort(entwurf(NAME))]
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "fertig"
+    assert eigentum.ordner_stand(_ordner(welt), {"k": z["skill"]}) == (eigentum.EIGEN, "k")
+    assert not (_ordner(welt) / "SKILL.md").read_bytes().startswith(b"\xef\xbb\xbf")
 
 
 def _zweimal(welt: Welt, monkeypatch: pytest.MonkeyPatch, schlecht: str) -> list[str]:

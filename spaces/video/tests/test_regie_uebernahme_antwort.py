@@ -1,11 +1,21 @@
 """Antwort des Modells fuer einen Skill-Entwurf (Stufe 2): genau drei Abschnitte mit festen Kopfzeilen."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 
-from spaces.video.regie.skills.annahme import Entwurf
-from spaces.video.regie.uebernahme import antwort
-from spaces.video.regie.uebernahme.antwort import KOEPFE, zerlegen
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import uebernahme_hilfen as hilfen  # noqa: E402
+
+from spaces.video.regie.skills.annahme import Entwurf, entwurf_pruefen  # noqa: E402
+from spaces.video.regie.uebernahme import antwort, modell  # noqa: E402
+from spaces.video.regie.uebernahme.antwort import KOEPFE, zerlegen  # noqa: E402
+
+NAME = "vb-muster-2"
+MESSUNG = {"version": 1, "dauer_s": 8.0, "szenen": 4, **hilfen.TEMPO, "woerter": 12, "anteile": [], "bilder": []}
 
 SKILL = "---\nname: vb-muster-2\ndescription: Ein Test.\n---\n\n# Anleitung\n\nText.\n"
 STIL = '{"version": 1}\n'
@@ -60,6 +70,41 @@ def test_abweichung_einzeln(text: str, satz: str) -> None:
     entwurf, saetze = zerlegen(text)
     assert entwurf is None
     assert satz in saetze
+
+
+def test_prosa_nach_dem_letzten_abschnitt_besteht_als_ganzes_nicht() -> None:
+    """Nacharbeit 5: Was nach der letzten Kopfzeile steht, gehoert zum Stilblatt; die Pruefung der Regie lehnt es ab."""
+    teil = hilfen.entwurf(NAME)
+    entwurf, saetze = zerlegen(hilfen.antwort(teil) + "\n\nDanke! Hier ist dein Skill, viel Freude damit.\n")
+    assert saetze == [] and entwurf is not None
+    assert entwurf_pruefen(teil, name=NAME, transkript="ein kurzes transkript", messung=MESSUNG) == []
+    assert entwurf_pruefen(entwurf, name=NAME, transkript="ein kurzes transkript", messung=MESSUNG) != []
+
+
+def test_ein_bom_vor_der_ersten_kopfzeile_wird_entfernt() -> None:
+    entwurf, saetze = zerlegen("\ufeff" + _gut())
+    assert saetze == [] and entwurf == Entwurf(skill_md=SKILL, stil_json=STIL, stilblatt=CSS)
+
+
+@pytest.mark.parametrize("text", [
+    "\ufeff\ufeff" + _text((KOEPFE[0], SKILL), (KOEPFE[1], STIL), (KOEPFE[2], CSS)),
+    _text((KOEPFE[0], "\ufeff" + SKILL), (KOEPFE[1], STIL), (KOEPFE[2], CSS)),
+    _text((KOEPFE[0], SKILL), (KOEPFE[1], "\n\ufeff" + STIL), (KOEPFE[2], CSS)),
+], ids=["zwei-bom", "bom-in-skill", "bom-in-stil"])
+def test_weiteres_bom_wird_abgelehnt(text: str) -> None:
+    """Nie zweimal entfernen: Ein BOM, das nach dem ersten bleibt, macht die Antwort ungueltig."""
+    entwurf, saetze = zerlegen(text)
+    assert entwurf is None and saetze and all(s in antwort.EIGENE_SAETZE for s in saetze)
+
+
+def test_antwort_ueber_der_groessengrenze() -> None:
+    gross = _text((KOEPFE[0], SKILL), (KOEPFE[1], STIL), (KOEPFE[2], CSS + "/*" + "x" * modell.ANTWORT_MAX + "*/\n"))
+    assert zerlegen(gross) == (None, [antwort.SATZ_GROSS])
+
+
+def test_einzelnes_surrogat_wird_abgelehnt() -> None:
+    text = _text((KOEPFE[0], SKILL + "kaputt \ud800 zeichen\n"), (KOEPFE[1], STIL), (KOEPFE[2], CSS))
+    assert zerlegen(text) == (None, [antwort.SATZ_ZEICHEN])
 
 
 def test_kein_text_ist_kein_entwurf() -> None:

@@ -951,7 +951,9 @@ class _Lauf:
                 satz = self._satz(fehler)
                 self._ergebnis(GESCHEITERT, satz, _grund(fehler))
                 return self._gescheitert(satz, ergebnis=False)
-            (self.fassung / f"antwort-{runde}.md").write_text(antwort, encoding="utf-8")
+            # Nacharbeit 5: ein einzelnes Surrogat der Tuer darf das Ablegen nicht sprengen; eine solche Antwort
+            # besteht nie und wird darum nie als gemerkte Antwort wieder gelesen.
+            (self.fassung / f"antwort-{runde}.md").write_text(antwort, encoding="utf-8", errors="backslashreplace")
             saetze = self._antwort_pruefen(antwort, transkript, messung)
             _json_schreiben(self.fassung / f"pruefung-{runde}.json", saetze)
             if not saetze:
