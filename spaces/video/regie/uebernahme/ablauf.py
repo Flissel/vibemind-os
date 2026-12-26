@@ -782,27 +782,32 @@ class _Lauf:
         eintrag = self.zustand.eintrag(self.s)
         if _zahl(eintrag.get("ansehen")) >= ANSEHEN_MAX:
             return self._gescheitert(SATZ_VERSUCHE)
-        if _zahl(eintrag.get("anfragen")) >= ANFRAGEN_MAX:
-            return self._gescheitert(SATZ_ANFRAGEN)
-        bis = eintrag.get("warten_bis")
-        if isinstance(bis, str) and self.w.jetzt().date().isoformat() < bis:
-            return self._wartet(modell.SATZ_BUDGET)
-        if (warten := self._bereit()) is not None:
-            return warten
-        if (satz := self.w.tuer_pruefen(self.e.tuer)) is not None:   # Nachpruefung A: ohne Tuer entsteht nichts
-            return self._wartet(satz)
+        # Nacharbeit 1: Eine gemerkte, bestandene Antwort braucht kein Modell. Fuer das reine Nachschreiben gelten
+        # weder die Grenze der Anfragen noch warten_bis, die Messung der CLI oder die Pruefung der Tuer.
+        gemerkt = self._gemerkte_antwort(transkript, messung)
+        if gemerkt is None:
+            if _zahl(eintrag.get("anfragen")) >= ANFRAGEN_MAX:
+                return self._gescheitert(SATZ_ANFRAGEN)
+            bis = eintrag.get("warten_bis")
+            if isinstance(bis, str) and self.w.jetzt().date().isoformat() < bis:
+                return self._wartet(modell.SATZ_BUDGET)
+            if (warten := self._bereit()) is not None:
+                return warten
+            if (satz := self.w.tuer_pruefen(self.e.tuer)) is not None:   # Nachpruefung A: ohne Tuer entsteht nichts
+                return self._wartet(satz)
         try:
             _fassungen_ort(self.e, self.s)
         except WissenUnsicher:
             return self._wartet(SATZ_ABLAGE)
         self.zustand.setzen(self.s, stand=LAEUFT, satz="", schritt="ansehen",
                             ansehen=_zahl(eintrag.get("ansehen")) + 1)
-        self.zustand.entfernen(self.s, "warten_bis")
+        if gemerkt is None:
+            self.zustand.entfernen(self.s, "warten_bis")
         self._speichern()
         self._notiz()
         self._offen_behalten = False
         try:
-            return self._ansehen_versuch(ordner, transkript, messung)
+            return self._ansehen_versuch(ordner, transkript, messung, gemerkt)
         except Exception as fehler:
             satz = self._satz(fehler)
             self._ergebnis(WARTET, satz, _grund(fehler))
@@ -878,8 +883,8 @@ class _Lauf:
             return None
         return fassung if fassung.is_dir() and not umweg(fassung) else None
 
-    def _ansehen_versuch(self, ordner: Path, transkript: str, messung: dict) -> str:
-        gemerkt = self._gemerkte_antwort(transkript, messung)
+    def _ansehen_versuch(self, ordner: Path, transkript: str, messung: dict,
+                         gemerkt: tuple[Path, str] | None = None) -> str:
         if gemerkt is not None:
             self.fassung, antwort = gemerkt
             return self._schreiben(antwort, messung)

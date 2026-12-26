@@ -259,6 +259,30 @@ def test_schreibfehler_verbraucht_keinen_versuch(welt: Welt, monkeypatch: pytest
     assert welt.zustand()["stand"] == "fertig" and len(welt.anfragen) == 1 and _ordner(welt).is_dir()
 
 
+def test_gemerkte_antwort_braucht_kein_modell_an_der_grenze(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nacharbeit 1: Anfrage 1 faellt durch, 2 laeuft ab, 3 faellt durch, 4 besteht, das Schreiben scheitert. Der
+    naechste Durchgang schreibt die gemerkte Antwort, obwohl die Grenze der Anfragen erreicht ist und Tuer und
+    CLI-Messung gerade nicht bereit sind; eine fuenfte Anfrage gibt es nicht."""
+    schlecht = antwort(entwurf("vb-anders-9"))
+    welt.antworten = [schlecht, modell.ModellWartet("Zeit abgelaufen"), schlecht, antwort(entwurf(NAME))]
+    echt = ablauf.entwurf_annehmen
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", lambda *a, **k: Annahme(
+        False, ["Ordner vb-muster-2: nicht geschrieben (PermissionError)."], None))
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet" and len(welt.anfragen) == 2
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["satz"] == ablauf.SATZ_SCHREIBEN and z["anfragen"] == 4
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", echt)
+    welt.tuer_satz = "Die Tür ist gerade nicht erreichbar."
+    welt.werkzeug_satz = "Die Messung der CLI besteht gerade nicht."
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "fertig" and z["skill"]["angenommen"] is True
+    assert len(welt.anfragen) == 4 and _ordner(welt).is_dir()
+
+
 def test_absturz_vor_dem_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
     echt = ablauf.entwurf_annehmen
 
