@@ -11,6 +11,8 @@ from spaces.video.regie.uebernahme.kontaktbogen import (
     BOEGEN_MAX,
     BOGEN_BILDER,
     BOGEN_MAX_BYTES,
+    KACHEL_HOCH,
+    KACHEL_QUER,
     KontaktbogenFehler,
     boegen_bauen,
 )
@@ -103,6 +105,38 @@ def test_ohne_gueltiges_bild_fehler(tmp_path: Path) -> None:
     with pytest.raises(KontaktbogenFehler):
         boegen_bauen(tmp_path / "e", [{"datei": "bilder/szene-001-0.jpg", "szene": 1, "frame": 0, "sekunde": 0}],
                      tmp_path / "z")
+
+
+def _quer(eintrag: Path, anzahl: int) -> list[dict]:
+    ordner = eintrag / "bilder"
+    ordner.mkdir(parents=True, exist_ok=True)
+    zeilen = []
+    for i in range(anzahl):
+        name = f"szene-{i + 1:03d}-0.jpg"
+        Image.new("RGB", (1280, 720), (i * 3 % 256, 80, 160)).save(ordner / name, "JPEG")
+        zeilen.append({"datei": f"bilder/{name}", "szene": i + 1, "frame": i * 10, "sekunde": i * 20.0})
+    return zeilen
+
+
+def test_kacheln_quer_fuer_erklaervideo(tmp_path: Path) -> None:
+    """Stufe 2: Fuer Erklaervideos sind die Kacheln quer (320 x 180), sonst bliebe vom Bild zu wenig."""
+    (bogen,) = boegen_bauen(tmp_path / "e", _quer(tmp_path / "e", 8), tmp_path / "z", kachel=KACHEL_QUER)
+    assert KACHEL_QUER == (320, 180)
+    with Image.open(bogen.datei) as bild:
+        assert bild.size == (4 * 320, 2 * (180 + 30))
+
+
+def test_kacheln_hochkant_wie_bisher(tmp_path: Path) -> None:
+    (bogen,) = boegen_bauen(tmp_path / "e", _bilder(tmp_path / "e", 8), tmp_path / "z")
+    assert KACHEL_HOCH == (240, 320)
+    with Image.open(bogen.datei) as bild:
+        assert bild.size == (4 * 240, 2 * (320 + 30))
+
+
+def test_quer_bleibt_unter_der_groesse_der_tuer(tmp_path: Path) -> None:
+    ergebnis = boegen_bauen(tmp_path / "e", _quer(tmp_path / "e", 72), tmp_path / "z", kachel=KACHEL_QUER)
+    assert len(ergebnis) == BOEGEN_MAX
+    assert all(0 < b.datei.stat().st_size < BOGEN_MAX_BYTES for b in ergebnis)
 
 
 def test_riesiges_bild_wird_uebergangen(tmp_path: Path) -> None:

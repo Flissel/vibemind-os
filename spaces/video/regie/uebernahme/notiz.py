@@ -16,11 +16,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from spaces.video.regie.skills.grenzen import NAME
+
 from .grenzen import NEU_VERSUCHEN
 
 NOTIZ = "Uebernahme-Stand.md"
 STAENDE = ("wartet", "läuft", "fertig", "gescheitert", "zurückgenommen", "liegt")
 _BAUANLEITUNG = re.compile(r"Vorbild-[a-z][a-z0-9]{1,30}-[1-9][0-9]{0,8}")
+_SKILL = re.compile(r"vb-[a-z][a-z0-9]{1,30}-[1-9][0-9]{0,8}")
 _ZEITZEILE = "Zuletzt geändert: "
 
 
@@ -30,6 +33,7 @@ class Zeile:
     stand: str
     satz: str = ""
     bauanleitung: str = ""
+    skill: str = ""                    # Stufe 2: Name des Skill-Entwurfs statt einer Bauanleitung
 
 
 def _einzeilig(text: str) -> bool:
@@ -40,6 +44,11 @@ def _zeile(zeile: Zeile) -> str:
     if zeile.stand not in STAENDE or not _einzeilig(zeile.name) or not _einzeilig(zeile.satz) or not zeile.name:
         raise ValueError("Zeile der Stand-Notiz hat nicht die eigene Form.")
     satz = f" {zeile.satz}" if zeile.satz else ""
+    if zeile.stand == "fertig" and zeile.skill:
+        if zeile.bauanleitung or not _SKILL.fullmatch(zeile.skill) or not NAME.fullmatch(zeile.skill):
+            raise ValueError("Name des Skill-Entwurfs hat nicht die eigene Form.")
+        return (f"- {zeile.name}: fertig: Skill-Entwurf `{zeile.skill}` liegt bereit, Bildprüfung und Freigabe "
+                f"stehen aus.{satz}")
     if zeile.stand == "fertig":
         if zeile.bauanleitung and not _BAUANLEITUNG.fullmatch(zeile.bauanleitung):
             raise ValueError("Name der Bauanleitung hat nicht die eigene Form.")

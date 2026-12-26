@@ -1,5 +1,6 @@
 """Kontaktboegen aus den Standbildern einer Messung (Schritt 5): je Bogen hoechstens 12 Bilder in Zeitfolge, jedes
-mit Szene und Sekunde beschriftet, hoechstens 6 Boegen.
+mit Szene und Sekunde beschriftet, hoechstens 6 Boegen. Die Kacheln sind fuer Reels hochkant, fuer Erklaervideos
+(Stufe 2) quer.
 
 Die Standbilder sind fremdes Material. Gelesen wird nur, was ``messen`` in ``messung.json`` unter ``bilder`` nennt und
 als echte JPEG-Datei in ``<eintrag>/bilder/`` liegt, mit gepruefter Groesse; jede andere Zeile wird uebergangen.
@@ -23,7 +24,9 @@ LOG = logging.getLogger("regie.uebernahme.kontaktbogen")
 BOGEN_BILDER = 12
 BOEGEN_MAX = 6
 SPALTEN, ZEILEN = 4, 3
-KACHEL = (240, 320)
+KACHEL_HOCH = (240, 320)              # Reels sind hochkant
+KACHEL_QUER = (320, 180)              # Stufe 2: Erklaervideos im Querformat
+KACHEL = KACHEL_HOCH
 SCHRIFT_HOEHE = 30
 BOGEN_MAX_BYTES = 2 * 1024 * 1024
 BILD_MAX_SEITE = 4096
@@ -69,13 +72,13 @@ def _gueltig(eintrag: Path, zeile: object) -> tuple[dict, Path] | None:
     return {"datei": datei, "szene": szene, "sekunde": float(sekunde)}, pfad
 
 
-def _kachel(pfad: Path) -> Image.Image | None:
+def _kachel(pfad: Path, groesse: tuple[int, int]) -> Image.Image | None:
     try:
         with Image.open(pfad) as bild:
             if bild.format != "JPEG" or max(bild.size) > BILD_MAX_SEITE:
                 return None
             kachel = bild.convert("RGB")
-        kachel.thumbnail(KACHEL)
+        kachel.thumbnail(groesse)
         return kachel
     except (OSError, ValueError, Image.DecompressionBombError):
         return None
@@ -104,25 +107,29 @@ def _speichern(bild: Image.Image, datei: Path) -> None:
     raise KontaktbogenFehler("Ein Kontaktbogen wird zu groß.")
 
 
-def boegen_bauen(eintrag: Path, bilder: list, ziel: Path) -> list[Bogen]:
+def boegen_bauen(eintrag: Path, bilder: list, ziel: Path, *,
+                 kachel: tuple[int, int] = KACHEL_HOCH) -> list[Bogen]:
     """Baut ``bogen-1.jpg`` … in ``ziel`` aus den gueltigen Zeilen von ``bilder`` (Zeitfolge; sind es mehr als
-    ``BOEGEN_MAX * BOGEN_BILDER``, gleichmaessig ausgewaehlt). Ohne gueltiges Bild ``KontaktbogenFehler``."""
+    ``BOEGEN_MAX * BOGEN_BILDER``, gleichmaessig ausgewaehlt). ``kachel`` ist ``KACHEL_HOCH`` (Reel) oder
+    ``KACHEL_QUER`` (Erklaervideo). Ohne gueltiges Bild ``KontaktbogenFehler``."""
+    if kachel not in (KACHEL_HOCH, KACHEL_QUER):
+        raise ValueError("Unbekannte Kachelgroesse.")
     eintrag, ziel = Path(eintrag), Path(ziel)
     gueltig: list[tuple[dict, Image.Image]] = []
     for zeile in bilder if isinstance(bilder, list) else []:
         geprueft = _gueltig(eintrag, zeile)
         if geprueft is None:
             continue
-        kachel = _kachel(geprueft[1])
-        if kachel is not None:
-            gueltig.append((geprueft[0], kachel))
+        bild = _kachel(geprueft[1], kachel)
+        if bild is not None:
+            gueltig.append((geprueft[0], bild))
     if not gueltig:
         raise KontaktbogenFehler("Es gibt kein brauchbares Standbild für einen Kontaktbogen.")
     gueltig.sort(key=lambda paar: (paar[0]["sekunde"], paar[0]["szene"], paar[0]["datei"]))
     gueltig = _auswaehlen(gueltig, BOEGEN_MAX * BOGEN_BILDER)
     ziel.mkdir(parents=True, exist_ok=True)
     schrift = _schrift()
-    breite, hoehe = KACHEL
+    breite, hoehe = kachel
     boegen: list[Bogen] = []
     for nummer, start in enumerate(range(0, len(gueltig), BOGEN_BILDER), start=1):
         teil = gueltig[start:start + BOGEN_BILDER]
@@ -130,9 +137,9 @@ def boegen_bauen(eintrag: Path, bilder: list, ziel: Path) -> list[Bogen]:
         bogen_bild = Image.new("RGB", (SPALTEN * breite, zeilen * (hoehe + SCHRIFT_HOEHE)), (24, 24, 24))
         zeichnen = ImageDraw.Draw(bogen_bild)
         bogen = Bogen(ziel / f"bogen-{nummer}.jpg")
-        for i, (angaben, kachel) in enumerate(teil):
+        for i, (angaben, bild) in enumerate(teil):
             x, y = (i % SPALTEN) * breite, (i // SPALTEN) * (hoehe + SCHRIFT_HOEHE)
-            bogen_bild.paste(kachel, (x + (breite - kachel.width) // 2, y + (hoehe - kachel.height) // 2))
+            bogen_bild.paste(bild, (x + (breite - bild.width) // 2, y + (hoehe - bild.height) // 2))
             text = beschriftung(angaben["szene"], angaben["sekunde"])
             zeichnen.text((x + 8, y + hoehe + 5), text, fill=(240, 240, 240), font=schrift)
             bogen.bilder.append(angaben)
