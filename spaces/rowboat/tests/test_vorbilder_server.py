@@ -547,6 +547,23 @@ def test_abbruch_im_kurzvideo_teil_laesst_zweite_klasse_ausfallen(e):
     assert e.suchen()["hinweise"] == [satz] and e.netz.suchen_mit("medium") == []
 
 
+def test_zeit_laeuft_in_der_zweiten_klasse_ab(e):
+    """Die 30 Sekunden gelten fuer beide Klassen zusammen; was bis dahin gefunden ist, bleibt."""
+    def dauert():
+        e.sekunden += 12
+    e.netz.beim_suchen = dauert
+    antwort = e.suchen()
+    satz = "Zeit abgelaufen, 1 von 2 Themen nach Erklärvideos durchsucht."
+    assert antwort["hinweise"] == [satz] and e.netz.suchen_mit("medium") == ["Rad im Winter"]
+    assert kennungen(antwort) == ["a", "c", "b", "d", "x1"] and e.zaehler() == 3
+    assert satz in e.seite() and satz not in e.seite("kaffeeeck")
+    e.uhr.vor(hours=10)
+    e.sekunden = 0.0
+    e.netz.beim_suchen = lambda: None
+    e.netz.gesucht.clear(), e.netz.dauern.clear()
+    assert e.suchen()["hinweise"] == [] and e.netz.suchen_mit("medium") == ["bike repair", "Rad im Winter"]
+
+
 def test_abbruch_in_der_zweiten_klasse(e):
     e.netz.stoerung["Rad im Winter|medium"] = [500]
     antwort = e.suchen()
