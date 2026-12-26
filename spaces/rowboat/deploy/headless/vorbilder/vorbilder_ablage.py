@@ -10,6 +10,10 @@ Kanalkennungen der seit ``begonnen_am`` vorgeschlagenen Funde), ``gesucht`` (Mar
 Satz, warum der letzte Aufruf nicht neu suchte, sonst ``None``).
 
 ``verschwunden`` haelt je Marke Paare aus Nummer und Zeitpunkt: Auswahlen, deren Video es bei YouTube nicht mehr gibt.
+
+Zwei Klassen: Kurzvideos (``reel``) und Erklaervideos (``erklaervideo``). Jeder Fund traegt seine Klasse in ``format``;
+Kennungen und Nummern sind eine Folge je Marke ueber beide. Was je Suchsatz gefuehrt wird, gilt je Satz und Klasse:
+Kurzvideos haben die Schluessel aus der Zeit vor der zweiten Klasse, Erklaervideos denselben mit ``VORSATZ_ERKLAER``.
 """
 from __future__ import annotations
 
@@ -24,10 +28,15 @@ from zoneinfo import ZoneInfo
 from vorbilder_themen import Suchsatz
 from vorbilder_youtube import Video
 
-FASSUNG = 1
-SEKUNDEN_MIN, SEKUNDEN_MAX = 10, 180
-AUFRUFE_MIN = {"de": 5_000, "en": 20_000}            # je Sprache des Suchsatzes
-TONSPUREN = frozenset({"de", "en", "zxx"})           # zxx: ohne Sprache
+FASSUNG = 2                                          # 1: vor der zweiten Klasse, wird beim Laden umgestellt
+REEL, ERKLAERVIDEO = "reel", "erklaervideo"          # die zwei Klassen der Suche, so auch in der Auswahldatei
+FORMATE = (REEL, ERKLAERVIDEO)
+VORSATZ_ERKLAER = "*erklaer:"                        # vor dem Schluessel eines Satzes der zweiten Klasse; kein Suchsatz
+                                                     # beginnt mit "*", kein Schluessel der Kurzvideos ohne "de:"/"en:"
+SEKUNDEN = {REEL: (10, 180), ERKLAERVIDEO: (240, 900)}                   # je Klasse, beide Grenzen gehoeren dazu
+AUFRUFE_MIN = {"de": 5_000, "en": 20_000}            # je Sprache des Suchsatzes, fuer beide Klassen
+TONSPUREN = {REEL: frozenset({"de", "en", "zxx"}),   # zxx: ohne Sprache
+             ERKLAERVIDEO: frozenset({"de", "en"})}  # ohne Sprache scheitert das Messen
 JA_MAX = 3                                           # je Marke und Lauf
 GRUND_MAX = 200
 VORSCHLAEGE_MAX = 20
@@ -45,6 +54,7 @@ STAENDE = frozenset({OFFEN, VORGESCHLAGEN, ABGELEHNT, WEGGEFALLEN, AUSGEWAEHLT, 
 
 SATZ_BESCHAEDIGT = "Die Datenablage ist beschädigt und wurde beiseitegelegt."
 SATZ_NICHT_BEISEITE = "Die Datenablage ist beschädigt und ließ sich nicht beiseitelegen."
+SATZ_NICHT_LESBAR = "Die Datenablage ist nicht lesbar."
 
 _ZEITFORM = "%Y-%m-%dT%H:%M:%SZ"
 _T = TypeVar("_T")
@@ -62,6 +72,7 @@ class Fund:
     abgerufen_am: str            # Stand der Zahlen
     ausgewaehlt_am: str | None
     uebernommen_am: str | None
+    format: str = REEL           # Klasse, in der er gefunden wurde; seit Fassung 2
 
 
 @dataclass
@@ -80,14 +91,17 @@ class AblageFehler(Exception):
 
 # --- Kandidaten -----------------------------------------------------------------------------------------------
 
-def brauchbar(v: Video, sprache: str) -> bool:
-    """Oeffentliches Hochformat in Laenge und Aufrufen; ``sprache`` ist die des Suchsatzes, nicht die des Videos.
+def brauchbar(v: Video, sprache: str, format: str = REEL) -> bool:
+    """Oeffentlich, in Laenge, Bildlage und Aufrufen der Klasse; ``sprache`` ist die des Suchsatzes, nicht des Videos.
 
-    Eine fehlende Angabe zur Tonspur laesst das Video durch, darueber urteilt der Agent.
+    Kurzvideos sind hochkant, Erklaervideos quer. Eine fehlende Angabe zur Tonspur laesst das Video durch, darueber
+    urteilt der Agent.
     """
-    return (v.oeffentlich and v.breite < v.hoehe and SEKUNDEN_MIN <= v.sekunden <= SEKUNDEN_MAX
+    kuerzeste, laengste = SEKUNDEN[format]
+    lage = v.breite < v.hoehe if format == REEL else v.breite > v.hoehe
+    return (v.oeffentlich and lage and kuerzeste <= v.sekunden <= laengste
             and v.aufrufe is not None and v.aufrufe >= AUFRUFE_MIN[sprache]
-            and (v.tonspur is None or v.tonspur.lower().split("-")[0] in TONSPUREN))
+            and (v.tonspur is None or v.tonspur.lower().split("-")[0] in TONSPUREN[format]))
 
 
 def reihum(je_satz: list[list[Video]], grenze: int = 10) -> list[Video]:
@@ -128,6 +142,11 @@ class Ablage:
         Neustart. Sonst finge die Ablage still von vorn an und vergaebe Nummern ein zweites Mal. Neu anfangen heisst:
         die beiseitegelegten Dateien wegraeumen. Laesst sich eine beschaedigte Datei nicht beiseitelegen, bleibt sie
         liegen, die Ablage haelt ebenso an, und der naechste Aufruf versucht es erneut.
+
+        Eine Datei der Fassung 1 wird umgestellt (``_umgestellt``), bevor die Fassung geprueft wird, und nie als
+        beschaedigt beiseitegelegt: Sie kommt unveraendert als ``<datei>.fassung-1`` daneben (liegt dort schon etwas,
+        bleibt es), dann ersetzt die Fassung 2 sie. Gelingt eines davon nicht, bleibt die alte Datei, wie sie war, und
+        das Laden scheitert wie bei einer unlesbaren Datei.
         """
         self._gesperrt = True
         try:
@@ -137,14 +156,27 @@ class Ablage:
                 raise AblageFehler(SATZ_BESCHAEDIGT) from None
             self._leeren()
         except OSError as fehler:
-            raise AblageFehler("Die Datenablage ist nicht lesbar.") from fehler
+            raise AblageFehler(SATZ_NICHT_LESBAR) from fehler
         else:
+            neu = _umgestellt(roh)
             try:
-                self.funde, self.nummern, self.laeufe, self.suchstaende, self.verschwunden = _lesen(roh)
+                inhalt = _lesen(neu or roh)
             except (ValueError, RecursionError) as fehler:      # RecursionError: zu tief verschachteltes JSON
                 self._beiseitelegen()
                 raise AblageFehler(SATZ_BESCHAEDIGT) from fehler
+            if neu is not None:
+                try:
+                    self._umstellen(roh, neu)
+                except OSError as fehler:
+                    raise AblageFehler(SATZ_NICHT_LESBAR) from fehler
+            self.funde, self.nummern, self.laeufe, self.suchstaende, self.verschwunden = inhalt
         self._gesperrt = False
+
+    def _umstellen(self, alt: bytes, neu: bytes) -> None:
+        sicherung = Path(f"{self._datei}.fassung-1")
+        if not os.path.lexists(sicherung):          # auch eine Verknuepfung gilt als "dort liegt schon etwas"
+            ersetzen(sicherung, alt, 0o600)
+        ersetzen(self._datei, neu, 0o600)
 
     def _beiseitelegen(self) -> None:
         """Der Name traegt den Zeitpunkt der letzten Aenderung an der Datei (UTC)."""
@@ -166,16 +198,17 @@ class Ablage:
 
     # Funde
 
-    def nimm_auf(self, marke: str, videos: list[tuple[Video, str]], jetzt: datetime) -> list[Fund]:
-        """Legt je Paar aus Video und Suchsatz einen offenen Fund an und liefert die neuen.
+    def nimm_auf(self, marke: str, videos: list[tuple[Video, str]], jetzt: datetime,
+                 format: str = REEL) -> list[Fund]:
+        """Legt je Paar aus Video und Suchsatz einen offenen Fund der Klasse ``format`` an und liefert die neuen.
 
-        Kennungen, die diese Marke schon fuehrt, werden uebergangen, gleich in welchem Stand.
+        Kennungen, die diese Marke schon fuehrt, werden uebergangen, gleich in welchem Stand und welcher Klasse.
         """
         funde, zeit, neue = self.funde.setdefault(marke, {}), utc(jetzt), []
         for video, thema in videos:
             if video.id not in funde:
                 fund = Fund(video=video, id=video.id, stand=OFFEN, gefunden_am=zeit, thema=thema, nummer=None, grund="",
-                            abgerufen_am=zeit, ausgewaehlt_am=None, uebernommen_am=None)
+                            abgerufen_am=zeit, ausgewaehlt_am=None, uebernommen_am=None, format=format)
                 funde[video.id] = fund
                 neue.append(fund)
         return neue
@@ -273,14 +306,16 @@ class Ablage:
     def suchaufrufe_frei(self, jetzt: datetime) -> int:
         return max(0, SUCHAUFRUFE_MAX - self._suchaufrufe(jetzt))
 
-    def zaehle_suche(self, marke: str, satz: Suchsatz, jetzt: datetime) -> None:
+    def zaehle_suche(self, marke: str, satz: Suchsatz, jetzt: datetime, format: str = REEL) -> None:
+        """Ein Suchaufruf mehr fuer den Tag (beide Klassen zusammen), dazu "zuletzt gesucht" je Satz und Klasse."""
         self.laeufe["suchaufrufe"] = {"tag": _pazifiktag(jetzt), "zahl": self._suchaufrufe(jetzt) + 1}
-        self.laeufe["gesucht"].setdefault(marke, {})[_satzname(satz)] = utc(jetzt)
+        self.laeufe["gesucht"].setdefault(marke, {})[_satzname(satz, format)] = utc(jetzt)
 
-    def aelteste_zuerst(self, marke_saetze: list[tuple[str, Suchsatz]]) -> list[tuple[str, Suchsatz]]:
-        """Nie gesuchte Saetze zuerst, dann nach letztem Zeitpunkt; sonst bleibt die Reihenfolge."""
+    def aelteste_zuerst(self, marke_saetze: list[tuple[str, Suchsatz]],
+                        format: str = REEL) -> list[tuple[str, Suchsatz]]:
+        """Nie gesuchte Saetze zuerst, dann nach letztem Zeitpunkt in dieser Klasse; sonst bleibt die Reihenfolge."""
         gesucht = self.laeufe["gesucht"]
-        return sorted(marke_saetze, key=lambda paar: gesucht.get(paar[0], {}).get(_satzname(paar[1]), ""))
+        return sorted(marke_saetze, key=lambda paar: gesucht.get(paar[0], {}).get(_satzname(paar[1], format), ""))
 
     def _suchaufrufe(self, jetzt: datetime) -> int:
         stand = self.laeufe["suchaufrufe"]
@@ -321,8 +356,8 @@ def _nur_kennung(fund: Fund, stand: str) -> None:
     fund.thema = fund.grund = fund.abgerufen_am = ""
 
 
-def _satzname(satz: Suchsatz) -> str:
-    return f"{satz.sprache}:{satz.satz}"
+def _satzname(satz: Suchsatz, format: str = REEL) -> str:
+    return f"{VORSATZ_ERKLAER if format == ERKLAERVIDEO else ''}{satz.sprache}:{satz.satz}"
 
 
 def _pazifiktag(zeit: datetime) -> str:
@@ -331,6 +366,27 @@ def _pazifiktag(zeit: datetime) -> str:
 
 def _abgelaufen(seit: str, jetzt: datetime) -> bool:
     return jetzt - zeitpunkt(seit) >= AUFBEWAHRUNG
+
+
+def _umgestellt(roh: bytes) -> bytes | None:
+    """Inhalt einer Datei der Fassung 1 als Fassung 2 (jeder Fund ``format: "reel"``), sonst ``None``.
+
+    Geprueft wird hier nur die Fassung; ob die Form stimmt, prueft ``_lesen`` danach wie bei jeder Datei. Die Saetze der
+    Kurzvideos behalten ihre Schluessel, also bleibt der Rest der Datei, wie er ist.
+    """
+    try:
+        daten = json.loads(roh)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(daten, dict) or type(daten.get("fassung")) is not int or daten["fassung"] != 1:
+        return None
+    funde = daten.get("funde")
+    for je_marke in funde.values() if isinstance(funde, dict) else ():
+        for fund in je_marke.values() if isinstance(je_marke, dict) else ():
+            if isinstance(fund, dict):
+                fund["format"] = REEL
+    daten["fassung"] = FASSUNG
+    return json.dumps(daten, indent=1).encode()
 
 
 def _lesen(roh: bytes) -> tuple[dict[str, dict[str, Fund]], dict[str, int], dict[str, Any], dict[str, Suchstand],
@@ -377,7 +433,7 @@ def _fund(kennung: str, daten: object) -> Fund:
     _pruefe(isinstance(daten, dict), "Fund")
     video = daten.get("video")
     fund = _aus(Fund, {**daten, "video": None if video is None else _aus(Video, video)})
-    _pruefe(fund.id == kennung and fund.stand in STAENDE, "Kennung oder Stand")
+    _pruefe(fund.id == kennung and fund.stand in STAENDE and fund.format in FORMATE, "Kennung, Stand oder Format")
     _pruefe(fund.stand != OFFEN or fund.video is not None, "Video")
     _pruefe(fund.stand != VORGESCHLAGEN or fund.nummer is not None, "Nummer")
     _pruefe(fund.stand != UEBERNOMMEN or fund.uebernommen_am is not None, "Uebernahme")

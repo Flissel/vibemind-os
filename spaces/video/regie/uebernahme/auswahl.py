@@ -17,7 +17,7 @@ from pathlib import Path
 
 from spaces.video.regie.katalog.holer import ADRESSE
 
-from .grenzen import AUSWAHL_MAX_BYTES, AUSWAHLDATEI, FORMAT, WUNSCH_MAX, ZEITPUNKT
+from .grenzen import AUSWAHL_MAX_BYTES, AUSWAHLDATEI, FORMATE, WUNSCH_MAX, ZEITPUNKT
 from .wissen import umweg
 
 LOG = logging.getLogger("regie.uebernahme.auswahl")
@@ -39,7 +39,6 @@ SATZ_ZEIT = "Die Zeit der Auswahl hat nicht die erwartete Form."
 SATZ_JA = "Alte Auswahl ohne Ja zum Laden; im Chat zurücknehmen und neu auswählen."
 SATZ_ADRESSE = "Die Adresse hat nicht die erlaubte Form."
 SATZ_WUNSCH = f"Der Wunsch ist kein Text oder länger als {WUNSCH_MAX} Zeichen."
-SATZ_STUFE_2 = "Erklärvideos übernimmt erst Stufe 2."
 SATZ_FORMAT = "Unbekanntes Format."
 
 
@@ -148,8 +147,8 @@ def _pruefen(daten: dict, marke: str, nummer: int, datei: Path) -> Auswahl:
             raise _Ungueltig(SATZ_ADRESSE)
         if not isinstance(wunsch, str) or len(wunsch) > WUNSCH_MAX:
             raise _Ungueltig(SATZ_WUNSCH)
-        if format_ != FORMAT:
-            raise _Ungueltig(SATZ_STUFE_2 if format_ == "erklaervideo" else SATZ_FORMAT)
+        if format_ not in FORMATE:
+            raise _Ungueltig(SATZ_FORMAT)
     return Auswahl(marke=marke, nummer=nummer, adresse=adresse if isinstance(adresse, str) else "",
                    format=format_ if isinstance(format_, str) else "", gewaehlt_am=daten["gewaehlt_am"],
                    wunsch=wunsch if isinstance(wunsch, str) else "", stand=stand, datei=datei,

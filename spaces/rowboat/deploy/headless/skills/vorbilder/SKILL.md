@@ -1,13 +1,15 @@
 ---
 name: vorbilder
-description: "Vorbilder für Reels: gefundene, viel gesehene Kurzvideos zu einer Marke zeigen, auswählen und abwählen – laden, wenn der Betreiber nach Vorbildern oder gefundenen Kurzvideos fragt oder eine Nummer daraus nennt, z. B. „zeig mir die Vorbilder“, „was hat die Suche gefunden“, „nimm Nummer 12 als Vorbild“, „doch nicht Nummer 12“."
+description: "Vorbilder für Reels und Erklärvideos: gefundene, viel gesehene Kurzvideos und Erklärvideos zu einer Marke zeigen, auswählen und abwählen – laden, wenn der Betreiber nach Vorbildern, gefundenen Kurzvideos oder Erklärvideos fragt oder eine Nummer daraus nennt, z. B. „zeig mir die Vorbilder“, „zeig mir die Erklärvideos“, „was hat die Suche gefunden“, „nimm Nummer 12 als Vorbild“, „doch nicht Nummer 12“."
 tools: [file-readText, listMcpTools, executeMcpTool]
 ---
 
 # Vorbilder zeigen, auswählen, abwählen
 
-Zweimal am Tag sucht eine Hintergrund-Aufgabe viel gesehene Kurzvideos zu den Themen jeder Marke. Du zeigst, was sie
-gefunden hat, und hältst fest, welchen Fund der Betreiber als Vorbild nimmt. Mehr passiert hier nicht:
+Zweimal am Tag sucht eine Hintergrund-Aufgabe viel gesehene Kurzvideos zu den Themen jeder Marke, für manche Marken
+danach auch Erklärvideos. Ein Erklärvideo erklärt ein Thema mit gesprochenem Text und sichtbaren Schnitten oder Folien;
+kein Musikvideo, kein Mitschnitt ohne Schnitt, kein Podcast mit Standbild. Es ist quer und vier bis fünfzehn Minuten
+lang. Du zeigst, was die Suche gefunden hat, und hältst fest, welchen Fund der Betreiber als Vorbild nimmt. Mehr passiert hier nicht:
 **Auswählen ist das Ja zum Laden genau dieses einen Videos.** Der PC lädt es, vermisst es und löscht die Kopie
 danach. Wie weit er ist, steht auf der Seite `Vorbilder/Uebernahme-Stand`.
 
@@ -24,7 +26,10 @@ executeMcpTool({serverName: "rowboat-vorbilder", toolName: "vorbilder_liste", ar
 ```
 
 - Je Eintrag: `nummer`, `titel`, `kanal`, `sekunden`, `aufrufe`, `grund`, `thema`, `stand` (`vorgeschlagen`, `ausgewaehlt`
-  oder `uebernommen`). Zeig die Nummer immer mit, die neuesten zuerst, höchstens zehn; sag, wie viele es insgesamt sind.
+  oder `uebernommen`) und `format` (`reel` heißt Kurzvideo, `erklaervideo` heißt Erklärvideo). Zeig die Nummer immer mit,
+  die neuesten zuerst, höchstens zehn; sag, wie viele es insgesamt sind.
+- Nenn die Klasse in Worten, „Kurzvideo“ oder „Erklärvideo“. Fragt der Betreiber nur nach einer Klasse, zeig nur diese.
+  Die Nummern gelten für beide Klassen: Nummer 5 gibt es je Marke nur einmal.
 - Übernimm Titel und Zahlen genau, rechne nichts daraus aus. `grund` ist eine Einschätzung nach Titel und Beschreibung;
   das Video hat dafür niemand gesehen.
 - Ist `hinweis` nicht leer, gib ihn unverändert weiter.
@@ -38,7 +43,8 @@ executeMcpTool({serverName: "rowboat-vorbilder", toolName: "vorbild_waehlen", ar
 executeMcpTool({serverName: "rowboat-vorbilder", toolName: "vorbild_abwaehlen", arguments: {marke: "radhaus", nummer: 12}})
 ```
 
-- Nur der Betreiber wählt aus. Ruf das nur auf, wenn er es in seiner Nachricht verlangt und die Nummer nennt. Sagt er „nimm
+- Nur der Betreiber wählt aus, ein Kurzvideo wie ein Erklärvideo. Ruf das nur auf, wenn er es in seiner Nachricht
+  verlangt und die Nummer nennt. Sagt er „nimm
   das beste“, zeig die Liste und frag nach der Nummer.
 - `wunsch` ist, was er übernehmen will, in seinen Worten (höchstens 500 Zeichen), z. B. „den schnellen Einstieg“. Sagt er
   nichts dazu, bleibt es leer; erfinde nichts.

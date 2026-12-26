@@ -43,6 +43,12 @@ def test_leerraum_und_kommentar_in_der_zeile():
     assert t.saetze == [Suchsatz("Rad im Winter", "de"), Suchsatz("bike repair", "en")]
 
 
+@pytest.mark.parametrize("zeile", ["en: - bike repair", "- en: * bike repair", "en:*-bike repair"])
+def test_aufzaehlungszeichen_auch_nach_en(zeile):
+    """Kein Satz beginnt mit ``-``, ``*`` oder Leerraum; die zweite Klasse der Suche setzt ``*`` vor ihre Saetze."""
+    assert themen_lesen(f"## Themen\n{zeile}\n").saetze == [Suchsatz("bike repair", "en")]
+
+
 def test_grenzen():
     t = themen_lesen("## Themen\n" + "".join(f"- Satz {i}\n" for i in range(8)) + "- " + "x" * 101 + "\n")
     assert [s.satz for s in t.saetze] == [f"Satz {i}" for i in range(6)]

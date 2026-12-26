@@ -1,6 +1,7 @@
-"""Arbeiter der Vorbild-Uebernahme am PC (Stufe 1, Entwurf 2026-12-25). Alle fuenf Minuten ein Durchgang von
-``spaces.video.regie.uebernahme.ablauf``: hoechstens eine Auswahl aus ``knowledge/Vorbilder/Auswahl`` wird geladen,
-vermessen, die Kopie geloescht, angesehen und als Bauanleitung abgelegt. Gestartet von
+"""Arbeiter der Vorbild-Uebernahme am PC (Stufe 1 und 2, Entwurf 2026-12-25 und Nachtrag 2026-12-26). Alle fuenf
+Minuten ein Durchgang von ``spaces.video.regie.uebernahme.ablauf``: hoechstens eine Auswahl aus
+``knowledge/Vorbilder/Auswahl`` wird geladen, vermessen, die Kopie geloescht, angesehen und abgelegt, ein Reel als
+Bauanleitung, ein Erklaervideo als Skill-Entwurf der Regie (Stand ``entwurf``). Gestartet von
 ``marketing-dienste-starten.ps1``; Gesundheits-Port 8166 (``GET /health``, JSON).
 
 Regeln, die hier gelten:
