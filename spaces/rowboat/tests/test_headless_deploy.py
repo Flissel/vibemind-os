@@ -917,6 +917,8 @@ def test_gedaechtnis_dienst_vertrag():
     assert env["HINDSIGHT_API_LLM_BASE_URL"] == "http://127.0.0.1:8192/v1"
     assert env["HINDSIGHT_API_LLM_MODEL"] == "claude-code-haiku"
     assert env["HINDSIGHT_API_LLM_MAX_CONCURRENT"] == "2"
+    # Fester Arbeiter-Name: sonst nimmt Hindsight den Rechnernamen und laesst nach einem Namenswechsel Aufgaben liegen.
+    assert env["HINDSIGHT_API_WORKER_ID"] == "rowboat-gedaechtnis"
     assert env["HINDSIGHT_API_EMBEDDINGS_PROVIDER"] == "onnx" and env["HINDSIGHT_API_RERANKER_PROVIDER"] == "onnx"
     assert env["HINDSIGHT_API_EMBEDDINGS_ONNX_DIMENSIONS"] == "384"
     for name in ("HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_PATH", "HINDSIGHT_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH",
@@ -982,7 +984,7 @@ def test_zusatzdatei_stellt_nur_rowboat_wissen_um():
     assert list(zusatz["services"]) == ["rowboat-wissen"]
     svc = zusatz["services"]["rowboat-wissen"]
     env = umgebung(svc)
-    assert svc["mem_limit"] == "1536m"                    # gemessen rund 0,7 GB mit beiden Modellen
+    assert svc["mem_limit"] == "1536m"                    # gemessen 0,85 bis 1,26 GB mit beiden Modellen
     assert env["EINBETTER_ART"] == "onnx" and env["EMBED_DIM"] == "384"
     # Eigener Name und eigene Index-Datei: der alte Index bleibt liegen, zurueck geht ohne Neuaufbau.
     assert env["EMBED_MODELL"] != umgebung(dienst("rowboat-wissen"))["EMBED_MODELL"]

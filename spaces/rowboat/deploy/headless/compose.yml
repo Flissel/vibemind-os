@@ -349,6 +349,9 @@ services:
       # Platzhalter: der Zugang auf 8192 prueft keinen Schluessel, die Anmeldung liegt allein in dessen Token-Datei.
       HINDSIGHT_API_LLM_API_KEY: lokal-kein-schluessel
       HINDSIGHT_API_LLM_MAX_CONCURRENT: "2"
+      # Fester Arbeiter-Name. Ohne ihn nimmt Hindsight den Rechnernamen (im Host-Netz den des Mini-PC) und
+      # holt nach einem Namenswechsel liegen gebliebene Aufgaben nie nach.
+      HINDSIGHT_API_WORKER_ID: rowboat-gedaechtnis
       HINDSIGHT_API_EMBEDDINGS_PROVIDER: onnx
       HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_PATH: /modelle/e5/model_qint8_avx512_vnni.onnx
       HINDSIGHT_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH: /modelle/e5

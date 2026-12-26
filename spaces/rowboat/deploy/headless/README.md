@@ -200,7 +200,7 @@ unveraendert; ohne die Zusatzdatei laeuft der Dienst wie bisher.
 **Gemessen am PC (25.12., ein Rechenfaden, 212 Notizen ohne Kundendaten, 50 Aufgaben):**
 
 - Arbeitsspeicher mit beiden Modellen rund 0,7 GB (die Tokenizer allein rund 0,3 GB). Deshalb reicht
-  `512m` nicht.
+  `512m` nicht. Auf Linux ist es mehr, siehe die Messung auf dem Mini-PC unten.
 - Einbetten: 703 Abschnitte in 68 s. Fuer den ganzen Bestand ist das auf dem Mini-PC eine Sache von
   Stunden; solange antwortet die Suche fuer noch offene Notizen per Stichwort.
 - `erinnern` mit 5 Abschnitten: ohne Nachsortieren 25 von 50 Aufgaben, mit Nachsortieren 35 bis 36
@@ -211,11 +211,25 @@ unveraendert; ohne die Zusatzdatei laeuft der Dienst wie bisher.
   (33 bis 37). Der Testsatz ist klein; zwei bis drei Aufgaben Unterschied sind Rauschen.
 - `wissen_suchen` mit 5 Notizen: ohne Nachsortieren 27 von 50, mit 37 von 50.
 
+**Gemessen auf dem Mini-PC (26.12.2026, Probe im eigenen Ordner neben dem Betrieb, Port 8194, ohne
+Hindsight; ganzer Bestand: 4253 Notizen, 7269 Abschnitte; 30 Aufgaben zu `Doku/`):**
+
+- Die verkleinerte Modell-Fassung (`qint8_avx512_vnni`) rechnet auch ohne AVX512-VNNI (nur AVX2). Die
+  Vektoren weichen leicht von denen des PC ab (Kosinus je Satz 0,990 bis 0,997); der Nachsortierer
+  liefert dieselben Werte. Treffer: 14 von 30 mit 3 Abschnitten, 16 von 30 mit 5; am PC waren es fuer
+  dieselben 30 Aufgaben 14 bis 15. Die groessere Fassung ist also nicht noetig.
+- Arbeitsspeicher: in Ruhe 0,85 bis 1,0 GB, hoechstens 1,26 GB (Index-Aufbau und Anfragen zugleich).
+  `mem_limit: 1536m` passt.
+- Index-Aufbau: rund 5 bis 6 Minuten je Runde (2000 Abschnitte, ein Rechenfaden); mit den Pausen
+  zwischen den Runden (`INDEX_INTERVALL_S=600`) war der ganze Bestand nach 47 Minuten fertig. Die
+  Index-Datei hat 29 MB.
+- `erinnern` mit 3 Abschnitten, 20 Kandidaten: ein Faden und ein Kern im Mittel 4,5 s, laengstens
+  5,6 s; zwei Faeden und zwei Kerne (`MODELL_FAEDEN=2`, `cpus: 2.0`) im Mittel 3,0 s, laengstens 4,1 s.
+  Am PC waren es 1,2 s. Waehrend einer Index-Runde dauert eine Anfrage bis 12 s, und der Nachsortierer
+  laesst dann Teile aus (der Hinweis in der Antwort sagt es).
+
 **Vor dem Einschalten zu pruefen (nicht gemessen):**
 
-- Speicher und Zeiten im Container auf dem Mini-PC.
-- Ob die verkleinerte Modell-Fassung (`qint8_avx512_vnni`) auf dem Prozessor des Mini-PC gleich gut
-  rechnet. Sonst `onnx/model.onnx` derselben Revision nehmen (470 MB) und neu messen.
 - Der Neubau des Images holt neue Staende der Folge-Pakete von `mcp` (z. B. `starlette`, `uvicorn`).
   Erst bauen und `GET /gesund` sowie einen Werkzeug-Aufruf pruefen, dann umschalten.
 
@@ -367,7 +381,7 @@ keine Fakten.
 
 **Der Dienst Hindsight** ist als `rowboat-gedaechtnis` mit eigenem Abo-Zugang
 `rowboat-gedaechtnis-shim` vorbereitet, siehe "Gedaechtnis ausrollen". Gemessen am PC mit Hindsight
-1.4.1: rund 0,7 GB RAM samt Datenbank.
+1.4.1: rund 0,7 GB RAM samt Datenbank (Windows). Auf Linux sind es 1,2 bis 1,4 GB, siehe unten.
 
 **Hindsight ruft das Sprachmodell auch von selbst.** Nach einer Aufnahme verdichtet es im Hintergrund
 (`consolidation`), und nach einem Neustart holt es liegen gebliebene Verdichtungen nach, ohne dass
@@ -377,7 +391,30 @@ will, schaltet es in Hindsight ab: `HINDSIGHT_API_ENABLE_AUTO_CONSOLIDATION=fals
 `HINDSIGHT_API_ENABLE_OBSERVATIONS=false`. Die Messwerte oben entstanden mit der Vorgabe (an); ohne
 Verdichtung ist nichts gemessen. Die Kosten je Notiz (2 bis 3 Aufrufe) schliessen sie ein.
 
-Auf Linux und auf dem Mini-PC ist Hindsight nicht erprobt.
+**Hindsight auf Linux, Probe auf dem Mini-PC am 26.12.2026** (eigener Ordner, eigene Abbilder, neben
+dem Betrieb; aufgenommen wurde nur eine erfundene Testnotiz in eine eigene Test-Sammlung):
+
+- Das Abbild braucht zwei Dinge, die dem schlanken Python-Abbild fehlen: einen Benutzer-Eintrag fuer
+  die Nummer 1000 (sonst bricht `initdb` ab) und `ps` aus `procps` (sonst haelt das Hilfsprogramm `pg0`
+  seinen laufenden Datenbank-Server fuer nicht gestartet, und Hindsight gibt nach fuenf Versuchen auf).
+  Beides steht im `gedaechtnis/Dockerfile`. Danach meldet der Dienst nach rund 25 s gesund.
+- Jeder Start kostet einen Haiku-Aufruf (Hindsight prueft die Verbindung zum Sprachmodell).
+- Schreibweg: Aufnahme einer kurzen Notiz 34 s (ein Haiku-Aufruf), Abruf 0,05 bis 0,1 s, Loeschen geht.
+- Arbeitsspeicher: der Hindsight-Prozess belegt 1,15 bis 1,2 GB, die eingebaute Datenbank 0,17 GB; der
+  Container steht bei 1,2 bis 1,4 GB und stoesst beim Start an `mem_limit: 1536m` (Dateipuffer
+  mitgezaehlt). `MALLOC_ARENA_MAX=2` und die Rueckgabe-Schwellen der C-Bibliothek aendern daran
+  nichts; der Speicher ist wirklich belegt. Der Abo-Zugang braucht in Ruhe 20 MB, waehrend eines
+  Aufrufs bis 285 MB.
+- **Der Mini-PC hat dafuer derzeit zu wenig freien Arbeitsspeicher.** Ohne die Probe waren 3,2 bis
+  4,3 GB verfuegbar, mit allen drei Diensten (Suche mit lokalen Modellen, Hindsight, Abo-Zugang;
+  zusammen 2,3 bis 2,6 GB) noch 1,7 GB. Als gegen 10 Uhr andere Dienste des Rechners mehr brauchten,
+  fiel der Wert binnen Minuten auf 0,4 GB; der Auslagerungsspeicher (4 GB) war schon vorher voll. Die
+  Last stieg fuer einige Minuten auf rund 90, Anfragen an `erinnern` liefen in die Frist (60 s). Die
+  Probe wurde angehalten; kein Dienst des Betriebs wurde ungesund oder neu gestartet. Vor dem
+  Einschalten muss deshalb Speicher frei werden (Richtwert: 3 GB mehr als heute), oder Hindsight
+  laeuft auf einem anderen Rechner.
+- Nicht gemessen: Treffer und Antwortzeit mit Fakten auf dem Mini-PC (es wurde nichts aus dem Bestand
+  aufgenommen).
 
 ### Gedaechtnis ausrollen (vorbereitet, NICHT eingeschaltet)
 
@@ -434,10 +471,11 @@ liest den ganzen Ordner. Pruefsummen der vier grossen Dateien stehen oben unter 
 alten Index wieder her. `docker compose --profile gedaechtnis stop rowboat-gedaechtnis
 rowboat-gedaechtnis-shim` haelt das Gedaechtnis an. Geloescht wird dabei nichts.
 
-**Nicht gemessen, vor dem Einschalten zu pruefen:** ob Hindsight und seine Datenbank im Container auf
-Linux starten; Speicher und Zeiten auf dem Mini-PC (wenig freier Arbeitsspeicher); die Modell-Fassung
-`qint8_avx512_vnni` auf einem Prozessor ohne AVX512-VNNI; ob Rowboat das Werkzeug `erinnern` ohne
-Neustart sieht.
+**Stand nach der Probe auf dem Mini-PC (26.12.2026):** Hindsight und seine Datenbank starten im
+Container auf Linux, die Modell-Fassung `qint8_avx512_vnni` rechnet auch ohne AVX512-VNNI, die Suche
+allein passt in ihren Rahmen. **Nicht einschalten, solange der Mini-PC nicht deutlich mehr freien
+Arbeitsspeicher hat** (Zahlen im Abschnitt "Hindsight auf Linux" oben). Weiter nicht gemessen: Treffer
+und Antwortzeit mit Fakten auf dem Mini-PC; ob Rowboat das Werkzeug `erinnern` ohne Neustart sieht.
 
 ### Diagnose im Container
 
