@@ -345,6 +345,28 @@ def test_formatwechsel_ohne_aufraeumen_laeuft_nicht_weiter(welt: Welt, monkeypat
     assert z["eintrag"].startswith("reel-") and z.get("format", "reel") == "reel"
 
 
+def test_gemerkte_antwort_mit_crlf_bleibt_eigen(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung A: eine Antwort mit ``\\r\\n``, das Schreiben scheitert, der naechste Durchgang schreibt nach;
+    der Entwurf ist zeichengleich mit dem Geprueften und gilt als eigen."""
+    roh = antwort(entwurf(NAME)).replace("\n", "\r\n")
+    welt.antworten = [roh]
+    echt = ablauf.entwurf_annehmen
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", lambda *a, **k: Annahme(
+        False, ["Ordner vb-muster-2: nicht geschrieben (PermissionError)."], None))
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"
+    assert (_fassung(welt) / "antwort-1.md").read_bytes() == roh.encode("utf-8")
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", echt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "fertig" and len(welt.anfragen) == 1
+    geprueft, _ = antwort_modul.zerlegen(roh)
+    assert geprueft is not None and z["skill"]["pruefsumme"] == eigentum.pruefsumme(geprueft)
+    assert eigentum.ordner_stand(_ordner(welt), {"k": z["skill"]}) == (eigentum.EIGEN, "k")
+    assert b"\r" not in (_ordner(welt) / "SKILL.md").read_bytes().replace(b"\r\n", b"\n")
+
+
 def test_absturz_vor_dem_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
     echt = ablauf.entwurf_annehmen
 

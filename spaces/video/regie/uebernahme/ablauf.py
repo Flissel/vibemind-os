@@ -888,7 +888,7 @@ class _Lauf:
         try:
             if umweg(fassung) or umweg(datei) or not datei.is_file() or datei.stat().st_size > 4 * modell.ANTWORT_MAX:
                 return None
-            antwort = datei.read_text(encoding="utf-8")
+            antwort = datei.read_bytes().decode("utf-8")              # ohne Textmodus: zeichengleich
         except (OSError, UnicodeDecodeError):
             return None
         return (fassung, antwort) if not self._antwort_pruefen(antwort, transkript, messung) else None
@@ -953,7 +953,9 @@ class _Lauf:
                 return self._gescheitert(satz, ergebnis=False)
             # Nacharbeit 5: ein einzelnes Surrogat der Tuer darf das Ablegen nicht sprengen; eine solche Antwort
             # besteht nie und wird darum nie als gemerkte Antwort wieder gelesen.
-            (self.fassung / f"antwort-{runde}.md").write_text(antwort, encoding="utf-8", errors="backslashreplace")
+            # Nachpruefung A: newline="" beim Schreiben und Lesen, damit die gemerkte Antwort zeichengleich bleibt.
+            (self.fassung / f"antwort-{runde}.md").write_text(antwort, encoding="utf-8", errors="backslashreplace",
+                                                              newline="")
             saetze = self._antwort_pruefen(antwort, transkript, messung)
             _json_schreiben(self.fassung / f"pruefung-{runde}.json", saetze)
             if not saetze:

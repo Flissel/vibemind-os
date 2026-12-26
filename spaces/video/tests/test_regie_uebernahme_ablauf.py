@@ -1131,6 +1131,26 @@ def test_unlesbar_vor_dem_schreiben_merkt_die_bestandene_antwort(welt: Welt,
     assert welt.schritte.count("fragen") == 1
 
 
+def test_gemerkte_antwort_mit_crlf_bleibt_zeichengleich(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung A: Was gemerkt und wieder gelesen wird, ist zeichengleich mit dem Geprueften; unter Windows
+    machte der Textmodus aus ``\\r\\n`` beim Schreiben ``\\r\\r\\n`` und beim Lesen eine Leerzeile mehr."""
+    antwort = _antwort().replace("\n", "\r\n")
+    welt.antworten = [antwort]
+    datei = welt.waehlen()
+    gut = datei.read_bytes()
+    welt.nach_fragen = lambda: datei.write_bytes(b"{halb")
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet" and not welt.anleitung().exists()
+    fassung = next(p for p in _fassungen(welt) if p.is_dir())
+    assert (fassung / "antwort-1.md").read_bytes() == antwort.encode("utf-8")
+    welt.nach_fragen = None
+    datei.write_bytes(gut)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and welt.schritte.count("fragen") == 1
+    text = welt.anleitung().read_bytes().decode("utf-8").replace("\r\n", "\n")
+    assert "- Frage\n- Antwort" in text and "\n\n\n" not in text       # keine verdoppelten Zeilen
+
+
 def _wartend(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> Path:
     datei = welt.waehlen()
     welt.speicher = 1.0                                       # wartet, ohne zu laden
