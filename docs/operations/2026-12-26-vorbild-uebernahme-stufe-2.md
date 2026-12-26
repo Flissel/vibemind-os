@@ -161,7 +161,9 @@ der Betreiber. Danach das alte Abbild: `docker image rm rowboat-vorbilder:vor-st
 
 ### Rückweg
 
-Was nach dem Ausrollen geschah (neue Funde, Urteile, Auswahl), fehlt danach. Am Mini-PC, außerhalb eines Suchfensters:
+Was nach dem Ausrollen geschah (neue Funde, Urteile, Auswahl), fehlt danach. Auch eine Auswahl, die nach dem Ausrollen
+zurückgenommen wurde, steht danach wieder als ausgewählt in der Ablage. Ihre Auswahldatei fehlt, darum handelt der PC
+nicht; der Betreiber nimmt sie im Chat erneut zurück („doch nicht Nummer …“). Am Mini-PC, außerhalb eines Suchfensters:
 
 1. Dienst anhalten und den Stand der Fassung 2 zur Sicherung legen:
 
