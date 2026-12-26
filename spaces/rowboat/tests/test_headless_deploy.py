@@ -12,8 +12,9 @@ GEHEIM = re.compile(r"(key|token|secret|passw|geheim)", re.IGNORECASE)
 
 def dienst(name: str = "rowboat-server") -> dict:
     compose = yaml.safe_load((HEADLESS / "compose.yml").read_text(encoding="utf-8"))
-    assert sorted(compose["services"]) == ["rowboat-auftraege", "rowboat-server", "rowboat-shim", "rowboat-vorbilder",
-                                        "rowboat-werkzeuge", "rowboat-wissen"]
+    assert sorted(compose["services"]) == ["rowboat-auftraege", "rowboat-gedaechtnis", "rowboat-gedaechtnis-shim",
+                                        "rowboat-server", "rowboat-shim", "rowboat-vorbilder", "rowboat-werkzeuge",
+                                        "rowboat-wissen"]
     return compose["services"][name]
 
 
@@ -559,7 +560,7 @@ def test_auftraege_nur_im_eigenen_profil():
         assert "rowboat-auftraege" not in (svc.get("depends_on") or []), name
         if name == "rowboat-auftraege":
             assert svc["profiles"] == ["auftraege"]
-        elif name != "rowboat-vorbilder":                    # hat sein eigenes Profil, siehe unten
+        elif name not in ("rowboat-vorbilder", "rowboat-gedaechtnis", "rowboat-gedaechtnis-shim"):   # eigene Profile, siehe unten
             assert "profiles" not in svc, name
 
 
@@ -857,3 +858,182 @@ def test_readme_vorbilder():
         if "vorbilder-zugang" in zeile or "youtube-schluessel" in zeile:
             assert not re.search(r"\bcat\b(?! >)", zeile), zeile
             assert not re.search(r"\b(echo|printf)\b", zeile) or ">" in zeile, zeile
+
+
+# -- Gedaechtnis (Hindsight) mit eigenem Abo-Zugang: gebaut, nur im eigenen Profil ---------------
+
+GEDAECHTNIS = HEADLESS / "gedaechtnis"
+OHNE_ORDNER = {"create_host_path": False}
+
+
+def test_gedaechtnis_dienste_nur_im_eigenen_profil():
+    # Ein "docker compose up -d" fuer den ganzen Stapel startet weder Hindsight noch dessen Abo-Zugang.
+    assert dienst("rowboat-gedaechtnis")["profiles"] == ["gedaechtnis"]
+    assert dienst("rowboat-gedaechtnis-shim")["profiles"] == ["gedaechtnis"]
+    compose = (HEADLESS / "compose.yml").read_text(encoding="utf-8")
+    assert "docker compose --profile gedaechtnis up -d rowboat-gedaechtnis-shim rowboat-gedaechtnis" in compose
+
+
+def test_gedaechtnis_zugang_eigenes_budget_und_nur_haiku():
+    svc = dienst("rowboat-gedaechtnis-shim")
+    env = umgebung(svc)
+    assert svc["build"] == "./shim"
+    # Eigener Abbild-Name: ein Neubau fuer das Gedaechtnis tauscht nicht das Abbild unter dem laufenden rowboat-shim.
+    assert svc["image"] == "rowboat-gedaechtnis-shim:local" != dienst("rowboat-shim")["image"]
+    assert svc["network_mode"] == "host" and "ports" not in svc
+    befehl = _befehl(svc)
+    assert "--host 127.0.0.1" in befehl and "--port 8192" in befehl and "0.0.0.0" not in befehl
+    assert "rowboat_shim_huelle.py" in befehl            # nie ohne Budget-Huelle
+    assert env["VIBEMIND_AGENT"] == "rowboat-gedaechtnis" != umgebung(dienst("rowboat-shim"))["VIBEMIND_AGENT"]
+    assert env["VIBEMIND_BUDGET_DIR"] == "/budget"
+    assert env["SHIM_NUR_MODELL"] == "claude-code-haiku"
+    # Notiztext geht mit: die CLI darf in dem Container mit dem Abo-Token nichts lesen, schreiben oder ausfuehren.
+    assert env["SHIM_OHNE_WERKZEUGE"] == "1"
+    assert svc["cap_drop"] == ["ALL"] and svc["security_opt"] == ["no-new-privileges:true"]
+    assert svc["pids_limit"] == 128
+    assert "SHIM_TOOL_CALLS" not in env                   # Hindsight ruft keine Werkzeuge ueber den Zugang
+    assert svc["env_file"] in ("./claude-token", ["./claude-token"])
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
+    assert svc["volumes"] == [{"type": "bind", "source": "./budget", "target": "/budget", "bind": OHNE_ORDNER}]
+    assert svc["mem_limit"] == "768m"
+    assert "127.0.0.1:8192/v1/models" in " ".join(svc["healthcheck"]["test"])
+
+
+def test_gedaechtnis_dienst_vertrag():
+    svc = dienst("rowboat-gedaechtnis")
+    env = umgebung(svc)
+    assert svc["build"] == "./gedaechtnis" and svc["image"] == "rowboat-gedaechtnis:local"
+    assert svc["network_mode"] == "host" and "ports" not in svc
+    assert svc["restart"] == "unless-stopped"
+    assert svc["user"] == "1000:1000"
+    assert svc["mem_limit"] == "1536m" and svc["cpus"] == "2.0" and svc["pids_limit"] == 256
+    assert svc["cap_drop"] == ["ALL"] and svc["security_opt"] == ["no-new-privileges:true"]
+    assert svc["depends_on"] == {"rowboat-gedaechtnis-shim": {"condition": "service_healthy"}}
+    # Nur auf dem eigenen Rechner: Hindsight hat keine Anmeldung.
+    assert env["HINDSIGHT_API_HOST"] == "127.0.0.1" and env["HINDSIGHT_API_PORT"] == "8190"
+    assert env["HINDSIGHT_API_DATABASE_URL"] == "pg0://vibemind:8191?data_dir=/daten/pgdata"
+    # Sprachmodell nur ueber den eigenen Abo-Zugang, nur Haiku, hoechstens zwei Aufrufe zugleich.
+    assert env["HINDSIGHT_API_LLM_PROVIDER"] == "openai"
+    assert env["HINDSIGHT_API_LLM_BASE_URL"] == "http://127.0.0.1:8192/v1"
+    assert env["HINDSIGHT_API_LLM_MODEL"] == "claude-code-haiku"
+    assert env["HINDSIGHT_API_LLM_MAX_CONCURRENT"] == "2"
+    # Fester Arbeiter-Name: sonst nimmt Hindsight den Rechnernamen und laesst nach einem Namenswechsel Aufgaben liegen.
+    assert env["HINDSIGHT_API_WORKER_ID"] == "rowboat-gedaechtnis"
+    assert env["HINDSIGHT_API_EMBEDDINGS_PROVIDER"] == "onnx" and env["HINDSIGHT_API_RERANKER_PROVIDER"] == "onnx"
+    assert env["HINDSIGHT_API_EMBEDDINGS_ONNX_DIMENSIONS"] == "384"
+    for name in ("HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_PATH", "HINDSIGHT_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH",
+                 "HINDSIGHT_API_RERANKER_ONNX_MODEL_PATH", "HINDSIGHT_API_RERANKER_ONNX_TOKENIZER_NAME_OR_PATH"):
+        assert env[name].startswith("/modelle/"), name
+    # Nichts geht nach aussen: keine Telemetrie, kein Nachladen von Modellen, jeder Weg ins Netz endet am toten Port 9.
+    assert env["HF_HUB_OFFLINE"] == "1" and env["TRANSFORMERS_OFFLINE"] == "1"
+    assert env["OTEL_SDK_DISABLED"] == "true" and env["LITELLM_TELEMETRY"] == "False"
+    assert env["HTTPS_PROXY"] == env["HTTP_PROXY"] == "http://127.0.0.1:9"
+    assert env["NO_PROXY"] == "127.0.0.1,localhost"
+    # Der Dienst sieht den Wissensordner nie: Notizen bekommt er nur einzeln von rowboat-wissen, nach der Pruefung.
+    assert svc["volumes"] == [
+        {"type": "bind", "source": "./gedaechtnis-daten", "target": "/daten", "bind": OHNE_ORDNER},
+        {"type": "bind", "source": "./wissen-modelle", "target": "/modelle", "read_only": True, "bind": OHNE_ORDNER},
+    ]
+    assert "rowboat-data" not in json.dumps(svc)
+    assert "env_file" not in svc                          # kein Token, kein Schluessel in diesem Container
+    assert not [k for k in env if GEHEIM.search(k.replace("TOKENIZER", "")) and k != "HINDSIGHT_API_LLM_API_KEY"]
+    assert env["HINDSIGHT_API_LLM_API_KEY"] == "lokal-kein-schluessel"      # Platzhalter, der Zugang prueft ihn nicht
+    assert "http://127.0.0.1:8190/health" in " ".join(svc["healthcheck"]["test"])
+
+
+def test_gedaechtnis_dockerfile():
+    text = (GEDAECHTNIS / "Dockerfile").read_text(encoding="utf-8")
+    assert text.splitlines()[0] == "FROM python:3.12-slim"          # wie die Probe am PC
+    assert "pip install --no-cache-dir -r requirements.txt -c constraints.txt" in text
+    assert "USER 1000:1000" in text
+    # Probe am Mini-PC 26.12.2026: initdb der eingebauten Datenbank bricht ab, wenn es zur Nummer 1000 keinen
+    # Benutzer-Eintrag gibt ("could not look up effective user ID 1000"). Der Eintrag muss VOR dem Wechsel stehen.
+    anlegen = re.search(r"^RUN .*useradd .*--uid 1000\b.*$", text, re.M)
+    assert anlegen and "--gid 1000" in anlegen.group(0) and "groupadd --gid 1000" in anlegen.group(0)
+    assert text.index(anlegen.group(0)) < text.index("USER 1000:1000")
+    # Ebenfalls 26.12.2026: das Hilfsprogramm der eingebauten Datenbank (pg0 0.18.1) erkennt seinen Server unter Linux
+    # ueber "ps -p <pid> -o comm=". Ohne ps im Abbild gilt der laufende Server als gestoppt und Hindsight startet nicht.
+    assert re.search(r"^RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/\*$",
+                     text, re.M)
+    assert 'ENTRYPOINT ["/usr/local/bin/gedaechtnis-start"]' in text and 'CMD ["hindsight-api"]' in text
+    zeilen = (GEDAECHTNIS / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    assert [z for z in zeilen if z.strip() and not z.startswith("#")] == [
+        "hindsight-api-slim==1.4.1", "pg0-embedded==0.18.1", "onnxruntime==1.32.0", "transformers==5.27.1",
+        "tokenizers==0.23.3"]
+    staende = [z for z in (GEDAECHTNIS / "constraints.txt").read_text(encoding="utf-8").splitlines()
+               if z.strip() and not z.startswith("#")]
+    assert len(staende) > 150 and all(re.fullmatch(r"[A-Za-z0-9_.\-]+==[A-Za-z0-9_.+!\-]+", z) for z in staende)
+    assert {"hindsight-api-slim==1.4.1", "pg0-embedded==0.18.1", "litellm==1.115.1"} <= set(staende)
+    assert not [z for z in staende if re.match(r"(pywin32|winloop|torch|sentence-transformers)==", z, re.I)]
+    for datei in ("Dockerfile", "requirements.txt"):                # kein Modell und kein torch im Image
+        assert not re.search(r"torch|sentence-transformers|\.onnx|\.gguf|llama|COPY\s+modell",
+                             (GEDAECHTNIS / datei).read_text(encoding="utf-8"), re.I), datei
+
+
+def test_gedaechtnis_start_prueft_ordner_und_modelle():
+    roh = (GEDAECHTNIS / "start.sh").read_bytes()
+    assert b"\r\n" not in roh
+    start = roh.decode("utf-8")
+    assert "exit 78" in start and 'exec "$@"' in start
+    assert "HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_PATH" in start and "HINDSIGHT_API_RERANKER_ONNX_MODEL_PATH" in start
+    assert 'PG0_HOME="$daten/pg0"' in start and 'HOME="$daten/home"' in start
+
+
+def test_zusatzdatei_stellt_nur_rowboat_wissen_um():
+    zusatz = yaml.safe_load((HEADLESS / "compose.gedaechtnis.yml").read_text(encoding="utf-8"))
+    assert list(zusatz["services"]) == ["rowboat-wissen"]
+    svc = zusatz["services"]["rowboat-wissen"]
+    env = umgebung(svc)
+    assert svc["mem_limit"] == "1536m"                    # gemessen 0,85 bis 1,26 GB mit beiden Modellen
+    assert env["EINBETTER_ART"] == "onnx" and env["EMBED_DIM"] == "384"
+    # Eigener Name und eigene Index-Datei: der alte Index bleibt liegen, zurueck geht ohne Neuaufbau.
+    assert env["EMBED_MODELL"] != umgebung(dienst("rowboat-wissen"))["EMBED_MODELL"]
+    assert env["WISSEN_INDEX"] == "/index/wissen-e5.sqlite" != umgebung(dienst("rowboat-wissen"))["WISSEN_INDEX"]
+    assert env["ERINNERN_ORDNER"] == "Doku/"              # nur dieser Ordner; Kundennotizen nie
+    assert env["HINDSIGHT_URL"] == "http://127.0.0.1:8190"
+    assert env["SPERRLISTE_DATEI"] == "/geheim/sperrliste.txt"
+    # Langsam fuellen: vier Notizen je Stunde, eine nach der anderen.
+    assert (env["AUFNAHME_ABSTAND_S"], env["AUFNAHME_HOECHSTENS"], env["AUFNAHME_PARALLEL"]) == ("3600", "4", "1")
+    assert "ERINNERN_PORT" not in env                     # zweiter Anschluss: gebaut, nicht verdrahtet
+    for name in ("ONNX_EMBED_MODELL", "ONNX_EMBED_TOKENIZER", "SORTIER_MODELL", "SORTIER_TOKENIZER"):
+        assert env[name].startswith("/modelle/"), name
+    assert svc["volumes"] == [
+        {"type": "bind", "source": "./wissen-modelle", "target": "/modelle", "read_only": True, "bind": OHNE_ORDNER},
+        {"type": "bind", "source": "./wissen-geheim", "target": "/geheim", "read_only": True, "bind": OHNE_ORDNER},
+    ]
+    # Dieselben Modell-Dateien wie Hindsight (ein Ordner, zwei Leser).
+    hs = umgebung(dienst("rowboat-gedaechtnis"))
+    assert env["ONNX_EMBED_MODELL"] == hs["HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_PATH"]
+    assert env["SORTIER_MODELL"] == hs["HINDSIGHT_API_RERANKER_ONNX_MODEL_PATH"]
+
+
+def test_laufender_wissensdienst_bleibt_ohne_zusatzdatei_wie_er_ist():
+    env = umgebung(dienst("rowboat-wissen"))
+    for name in ("EINBETTER_ART", "ERINNERN_ORDNER", "HINDSIGHT_URL", "SPERRLISTE_DATEI", "ERINNERN_PORT"):
+        assert name not in env, name
+    assert dienst("rowboat-wissen")["mem_limit"] == "512m"
+
+
+def test_bauen_kopiert_gedaechtnis_kontext():
+    skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
+    assert "[switch]$NurGedaechtnis" in skript
+    for datei in ("constraints.txt", "compose.gedaechtnis.yml"):
+        assert datei in skript, datei
+    for ordner in ("gedaechtnis-daten", "wissen-modelle", "wissen-geheim"):
+        assert f"mkdir -p -m 0700 $basis/{ordner}" in skript, ordner
+    assert "rowboat-gedaechtnis:" in skript               # bricht ab, wenn der Budget-Eintrag fehlt
+
+
+def test_dockerignore_haelt_gedaechtnis_aus_dem_server_build():
+    zeilen = (HEADLESS / ".dockerignore").read_text(encoding="utf-8").split()
+    for eintrag in ("gedaechtnis/", "gedaechtnis-daten/", "wissen-modelle/", "wissen-geheim/"):
+        assert eintrag in zeilen, eintrag
+
+
+def test_budget_eintrag_rowboat_gedaechtnis():
+    pfad = _budget_yaml()
+    if pfad is None:
+        pytest.skip("aeusseres Repo mit config/agent_budget.yaml nicht vorhanden (CI ohne Vibemind_V1)")
+    eintrag = yaml.safe_load(pfad.read_text(encoding="utf-8"))["agenten"]["rowboat-gedaechtnis"]
+    assert eintrag == {"bereich": "wissen", "klasse": "auftrag", "modell": "haiku",
+                       "tagesgrenze": 200, "wrapper": "shim"}   # Betreiber 26.12.2026: eigener Deckel, 200 am Tag

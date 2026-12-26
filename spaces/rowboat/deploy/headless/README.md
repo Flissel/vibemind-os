@@ -193,14 +193,14 @@ mit Quelle, mehrere Abschnitte je Notiz, und NUR aus freigegebenen Ordnern.
 
 Beide Modelle stehen unter der MIT-Lizenz.
 
-**Was beim Einschalten zu aendern ist** (`compose.yml`, Dienst `rowboat-wissen`, und der Vertragstest
-`test_wissen_dienst_vertrag`): den Modell-Ordner einhaengen, die Env-Zeilen oben setzen und
-`mem_limit` von `512m` auf mindestens `1g` heben.
+**Einschalten** geschieht ueber die Zusatzdatei `compose.gedaechtnis.yml` (Modell-Ordner, Env-Zeilen,
+`mem_limit: 1536m`), siehe "Gedaechtnis ausrollen". `compose.yml` selbst bleibt fuer `rowboat-wissen`
+unveraendert; ohne die Zusatzdatei laeuft der Dienst wie bisher.
 
 **Gemessen am PC (25.12., ein Rechenfaden, 212 Notizen ohne Kundendaten, 50 Aufgaben):**
 
 - Arbeitsspeicher mit beiden Modellen rund 0,7 GB (die Tokenizer allein rund 0,3 GB). Deshalb reicht
-  `512m` nicht.
+  `512m` nicht. Auf Linux ist es mehr, siehe die Messung auf dem Mini-PC unten.
 - Einbetten: 703 Abschnitte in 68 s. Fuer den ganzen Bestand ist das auf dem Mini-PC eine Sache von
   Stunden; solange antwortet die Suche fuer noch offene Notizen per Stichwort.
 - `erinnern` mit 5 Abschnitten: ohne Nachsortieren 25 von 50 Aufgaben, mit Nachsortieren 35 bis 36
@@ -211,11 +211,25 @@ Beide Modelle stehen unter der MIT-Lizenz.
   (33 bis 37). Der Testsatz ist klein; zwei bis drei Aufgaben Unterschied sind Rauschen.
 - `wissen_suchen` mit 5 Notizen: ohne Nachsortieren 27 von 50, mit 37 von 50.
 
+**Gemessen auf dem Mini-PC (26.12.2026, Probe im eigenen Ordner neben dem Betrieb, Port 8194, ohne
+Hindsight; ganzer Bestand: 4253 Notizen, 7269 Abschnitte; 30 Aufgaben zu `Doku/`):**
+
+- Die verkleinerte Modell-Fassung (`qint8_avx512_vnni`) rechnet auch ohne AVX512-VNNI (nur AVX2). Die
+  Vektoren weichen leicht von denen des PC ab (Kosinus je Satz 0,990 bis 0,997); der Nachsortierer
+  liefert dieselben Werte. Treffer: 14 von 30 mit 3 Abschnitten, 16 von 30 mit 5; am PC waren es fuer
+  dieselben 30 Aufgaben 14 bis 15. Die groessere Fassung ist also nicht noetig.
+- Arbeitsspeicher: in Ruhe 0,85 bis 1,0 GB, hoechstens 1,26 GB (Index-Aufbau und Anfragen zugleich).
+  `mem_limit: 1536m` passt.
+- Index-Aufbau: rund 5 bis 6 Minuten je Runde (2000 Abschnitte, ein Rechenfaden); mit den Pausen
+  zwischen den Runden (`INDEX_INTERVALL_S=600`) war der ganze Bestand nach 47 Minuten fertig. Die
+  Index-Datei hat 29 MB.
+- `erinnern` mit 3 Abschnitten, 20 Kandidaten: ein Faden und ein Kern im Mittel 4,5 s, laengstens
+  5,6 s; zwei Faeden und zwei Kerne (`MODELL_FAEDEN=2`, `cpus: 2.0`) im Mittel 3,0 s, laengstens 4,1 s.
+  Am PC waren es 1,2 s. Waehrend einer Index-Runde dauert eine Anfrage bis 12 s, und der Nachsortierer
+  laesst dann Teile aus (der Hinweis in der Antwort sagt es).
+
 **Vor dem Einschalten zu pruefen (nicht gemessen):**
 
-- Speicher und Zeiten im Container auf dem Mini-PC.
-- Ob die verkleinerte Modell-Fassung (`qint8_avx512_vnni`) auf dem Prozessor des Mini-PC gleich gut
-  rechnet. Sonst `onnx/model.onnx` derselben Revision nehmen (470 MB) und neu messen.
 - Der Neubau des Images holt neue Staende der Folge-Pakete von `mcp` (z. B. `starlette`, `uvicorn`).
   Erst bauen und `GET /gesund` sowie einen Werkzeug-Aufruf pruefen, dann umschalten.
 
@@ -236,9 +250,14 @@ Beide Modelle stehen unter der MIT-Lizenz.
 - Geliefert wird nur aus `ERINNERN_ORDNER`; das gilt auch fuer den Stichwort-Rueckfall, fuer noch
   nicht eingebettete Notizen und fuer die Zahlen in `stand`.
 - Ein Verweis (Symlink) aus einem freigegebenen Ordner auf eine Notiz ausserhalb liefert nichts.
-- **Offen:** Der MCP-Endpunkt `127.0.0.1:3240/mcp` traegt auch `wissen_suchen` ohne Filter. Wer den
-  Endpunkt erreicht, kann beides aufrufen. Fremde Agenten (Gehirn, Hermes) duerfen deshalb nur ueber
-  ein Zwischenstueck angeschlossen werden, das allein `erinnern` durchlaesst. Das ist nicht gebaut.
+- Der MCP-Endpunkt `127.0.0.1:3240/mcp` traegt auch `wissen_suchen` ohne Filter. Wer den Endpunkt
+  erreicht, kann beides aufrufen. Fremde Agenten (Gehirn, Hermes) gehoeren deshalb nie an diesen
+  Endpunkt, sondern an den **zweiten Anschluss**: Mit `ERINNERN_PORT` (z. B. `8193`) bedient derselbe
+  Dienst einen zweiten Endpunkt `127.0.0.1:<port>/mcp`, der genau ein Werkzeug traegt, `erinnern`,
+  dazu `GET /gesund`. Er teilt Index und Modelle mit dem ersten. Ohne `ERINNERN_ORDNER` oder mit dem
+  Port des ersten Endpunkts endet der Start. Gebaut und am PC erprobt (26.12.2026), aber nirgends
+  eingetragen: auch er bindet nur `127.0.0.1` und hat keine Anmeldung. Bevor ein Agent von einem
+  anderen Rechner ihn erreicht, braucht er einen Dienstschluessel wie `rowboat-auftraege`.
 
 ### Gedaechtnis: Fakten aus Hindsight und stuendliche Aufnahme (gebaut, NICHT eingeschaltet)
 
@@ -261,6 +280,7 @@ bleiben die Quelle: das Gedaechtnis ist ein Abbild und laesst sich jederzeit neu
 | `AUFNAHME_ABSTAND_S` | Abstand der Runden (Vorgabe 3600; 0 = keine Aufnahme, nur Abruf) |
 | `AUFNAHME_HOECHSTENS` | Notizen je Runde (Vorgabe 40; jede kostet 2 bis 3 Aufrufe des Sprachmodells) |
 | `AUFNAHME_PARALLEL` | Notizen zugleich (Vorgabe 4) |
+| `ERINNERN_PORT` | zweiter Anschluss, der nur `erinnern` traegt (leer = aus), siehe "Schutz der Kundennotizen" |
 
 Aufgenommen wird nur aus `ERINNERN_ORDNER`, nur `*.md`, hoechstens 12.000 Zeichen je Notiz.
 
@@ -284,6 +304,22 @@ Abschnitts-Suche findet sie weiter.
 - **Was draussen bleibt, steht in einer Liste:** `python -m wissen_suche.aufnahme --liste` zeigt je
   Notiz den Grund als Stichwort (nie den gefundenen Wert). `--einmal` faehrt eine Runde von Hand
   (nicht neben einer laufenden Runde des Dienstes).
+- **Vorher zaehlen, ohne etwas zu senden:** `python -m wissen_suche.aufnahme --trocken` prueft alle
+  freigegebenen Notizen und gibt nur Zahlen aus (sauber, gesperrt, zu lang, je Grund). Er braucht die
+  Sperrliste, aber kein Hindsight, legt kein Buch an und ruft kein Sprachmodell.
+- **Sperrliste erzeugen:** `python -m wissen_suche.namensliste --personen <Ordner> --firmen <Ordner>
+  --nach <Datei>` schreibt die Datei nur fuer ihren Besitzer lesbar und meldet allein Zahlen. Die Art
+  des Ordners wird angegeben, nicht geraten: bei Personen zaehlt jede Notiz und jeder Unterordner in
+  jeder Tiefe (lieber zu viel gesperrt), bei Firmen nur die erste Ebene (tiefer liegen Themen).
+  `--ausnahmen <Datei>` nimmt Eintraege heraus (Projektnamen, die wie Vornamen aussehen), `--teile-ab 5`
+  sperrt zusaetzlich jeden Namensteil ab fuenf Buchstaben einzeln. Was der Betreiber unter der Zeile
+  "von Hand" ergaenzt, bleibt beim naechsten Erzeugen stehen; die Fassung davor liegt als `.vorher`
+  daneben, und `entfallen` nennt, wie viele bisher gesperrte Eintraege die neue Liste nicht mehr hat.
+  Eine vorhandene Datei ohne diese Zeile oder eine unlesbare Datei wird nie ueberschrieben. Ein Lauf,
+  der weniger sperren wuerde, schreibt nicht (Code 1, `"geschrieben": false`): wenn ein genannter
+  Ordner keinen Namen liefert, wenn kein Eintrag uebrig bleibt oder wenn mehr als die Haelfte der
+  bisherigen Eintraege entfiele. Letzteres erlaubt nur `--weniger-erlaubt`. Der Betreiber sieht die
+  Datei selbst durch, bevor die Aufnahme startet.
 - **Grenzen der Pruefung:** Sie ist kein Beweis. Sie erkennt nicht: eine Anschrift ohne Postleitzahl
   und ohne "…strasse/…weg", eine Postleitzahl ueber einen Zeilenumbruch, ein Passwort mitten im Satz,
   einen Lizenzschluessel in Vierergruppen, einen Namen, der nicht in der Sperrliste steht. Deshalb:
@@ -343,16 +379,9 @@ Testdatenbank):** Alle Punkte bestanden.
 Vor der ersten Aufnahme gibt es die Sammlung in Hindsight nicht; `erinnern` liefert dann einfach
 keine Fakten.
 
-**Der Dienst Hindsight selbst ist nicht Teil dieses Standes.** Er braucht beim Ausrollen:
-
-- einen eigenen Container, nur auf 127.0.0.1 erreichbar, mit eigener Datenbank (Postgres);
-- als Sprachmodell Haiku ueber den Abo-Zugang auf dem Mini-PC (OpenAI-Form:
-  `HINDSIGHT_API_LLM_PROVIDER=openai`, `HINDSIGHT_API_LLM_BASE_URL`, `HINDSIGHT_API_LLM_MODEL`);
-- dieselben zwei Modell-Dateien wie oben (`HINDSIGHT_API_EMBEDDINGS_PROVIDER=onnx`,
-  `HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_PATH`, `HINDSIGHT_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH`,
-  `HINDSIGHT_API_EMBEDDINGS_ONNX_DIMENSIONS=384`, `HINDSIGHT_API_RERANKER_PROVIDER=onnx`,
-  `HINDSIGHT_API_RERANKER_ONNX_MODEL_PATH`), Telemetrie aus;
-- gemessen am PC mit Hindsight 1.4.1: rund 0,7 GB RAM samt Datenbank.
+**Der Dienst Hindsight** ist als `rowboat-gedaechtnis` mit eigenem Abo-Zugang
+`rowboat-gedaechtnis-shim` vorbereitet, siehe "Gedaechtnis ausrollen". Gemessen am PC mit Hindsight
+1.4.1: rund 0,7 GB RAM samt Datenbank (Windows). Auf Linux sind es 1,2 bis 1,4 GB, siehe unten.
 
 **Hindsight ruft das Sprachmodell auch von selbst.** Nach einer Aufnahme verdichtet es im Hintergrund
 (`consolidation`), und nach einem Neustart holt es liegen gebliebene Verdichtungen nach, ohne dass
@@ -362,7 +391,91 @@ will, schaltet es in Hindsight ab: `HINDSIGHT_API_ENABLE_AUTO_CONSOLIDATION=fals
 `HINDSIGHT_API_ENABLE_OBSERVATIONS=false`. Die Messwerte oben entstanden mit der Vorgabe (an); ohne
 Verdichtung ist nichts gemessen. Die Kosten je Notiz (2 bis 3 Aufrufe) schliessen sie ein.
 
-Auf Linux und auf dem Mini-PC ist Hindsight nicht erprobt.
+**Hindsight auf Linux, Probe auf dem Mini-PC am 26.12.2026** (eigener Ordner, eigene Abbilder, neben
+dem Betrieb; aufgenommen wurde nur eine erfundene Testnotiz in eine eigene Test-Sammlung):
+
+- Das Abbild braucht zwei Dinge, die dem schlanken Python-Abbild fehlen: einen Benutzer-Eintrag fuer
+  die Nummer 1000 (sonst bricht `initdb` ab) und `ps` aus `procps` (sonst haelt das Hilfsprogramm `pg0`
+  seinen laufenden Datenbank-Server fuer nicht gestartet, und Hindsight gibt nach fuenf Versuchen auf).
+  Beides steht im `gedaechtnis/Dockerfile`. Danach meldet der Dienst nach rund 25 s gesund.
+- Jeder Start kostet einen Haiku-Aufruf (Hindsight prueft die Verbindung zum Sprachmodell).
+- Schreibweg: Aufnahme einer kurzen Notiz 34 s (ein Haiku-Aufruf), Abruf 0,05 bis 0,1 s, Loeschen geht.
+- Arbeitsspeicher: der Hindsight-Prozess belegt 1,15 bis 1,2 GB, die eingebaute Datenbank 0,17 GB; der
+  Container steht bei 1,2 bis 1,4 GB und stoesst beim Start an `mem_limit: 1536m` (Dateipuffer
+  mitgezaehlt). `MALLOC_ARENA_MAX=2` und die Rueckgabe-Schwellen der C-Bibliothek aendern daran
+  nichts; der Speicher ist wirklich belegt. Der Abo-Zugang braucht in Ruhe 20 MB, waehrend eines
+  Aufrufs bis 285 MB.
+- **Der Mini-PC hat dafuer derzeit zu wenig freien Arbeitsspeicher.** Ohne die Probe waren 3,2 bis
+  4,3 GB verfuegbar, mit allen drei Diensten (Suche mit lokalen Modellen, Hindsight, Abo-Zugang;
+  zusammen 2,3 bis 2,6 GB) noch 1,7 GB. Als gegen 10 Uhr andere Dienste des Rechners mehr brauchten,
+  fiel der Wert binnen Minuten auf 0,4 GB; der Auslagerungsspeicher (4 GB) war schon vorher voll. Die
+  Last stieg fuer einige Minuten auf rund 90, Anfragen an `erinnern` liefen in die Frist (60 s). Die
+  Probe wurde angehalten; kein Dienst des Betriebs wurde ungesund oder neu gestartet. Vor dem
+  Einschalten muss deshalb Speicher frei werden (Richtwert: 3 GB mehr als heute), oder Hindsight
+  laeuft auf einem anderen Rechner.
+- Nicht gemessen: Treffer und Antwortzeit mit Fakten auf dem Mini-PC (es wurde nichts aus dem Bestand
+  aufgenommen).
+
+### Gedaechtnis ausrollen (vorbereitet, NICHT eingeschaltet)
+
+Stand 26.12.2026. Gebaut und mit Vertragstests abgesichert, aber kein Abbild ist gebaut und nichts
+laeuft. Jeder Schritt auf dem Mini-PC braucht das Ja des Betreibers.
+
+**Was dazukommt:**
+
+| Dienst | Adresse | Aufgabe |
+|---|---|---|
+| `rowboat-gedaechtnis` | `127.0.0.1:8190`, Datenbank `127.0.0.1:8191` | Hindsight 1.4.1 mit eingebauter Datenbank. Sieht den Wissensordner nie, traegt keinen Token |
+| `rowboat-gedaechtnis-shim` | `127.0.0.1:8192` | Abo-Zugang nur fuer Hindsight: Budget-Name `rowboat-gedaechtnis` (200 Aufrufe am Tag), festes Modell Haiku |
+| `rowboat-wissen` (Zusatzdatei) | `127.0.0.1:3240`, wahlweise `8193` | bettet selbst ein, sortiert nach, liefert `erinnern` aus `Doku/`, nimmt vier Notizen je Stunde auf |
+
+Die zwei neuen Dienste liegen im Profil `gedaechtnis`: ein `docker compose up -d` fuer den ganzen
+Stapel startet sie nicht. Die Umstellung von `rowboat-wissen` steht in `compose.gedaechtnis.yml` und
+gilt nur, wenn die Datei beim Aufruf genannt wird.
+
+**Festes Modell, keine Werkzeuge:** Mit `SHIM_NUR_MODELL=claude-code-haiku` laeuft jeder Aufruf ueber
+diesen Zugang mit Haiku, egal was der Aufrufer verlangt. Mit `SHIM_OHNE_WERKZEUGE=1` startet die CLI
+ohne ihre eingebauten Werkzeuge (`--tools ""`): Hindsight schickt Notiztext mit, und eine Anweisung
+darin darf in dem Container mit dem Abo-Token nichts lesen, schreiben oder ausfuehren koennen. Hindsight ruft hoechstens zwei zugleich
+(`HINDSIGHT_API_LLM_MAX_CONCURRENT=2`). Ist der Deckel erreicht, lehnt der Zugang ab; die Aufnahme
+versucht die Notiz in einer spaeteren Runde wieder.
+
+**Ordner und Dateien auf dem Mini-PC** (`~/rowboat-headless/`, alle `0700`, nie im Repo):
+
+| Ort | Inhalt |
+|---|---|
+| `gedaechtnis-daten/` | Datenbank von Hindsight (`pgdata`), ausgepackte Datenbank-Programme (`pg0`), Benutzerordner |
+| `wissen-modelle/e5/` | `model_qint8_avx512_vnni.onnx`, `tokenizer.json`, `tokenizer_config.json`, `special_tokens_map.json`, `config.json`, `sentencepiece.bpe.model` |
+| `wissen-modelle/sortierer/` | `model.onnx`, `tokenizer.json`, `tokenizer_config.json`, `config.json` |
+| `wissen-geheim/sperrliste.txt` | Namen von Personen und Firmen, vom Betreiber durchgesehen |
+| `wissen-index/wissen-e5.sqlite`, `aufnahme.sqlite` | neuer Index und Buch der Aufnahme; der alte Index `wissen.sqlite` bleibt liegen |
+
+`rowboat-wissen` braucht aus den Modell-Ordnern nur die `.onnx`-Datei und `tokenizer.json`; Hindsight
+liest den ganzen Ordner. Pruefsummen der vier grossen Dateien stehen oben unter "Modell-Dateien".
+
+**Reihenfolge:**
+
+1. `bauen.ps1 -NurGedaechtnis` uebertraegt die Bau-Kontexte, beide Compose-Dateien und legt die Ordner
+   an. Es startet nichts und bricht ab, wenn `agent_budget.yaml` den Namen `rowboat-gedaechtnis` nicht
+   kennt.
+2. Modell-Dateien uebertragen und Pruefsummen vergleichen.
+3. Sperrliste erzeugen (`wissen_suche.namensliste`), der Betreiber sieht sie durch. Dann
+   `wissen_suche.aufnahme --trocken`: wie viele Notizen blieben draussen und aus welchem Grund.
+4. `docker compose --profile gedaechtnis up -d --build rowboat-gedaechtnis-shim rowboat-gedaechtnis`,
+   `GET http://127.0.0.1:8190/health` pruefen. Hindsight prueft beim Start die Verbindung zum
+   Sprachmodell (ein Aufruf).
+5. `docker compose -f compose.yml -f compose.gedaechtnis.yml up -d --build rowboat-wissen`. Der Index
+   baut sich einmal ganz neu auf; die Aufnahme beginnt mit der ersten Runde.
+
+**Zurueck:** `docker compose up -d rowboat-wissen` (ohne Zusatzdatei) stellt den alten Dienst mit dem
+alten Index wieder her. `docker compose --profile gedaechtnis stop rowboat-gedaechtnis
+rowboat-gedaechtnis-shim` haelt das Gedaechtnis an. Geloescht wird dabei nichts.
+
+**Stand nach der Probe auf dem Mini-PC (26.12.2026):** Hindsight und seine Datenbank starten im
+Container auf Linux, die Modell-Fassung `qint8_avx512_vnni` rechnet auch ohne AVX512-VNNI, die Suche
+allein passt in ihren Rahmen. **Nicht einschalten, solange der Mini-PC nicht deutlich mehr freien
+Arbeitsspeicher hat** (Zahlen im Abschnitt "Hindsight auf Linux" oben). Weiter nicht gemessen: Treffer
+und Antwortzeit mit Fakten auf dem Mini-PC; ob Rowboat das Werkzeug `erinnern` ohne Neustart sieht.
 
 ### Diagnose im Container
 

@@ -22,3 +22,8 @@ vorbilder.env
 vorbilder-zugang
 youtube-schluessel
 vorbilder-daten/
+# Gedaechtnis: eigener Bau-Kontext; Datenbank, Modell-Dateien und Sperrliste nie in einen Build
+gedaechtnis/
+gedaechtnis-daten/
+wissen-modelle/
+wissen-geheim/
