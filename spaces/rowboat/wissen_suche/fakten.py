@@ -25,14 +25,15 @@ EIGENER_RECHNER = {"127.0.0.1", "localhost", "::1"}
 PAUSE_NACH_STOERUNG_S = 60.0
 
 
-def _dokument_fehlt(antwort) -> bool:
-    """404 von Hindsight selbst ("Document not found")? Ein 404, weil es die Adresse nicht gibt
-    ("Not Found" des Rahmenwerks, oder gar kein JSON), heisst dagegen: es wurde NICHT geloescht."""
+def _fehlt(antwort, was: str) -> bool:
+    """404 von Hindsight selbst ("Document not found", "Bank '…' not found")? Ein 404, weil es die
+    Adresse nicht gibt ("Not Found" des Rahmenwerks, oder gar kein JSON), heisst dagegen: gestoert,
+    und beim Loeschen: es wurde NICHT geloescht."""
     try:
         hinweis = json.loads(antwort.read(2000)).get("detail")
     except Exception:  # noqa: BLE001 - kein JSON, kein Objekt, nicht lesbar
         return False
-    return isinstance(hinweis, str) and "document" in hinweis.lower()
+    return isinstance(hinweis, str) and was in hinweis.lower()
 
 
 def _ohne_proxy() -> Callable:
@@ -76,7 +77,7 @@ class HindsightGedaechtnis:
         self._pause_bis = 0.0
 
     def _anfrage(self, methode: str, url: str, koerper: dict | None, frist: float,
-                 fehlt_ist_gut: bool = False) -> dict:
+                 fehlt_ist_gut: str = "") -> dict:
         daten = json.dumps(koerper).encode("utf-8") if koerper is not None else None
         anfrage = urllib.request.Request(url, data=daten, method=methode,
                                          headers={"Content-Type": "application/json"} if daten else {})
@@ -84,7 +85,7 @@ class HindsightGedaechtnis:
             with self._oeffnen(anfrage, timeout=frist) as antwort:
                 roh = antwort.read()
         except urllib.error.HTTPError as exc:
-            if fehlt_ist_gut and exc.code == 404 and _dokument_fehlt(exc):
+            if fehlt_ist_gut and exc.code == 404 and _fehlt(exc, fehlt_ist_gut):
                 return {}
             raise GedaechtnisGestoert(f"Hindsight antwortet mit {exc.code} auf {methode}") from None
         except Exception as exc:  # noqa: BLE001 - Netz, Frist, alles andere: gestoert
@@ -106,8 +107,10 @@ class HindsightGedaechtnis:
         if self._uhr() < self._pause_bis:
             raise GedaechtnisGestoert("Hindsight war eben gestoert, Abruf pausiert")
         try:
+            # Vor der ersten Aufnahme gibt es die Sammlung nicht ("Bank '…' not found"): keine Fakten, keine Stoerung.
             ergebnis = self._anfrage("POST", f"{self._basis}/memories/recall",
-                                     {"query": frage, "max_tokens": max_tokens}, self.frist_abruf_s)
+                                     {"query": frage, "max_tokens": max_tokens}, self.frist_abruf_s,
+                                     fehlt_ist_gut="bank")
         except GedaechtnisGestoert:
             self._pause_bis = self._uhr() + PAUSE_NACH_STOERUNG_S
             raise
@@ -128,7 +131,7 @@ class HindsightGedaechtnis:
 
     def loeschen(self, dokument: str) -> None:
         self._anfrage("DELETE", f"{self._basis}/documents/{urllib.parse.quote(dokument, safe='/')}", None,
-                      60.0, fehlt_ist_gut=True)
+                      60.0, fehlt_ist_gut="document")
 
 
 class FakeGedaechtnis:
