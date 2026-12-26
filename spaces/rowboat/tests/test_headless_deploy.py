@@ -944,6 +944,15 @@ def test_gedaechtnis_dockerfile():
     assert text.splitlines()[0] == "FROM python:3.12-slim"          # wie die Probe am PC
     assert "pip install --no-cache-dir -r requirements.txt -c constraints.txt" in text
     assert "USER 1000:1000" in text
+    # Probe am Mini-PC 26.12.2026: initdb der eingebauten Datenbank bricht ab, wenn es zur Nummer 1000 keinen
+    # Benutzer-Eintrag gibt ("could not look up effective user ID 1000"). Der Eintrag muss VOR dem Wechsel stehen.
+    anlegen = re.search(r"^RUN .*useradd .*--uid 1000\b.*$", text, re.M)
+    assert anlegen and "--gid 1000" in anlegen.group(0) and "groupadd --gid 1000" in anlegen.group(0)
+    assert text.index(anlegen.group(0)) < text.index("USER 1000:1000")
+    # Ebenfalls 26.12.2026: das Hilfsprogramm der eingebauten Datenbank (pg0 0.18.1) erkennt seinen Server unter Linux
+    # ueber "ps -p <pid> -o comm=". Ohne ps im Abbild gilt der laufende Server als gestoppt und Hindsight startet nicht.
+    assert re.search(r"^RUN apt-get update && apt-get install -y --no-install-recommends procps && rm -rf /var/lib/apt/lists/\*$",
+                     text, re.M)
     assert 'ENTRYPOINT ["/usr/local/bin/gedaechtnis-start"]' in text and 'CMD ["hindsight-api"]' in text
     zeilen = (GEDAECHTNIS / "requirements.txt").read_text(encoding="utf-8").splitlines()
     assert [z for z in zeilen if z.strip() and not z.startswith("#")] == [
