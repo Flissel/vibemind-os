@@ -193,9 +193,9 @@ mit Quelle, mehrere Abschnitte je Notiz, und NUR aus freigegebenen Ordnern.
 
 Beide Modelle stehen unter der MIT-Lizenz.
 
-**Was beim Einschalten zu aendern ist** (`compose.yml`, Dienst `rowboat-wissen`, und der Vertragstest
-`test_wissen_dienst_vertrag`): den Modell-Ordner einhaengen, die Env-Zeilen oben setzen und
-`mem_limit` von `512m` auf mindestens `1g` heben.
+**Einschalten** geschieht ueber die Zusatzdatei `compose.gedaechtnis.yml` (Modell-Ordner, Env-Zeilen,
+`mem_limit: 1536m`), siehe "Gedaechtnis ausrollen". `compose.yml` selbst bleibt fuer `rowboat-wissen`
+unveraendert; ohne die Zusatzdatei laeuft der Dienst wie bisher.
 
 **Gemessen am PC (25.12., ein Rechenfaden, 212 Notizen ohne Kundendaten, 50 Aufgaben):**
 
@@ -236,9 +236,14 @@ Beide Modelle stehen unter der MIT-Lizenz.
 - Geliefert wird nur aus `ERINNERN_ORDNER`; das gilt auch fuer den Stichwort-Rueckfall, fuer noch
   nicht eingebettete Notizen und fuer die Zahlen in `stand`.
 - Ein Verweis (Symlink) aus einem freigegebenen Ordner auf eine Notiz ausserhalb liefert nichts.
-- **Offen:** Der MCP-Endpunkt `127.0.0.1:3240/mcp` traegt auch `wissen_suchen` ohne Filter. Wer den
-  Endpunkt erreicht, kann beides aufrufen. Fremde Agenten (Gehirn, Hermes) duerfen deshalb nur ueber
-  ein Zwischenstueck angeschlossen werden, das allein `erinnern` durchlaesst. Das ist nicht gebaut.
+- Der MCP-Endpunkt `127.0.0.1:3240/mcp` traegt auch `wissen_suchen` ohne Filter. Wer den Endpunkt
+  erreicht, kann beides aufrufen. Fremde Agenten (Gehirn, Hermes) gehoeren deshalb nie an diesen
+  Endpunkt, sondern an den **zweiten Anschluss**: Mit `ERINNERN_PORT` (z. B. `8193`) bedient derselbe
+  Dienst einen zweiten Endpunkt `127.0.0.1:<port>/mcp`, der genau ein Werkzeug traegt, `erinnern`,
+  dazu `GET /gesund`. Er teilt Index und Modelle mit dem ersten. Ohne `ERINNERN_ORDNER` oder mit dem
+  Port des ersten Endpunkts endet der Start. Gebaut und am PC erprobt (26.12.2026), aber nirgends
+  eingetragen: auch er bindet nur `127.0.0.1` und hat keine Anmeldung. Bevor ein Agent von einem
+  anderen Rechner ihn erreicht, braucht er einen Dienstschluessel wie `rowboat-auftraege`.
 
 ### Gedaechtnis: Fakten aus Hindsight und stuendliche Aufnahme (gebaut, NICHT eingeschaltet)
 
@@ -261,6 +266,7 @@ bleiben die Quelle: das Gedaechtnis ist ein Abbild und laesst sich jederzeit neu
 | `AUFNAHME_ABSTAND_S` | Abstand der Runden (Vorgabe 3600; 0 = keine Aufnahme, nur Abruf) |
 | `AUFNAHME_HOECHSTENS` | Notizen je Runde (Vorgabe 40; jede kostet 2 bis 3 Aufrufe des Sprachmodells) |
 | `AUFNAHME_PARALLEL` | Notizen zugleich (Vorgabe 4) |
+| `ERINNERN_PORT` | zweiter Anschluss, der nur `erinnern` traegt (leer = aus), siehe "Schutz der Kundennotizen" |
 
 Aufgenommen wird nur aus `ERINNERN_ORDNER`, nur `*.md`, hoechstens 12.000 Zeichen je Notiz.
 
@@ -284,6 +290,15 @@ Abschnitts-Suche findet sie weiter.
 - **Was draussen bleibt, steht in einer Liste:** `python -m wissen_suche.aufnahme --liste` zeigt je
   Notiz den Grund als Stichwort (nie den gefundenen Wert). `--einmal` faehrt eine Runde von Hand
   (nicht neben einer laufenden Runde des Dienstes).
+- **Vorher zaehlen, ohne etwas zu senden:** `python -m wissen_suche.aufnahme --trocken` prueft alle
+  freigegebenen Notizen und gibt nur Zahlen aus (sauber, gesperrt, zu lang, je Grund). Er braucht die
+  Sperrliste, aber kein Hindsight, legt kein Buch an und ruft kein Sprachmodell.
+- **Sperrliste erzeugen:** `python -m wissen_suche.namensliste --ordner <Ordner der Personen und
+  Firmen> --nach <Datei>` sammelt die Namen der Notizen und der Ordner erster Ebene, schreibt die
+  Datei nur fuer ihren Besitzer lesbar und meldet allein Zahlen. `--ausnahmen <Datei>` nimmt Eintraege
+  heraus (Projektnamen, die wie Vornamen aussehen), `--teile-ab 5` sperrt zusaetzlich jeden Namensteil
+  ab fuenf Buchstaben einzeln. Was der Betreiber unter der Zeile "von Hand" ergaenzt, bleibt beim
+  naechsten Erzeugen stehen. Der Betreiber sieht die Datei selbst durch, bevor die Aufnahme startet.
 - **Grenzen der Pruefung:** Sie ist kein Beweis. Sie erkennt nicht: eine Anschrift ohne Postleitzahl
   und ohne "…strasse/…weg", eine Postleitzahl ueber einen Zeilenumbruch, ein Passwort mitten im Satz,
   einen Lizenzschluessel in Vierergruppen, einen Namen, der nicht in der Sperrliste steht. Deshalb:
@@ -343,16 +358,9 @@ Testdatenbank):** Alle Punkte bestanden.
 Vor der ersten Aufnahme gibt es die Sammlung in Hindsight nicht; `erinnern` liefert dann einfach
 keine Fakten.
 
-**Der Dienst Hindsight selbst ist nicht Teil dieses Standes.** Er braucht beim Ausrollen:
-
-- einen eigenen Container, nur auf 127.0.0.1 erreichbar, mit eigener Datenbank (Postgres);
-- als Sprachmodell Haiku ueber den Abo-Zugang auf dem Mini-PC (OpenAI-Form:
-  `HINDSIGHT_API_LLM_PROVIDER=openai`, `HINDSIGHT_API_LLM_BASE_URL`, `HINDSIGHT_API_LLM_MODEL`);
-- dieselben zwei Modell-Dateien wie oben (`HINDSIGHT_API_EMBEDDINGS_PROVIDER=onnx`,
-  `HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_PATH`, `HINDSIGHT_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH`,
-  `HINDSIGHT_API_EMBEDDINGS_ONNX_DIMENSIONS=384`, `HINDSIGHT_API_RERANKER_PROVIDER=onnx`,
-  `HINDSIGHT_API_RERANKER_ONNX_MODEL_PATH`), Telemetrie aus;
-- gemessen am PC mit Hindsight 1.4.1: rund 0,7 GB RAM samt Datenbank.
+**Der Dienst Hindsight** ist als `rowboat-gedaechtnis` mit eigenem Abo-Zugang
+`rowboat-gedaechtnis-shim` vorbereitet, siehe "Gedaechtnis ausrollen". Gemessen am PC mit Hindsight
+1.4.1: rund 0,7 GB RAM samt Datenbank.
 
 **Hindsight ruft das Sprachmodell auch von selbst.** Nach einer Aufnahme verdichtet es im Hintergrund
 (`consolidation`), und nach einem Neustart holt es liegen gebliebene Verdichtungen nach, ohne dass
@@ -363,6 +371,64 @@ will, schaltet es in Hindsight ab: `HINDSIGHT_API_ENABLE_AUTO_CONSOLIDATION=fals
 Verdichtung ist nichts gemessen. Die Kosten je Notiz (2 bis 3 Aufrufe) schliessen sie ein.
 
 Auf Linux und auf dem Mini-PC ist Hindsight nicht erprobt.
+
+### Gedaechtnis ausrollen (vorbereitet, NICHT eingeschaltet)
+
+Stand 26.12.2026. Gebaut und mit Vertragstests abgesichert, aber kein Abbild ist gebaut und nichts
+laeuft. Jeder Schritt auf dem Mini-PC braucht das Ja des Betreibers.
+
+**Was dazukommt:**
+
+| Dienst | Adresse | Aufgabe |
+|---|---|---|
+| `rowboat-gedaechtnis` | `127.0.0.1:8190`, Datenbank `127.0.0.1:8191` | Hindsight 1.4.1 mit eingebauter Datenbank. Sieht den Wissensordner nie, traegt keinen Token |
+| `rowboat-gedaechtnis-shim` | `127.0.0.1:8192` | Abo-Zugang nur fuer Hindsight: Budget-Name `rowboat-gedaechtnis` (200 Aufrufe am Tag), festes Modell Haiku |
+| `rowboat-wissen` (Zusatzdatei) | `127.0.0.1:3240`, wahlweise `8193` | bettet selbst ein, sortiert nach, liefert `erinnern` aus `Doku/`, nimmt vier Notizen je Stunde auf |
+
+Die zwei neuen Dienste liegen im Profil `gedaechtnis`: ein `docker compose up -d` fuer den ganzen
+Stapel startet sie nicht. Die Umstellung von `rowboat-wissen` steht in `compose.gedaechtnis.yml` und
+gilt nur, wenn die Datei beim Aufruf genannt wird.
+
+**Festes Modell:** Mit `SHIM_NUR_MODELL=claude-code-haiku` laeuft jeder Aufruf ueber diesen Zugang mit
+Haiku, egal was der Aufrufer verlangt. Hindsight ruft hoechstens zwei zugleich
+(`HINDSIGHT_API_LLM_MAX_CONCURRENT=2`). Ist der Deckel erreicht, lehnt der Zugang ab; die Aufnahme
+versucht die Notiz in einer spaeteren Runde wieder.
+
+**Ordner und Dateien auf dem Mini-PC** (`~/rowboat-headless/`, alle `0700`, nie im Repo):
+
+| Ort | Inhalt |
+|---|---|
+| `gedaechtnis-daten/` | Datenbank von Hindsight (`pgdata`), ausgepackte Datenbank-Programme (`pg0`), Benutzerordner |
+| `wissen-modelle/e5/` | `model_qint8_avx512_vnni.onnx`, `tokenizer.json`, `tokenizer_config.json`, `special_tokens_map.json`, `config.json`, `sentencepiece.bpe.model` |
+| `wissen-modelle/sortierer/` | `model.onnx`, `tokenizer.json`, `tokenizer_config.json`, `config.json` |
+| `wissen-geheim/sperrliste.txt` | Namen von Personen und Firmen, vom Betreiber durchgesehen |
+| `wissen-index/wissen-e5.sqlite`, `aufnahme.sqlite` | neuer Index und Buch der Aufnahme; der alte Index `wissen.sqlite` bleibt liegen |
+
+`rowboat-wissen` braucht aus den Modell-Ordnern nur die `.onnx`-Datei und `tokenizer.json`; Hindsight
+liest den ganzen Ordner. Pruefsummen der vier grossen Dateien stehen oben unter "Modell-Dateien".
+
+**Reihenfolge:**
+
+1. `bauen.ps1 -NurGedaechtnis` uebertraegt die Bau-Kontexte, beide Compose-Dateien und legt die Ordner
+   an. Es startet nichts und bricht ab, wenn `agent_budget.yaml` den Namen `rowboat-gedaechtnis` nicht
+   kennt.
+2. Modell-Dateien uebertragen und Pruefsummen vergleichen.
+3. Sperrliste erzeugen (`wissen_suche.namensliste`), der Betreiber sieht sie durch. Dann
+   `wissen_suche.aufnahme --trocken`: wie viele Notizen blieben draussen und aus welchem Grund.
+4. `docker compose --profile gedaechtnis up -d --build rowboat-gedaechtnis-shim rowboat-gedaechtnis`,
+   `GET http://127.0.0.1:8190/health` pruefen. Hindsight prueft beim Start die Verbindung zum
+   Sprachmodell (ein Aufruf).
+5. `docker compose -f compose.yml -f compose.gedaechtnis.yml up -d --build rowboat-wissen`. Der Index
+   baut sich einmal ganz neu auf; die Aufnahme beginnt mit der ersten Runde.
+
+**Zurueck:** `docker compose up -d rowboat-wissen` (ohne Zusatzdatei) stellt den alten Dienst mit dem
+alten Index wieder her. `docker compose --profile gedaechtnis stop rowboat-gedaechtnis
+rowboat-gedaechtnis-shim` haelt das Gedaechtnis an. Geloescht wird dabei nichts.
+
+**Nicht gemessen, vor dem Einschalten zu pruefen:** ob Hindsight und seine Datenbank im Container auf
+Linux starten; Speicher und Zeiten auf dem Mini-PC (wenig freier Arbeitsspeicher); die Modell-Fassung
+`qint8_avx512_vnni` auf einem Prozessor ohne AVX512-VNNI; ob Rowboat das Werkzeug `erinnern` ohne
+Neustart sieht.
 
 ### Diagnose im Container
 

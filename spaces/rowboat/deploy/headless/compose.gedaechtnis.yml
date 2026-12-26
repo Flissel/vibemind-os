@@ -1,0 +1,44 @@
+# Zusatzdatei: stellt den Dienst rowboat-wissen auf eigene Modelle, das Werkzeug erinnern und das Gedaechtnis um.
+# Gilt NUR, wenn sie beim Aufruf genannt wird:
+#   docker compose -f compose.yml -f compose.gedaechtnis.yml up -d rowboat-wissen
+# Ohne sie laeuft rowboat-wissen wie bisher (Vektoren vom PC, alter Index). Das ist auch der Rueckweg:
+#   docker compose up -d rowboat-wissen
+# Der neue Index ist eine eigene Datei; der alte bleibt liegen. Voraussetzungen: README "Gedaechtnis ausrollen".
+services:
+  rowboat-wissen:
+    # Gemessen am PC rund 0,7 GB mit beiden Modellen; 512m reicht nicht.
+    mem_limit: 1536m
+    environment:
+      EINBETTER_ART: onnx
+      ONNX_EMBED_MODELL: /modelle/e5/model_qint8_avx512_vnni.onnx
+      ONNX_EMBED_TOKENIZER: /modelle/e5/tokenizer.json
+      # Eigener Name und eigene Datei: die Vektoren zweier Modelle duerfen sich nie mischen.
+      EMBED_MODELL: multilingual-e5-small-qint8
+      EMBED_DIM: "384"
+      WISSEN_INDEX: /index/wissen-e5.sqlite
+      SORTIER_MODELL: /modelle/sortierer/model.onnx
+      SORTIER_TOKENIZER: /modelle/sortierer/tokenizer.json
+      MODELL_FAEDEN: "1"
+      # Nur dieser Ordner wird geliefert und aufgenommen. Kundennotizen gehoeren nie hierher.
+      ERINNERN_ORDNER: Doku/
+      HINDSIGHT_URL: http://127.0.0.1:8190
+      HINDSIGHT_BANK: vibemind
+      SPERRLISTE_DATEI: /geheim/sperrliste.txt
+      # Langsam fuellen: vier Notizen je Stunde, eine nach der anderen (jede kostet 2 bis 3 Aufrufe von Haiku).
+      AUFNAHME_ABSTAND_S: "3600"
+      AUFNAHME_HOECHSTENS: "4"
+      AUFNAHME_PARALLEL: "1"
+    volumes:
+      - type: bind
+        source: ./wissen-modelle
+        target: /modelle
+        read_only: true
+        bind:
+          create_host_path: false
+      # Sperrliste (Namen von Personen und Firmen): nur fuer den Betreiber lesbar, nie im Repo.
+      - type: bind
+        source: ./wissen-geheim
+        target: /geheim
+        read_only: true
+        bind:
+          create_host_path: false
