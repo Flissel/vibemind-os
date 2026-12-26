@@ -273,7 +273,7 @@ def test_schreibfehler_verbraucht_keinen_versuch(welt: Welt, monkeypatch: pytest
     assert len(aufrufe) == 3
     assert all(a["mandant"] == "allgemein" and a["name"] == NAME and not a.get("letzter_versuch", False)
                for a in aufrufe)
-    assert not _ordner(welt).exists() and z["skill"]["angenommen"] is False
+    assert not _ordner(welt).exists() and "skill" not in z      # Nachpruefung B: abgelehnt laesst keinen Eintrag
     assert "OSError" in (_fassung(welt) / "ergebnis.json").read_text(encoding="utf-8")
     assert "OSError" not in welt.notiz() and welt.meldungen == []
     monkeypatch.setattr(ablauf, "entwurf_annehmen", echt)
@@ -345,6 +345,28 @@ def test_formatwechsel_ohne_aufraeumen_laeuft_nicht_weiter(welt: Welt, monkeypat
     assert z["eintrag"].startswith("reel-") and z.get("format", "reel") == "reel"
 
 
+def test_gemerkte_antwort_mit_crlf_bleibt_eigen(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung A: eine Antwort mit ``\\r\\n``, das Schreiben scheitert, der naechste Durchgang schreibt nach;
+    der Entwurf ist zeichengleich mit dem Geprueften und gilt als eigen."""
+    roh = antwort(entwurf(NAME)).replace("\n", "\r\n")
+    welt.antworten = [roh]
+    echt = ablauf.entwurf_annehmen
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", lambda *a, **k: Annahme(
+        False, ["Ordner vb-muster-2: nicht geschrieben (PermissionError)."], None))
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "wartet"
+    assert (_fassung(welt) / "antwort-1.md").read_bytes() == roh.encode("utf-8")
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", echt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "fertig" and len(welt.anfragen) == 1
+    geprueft, _ = antwort_modul.zerlegen(roh)
+    assert geprueft is not None and z["skill"]["pruefsumme"] == eigentum.pruefsumme(geprueft)
+    assert eigentum.ordner_stand(_ordner(welt), {"k": z["skill"]}) == (eigentum.EIGEN, "k")
+    assert b"\r" not in (_ordner(welt) / "SKILL.md").read_bytes().replace(b"\r\n", b"\n")
+
+
 def test_absturz_vor_dem_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
     echt = ablauf.entwurf_annehmen
 
@@ -383,6 +405,83 @@ def test_absturz_nach_dem_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch)
     assert z["stand"] == "fertig" and z["skill"]["angenommen"] is True and len(welt.anfragen) == 1
     assert _bytes(_ordner(welt)) == vorher and welt.stand_der_datei() == "uebernommen"
     assert welt.meldungen == ["Vorbild muster Nummer 2: fertig."]
+
+
+def test_letzter_blick_nicht_lesbar(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung C: Beim letzten Blick ist der Ordner nicht lesbar: „wartet“, Eintrag entfernt, kein Versuch
+    verbraucht; der naechste Durchgang legt die gemerkte Antwort ab."""
+    echt_stand = eigentum.ordner_stand
+
+    def stand(pfad: Path, eigene: Any) -> Any:
+        if "skill" in welt.zustand():
+            return eigentum.UNLESBAR, None
+        return echt_stand(pfad, eigene)
+
+    monkeypatch.setattr(eigentum, "ordner_stand", stand)
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["satz"] == ablauf.SATZ_REGIE_UNLESBAR
+    assert "skill" not in z and ablauf.SCHREIBT not in z and z["ansehen"] == 0 and z["versuche"] == 1
+    assert not _ordner(welt).exists()
+    monkeypatch.setattr(eigentum, "ordner_stand", echt_stand)
+    welt.lauf(monkeypatch)
+    assert welt.zustand()["stand"] == "fertig" and len(welt.anfragen) == 1
+
+
+def _genau_der_entwurf(welt: Welt, katalog: str) -> dict[str, bytes | None]:
+    """Legt von aussen genau die Dateien des Entwurfs samt passender ``herkunft.json`` in den Ordner des Namens."""
+    teil, ordner = entwurf(NAME), _ordner(welt)
+    ordner.mkdir(parents=True, exist_ok=True)
+    herkunft = eigentum.herkunft_erwartet(katalog, welt.jetzt.date())
+    for datei, text in (("SKILL.md", teil.skill_md), ("stil.json", teil.stil_json), ("stilblatt.css", teil.stilblatt),
+                        ("herkunft.json", json.dumps(herkunft, ensure_ascii=False, indent=2) + "\n")):
+        (ordner / datei).write_bytes(text.encode("utf-8"))
+    return _bytes(ordner)
+
+
+def test_abgelehnte_annahme_begruendet_kein_eigentum(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung B (1): Die Annahme lehnt ab; danach legt jemand genau die Dateien des Entwurfs ab. Ein nicht
+    angenommener Eintrag macht den Ordner nicht zum eigenen: „gescheitert“, Eintrag entfernt, nichts geaendert."""
+    echt = ablauf.entwurf_annehmen
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", lambda *a, **k: Annahme(
+        False, ["Ordner vb-muster-2: nicht geschrieben (PermissionError)."], None))
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "wartet" and z["satz"] == ablauf.SATZ_SCHREIBEN
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", echt)
+    vorher = _genau_der_entwurf(welt, z["eintrag"])
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "gescheitert" and z["satz"] == ablauf.SATZ_ORDNER_FREMD and "skill" not in z
+    assert _bytes(_ordner(welt)) == vorher and len(welt.anfragen) == 1
+
+
+def test_absturz_vor_dem_letzten_blick_begruendet_kein_eigentum(welt: Welt,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nachpruefung B (2): Der Arbeiter stirbt zwischen dem Speichern des Eintrags und dem letzten Blick; danach legt
+    jemand genau die Dateien des Entwurfs ab. Der Ordner gilt nicht als eigen."""
+    echt_stand = eigentum.ordner_stand
+
+    def stand(pfad: Path, eigene: Any) -> Any:
+        if "skill" in welt.zustand():
+            raise Absturz
+        return echt_stand(pfad, eigene)
+
+    monkeypatch.setattr(eigentum, "ordner_stand", stand)
+    _waehlen(welt)
+    with pytest.raises(Absturz):
+        welt.lauf(monkeypatch)
+    monkeypatch.setattr(eigentum, "ordner_stand", echt_stand)
+    z = welt.zustand()
+    assert z["skill"]["angenommen"] is False and not _ordner(welt).exists()
+    vorher = _genau_der_entwurf(welt, z["eintrag"])
+    nach_neustart(welt.einstellungen, welt.werkzeuge())
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "gescheitert" and z["satz"] == ablauf.SATZ_ORDNER_FREMD and "skill" not in z
+    assert _bytes(_ordner(welt)) == vorher and len(welt.anfragen) == 1
 
 
 def test_schon_erledigt(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:

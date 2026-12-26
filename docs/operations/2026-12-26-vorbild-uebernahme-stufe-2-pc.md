@@ -73,7 +73,9 @@ hart 4 Anfragen je Auswahl; dieselbe Tür, dasselbe Modell, keine eigene Budget-
 - Die Übernahme löscht nie einen Skill-Ordner. Die 28-Tage-Frist für Transkript, Standbilder und Fassungen gilt wie in
   Stufe 1; der Skill-Entwurf bleibt.
 - Ändert sich das Format einer Auswahl (Reel ↔ Erklärvideo), ohne dass sie neu gewählt wird, beginnt die Übernahme sie
-  neu wie eine geänderte Auswahl: das alte Material geht, Zähler und Katalog-Eintrag beginnen von vorn.
+  neu wie eine geänderte Auswahl: das alte Material geht, Zähler und Katalog-Eintrag beginnen von vorn. Bekannte
+  Grenze: Das gilt auch für einen schon abgeschlossenen Eintrag. Die Stand-Notiz kann danach noch den Skill-Entwurf
+  nennen, bis der neue Durchgang durch ist.
 
 Ein dauerhaft wartendes Erklärvideo hält die Reihe auf. Jeder Durchgang bearbeitet nur die älteste offene Auswahl.
 Wartet sie dauerhaft, kommt keine spätere Auswahl an die Reihe, bis sie nach 28 Tagen von selbst endet oder der
