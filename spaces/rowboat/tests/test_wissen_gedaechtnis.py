@@ -717,3 +717,16 @@ def test_pruefung_schlagworte_treffen_keine_technik(text):
 ])
 def test_pruefung_schlagworte_treffen_persoenliches(text):
     assert gruende(text, KEINE) == ["persoenlich"]
+
+
+def test_hindsight_abruf_in_noch_leerer_sammlung_ist_leer_und_keine_stoerung():
+    def fehlt(koerper):
+        return urllib.error.HTTPError("u", 404, "fehlt", {}, io.BytesIO(koerper))
+
+    o = Oeffner([fehlt(b'{"detail":"Bank \'vibemind\' not found"}'), _Antwort({"results": []})])
+    g = HindsightGedaechtnis("http://127.0.0.1:1", oeffnen=o)
+    assert g.abrufen("frage") == []                            # vor der ersten Aufnahme gibt es die Sammlung nicht
+    assert g.abrufen("frage") == [] and len(o.anfragen) == 2   # und das loest keine Pause aus
+    g = HindsightGedaechtnis("http://127.0.0.1:1", oeffnen=Oeffner([fehlt(b'{"detail":"Not Found"}')]))
+    with pytest.raises(GedaechtnisGestoert):                   # die Adresse gibt es nicht: gestoert
+        g.abrufen("frage")

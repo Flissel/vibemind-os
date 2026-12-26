@@ -328,10 +328,20 @@ Dokument vermisst (`Document not found`), nicht wenn es die Adresse nicht gibt.
 Die Zeit bestimmt der Abruf in Hindsight (rund 6 s am PC). Auf der VM mit einem Kern dauert er
 laenger; die Frist von 12 Sekunden ist dort zu pruefen.
 
-**Nicht erprobt:** der Schreibweg (Aufnehmen, Ersetzen, Loeschen einer echten Notiz) gegen ein echtes
-Hindsight, weil er Aufrufe des Sprachmodells kostet. Erprobt sind am echten Dienst nur Gesundheit,
-Abruf und das Loeschen einer Notiz, die es nicht gibt. Ob das Loeschen eines Dokuments in Hindsight
-auch die daraus gezogenen Fakten entfernt, ist vor dem Einschalten zu pruefen.
+**Schreibweg erprobt am PC (26.12.2026, Hindsight 1.4.1, Haiku, 5 Notizen ohne Kundendaten, frische
+Testdatenbank):** Alle Punkte bestanden.
+
+- Aufnahme: 5 von 5; jede Notiz liegt in Hindsight unter ihrem Pfad, auch mit Unterordnern, Umlaut
+  und Leerzeichen. Fakten kommen mit dem Pfad als Quelle zurueck.
+- Geaenderte Notiz: der neue Fakt ist da, der alte ist weg.
+- Geloeschte Notiz: Dokument und die daraus gezogenen Fakten sind weg.
+- Name neu auf der Sperrliste: Notiz und Fakten sind weg, ohne Aufruf des Sprachmodells.
+- Unveraenderte Runde: kein Aufruf. Nicht freigegebene Notiz: nie im Gedaechtnis.
+- Kosten: 11 Aufrufe des Sprachmodells fuer 6 Aufnahmen (je Aufnahme einer, dazu die Verdichtung im
+  Hintergrund und ein Verbindungstest beim Start von Hindsight), je 2 bis 8 Sekunden.
+
+Vor der ersten Aufnahme gibt es die Sammlung in Hindsight nicht; `erinnern` liefert dann einfach
+keine Fakten.
 
 **Der Dienst Hindsight selbst ist nicht Teil dieses Standes.** Er braucht beim Ausrollen:
 
