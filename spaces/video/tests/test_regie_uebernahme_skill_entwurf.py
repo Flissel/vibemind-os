@@ -358,7 +358,26 @@ def _fertig_und_neu(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
         "description:", "description: Zweite Fassung.")))]
 
 
-@pytest.mark.parametrize("art", ["fremd", "herkunft", "zusatz", "freigegeben", "zustand-verloren"])
+def test_fremder_ordner_zwischen_pruefen_und_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nacharbeit 2: Nach der Antwort des Modells entsteht ein fremder Ordner mit dem Namen des Entwurfs."""
+    ordner = _ordner(welt)
+
+    def fremder_ordner() -> None:
+        ordner.mkdir(parents=True)
+        (ordner / "SKILL.md").write_bytes(b"---\nname: vb-muster-2\n---\nvom Betreiber\n")
+
+    aufrufe: list[object] = []
+    monkeypatch.setattr(ablauf, "entwurf_annehmen", lambda *a, **k: aufrufe.append(k))   # type: ignore[func-returns-value]
+    welt.nach_fragen = fremder_ordner
+    _waehlen(welt)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert z["stand"] == "gescheitert" and z["satz"] == ablauf.SATZ_ORDNER_FREMD
+    assert aufrufe == [] and len(welt.anfragen) == 1
+    assert _bytes(ordner) == {"SKILL.md": b"---\nname: vb-muster-2\n---\nvom Betreiber\n"}
+
+
+@pytest.mark.parametrize("art", ["fremd", "datei", "herkunft", "zusatz", "freigegeben", "zustand-verloren"])
 def test_eigentum_ohne_anfrage_und_ohne_aenderung(welt: Welt, monkeypatch: pytest.MonkeyPatch, art: str) -> None:
     ordner = _ordner(welt)
     if art == "fremd":
@@ -367,7 +386,10 @@ def test_eigentum_ohne_anfrage_und_ohne_aenderung(welt: Welt, monkeypatch: pytes
         _waehlen(welt)
     else:
         _fertig_und_neu(welt, monkeypatch)
-        if art == "herkunft":
+        if art == "datei":                                          # von Hand geaendert
+            skill = ordner / "SKILL.md"
+            skill.write_text(skill.read_text(encoding="utf-8") + "\nVom Betreiber ergänzt.\n", encoding="utf-8")
+        elif art == "herkunft":
             daten = json.loads((ordner / "herkunft.json").read_text(encoding="utf-8"))
             (ordner / "herkunft.json").write_text(json.dumps({**daten, "datum": "2026-12-24"}, indent=2) + "\n",
                                                   encoding="utf-8")
