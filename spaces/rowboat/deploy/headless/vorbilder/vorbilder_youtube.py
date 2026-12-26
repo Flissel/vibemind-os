@@ -27,6 +27,7 @@ ZEITLIMIT_S = 20
 ANTWORT_MAX = 4 * 1024 * 1024
 JE_ABRUF = 50                    # Treffer je Suche und Kennungen je Aufruf, mehr nimmt YouTube nicht
 KANTE_MAX = 720                  # ohne maxWidth/maxHeight nennt YouTube keine Masse des Abspielers
+DAUERN = frozenset({"short", "medium"})          # Filter videoDuration der Suche
 
 SAETZE = {
     "schluessel": "YouTube hat den Schlüssel abgelehnt.",
@@ -105,9 +106,14 @@ class YouTube:
         self._schluessel = schluessel
         self._holen = holen
 
-    def suchen(self, satz: Suchsatz, seit: datetime) -> list[str]:
-        """Kennungen kurzer Videos zum Suchsatz, meistgesehene zuerst, veroeffentlicht ab ``seit``."""
-        parameter = {"part": "snippet", "type": "video", "order": "viewCount", "videoDuration": "short",
+    def suchen(self, satz: Suchsatz, seit: datetime, dauer: str = "short") -> list[str]:
+        """Kennungen von Videos zum Suchsatz, meistgesehene zuerst, veroeffentlicht ab ``seit``.
+
+        ``dauer`` ist der Filter von YouTube: ``short`` (unter 4 Minuten) oder ``medium`` (4 bis 20 Minuten).
+        """
+        if dauer not in DAUERN:
+            raise ValueError("unbekannte Dauer")
+        parameter = {"part": "snippet", "type": "video", "order": "viewCount", "videoDuration": dauer,
                      "publishedAfter": _utc(seit), "safeSearch": "strict", "maxResults": str(JE_ABRUF),
                      "q": satz.satz, "relevanceLanguage": satz.sprache}
         if satz.sprache == "de":

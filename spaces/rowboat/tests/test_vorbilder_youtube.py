@@ -118,6 +118,21 @@ def test_suche_parameter(fake):
     assert fake.zahl("search") == 1 and fake.zeitlimits == [20]
 
 
+def test_suche_mittellang(fake):
+    """Fuer Erklaervideos: ``medium`` (4 bis 20 Minuten bei YouTube), sonst dieselbe Anfrage."""
+    YouTube("k", fake).suchen(SATZ, JETZT, dauer="medium")
+    YouTube("k", fake).suchen(SATZ, JETZT)
+    kurz, mittel = fake.parameter[1], fake.parameter[0]
+    assert mittel == {**kurz, "videoDuration": "medium"} and kurz["videoDuration"] == "short"
+
+
+@pytest.mark.parametrize("dauer", ["long", "any", "", "short&type=channel"])
+def test_suche_unbekannte_dauer(fake, dauer):
+    with pytest.raises(ValueError):
+        YouTube("k", fake).suchen(SATZ, JETZT, dauer=dauer)
+    assert fake.adressen == []
+
+
 def test_englisch_ohne_region(fake):
     YouTube("k", fake).suchen(Suchsatz("bike repair", "en"), JETZT)
     assert "regionCode" not in fake.parameter[0] and fake.parameter[0]["relevanceLanguage"] == "en"
