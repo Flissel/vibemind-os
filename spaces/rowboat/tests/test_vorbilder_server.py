@@ -282,7 +282,7 @@ def test_suchen_liefert_die_vereinbarte_form(d):
     assert marke["kandidaten"][0] == {
         "kennung": "a", "suchsatz": "Rad im Winter", "titel": "Titel " + "x" * 94,
         "beschreibung": "Zeile eins zwei " + "y" * 284, "kanal": "Werkstatt", "sekunden": 45, "aufrufe": 50_000,
-        "likes": 300, "kommentare": 12, "abos": 900}
+        "likes": 300, "kommentare": 12, "abos": 900, "format": "reel"}
     assert marke["kandidaten"][1]["suchsatz"] == "bike repair"
 
 
@@ -560,6 +560,45 @@ def test_drei_ja_fuer_beide_klassen_eine_nummernfolge(e):
     assert r["eingetragen"] == 3 and r["abgelehnt"] == [{"kennung": "c", "satz": "Höchstens drei je Marke und Lauf."}]
     assert [(e.fund(k)["nummer"], e.fund(k)["format"]) for k in ("x2", "a", "x1")] == [
         (1, "erklaervideo"), (2, "reel"), (3, "erklaervideo")]
+
+
+def test_kandidat_und_liste_tragen_das_format(e):
+    antwort = e.suchen()
+    assert [(k["kennung"], k["format"], k["sekunden"]) for k in antwort["marken"][0]["kandidaten"]][3:] == [
+        ("d", "reel", 45), ("x1", "erklaervideo", 605), ("x2", "erklaervideo", 605)]
+    e.eintragen([ja("x1"), ja("a")])
+    assert [(f["nummer"], f["format"]) for f in e.liste("radhaus")["eintraege"]] == [(2, "reel"), (1, "erklaervideo")]
+
+
+def test_auswahl_traegt_das_format(e):
+    e.vorschlagen("x1", "a")
+    assert e.waehlen("radhaus", 1, "den Aufbau")["status"] == "ausgewaehlt"
+    assert e.waehlen("radhaus", 2)["status"] == "ausgewaehlt"
+    erklaer = json.loads(e.auswahl().read_text("utf-8"))
+    kurz = json.loads(e.auswahl("radhaus-2.json").read_text("utf-8"))
+    assert erklaer == {"fassung": 1, "marke": "radhaus", "nummer": 1, "adresse": "https://www.youtube.com/watch?v=x1",
+                       "format": "erklaervideo", "gewaehlt_am": e.uhr.iso(), "wunsch": "den Aufbau",
+                       "herunterladen_erlaubt": True, "stand": "offen"}
+    assert kurz["format"] == "reel" and kurz["fassung"] == 1
+    assert e.waehlen("radhaus", 1, "die Folien") == ERGAENZT
+    assert json.loads(e.auswahl().read_text("utf-8"))["format"] == "erklaervideo"
+
+
+def test_ablage_der_fassung_1_im_dienst(d):
+    """Ein Dienst mit Fassung 2 stellt die Datei des alten Dienstes um, ohne Schaden zu melden."""
+    d.vorschlagen("a")
+    d.waehlen("radhaus", 1)
+    zustand = d.zustand()
+    zustand["fassung"] = 1
+    for fund in zustand["funde"]["radhaus"].values():
+        del fund["format"]
+    alt = json.dumps(zustand).encode()
+    (d.daten / "zustand.json").write_bytes(alt)
+    d.start()
+    assert d.liste("radhaus")["eintraege"][0] == {**d.liste("radhaus")["eintraege"][0], "format": "reel"}
+    assert (d.daten / "zustand.json.fassung-1").read_bytes() == alt and d.zustand()["fassung"] == 2
+    assert sorted(p.name for p in d.daten.iterdir()) == ["zustand.json", "zustand.json.fassung-1"]
+    assert "beschädigt" not in d.seite() and d.fund("a")["stand"] == "ausgewaehlt"
 
 
 @pytest.mark.parametrize("schon,satz", [
@@ -1321,9 +1360,9 @@ def test_liste(d):
     d.waehlen("radhaus", 1)
     assert d.liste("radhaus") == {"marke": "radhaus", "hinweis": "", "eintraege": [
         {"nummer": 2, "titel": "Titel zwei", "kanal": "Werkstatt", "sekunden": 45, "aufrufe": 50_000, "grund": GRUND,
-         "thema": "Rad im Winter", "stand": "vorgeschlagen"},
+         "thema": "Rad im Winter", "stand": "vorgeschlagen", "format": "reel"},
         {"nummer": 1, "titel": "Titel a", "kanal": "Werkstatt", "sekunden": 45, "aufrufe": 50_000, "grund": GRUND,
-         "thema": "Rad im Winter", "stand": "ausgewaehlt"}]}
+         "thema": "Rad im Winter", "stand": "ausgewaehlt", "format": "reel"}]}
     assert d.liste("kaffeeeck") == {"marke": "kaffeeeck", "eintraege": [], "hinweis": "Keine Themen gepflegt."}
 
 

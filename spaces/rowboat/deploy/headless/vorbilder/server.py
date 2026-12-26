@@ -535,7 +535,8 @@ class Dienst:
         return {"marke": kurz,
                 "eintraege": [{"nummer": f.nummer, "titel": einzeilig(f.video.titel)[:TITEL_MAX],
                                "kanal": einzeilig(f.video.kanal)[:TITEL_MAX], "sekunden": f.video.sekunden,
-                               "aufrufe": f.video.aufrufe, "grund": f.grund, "thema": f.thema, "stand": f.stand}
+                               "aufrufe": f.video.aufrufe, "grund": f.grund, "thema": f.thema, "stand": f.stand,
+                               "format": f.format}
                               for f in sorted(funde, key=lambda f: f.nummer, reverse=True)],
                 "hinweis": hinweis or ("" if funde else warum_leer(stand))}
 
@@ -653,7 +654,7 @@ class Dienst:
         datei = self._auswahldatei(marke, fund.nummer)
         datei.parent.mkdir(exist_ok=True)
         ersetzen(datei, json.dumps({
-            "fassung": 1, "marke": marke, "nummer": fund.nummer, "adresse": adresse(fund.id), "format": "reel",
+            "fassung": 1, "marke": marke, "nummer": fund.nummer, "adresse": adresse(fund.id), "format": fund.format,
             "gewaehlt_am": fund.ausgewaehlt_am, "wunsch": "", "herunterladen_erlaubt": True, "stand": "offen",
             **angaben}, ensure_ascii=False, indent=1).encode(), 0o644)
 
@@ -767,7 +768,8 @@ def _kandidat(fund: Fund) -> dict:
     v = fund.video
     return {"kennung": fund.id, "suchsatz": fund.thema, "titel": einzeilig(v.titel)[:TITEL_MAX],
             "beschreibung": einzeilig(v.beschreibung)[:BESCHREIBUNG_MAX], "kanal": einzeilig(v.kanal)[:TITEL_MAX],
-            "sekunden": v.sekunden, "aufrufe": v.aufrufe, "likes": v.likes, "kommentare": v.kommentare, "abos": v.abos}
+            "sekunden": v.sekunden, "aufrufe": v.aufrufe, "likes": v.likes, "kommentare": v.kommentare, "abos": v.abos,
+            "format": fund.format}
 
 
 def _zahl(wert: object) -> int | None:
