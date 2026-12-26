@@ -141,6 +141,17 @@ docker compose --profile vorbilder logs --tail 20 rowboat-vorbilder          # k
 
 `restart` genügt nicht: Die Datei liest compose nur beim Anlegen des Containers.
 
+**Tagesgrenze im Blick behalten.** Die 80 Suchaufrufe gelten je Tag nach Pazifik-Zeit, und in einen solchen Tag fallen
+beide Läufe: der um 16 UTC und der folgende um 6 UTC. Auch ein Lauf von Hand und jeder zweite Versuch nach einer Störung
+zählen mit. Ein Lauf kostet einen Aufruf je Kurzvideo-Satz aller Marken und dazu bis zu zwei je Marke in
+`VORBILDER_ERKLAER`. Faustformel für einen Tag ohne Störung:
+
+`2 × (Sätze aller Marken + 2 × eingeschaltete Marken) ≤ 80`, also `Sätze + 2 × eingeschaltete Marken ≤ 40`.
+
+Bei sechs Sätzen je Marke und der zweiten Klasse für alle reicht das für fünf Marken (5 × 6 + 2 × 5 = 40); bei sechs
+Marken (6 × 6 + 2 × 6 = 48) wird es im zweiten Lauf eng. Dann bricht dieser mit „Tagesmenge erreicht, …“ ab, und weil
+die Erklärvideos nach den Kurzvideos drankommen, fallen sie zuerst aus.
+
 ### 7. Erster Lauf mit zweiter Klasse (Wort)
 
 Wie im README unter „Erster Lauf von Hand“, dazu die Suchaufrufe vorher und nachher zählen:
