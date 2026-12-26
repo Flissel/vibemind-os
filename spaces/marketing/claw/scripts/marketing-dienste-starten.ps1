@@ -312,7 +312,7 @@ $Dienste = @(
         Cwd  = $OsRoot
         # VORBILD_UEBERNAHME: nur der genaue Wert 'an' schaltet ein; sonst liest und laedt der Arbeiter nichts.
         Env  = @{
-            VORBILD_UEBERNAHME      = 'aus'
+            VORBILD_UEBERNAHME      = 'an'
             VORBILD_LADEPROGRAMM    = (Join-Path $LauraVenv 'yt-dlp.exe')
             VORBILD_LAURA_PYTHON    = (Join-Path $LauraVenv 'python.exe')
             VORBILD_UEBERNAHME_TUER = 'http://127.0.0.1:8160'

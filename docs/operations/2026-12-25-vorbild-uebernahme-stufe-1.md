@@ -155,6 +155,10 @@ Arbeiter setzt `uebernommen` darum bei jedem Durchgang erneut, solange sein Zust
 `VORBILD_UEBERNAHME = 'an'` im Eintrag des Arbeiters, dann nur diesen Arbeiter neu starten. Nur der genaue Wert `an`
 schaltet ein.
 
+Stand 26.12.2026: eingeschaltet. Die Anmeldung am PC steht, die Probe mit `VORBILD_UEBERNAHME_CLI_PROBE=echt` lief im angemeldeten
+Zustand durch (CLI 2.1.358). Im Startskript steht der Schalter seitdem auf `an`; Schritt 5 oben zeigt den Eintrag, wie er
+beim Einrichten war.
+
 ### 9. Erster echter Lauf (Wort)
 
 - Vorher freien Speicher messen: mindestens 6 GB, sonst wartet der Arbeiter von selbst. Bildmodell und Stimm-Modell
