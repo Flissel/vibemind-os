@@ -80,11 +80,12 @@ Keine Ausgabe heißt gleich.
 ssh offload-vm 'cat > ~/rowboat-headless/vorbilder/aufgabe.yaml' < spaces/rowboat/deploy/headless/vorbilder/aufgabe.yaml
 ```
 
-Am Mini-PC:
+Am Mini-PC. Das Stück zum Ersetzen kommt als Datei in den Ordner der Sicherung, denn der Rückweg braucht es noch einmal:
 
 ```sh
-cd ~/rowboat-data/bg-tasks/vorbilder-suche
-python3 - task.yaml ~/rowboat-headless/vorbilder/aufgabe.yaml <<'PY'
+s=vor-stufe-2-<Zeitpunkt>                                  # der Ordner aus Schritt 2
+cat > ~/rowboat-headless/"$s"/anweisung_ersetzen.py <<'PY'
+"""Ersetzt in der Aufgabe (erstes Argument) nur den Absatz instructions durch den aus der Vorlage (zweites)."""
 import os, sys
 ziel, vorlage = sys.argv[1], sys.argv[2]
 def absatz(zeilen):
@@ -103,7 +104,9 @@ with open(ziel + ".neu", "x", encoding="utf-8") as f:
 os.replace(ziel + ".neu", ziel)
 print("instructions ersetzt")
 PY
-diff "$HOME/rowboat-headless/$s/task.yaml" task.yaml       # nur der Absatz instructions; $s aus Schritt 2
+cd ~/rowboat-data/bg-tasks/vorbilder-suche
+python3 ~/rowboat-headless/"$s"/anweisung_ersetzen.py task.yaml ~/rowboat-headless/vorbilder/aufgabe.yaml
+diff ~/rowboat-headless/"$s"/task.yaml task.yaml           # nur der Absatz instructions
 grep -n '^active:' task.yaml                                # derselbe Wert wie vorher
 ```
 
@@ -190,11 +193,13 @@ Was nach dem Ausrollen geschah (neue Funde, Urteile, Auswahl), fehlt danach. Am 
    PY
    ```
 
-3. Skill-Text, Aufgabe, Bau-Kontext und Umgebung zurück:
+3. Skill-Text, Anweisung der Aufgabe, Bau-Kontext und Umgebung zurück. Von der Aufgabe kommt wie auf dem Hinweg nur der
+   Absatz `instructions:` zurück, mit der gesicherten Datei als Vorlage; `active` und die Felder, die die App selbst
+   führt, bleiben auf dem heutigen Stand:
 
    ```sh
    cp -p "$s"/SKILL.md ~/rowboat-data/skills/vorbilder/SKILL.md
-   cp -p "$s"/task.yaml ~/rowboat-data/bg-tasks/vorbilder-suche/task.yaml
+   python3 "$s"/anweisung_ersetzen.py ~/rowboat-data/bg-tasks/vorbilder-suche/task.yaml "$s"/task.yaml
    cp -rp "$s"/vorbilder-kontext/. vorbilder/
    sed -i '/^VORBILDER_ERKLAER=/d' vorbilder.env
    ```
