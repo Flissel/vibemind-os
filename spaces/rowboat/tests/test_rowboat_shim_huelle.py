@@ -481,3 +481,50 @@ def test_festes_modell_liegt_unter_dem_budget():
 def test_festes_modell_aus_umgebung():
     assert huelle.modell_aus_umgebung({}) == ""
     assert huelle.modell_aus_umgebung({"SHIM_NUR_MODELL": " claude-code-haiku\r"}) == "claude-code-haiku"
+
+
+# -- Ohne eingebaute Werkzeuge (Zugang des Gedaechtnisses: reine Textantwort) -------------------
+
+class ShimMitSchalter:
+    ShimError = ShimError
+    _MODEL_ALIASES = {"claude-code-haiku": "haiku"}
+
+    def __init__(self) -> None:
+        self.aufrufe: list[dict] = []
+
+        def run_claude(*, transcript: str = "", model=None, disable_builtin_tools: bool = False):
+            self.aufrufe.append({"model": model, "disable_builtin_tools": disable_builtin_tools})
+            return "antwort"
+
+        self.run_claude = run_claude
+
+
+def test_ohne_werkzeuge_gilt_fuer_jeden_aufruf():
+    shim = ShimMitSchalter()
+    huelle.umhuellen(shim, FalschesBudget(), "rowboat-gedaechtnis")
+    huelle.werkzeuge_abschalten(shim)
+    shim.run_claude(transcript="x")
+    shim.run_claude(transcript="y", disable_builtin_tools=False)      # der Aufrufer kann es nicht zuruecknehmen
+    assert [a["disable_builtin_tools"] for a in shim.aufrufe] == [True, True]
+
+
+def test_ohne_werkzeuge_braucht_einen_shim_der_den_schalter_kennt():
+    with pytest.raises(SystemExit, match="SHIM_OHNE_WERKZEUGE"):
+        huelle.werkzeuge_abschalten(FalscherShim())     # sonst liefe die CLI still MIT ihren Werkzeugen
+
+
+def test_ohne_werkzeuge_aus_umgebung():
+    assert huelle.ohne_werkzeuge({}) is False
+    assert huelle.ohne_werkzeuge({"SHIM_OHNE_WERKZEUGE": " 1\r"}) is True
+    assert huelle.ohne_werkzeuge({"SHIM_OHNE_WERKZEUGE": "0"}) is False
+
+
+def test_zugang_des_gedaechtnisses_ruft_die_cli_mit_haiku_und_ohne_werkzeuge(echter_shim):
+    shim, aufrufe = echter_shim
+    huelle.umhuellen(shim, FalschesBudget(), "rowboat-gedaechtnis")
+    huelle.modell_festlegen(shim, "claude-code-haiku")
+    huelle.werkzeuge_abschalten(shim)
+    assert shim.run_claude(system_prompt="S", transcript="Notiztext", model="claude-code-opus", timeout=5) == ERGEBNIS
+    argv, _ = aufrufe[-1]
+    assert paar_folgt(argv, "--model", "haiku")
+    assert paar_folgt(argv, "--tools", "")               # keine Shell, kein Lesen, kein Schreiben in der CLI

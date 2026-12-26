@@ -887,6 +887,10 @@ def test_gedaechtnis_zugang_eigenes_budget_und_nur_haiku():
     assert env["VIBEMIND_AGENT"] == "rowboat-gedaechtnis" != umgebung(dienst("rowboat-shim"))["VIBEMIND_AGENT"]
     assert env["VIBEMIND_BUDGET_DIR"] == "/budget"
     assert env["SHIM_NUR_MODELL"] == "claude-code-haiku"
+    # Notiztext geht mit: die CLI darf in dem Container mit dem Abo-Token nichts lesen, schreiben oder ausfuehren.
+    assert env["SHIM_OHNE_WERKZEUGE"] == "1"
+    assert svc["cap_drop"] == ["ALL"] and svc["security_opt"] == ["no-new-privileges:true"]
+    assert svc["pids_limit"] == 128
     assert "SHIM_TOOL_CALLS" not in env                   # Hindsight ruft keine Werkzeuge ueber den Zugang
     assert svc["env_file"] in ("./claude-token", ["./claude-token"])
     assert "CLAUDE_CODE_OAUTH_TOKEN" not in env

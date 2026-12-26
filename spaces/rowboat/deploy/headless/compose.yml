@@ -279,8 +279,8 @@ services:
 
   # Abo-Zugang NUR fuer das Gedaechtnis: derselbe Bau-Kontext wie rowboat-shim, aber eigener Abbild-Name (ein Neubau
   # tauscht nichts unter dem laufenden rowboat-shim), eigener Port 8192, eigener Budget-Name rowboat-gedaechtnis
-  # (200 Aufrufe am Tag, config/agent_budget.yaml) und festes Modell: jeder Aufruf laeuft mit Haiku, egal was der
-  # Aufrufer verlangt. Teilt Token-Datei und Zaehl-Ordner mit rowboat-shim; gezaehlt wird je Budget-Name.
+  # (200 Aufrufe am Tag, config/agent_budget.yaml), festes Modell (jeder Aufruf laeuft mit Haiku, egal was der
+  # Aufrufer verlangt) und ohne die eingebauten Werkzeuge der CLI. Teilt Token-Datei und Zaehl-Ordner mit rowboat-shim; gezaehlt wird je Budget-Name.
   # Profil "gedaechtnis": ein "docker compose up -d" fuer den ganzen Stapel startet den Dienst nicht. Start nur mit
   # "docker compose --profile gedaechtnis up -d rowboat-gedaechtnis-shim rowboat-gedaechtnis".
   rowboat-gedaechtnis-shim:
@@ -291,11 +291,17 @@ services:
     restart: unless-stopped
     mem_limit: 768m
     cpus: "1.0"
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     env_file: ./claude-token
     environment:
       VIBEMIND_AGENT: rowboat-gedaechtnis
       VIBEMIND_BUDGET_DIR: /budget
       SHIM_NUR_MODELL: claude-code-haiku
+      # Hindsight schickt Notiztext mit. Die CLI laeuft darum ohne ihre eingebauten Werkzeuge: keine Shell, kein
+      # Lesen oder Schreiben von Dateien in diesem Container, der den Abo-Token traegt.
+      SHIM_OHNE_WERKZEUGE: "1"
     command: ["python3", "/opt/shim/rowboat_shim_huelle.py", "--host", "127.0.0.1", "--port", "8192", "--timeout", "300"]
     volumes:
       - type: bind

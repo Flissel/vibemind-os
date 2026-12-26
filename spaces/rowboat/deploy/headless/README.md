@@ -293,12 +293,16 @@ Abschnitts-Suche findet sie weiter.
 - **Vorher zaehlen, ohne etwas zu senden:** `python -m wissen_suche.aufnahme --trocken` prueft alle
   freigegebenen Notizen und gibt nur Zahlen aus (sauber, gesperrt, zu lang, je Grund). Er braucht die
   Sperrliste, aber kein Hindsight, legt kein Buch an und ruft kein Sprachmodell.
-- **Sperrliste erzeugen:** `python -m wissen_suche.namensliste --ordner <Ordner der Personen und
-  Firmen> --nach <Datei>` sammelt die Namen der Notizen und der Ordner erster Ebene, schreibt die
-  Datei nur fuer ihren Besitzer lesbar und meldet allein Zahlen. `--ausnahmen <Datei>` nimmt Eintraege
-  heraus (Projektnamen, die wie Vornamen aussehen), `--teile-ab 5` sperrt zusaetzlich jeden Namensteil
-  ab fuenf Buchstaben einzeln. Was der Betreiber unter der Zeile "von Hand" ergaenzt, bleibt beim
-  naechsten Erzeugen stehen. Der Betreiber sieht die Datei selbst durch, bevor die Aufnahme startet.
+- **Sperrliste erzeugen:** `python -m wissen_suche.namensliste --personen <Ordner> --firmen <Ordner>
+  --nach <Datei>` schreibt die Datei nur fuer ihren Besitzer lesbar und meldet allein Zahlen. Die Art
+  des Ordners wird angegeben, nicht geraten: bei Personen zaehlt jede Notiz und jeder Unterordner in
+  jeder Tiefe (lieber zu viel gesperrt), bei Firmen nur die erste Ebene (tiefer liegen Themen).
+  `--ausnahmen <Datei>` nimmt Eintraege heraus (Projektnamen, die wie Vornamen aussehen), `--teile-ab 5`
+  sperrt zusaetzlich jeden Namensteil ab fuenf Buchstaben einzeln. Was der Betreiber unter der Zeile
+  "von Hand" ergaenzt, bleibt beim naechsten Erzeugen stehen; die Fassung davor liegt als `.vorher`
+  daneben, und `entfallen` nennt, wie viele bisher gesperrte Eintraege die neue Liste nicht mehr hat.
+  Eine vorhandene Datei ohne diese Zeile oder eine unlesbare Datei wird nie ueberschrieben. Der
+  Betreiber sieht die Datei selbst durch, bevor die Aufnahme startet.
 - **Grenzen der Pruefung:** Sie ist kein Beweis. Sie erkennt nicht: eine Anschrift ohne Postleitzahl
   und ohne "…strasse/…weg", eine Postleitzahl ueber einen Zeilenumbruch, ein Passwort mitten im Satz,
   einen Lizenzschluessel in Vierergruppen, einen Namen, der nicht in der Sperrliste steht. Deshalb:
@@ -389,8 +393,10 @@ Die zwei neuen Dienste liegen im Profil `gedaechtnis`: ein `docker compose up -d
 Stapel startet sie nicht. Die Umstellung von `rowboat-wissen` steht in `compose.gedaechtnis.yml` und
 gilt nur, wenn die Datei beim Aufruf genannt wird.
 
-**Festes Modell:** Mit `SHIM_NUR_MODELL=claude-code-haiku` laeuft jeder Aufruf ueber diesen Zugang mit
-Haiku, egal was der Aufrufer verlangt. Hindsight ruft hoechstens zwei zugleich
+**Festes Modell, keine Werkzeuge:** Mit `SHIM_NUR_MODELL=claude-code-haiku` laeuft jeder Aufruf ueber
+diesen Zugang mit Haiku, egal was der Aufrufer verlangt. Mit `SHIM_OHNE_WERKZEUGE=1` startet die CLI
+ohne ihre eingebauten Werkzeuge (`--tools ""`): Hindsight schickt Notiztext mit, und eine Anweisung
+darin darf in dem Container mit dem Abo-Token nichts lesen, schreiben oder ausfuehren koennen. Hindsight ruft hoechstens zwei zugleich
 (`HINDSIGHT_API_LLM_MAX_CONCURRENT=2`). Ist der Deckel erreicht, lehnt der Zugang ab; die Aufnahme
 versucht die Notiz in einer spaeteren Runde wieder.
 

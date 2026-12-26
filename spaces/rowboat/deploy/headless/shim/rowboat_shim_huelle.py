@@ -23,6 +23,9 @@ Wahlweise:
     SHIM_NUR_MODELL=claude-code-haiku   jeder Aufruf laeuft mit diesem Modell, egal was der Aufrufer
                                     verlangt (Zugang des Gedaechtnisses). Ein Name, den der Shim nicht
                                     kennt, beendet den Start.
+    SHIM_OHNE_WERKZEUGE=1           die CLI laeuft ohne ihre eingebauten Werkzeuge (keine Shell, kein Lesen
+                                    oder Schreiben von Dateien): fuer Aufrufer, die nur Text brauchen und
+                                    fremden Text mitschicken. Kennt der Shim den Schalter nicht, kein Start.
 Aufruf:
     python3 rowboat_shim_huelle.py --host 127.0.0.1 --port 8121
 """
@@ -32,6 +35,7 @@ import base64
 import binascii
 import functools
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -335,6 +339,28 @@ def modell_festlegen(shim: ModuleType, modell: str) -> None:
     shim.run_claude = run_claude
 
 
+def ohne_werkzeuge(umgebung: Mapping[str, str]) -> bool:
+    return (umgebung.get("SHIM_OHNE_WERKZEUGE") or "").strip() == "1"
+
+
+def werkzeuge_abschalten(shim: ModuleType) -> None:
+    """Jeder Aufruf startet die CLI ohne eingebaute Werkzeuge (``--tools ""``), was auch immer verlangt wird.
+
+    Der Text, den das Gedaechtnis schickt, stammt aus Notizen. Stuende darin eine Anweisung, koennte die
+    CLI sonst Dateien lesen oder Befehle versuchen - in einem Container, der den Abo-Token traegt.
+    """
+    if "disable_builtin_tools" not in inspect.signature(shim.run_claude).parameters:
+        raise SystemExit("SHIM_OHNE_WERKZEUGE: dieser Shim kann die Werkzeuge der CLI nicht abschalten - kein Start")
+    original = shim.run_claude
+
+    @functools.wraps(original)
+    def run_claude(**kwargs: Any) -> Any:
+        kwargs["disable_builtin_tools"] = True
+        return original(**kwargs)
+
+    shim.run_claude = run_claude
+
+
 def textaufrufe_abfangen(werkzeuge: ModuleType) -> None:
     """Macht einen als Text geschriebenen Aufruf ('name({...})') zum Fehler, damit der Shim in
     Runde 1 einmal nach einem gueltigen <tool_calls>-Block fragt, statt ihn als Endantwort
@@ -383,12 +409,14 @@ def main() -> None:
     nur_modell = modell_aus_umgebung(os.environ)
     if nur_modell:
         modell_festlegen(shim, nur_modell)
+    if ohne_werkzeuge(os.environ):
+        werkzeuge_abschalten(shim)
     werkzeuge = None
     if shim.tool_calls_enabled():
         werkzeuge = shim.load_tools_module()
         textaufrufe_abfangen(werkzeuge)
     anhaenge_einrichten(shim, werkzeuge)  # nach umhuellen: Anhang-Pruefung liegt vor dem Budget
-    sys.stderr.write(f"budget-waechter aktiv fuer {agent} (shim: {shim_pfad}, modell: {nur_modell or 'frei'})\n")
+    sys.stderr.write(f"budget-waechter aktiv fuer {agent} (shim: {shim_pfad}, modell: {nur_modell or 'frei'}, werkzeuge der cli: {'aus' if ohne_werkzeuge(os.environ) else 'wie verlangt'})\n")
     shim.main()
 
 

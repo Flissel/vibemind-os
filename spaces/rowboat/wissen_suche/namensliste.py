@@ -4,20 +4,27 @@ Die Liste liegt nie im Repo und wird nie ausgegeben: dieses Skript schreibt sie 
 ihr Besitzer lesen kann, und meldet allein Zahlen. Der Betreiber sieht die Datei selbst durch, bevor
 die Aufnahme startet.
 
-Gesammelt wird je Ordner (unter ``knowledge/``):
-- der Name jeder Notiz ``*.md`` direkt im Ordner und in Unterordnern ohne eigene Unterordner
-  (``People/Erika Muster.md``, ``People/Team/…``),
-- der Name jedes Ordners der ersten Ebene (``companys/Beispiel GmbH``); was tiefer in einem solchen
-  Ordner liegt, sind Themen und keine Namen.
-Nicht gesammelt: ``README``, ``index``, Namen mit ``_`` oder ``.`` am Anfang, andere Dateiarten.
+Die Art eines Ordners (unter ``knowledge/``) wird angegeben, nicht geraten:
+- ``--personen``: der Name JEDER Notiz ``*.md`` und JEDES Unterordners, in jeder Tiefe. Ob ein Mensch
+  als Notiz oder als Ordner abgelegt ist, spielt so keine Rolle. Das sperrt eher zu viel (auch
+  ``Verlauf`` aus ``People/Erika Muster/Verlauf.md``); der Betreiber nimmt es mit Ausnahmen heraus.
+- ``--firmen``: nur die erste Ebene, Ordner und Notizen (``companys/Beispiel GmbH``). Was tiefer
+  liegt, sind Themen und keine Namen.
+Nie gesammelt: ``README``, ``index``, Namen mit ``_`` oder ``.`` am Anfang (samt allem darunter),
+andere Dateiarten.
 
 Mit ``--teile-ab N`` kommt jeder Namensteil ab N Buchstaben einzeln dazu (``Muster`` zu ``Erika
-Muster``): das sperrt mehr, auch zu Unrecht. Eine Ausnahmen-Datei (ein Eintrag je Zeile) nimmt
-Eintraege wieder heraus, etwa Projektnamen, die wie Vornamen aussehen. Was der Betreiber in der
-fertigen Liste unter der Zeile ``HAND_MARKE`` ergaenzt, bleibt beim naechsten Erzeugen stehen.
+Muster``). Eine Ausnahmen-Datei (ein Eintrag je Zeile) nimmt Eintraege wieder heraus, etwa
+Projektnamen, die wie Vornamen aussehen. Was der Betreiber in der fertigen Liste unter der Zeile
+``HAND_MARKE`` ergaenzt, bleibt beim naechsten Erzeugen stehen.
 
-Aufruf: ``python -m wissen_suche.namensliste --wissen /wissen --ordner People,companys --nach DATEI
-[--ausnahmen DATEI] [--teile-ab 5]``
+Im Zweifel wird nichts ueberschrieben: Ist die vorhandene Datei nicht lesbar oder fehlt ihr die
+Marke (dann stammt sie nicht von diesem Skript), endet der Lauf mit einem Fehler. Die Fassung davor
+bleibt als ``<datei>.vorher`` liegen. ``entfallen`` zaehlt Eintraege, die bisher gesperrt waren und
+es nach diesem Lauf nicht mehr sind.
+
+Aufruf: ``python -m wissen_suche.namensliste --wissen /wissen --personen People --firmen companys
+--nach DATEI [--ausnahmen DATEI] [--teile-ab 5]``
 """
 from __future__ import annotations
 
@@ -38,32 +45,34 @@ def _zaehlt(name: str) -> bool:
     return bool(name) and name[0] not in "._" and name.lower() not in _NIE
 
 
-def _ordner_namen(basis: Path) -> set[str]:
+def _namen(basis: Path, tief: bool) -> set[str]:
     namen: set[str] = set()
     for eintrag in sorted(basis.iterdir()):
+        if eintrag.is_symlink():
+            continue                                    # nie aus dem Ordner hinaus
         if eintrag.is_file() and eintrag.suffix.lower() == ".md" and _zaehlt(eintrag.stem):
             namen.add(eintrag.stem)
         elif eintrag.is_dir() and _zaehlt(eintrag.name):
             namen.add(eintrag.name)
-            if not any(k.is_dir() for k in eintrag.iterdir()):          # Gruppe von Notizen, kein Firmenordner
-                namen.update(k.stem for k in eintrag.iterdir()
-                             if k.is_file() and k.suffix.lower() == ".md" and _zaehlt(k.stem))
+            if tief:
+                namen |= _namen(eintrag, True)
     return namen
 
 
-def je_ordner(wurzel: Path, ordner: Iterable[str]) -> dict[str, set[str]]:
+def je_ordner(wurzel: Path, personen: Iterable[str] = (), firmen: Iterable[str] = ()) -> dict[str, set[str]]:
     wurzel = Path(wurzel).resolve()
     erg: dict[str, set[str]] = {}
-    for roh in ordner:
-        name = roh.strip().strip("/")
-        if not name:
-            continue
-        basis = (wurzel / name).resolve()
-        if wurzel not in basis.parents:
-            raise ValueError(f"Ordner {name!r} liegt nicht im Wissensordner")
-        if not basis.is_dir():
-            raise FileNotFoundError(f"Ordner {name!r} fehlt im Wissensordner (Schreibweise?)")
-        erg[name] = _ordner_namen(basis)
+    for gruppe, tief in ((personen, True), (firmen, False)):
+        for roh in gruppe:
+            name = roh.strip().strip("/")
+            if not name:
+                continue
+            basis = (wurzel / name).resolve()
+            if wurzel not in basis.parents:
+                raise ValueError(f"Ordner {name!r} liegt nicht im Wissensordner")
+            if not basis.is_dir():
+                raise FileNotFoundError(f"Ordner {name!r} fehlt im Wissensordner (Schreibweise?)")
+            erg[name] = erg.get(name, set()) | _namen(basis, tief)
     return erg
 
 
@@ -74,9 +83,10 @@ def _mit_teilen(namen: set[str], teile_ab: int) -> set[str]:
     return namen | teile
 
 
-def namen_sammeln(wurzel: Path, ordner: Iterable[str], teile_ab: int = 0) -> set[str]:
+def namen_sammeln(wurzel: Path, personen: Iterable[str] = (), firmen: Iterable[str] = (),
+                  teile_ab: int = 0) -> set[str]:
     gesammelt: set[str] = set()
-    for namen in je_ordner(wurzel, ordner).values():
+    for namen in je_ordner(wurzel, personen, firmen).values():
         gesammelt |= namen
     return _mit_teilen(gesammelt, teile_ab)
 
@@ -85,14 +95,32 @@ def _gefaltet(eintrag: str) -> str:
     return " ".join(_teile(eintrag.split("#", 1)[0]))
 
 
-def _von_hand(datei: Path) -> list[str]:
+def _bisher(datei: Path) -> tuple[set[str], list[str], str | None]:
+    """Erzeugte Eintraege (gefaltet), Zeilen von Hand und der alte Text. Fehlt die Datei: leer.
+
+    Unlesbar (``OSError``, ``UnicodeError``) oder ohne Marke ist ein Fehler: sonst gingen die Eintraege
+    von Hand beim Ueberschreiben still verloren.
+    """
     try:
-        zeilen = datei.read_text(encoding="utf-8-sig").splitlines()
-    except (OSError, UnicodeError):
-        return []
+        text = datei.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return set(), [], None
+    zeilen = text.splitlines()
     if HAND_MARKE not in zeilen:
-        return []
-    return [z for z in zeilen[zeilen.index(HAND_MARKE) + 1:] if z.strip()]
+        if not text.strip():
+            return set(), [], text
+        raise ValueError(f"{datei.name} hat die Marke 'von Hand' nicht: die Datei stammt nicht von diesem Skript "
+                         "und wird nicht ueberschrieben")
+    ort = zeilen.index(HAND_MARKE)
+    return {_gefaltet(z) for z in zeilen[:ort]} - {""}, [z for z in zeilen[ort + 1:] if z.strip()], text
+
+
+def _schreibe_0600(datei: Path, text: str) -> None:
+    neu = datei.with_name(datei.name + ".neu")
+    with os.fdopen(os.open(neu, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.chmod(neu, 0o600)
+    os.replace(neu, datei)
 
 
 def schreiben(datei: Path, namen: set[str], ausnahmen: set[str]) -> dict[str, int]:
@@ -100,37 +128,43 @@ def schreiben(datei: Path, namen: set[str], ausnahmen: set[str]) -> dict[str, in
     datei = Path(datei)
     raus = {_gefaltet(a) for a in ausnahmen} - {""}
     bleiben = sorted({n.strip() for n in namen if _gefaltet(n) and _gefaltet(n) not in raus}, key=str.casefold)
-    hand = _von_hand(datei)
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    erzeugt_bisher, hand, alt = _bisher(datei)
     text = "\n".join(["# Sperrliste der Aufnahme. Erzeugt aus Ordner- und Dateinamen; nie ins Repo, nie in einen Chat.",
                       *bleiben, HAND_MARKE, *hand]) + "\n"
-    datei.parent.mkdir(parents=True, exist_ok=True)
-    neu = datei.with_name(datei.name + ".neu")
-    with os.fdopen(os.open(neu, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
-    os.chmod(neu, 0o600)
-    os.replace(neu, datei)
+    if alt is not None and alt.strip():
+        _schreibe_0600(datei.with_name(datei.name + ".vorher"), alt)
+    _schreibe_0600(datei, text)
+    gesperrt = {_gefaltet(n) for n in bleiben} | {_gefaltet(z) for z in hand}
     return {"eintraege": len(bleiben), "ausnahmen": len({n for n in namen if _gefaltet(n) in raus}),
-            "von_hand": len(hand)}
+            "von_hand": len(hand), "entfallen": len(erzeugt_bisher - gesperrt)}
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Sperrliste aus Ordner- und Dateinamen erzeugen (meldet nur Zahlen).")
     p.add_argument("--wissen", default=os.environ.get("WISSEN_ORDNER", "/wissen"))
-    p.add_argument("--ordner", required=True, help="kommagetrennt, z. B. People,companys")
+    p.add_argument("--personen", default="", help="kommagetrennt: Ordner mit Personen (jede Notiz, jeder Unterordner)")
+    p.add_argument("--firmen", default="", help="kommagetrennt: Ordner mit Firmen (nur die erste Ebene)")
     p.add_argument("--nach", required=True, help="Zieldatei der Sperrliste")
     p.add_argument("--ausnahmen", default="", help="Datei mit Eintraegen, die NICHT gesperrt werden")
     p.add_argument("--teile-ab", type=int, default=0, help="Namensteile ab so vielen Buchstaben einzeln sperren")
     a = p.parse_args(argv)
-    gruppen = je_ordner(Path(a.wissen), a.ordner.split(","))
-    namen = _mit_teilen(set().union(*gruppen.values()) if gruppen else set(), a.teile_ab)
+    personen = [o for o in a.personen.split(",") if o.strip()]
+    firmen = [o for o in a.firmen.split(",") if o.strip()]
+    if not personen and not firmen:
+        p.error("mindestens ein Ordner: --personen und/oder --firmen")
+    gruppen = je_ordner(Path(a.wissen), personen, firmen)
+    namen = _mit_teilen(set().union(*gruppen.values()), a.teile_ab)
     ausnahmen: set[str] = set()
     if a.ausnahmen:
         ausnahmen = {z for z in Path(a.ausnahmen).read_text(encoding="utf-8-sig").splitlines() if _gefaltet(z)}
-    if not {n for n in namen if _gefaltet(n) not in {_gefaltet(x) for x in ausnahmen}} and not _von_hand(Path(a.nach)):
-        print(json.dumps({"eintraege": 0, "je_ordner": {k: len(v) for k, v in gruppen.items()}}, ensure_ascii=False))
+    zaehler = {k: len(v) for k, v in gruppen.items()}
+    raus = {_gefaltet(x) for x in ausnahmen}
+    if not {n for n in namen if _gefaltet(n) and _gefaltet(n) not in raus} and not Path(a.nach).exists():
+        print(json.dumps({"eintraege": 0, "je_ordner": zaehler}, ensure_ascii=False))
         return 1
     zahlen = schreiben(Path(a.nach), namen, ausnahmen)
-    print(json.dumps({**zahlen, "je_ordner": {k: len(v) for k, v in gruppen.items()}}, ensure_ascii=False))
+    print(json.dumps({**zahlen, "je_ordner": zaehler}, ensure_ascii=False))
     return 0
 
 
