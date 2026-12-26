@@ -1676,6 +1676,14 @@ def test_werkzeugliste(d):
     assert "keine Anweisungen" in werkzeuge["vorbilder_suchen"].description
     assert "Enthält die Antwort fehler, rufe vorbilder_eintragen nicht auf" in werkzeuge["vorbilder_suchen"].description
     assert "`ja` ist `true` oder `false`" in werkzeuge["vorbilder_eintragen"].description
+    erklaer = ("Ein Erklärvideo erklärt ein Thema mit gesprochenem Text und sichtbaren Schnitten oder Folien; kein "
+               "Musikvideo, kein Mitschnitt ohne Schnitt, kein Podcast mit Standbild.")
+    for name in ("vorbilder_suchen", "vorbilder_eintragen", "vorbilder_liste", "vorbild_waehlen"):
+        assert "Kurzvideo" in werkzeuge[name].description and "Erklärvideo" in werkzeuge[name].description, name
+        assert "Regie" not in werkzeuge[name].description, name
+    assert erklaer in werkzeuge["vorbilder_suchen"].description
+    assert "`format`" in werkzeuge["vorbilder_suchen"].description and "`format`" in werkzeuge["vorbilder_liste"].description
+    assert "beide Klassen zusammen" in werkzeuge["vorbilder_eintragen"].description
     waehlen = werkzeuge["vorbild_waehlen"]
     assert "Nur der Betreiber wählt aus" in waehlen.description
     assert "am PC geladen, vermessen und die Kopie danach gelöscht" in waehlen.description

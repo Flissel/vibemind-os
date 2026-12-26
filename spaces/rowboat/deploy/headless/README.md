@@ -724,6 +724,11 @@ Vorgaben.
 Gesucht wird für jede Marke, die in ihrem `knowledge/companys/<Firmenordner>/Marke.md` einen Abschnitt `## Themen` hat: je
 Zeile ein Suchsatz, höchstens sechs, mit `en:` am Anfang auf Englisch.
 
+Zweite Klasse: Für die Marken in `VORBILDER_ERKLAER` sucht der Dienst nach allen Kurzvideo-Sätzen auch Erklärvideos (quer,
+4 bis 15 Minuten, Suchfenster 60 Tage), je Lauf und Marke mit höchstens zwei Suchaufrufen; von den zehn offenen Kandidaten
+einer Marke sind höchstens drei Erklärvideos. Die Tagesgrenze von 80 Suchaufrufen gilt für beide Klassen zusammen.
+Ausrollen und Rückweg: `docs/operations/2026-12-26-vorbild-uebernahme-stufe-2.md`.
+
 ### Dateien und Ordner am Mini-PC
 
 Alles gehört dem Nutzer mit der uid 1000 (`debian`), denn so läuft der Container. Fehlt eine der Einhängungen, legt compose
@@ -733,7 +738,7 @@ den Container nicht an.
 |---|---|---|
 | `~/rowboat-headless/vorbilder-zugang` | 0600 | Dienstschlüssel (Bearer am MCP-Endpunkt), auf dem Mini-PC erzeugt |
 | `~/rowboat-headless/youtube-schluessel` | 0600 | nur der Wert des YouTube-Schlüssels, eine Zeile; darf anfangs leer sein |
-| `~/rowboat-headless/vorbilder.env` | 0600 | `VORBILDER_MARKEN`, kein Geheimnis, aber nicht für dieses öffentliche Repo |
+| `~/rowboat-headless/vorbilder.env` | 0600 | `VORBILDER_MARKEN` und `VORBILDER_ERKLAER`, kein Geheimnis, aber nicht für dieses öffentliche Repo |
 | `~/rowboat-headless/vorbilder-daten/` | 0700 | Datenablage `zustand.json` |
 | `~/rowboat-data/knowledge/Vorbilder/` | 0755 | Seiten je Marke und der Ordner `Auswahl/`, beides schreibt der Dienst |
 | `~/rowboat-data/knowledge/companys/` | vorhanden | Markenprofile, für den Dienst nur lesend |
@@ -845,6 +850,8 @@ cd ~/rowboat-headless
 [ -e youtube-schluessel ] || ( umask 077; : > youtube-schluessel )
 # Kurzname=Firmenordner unter knowledge/companys, mit ";" getrennt. Kurzname: a-z und 0-9, 2 bis 31 Zeichen
 ( umask 077; printf '%s\n' "VORBILDER_MARKEN='radhaus=Radhaus;kaffeeeck=Kaffee Eck'" > vorbilder.env )
+# Erklärvideos (zweite Klasse) sucht nur, wer hier steht: Kurznamen mit "," getrennt; ohne die Zeile sucht keine Marke welche
+# printf '%s\n' "VORBILDER_ERKLAER=radhaus" >> vorbilder.env
 ls -ldn vorbilder-daten vorbilder-zugang youtube-schluessel vorbilder.env ~/rowboat-data/knowledge/Vorbilder   # uid 1000
 ```
 
@@ -1043,7 +1050,8 @@ wieder bei Nummer 1. Reihenfolge:
 
 1. Im Chat jede offene Auswahl der Marke zurücknehmen („doch nicht Nummer 12“). Danach kennt der Dienst den Kurznamen nicht mehr,
    und eine ausgewählte Nummer läuft nie ab. Übernommenes läuft von selbst ab.
-2. `vorbilder.env` ändern und den Dienst neu anlegen: `docker compose --profile vorbilder up -d rowboat-vorbilder`.
+2. `vorbilder.env` ändern und den Dienst neu anlegen: `docker compose --profile vorbilder up -d rowboat-vorbilder`. Steht der
+   alte Kurzname auch in `VORBILDER_ERKLAER`, dort ebenfalls ändern oder streichen; sonst startet der Dienst nicht.
 3. Seite und Auswahldateien am Mini-PC von Hand löschen; der Wissens-Spiegel löscht sie am PC mit:
 
 ```sh

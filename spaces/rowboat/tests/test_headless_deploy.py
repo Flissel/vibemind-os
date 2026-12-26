@@ -770,8 +770,11 @@ def test_vorbilder_umgebung_passt_zum_dienst(tmp_path):
     assert (e.zugang, e.youtube_schluessel) == ("wert-vorbilder-zugang", "wert-youtube-schluessel")
     assert env["VORBILDER_PORT"] == "8161" and e.port == server.PORT_VORGABE == 8161
     assert server.HOST == "127.0.0.1"
-    # Die Marken stehen nur am Mini-PC: Dieses Repository ist oeffentlich.
-    assert "VORBILDER_MARKEN" not in env
+    # Die Marken stehen nur am Mini-PC: Dieses Repository ist oeffentlich. Auch welche Marke Erklaervideos sucht.
+    assert "VORBILDER_MARKEN" not in env and "VORBILDER_ERKLAER" not in env
+    assert e.erklaer == frozenset()
+    kommentar = (HEADLESS / "compose.yml").read_text(encoding="utf-8").split("  rowboat-vorbilder:\n", 1)[0]
+    assert "VORBILDER_ERKLAER" in kommentar.rsplit("# Vorbilder-Suche", 1)[1]
 
 
 def test_vorbilder_dockerfile():
@@ -840,6 +843,10 @@ def test_readme_vorbilder():
     assert teil.index("Fehlt die Datei oder kommt nicht 2 heraus: anhalten") < teil.index(">> .gitignore")
     assert teil.index("```markdown\n## Themen\n") < teil.index("task.yaml") < teil.index("Erster Lauf von Hand")
     assert 'mkdir -p "$b" && mkdir "$b/vorbilder-suche"' in teil
+    # Zweite Klasse: je Marke einschalten, und wer eine Marke entfernt, nimmt sie auch dort heraus.
+    assert "VORBILDER_ERKLAER" in teil and "Erklärvideo" in teil
+    entfernen = teil.split("### Marke entfernen oder umbenennen", 1)[1]
+    assert "VORBILDER_ERKLAER" in entfernen
     for wort in ("### Marke entfernen oder umbenennen", "### Aufgabe abgeschaltet", "nach 60 Sekunden", "`$`",
                  "Spätestens 30 Tage nach dem Schaden", "Mehr als sechs Marken", "sucht nicht neu", "Basis-Ablage",
                  "Suchindex"):
