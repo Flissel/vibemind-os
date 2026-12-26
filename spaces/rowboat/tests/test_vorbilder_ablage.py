@@ -18,8 +18,8 @@ sys.path.insert(0, str(ORDNER))
 
 import vorbilder_ablage  # noqa: E402
 from vorbilder_ablage import (  # noqa: E402
-    ABGELEHNT, AUSGEWAEHLT, OFFEN, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Ablage, AblageFehler, Suchstand,
-    brauchbar, reihum)
+    ABGELEHNT, AUSGEWAEHLT, ERKLAERVIDEO, FORMATE, OFFEN, REEL, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Ablage,
+    VORSATZ_ERKLAER, AblageFehler, Suchstand, brauchbar, reihum)
 from vorbilder_themen import Suchsatz  # noqa: E402
 from vorbilder_youtube import Video  # noqa: E402
 
@@ -67,6 +67,28 @@ def vorschlagen(a: Ablage, marke: str, *kennungen: str, jetzt: datetime = JETZT)
     ({"tonspur": "de-AT"}, "en", True), ({"tonspur": None}, "de", True), ({"tonspur": "zxx"}, "de", True)])
 def test_brauchbar(abw, sprache, ok):
     assert brauchbar(video(**abw), sprache) is ok
+    assert brauchbar(video(**abw), sprache, REEL) is ok
+
+
+QUER = {"breite": 720, "hoehe": 405, "sekunden": 600}
+
+
+@pytest.mark.parametrize("abw,sprache,ok", [
+    ({}, "de", True), ({"breite": 405, "hoehe": 720}, "de", False), ({"breite": 720, "hoehe": 720}, "de", False),
+    ({"sekunden": 239}, "de", False), ({"sekunden": 240}, "de", True), ({"sekunden": 900}, "de", True),
+    ({"sekunden": 901}, "de", False), ({"sekunden": 45}, "de", False), ({"aufrufe": 4999}, "de", False),
+    ({"aufrufe": 5000}, "de", True), ({"aufrufe": 5000}, "en", False), ({"aufrufe": 20000}, "en", True),
+    ({"aufrufe": None}, "de", False), ({"oeffentlich": False}, "de", False), ({"tonspur": "zxx"}, "de", False),
+    ({"tonspur": "ZXX"}, "de", False), ({"tonspur": None}, "de", True), ({"tonspur": "de-AT"}, "en", True),
+    ({"tonspur": "en-IN"}, "de", True), ({"tonspur": "hi"}, "de", False)])
+def test_brauchbar_erklaervideo(abw, sprache, ok):
+    """Querformat von 240 bis 900 s, Tonspur de oder en; ohne Angabe zur Tonspur urteilt der Agent."""
+    assert brauchbar(video(**{**QUER, **abw}), sprache, ERKLAERVIDEO) is ok
+
+
+def test_kurzvideo_ist_kein_erklaervideo():
+    assert not brauchbar(video(), "de", ERKLAERVIDEO) and not brauchbar(video(**QUER), "de", REEL)
+    assert FORMATE == (REEL, ERKLAERVIDEO) == ("reel", "erklaervideo")
 
 
 def test_reihum_laesst_keinen_satz_verdraengen():
@@ -96,6 +118,30 @@ def test_nimm_auf_liefert_nur_neue(ablage: Ablage):
     assert [(f.id, f.stand, f.nummer, f.thema) for f in neue] == [("b", OFFEN, None, SATZ)]
     assert neue[0].gefunden_am == neue[0].abgerufen_am == "2026-12-22T06:00:00Z"
     assert list(ablage.funde["radhaus"]) == ["a", "b"]
+
+
+def test_nimm_auf_mit_format(ablage: Ablage):
+    ablage.nimm_auf("radhaus", videos("a"), JETZT)
+    [neu] = ablage.nimm_auf("radhaus", [(video(id="b", **QUER), SATZ)], JETZT, ERKLAERVIDEO)
+    assert (neu.format, ablage.funde["radhaus"]["a"].format) == (ERKLAERVIDEO, REEL)
+    assert ablage.nimm_auf("radhaus", videos("b"), JETZT) == []            # die Kennung zaehlt ueber beide Klassen
+
+
+def test_nummern_eine_folge_ueber_beide_klassen(ablage: Ablage):
+    ablage.nimm_auf("radhaus", videos("a"), JETZT)
+    ablage.nimm_auf("radhaus", [(video(id="b", kanal_id="kanal-b", **QUER), SATZ)], JETZT, ERKLAERVIDEO)
+    ablage.nimm_auf("radhaus", videos("c"), JETZT)
+    for k in "bac":
+        assert ablage.urteilen("radhaus", k, True, GRUND, JETZT) is None
+    assert [(k, f.nummer, f.format) for k, f in ablage.funde["radhaus"].items()] == [
+        ("a", 2, REEL), ("b", 1, ERKLAERVIDEO), ("c", 3, REEL)]
+
+
+def test_ja_grenze_gilt_fuer_beide_klassen(ablage: Ablage):
+    ablage.nimm_auf("radhaus", videos("a", "b"), JETZT)
+    ablage.nimm_auf("radhaus", [(video(id=k, kanal_id=f"kanal-{k}", **QUER), SATZ) for k in "cd"], JETZT, ERKLAERVIDEO)
+    assert [ablage.urteilen("radhaus", k, True, GRUND, JETZT) for k in "acbd"] == [
+        None, None, None, "Höchstens drei je Marke und Lauf."]
 
 
 def test_gleiches_video_zwei_marken(ablage: Ablage):
@@ -239,6 +285,33 @@ def test_aelteste_zuerst(ablage: Ablage):
     ablage.zaehle_suche(*spaet, JETZT)
     ablage.zaehle_suche(*frueh, JETZT - timedelta(hours=10))
     assert ablage.aelteste_zuerst([spaet, nie[0], frueh, nie[1]]) == [*nie, frueh, spaet]
+
+
+def test_zaehlung_je_klasse(ablage: Ablage):
+    """Zuletzt gesucht je Satz und Klasse; die Tagesmenge zaehlt beide zusammen."""
+    satz = Suchsatz(SATZ, "de")
+    ablage.zaehle_suche("radhaus", satz, JETZT)
+    ablage.zaehle_suche("radhaus", satz, JETZT + timedelta(minutes=1), ERKLAERVIDEO)
+    assert ablage.laeufe["gesucht"] == {"radhaus": {"de:Rad im Winter": "2026-12-22T06:00:00Z",
+                                                    "*erklaer:de:Rad im Winter": "2026-12-22T06:01:00Z"}}
+    assert ablage.suchaufrufe_frei(JETZT) == 78 and VORSATZ_ERKLAER == "*erklaer:"
+
+
+def test_aelteste_zuerst_je_klasse(ablage: Ablage):
+    """Die zweite Klasse hat ihre eigene Reihenfolge; ein Kurzvideo-Satz zaehlt dort als nie gesucht."""
+    kette, winter = ("radhaus", Suchsatz("Kette", "de")), ("radhaus", Suchsatz(SATZ, "de"))
+    ablage.zaehle_suche(*kette, JETZT)
+    ablage.zaehle_suche(*winter, JETZT - timedelta(hours=1))
+    ablage.zaehle_suche(*winter, JETZT, ERKLAERVIDEO)
+    assert ablage.aelteste_zuerst([kette, winter]) == [winter, kette]
+    assert ablage.aelteste_zuerst([winter, kette], ERKLAERVIDEO) == [kette, winter]
+
+
+def test_vorsatz_ist_kein_suchsatz():
+    """Ein Satz aus dem Profil beginnt nie mit dem Vorsatz; so bleiben die Schluessel eindeutig."""
+    from vorbilder_themen import themen_lesen
+    themen = themen_lesen("## Themen\n- *erklaer: Kette\n* *erklaer:x\n-*-erklaer:y\nen: *erklaer:z\n")
+    assert themen.saetze and not any(s.satz.startswith(VORSATZ_ERKLAER[0]) for s in themen.saetze)
 
 
 # --- Sperre und Auffrischen ------------------------------------------------------------------------------------
@@ -386,9 +459,107 @@ def _ohne(teil: dict, feld: str) -> None:
     del teil[feld]
 
 
+def _daten_fassung_1() -> dict:
+    """Dieselbe Datei, wie sie ein Dienst der Stufe 1 schrieb: Fassung 1, Funde ohne ``format``."""
+    daten = _daten()
+    daten["fassung"] = 1
+    for funde in daten["funde"].values():
+        for fund in funde.values():
+            del fund["format"]
+    return daten
+
+
+def test_fassung_1_wird_umgestellt(tmp_path: Path):
+    datei = tmp_path / "zustand.json"
+    roh = json.dumps(_daten_fassung_1()).encode()
+    datei.write_bytes(roh)
+    a = Ablage(datei)
+    a.laden()
+    assert a.funde["radhaus"]["a"].format == REEL and a.funde["radhaus"]["a"].stand == OFFEN
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["zustand.json", "zustand.json.fassung-1"]
+    assert (tmp_path / "zustand.json.fassung-1").read_bytes() == roh             # unveraendert daneben
+    gespeichert = json.loads(datei.read_bytes())
+    assert gespeichert["fassung"] == 2 and gespeichert == _daten() == a.als_daten()
+    a.speichern()                                    # nicht gesperrt
+    neu = Ablage(datei)
+    neu.laden()                                      # Fassung 2: keine zweite Umstellung
+    assert neu.als_daten() == a.als_daten() and (tmp_path / "zustand.json.fassung-1").read_bytes() == roh
+
+
+EINGEFROREN = Path(__file__).resolve().parent / "vorbilder_zustand_fassung_1.json"
+
+
+def test_eingefrorene_fassung_1_wird_vollstaendig_umgestellt(tmp_path: Path):
+    """Die Datei hat der Code der Stufe 1 geschrieben (Funde in allen Staenden, Nummern, zuletzt gesucht fuer de und en,
+    Gruende, Treffer, Ja-Liste, Vermerke); erfundene Werte. Die Umstellung erhaelt jedes Feld."""
+    roh = EINGEFROREN.read_bytes()
+    alt = json.loads(roh)
+    assert alt["fassung"] == 1
+    assert {f["stand"] for funde in alt["funde"].values() for f in funde.values()} == vorbilder_ablage.STAENDE
+    assert {s.split(":", 1)[0] for s in alt["laeufe"]["gesucht"]["radhaus"]} == {"de", "en"}
+    datei = tmp_path / "zustand.json"
+    datei.write_bytes(roh)
+    a = Ablage(datei)
+    a.laden()
+    erwartet = {**alt, "fassung": 2,
+                "funde": {m: {k: {**f, "format": "reel"} for k, f in funde.items()} for m, funde in alt["funde"].items()}}
+    assert json.loads(datei.read_bytes()) == erwartet == a.als_daten()
+    assert (tmp_path / "zustand.json.fassung-1").read_bytes() == roh             # byte-gleich
+    nachher = datei.read_bytes()
+    Ablage(datei).laden()                            # zweites Laden: nichts mehr umzustellen
+    assert datei.read_bytes() == nachher and (tmp_path / "zustand.json.fassung-1").read_bytes() == roh
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["zustand.json", "zustand.json.fassung-1"]
+
+
+def test_umstellung_laesst_vorhandene_sicherung_stehen(tmp_path: Path):
+    (tmp_path / "zustand.json.fassung-1").write_bytes(b"aeltere Sicherung")
+    (tmp_path / "zustand.json").write_text(json.dumps(_daten_fassung_1()), "utf-8")
+    Ablage(tmp_path / "zustand.json").laden()
+    assert (tmp_path / "zustand.json.fassung-1").read_bytes() == b"aeltere Sicherung"
+    assert json.loads((tmp_path / "zustand.json").read_bytes())["fassung"] == 2
+
+
+@pytest.mark.parametrize("scheitert_bei", ["zustand.json.fassung-1", "zustand.json"])
+def test_umstellung_scheitert_wie_unlesbar(tmp_path: Path, monkeypatch, scheitert_bei):
+    """Laesst sich die Sicherung oder die neue Fassung nicht schreiben, bleibt die alte Datei, wie sie war."""
+    datei = tmp_path / "zustand.json"
+    roh = json.dumps(_daten_fassung_1()).encode()
+    datei.write_bytes(roh)
+    echt = vorbilder_ablage.ersetzen
+
+    def ersetzen(ziel, inhalt, rechte):
+        if ziel.name == scheitert_bei:
+            raise PermissionError(13, "verweigert")
+        echt(ziel, inhalt, rechte)
+    a = Ablage(datei)
+    with monkeypatch.context() as m:
+        m.setattr(vorbilder_ablage, "ersetzen", ersetzen)
+        with pytest.raises(AblageFehler, match="^Die Datenablage ist nicht lesbar.$"):
+            a.laden()
+        with pytest.raises(AblageFehler):
+            a.speichern()
+    assert datei.read_bytes() == roh and not any("beschaedigt" in p.name for p in tmp_path.iterdir())
+    assert a.funde == {}                             # nichts Halbes geladen
+    a.laden()                                        # beim naechsten Aufruf gelingt es
+    assert (tmp_path / "zustand.json.fassung-1").read_bytes() == roh and a.funde["radhaus"]["a"].format == REEL
+
+
+def test_kaputte_fassung_1_ist_beschaedigt(tmp_path: Path):
+    """Passt auch die umgestellte Datei nicht, ist sie beschaedigt wie jede andere; eine Sicherung entsteht nicht."""
+    daten = _daten_fassung_1()
+    daten["funde"]["radhaus"]["a"]["stand"] = "erledigt"
+    (tmp_path / "zustand.json").write_text(json.dumps(daten), "utf-8")
+    with pytest.raises(AblageFehler, match="beiseitegelegt"):
+        Ablage(tmp_path / "zustand.json").laden()
+    assert [p.name.split("-")[0] for p in tmp_path.iterdir()] == ["zustand.json.beschaedigt"]
+
+
 @pytest.mark.parametrize("verderben", [
-    lambda d: d.update(fassung=2),
+    lambda d: d.update(fassung=3),
+    lambda d: d.update(fassung="2"),
     lambda d: _ohne(d, "fassung"),
+    lambda d: d["funde"]["radhaus"]["a"].update(format="kurz"),                      # unbekanntes Format
+    lambda d: _ohne(d["funde"]["radhaus"]["a"], "format"),
     lambda d: d.update(funde=[]),
     lambda d: d["funde"].update(radhaus=None),
     lambda d: d["funde"]["radhaus"].update(b=d["funde"]["radhaus"]["a"]),           # Kennung passt nicht zum Eintrag

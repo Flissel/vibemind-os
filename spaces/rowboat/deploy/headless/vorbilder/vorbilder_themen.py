@@ -46,7 +46,9 @@ def abschnitt(text: str, name: str) -> str:
 def themen_lesen(text: str) -> Themen:
     """Je Zeile unter ``## Themen`` ein Suchsatz, mit ``en:`` am Anfang englisch, sonst deutsch.
 
-    Doppelte (gleiche Sprache, ohne Gross/Klein) fallen still weg; sie stehen nicht in ``ausgelassen``.
+    Doppelte (gleiche Sprache, ohne Gross/Klein) fallen still weg; sie stehen nicht in ``ausgelassen``. Kein Satz
+    beginnt mit ``-``, ``*`` oder Leerraum, auch nicht nach ``en:``: Davon haengt ab, dass die Ablage die Saetze der
+    zweiten Klasse (``*erklaer:``) von denen der Kurzvideos unterscheidet.
     """
     saetze: list[Suchsatz] = []
     ausgelassen: list[str] = []
@@ -55,7 +57,7 @@ def themen_lesen(text: str) -> Themen:
         satz = " ".join(zeile.split()).lstrip("-* ")
         sprache = "de"
         if _ENGLISCH.match(satz):
-            satz, sprache = satz[3:].lstrip(), "en"
+            satz, sprache = satz[3:].lstrip("-* "), "en"
         schluessel = (satz.casefold(), sprache)
         if not satz or schluessel in gesehen:
             continue

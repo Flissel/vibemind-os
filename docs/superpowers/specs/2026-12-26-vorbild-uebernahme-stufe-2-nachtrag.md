@@ -56,14 +56,16 @@ Keine neue Python-Datei im Dienst; geändert werden `server.py`, `vorbilder_yout
 | Länge | 10 bis 180 s | 240 bis 900 s |
 | Bild | Hochformat (Breite < Höhe) | Querformat (Breite > Höhe) |
 | Aufrufe mindestens | 5 000 (de), 20 000 (en) | dieselben |
-| Suchfenster | 21 Tage | 60 Tage |
+| Suchfenster | 21 Tage | 28 Tage |
 | Tonspur | de, en, ohne Sprache | de, en; `zxx` (ohne Sprache) nicht |
 
 Begründung: 240 Sekunden ist die untere Grenze des Suchfilters `medium`; darunter liefert die Suche fast nur Kurzvideos.
 900 Sekunden ist die Grenze des Holers. Ein Erklärvideo ohne Sprache scheitert beim Messen, also wird es gar nicht erst
 vorgeschlagen; fehlt die Angabe zur Tonspur, geht das Video wie heute durch, und der Agent urteilt. Das Suchfenster gilt
 je Klasse (heute ist es eine einzige Größe). Das längere Suchfenster ist eine Vorgabe der Koordination, weil lange Videos ihre Aufrufe langsamer
-sammeln; nach den ersten echten Läufen wird sie nachgestellt.
+sammeln; nach den ersten echten Läufen wird sie nachgestellt. Länger als 28 Tage darf es nicht sein: So lange behält die
+Ablage die Kennung eines abgelehnten oder übernommenen Funds, und ein Video, das danach noch im Suchfenster läge, käme als
+neuer Kandidat wieder.
 
 ### Menge und Kosten
 
@@ -275,7 +277,7 @@ echten Lauf bestanden hat.
 
 ## Festlegungen der Koordination (zum Widersprechen)
 
-- Zweite Klasse: Querformat, 240 bis 900 s, Suchfenster 60 Tage, 2 Suchaufrufe je Lauf und Marke, höchstens 3 offene
+- Zweite Klasse: Querformat, 240 bis 900 s, Suchfenster 28 Tage, 2 Suchaufrufe je Lauf und Marke, höchstens 3 offene
   Kandidaten; keine eigene Grenze für die Ja.
 - Fehlt die Angabe zur Tonspur, geht ein Erklärvideo wie heute durch.
 - Ein von Hand geänderter Entwurf wird nie überschrieben, auch nicht bei neuer Auswahl derselben Nummer.

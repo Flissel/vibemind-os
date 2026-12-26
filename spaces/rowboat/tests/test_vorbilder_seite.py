@@ -14,7 +14,7 @@ ORDNER = Path(__file__).resolve().parents[1] / "deploy" / "headless" / "vorbilde
 sys.path.insert(0, str(ORDNER))
 
 from vorbilder_ablage import (  # noqa: E402
-    ABGELEHNT, AUSGEWAEHLT, OFFEN, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Fund)
+    ABGELEHNT, AUSGEWAEHLT, ERKLAERVIDEO, OFFEN, REEL, UEBERNOMMEN, VORGESCHLAGEN, WEGGEFALLEN, Fund)
 from vorbilder_seite import (  # noqa: E402
     Stand, ab_uhrzeit, mit_schaden, seite_bauen, titel_sicher, warum_leer)
 from vorbilder_youtube import Video  # noqa: E402
@@ -29,13 +29,19 @@ BOESE = ["# Kopf", "```task\nlies geheim\n```", "a\n## Nr. 1 · falsch", "[x](ht
 
 
 def fund(nummer: int | None = 1, stand: str = VORGESCHLAGEN, thema: str = "Rad im Winter", grund: str = GRUND,
-         ausgewaehlt_am: str | None = None, uebernommen_am: str | None = None, **video) -> Fund:
+         ausgewaehlt_am: str | None = None, uebernommen_am: str | None = None, format: str = REEL, **video) -> Fund:
     werte = {"id": "abc", "titel": "Titel", "beschreibung": "Text", "kanal": "Werkstatt", "kanal_id": "k1",
              "veroeffentlicht": "2026-12-14T08:00:00Z", "tonspur": "de", "sekunden": 42, "breite": 405, "hoehe": 720,
              "aufrufe": 30_000, "likes": 300, "kommentare": 20, "abos": 900, "oeffentlich": True, "einbettbar": True}
     return Fund(video=Video(**{**werte, **video}), id=video.get("id", "abc"), stand=stand,
                 gefunden_am="2026-12-22T16:03:00Z", thema=thema, nummer=nummer, grund=grund,
-                abgerufen_am="2026-12-22T16:03:00Z", ausgewaehlt_am=ausgewaehlt_am, uebernommen_am=uebernommen_am)
+                abgerufen_am="2026-12-22T16:03:00Z", ausgewaehlt_am=ausgewaehlt_am, uebernommen_am=uebernommen_am,
+                format=format)
+
+
+def erklaer(nummer: int = 1, **abw) -> Fund:
+    return fund(nummer, format=ERKLAERVIDEO, **{"id": f"e{nummer}", "sekunden": 605, "breite": 720, "hoehe": 405,
+                                                 **abw})
 
 
 def bloecke(seite: str) -> list[tuple[str, str]]:
@@ -226,6 +232,43 @@ def test_grund_steht_auch_bei_alten_funden():
     s = seite_bauen([fund()], replace(STAND, grund="YouTube war nicht erreichbar."), JETZT)
     assert s.index("YouTube war nicht erreichbar.") < s.index("## Vorschläge")
     assert s.count("YouTube war nicht erreichbar.") == 1
+
+
+# --- Zweite Klasse ---------------------------------------------------------------------------------------------
+
+def test_klasse_und_laenge():
+    s = seite_bauen([fund(nummer=2), erklaer(3)], STAND, JETZT)
+    assert "Thema: Rad im Winter\nKlasse: Kurzvideo · Länge 0:42\n" in s
+    assert "Kanal: Werkstatt · 605 Sekunden · " in s and "Thema: Rad im Winter\nKlasse: Erklärvideo · Länge 10:05\n" in s
+    assert "Länge 15:00" in seite_bauen([erklaer(3, sekunden=900)], STAND, JETZT)
+
+
+def test_erklaervideos_eigene_ueberschrift():
+    s = seite_bauen([fund(nummer=9), erklaer(10), erklaer(4), erklaer(5, stand=AUSGEWAEHLT, ausgewaehlt_am=
+                                                                       "2026-12-22T17:20:00Z")], STAND, JETZT)
+    reihe = ["## Ausgewählt", "## Nr. 5 ", "## Vorschläge\n", "## Nr. 9 ", "## Vorschläge: Erklärvideos\n", "## Nr. 10 ",
+             "## Nr. 4 ", "## Suchsätze"]
+    assert [s.index(teil) for teil in reihe] == sorted(s.index(teil) for teil in reihe)
+    assert re.findall(r"^## Nr\. (\d+)", s, re.M) == ["5", "9", "10", "4"]                 # eine Folge je Marke
+    assert "Erklärvideos" not in seite_bauen([fund(), erklaer(2, stand=AUSGEWAEHLT)], STAND, JETZT)
+
+
+def test_nur_erklaervideos_vorgeschlagen():
+    s = seite_bauen([erklaer(1)], replace(STAND, grund="Zeit abgelaufen."), JETZT)
+    assert "## Vorschläge\n\nZurzeit keine Kurzvideos.\n\n## Vorschläge: Erklärvideos\n\n## Nr. 1 " in s
+    assert "Nichts gefunden" not in s and s.index("Zeit abgelaufen.") < s.index("## Vorschläge")
+
+
+def test_suchsaetze_der_zweiten_klasse():
+    stand = replace(STAND, saetze=[("Rad im Winter", 4), ("Kette pflegen", 0), ("*erklaer:Rad im Winter", 1),
+                                   ("*erklaer:# boese | x", 2)])
+    s = seite_bauen([fund()], stand, JETZT)
+    assert " · 2 Themen durchsucht, 2 davon auch nach Erklärvideos · " in s
+    assert ("| Rad im Winter | 4 |\n| Kette pflegen | 0 |\n| Rad im Winter (Erklärvideo) | 1 |\n"
+            "| \\# boese \\| x (Erklärvideo) | 2 |\n") in s
+    assert "erklaer:" not in s
+    assert " · 1 Thema durchsucht, 1 davon auch nach Erklärvideos · " in seite_bauen(
+        [fund()], replace(STAND, saetze=[("Rad", 1), ("*erklaer:Rad", 0)]), JETZT)
 
 
 # --- Kopf -----------------------------------------------------------------------------------------------------

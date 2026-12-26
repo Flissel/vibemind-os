@@ -213,6 +213,7 @@ services:
   # Schluesseldateien (0600), legt compose den Container nicht an. Ist vorbilder-zugang leer, startet der Dienst nicht; ist
   # youtube-schluessel leer, startet er und meldet beim Suchen "nicht eingerichtet".
   # ./vorbilder.env traegt VORBILDER_MARKEN (kurzname=Firmenordner;...): kein Geheimnis, aber nicht fuers oeffentliche Repo.
+  # Dort auch VORBILDER_ERKLAER (kurzname,...): Diese Marken suchen nach den Kurzvideos auch Erklaervideos; leer = keine.
   # Profil "vorbilder" aus demselben Grund wie bei rowboat-auftraege; Start nur mit
   # "docker compose --profile vorbilder up -d rowboat-vorbilder".
   rowboat-vorbilder:

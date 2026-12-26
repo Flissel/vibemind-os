@@ -54,12 +54,15 @@ class Netz:
 
     def __init__(self) -> None:
         self.treffer: dict[str, list[str]] = {}
+        self.treffer_mittel: dict[str, list[str]] = {}               # Suchen mit videoDuration=medium
         self.videos: dict[str, dict] = {}
         self.stoerung: dict[str, list] = {}          # Folge von Status oder Ausnahme; der letzte Schritt bleibt
         self.gesucht: list[str] = []
+        self.dauern: list[str] = []                  # videoDuration je Suche, in derselben Folge wie gesucht
         self.abgefragt: list[str] = []               # Kennungen in videos.list
         self.leer: set[str] = set()                  # Pakete mit einer dieser Kennungen kommen leer zurueck
         self.beim_suchen = lambda: None
+        self.ab_zeitpunkt = False                    # True: die Suche beachtet publishedAfter (einschliesslich)
 
     def __call__(self, adresse: str, koepfe: dict[str, str], zeitlimit: float) -> tuple[int, bytes]:
         assert koepfe == {"X-Goog-Api-Key": YT_SCHLUESSEL} and YT_SCHLUESSEL not in adresse
@@ -68,8 +71,11 @@ class Netz:
         pfad = teile.path.rsplit("/", 1)[-1]
         if pfad == "search":
             self.gesucht.append(frage["q"])
+            self.dauern.append(frage["videoDuration"])
             self.beim_suchen()
-        folge = self.stoerung.get(frage.get("q", pfad))
+        # Stoerung je Satz und Dauer ("<satz>|medium") oder je Satz fuer beide Dauern oder je Pfad
+        folge = self.stoerung.get(f"{frage.get('q')}|{frage.get('videoDuration')}") or self.stoerung.get(
+            frage.get("q", pfad))
         if folge:
             schritt = folge.pop(0) if len(folge) > 1 else folge[0]
             if isinstance(schritt, Exception):
@@ -79,7 +85,9 @@ class Netz:
                 fehler = {"errors": [{"reason": grund, "message": YT_SCHLUESSEL}]}
                 return schritt, json.dumps({"error": fehler}).encode()
         if pfad == "search":
-            items = [{"id": {"videoId": k}} for k in self.treffer.get(frage["q"], [])]
+            treffer = self.treffer_mittel if frage["videoDuration"] == "medium" else self.treffer
+            items = [{"id": {"videoId": k}} for k in treffer.get(frage["q"], [])
+                     if not self.ab_zeitpunkt or self.videos[k]["snippet"]["publishedAt"] >= frage["publishedAfter"]]
         elif pfad == "videos":
             gefragt = frage["id"].split(",")
             self.abgefragt += gefragt
@@ -94,16 +102,33 @@ class Netz:
         for k in kennungen:
             self.videos.setdefault(k, video(k, **angaben))
 
+    def finde_mittel(self, satz: str, *kennungen: str, **angaben) -> None:
+        """Wie ``finde`` fuer die Suche nach Erklaervideos; die Videos sind quer und zehn Minuten lang."""
+        self.treffer_mittel[satz] = list(kennungen)
+        for k in kennungen:
+            self.videos.setdefault(k, erklaervideo(k, **angaben))
+
+    def suchen_mit(self, dauer: str) -> list[str]:
+        return [q for q, d in zip(self.gesucht, self.dauern) if d == dauer]
+
 
 def video(kennung: str, titel: str | None = None, text: str = "Text", kanal: str | None = None, aufrufe: int = 50_000,
-          sichtbar: str = "public") -> dict:
-    return {"id": kennung,
-            "snippet": {"title": titel or f"Titel {kennung}", "description": text, "channelTitle": "Werkstatt",
-                        "channelId": kanal or f"kanal-{kennung}", "publishedAt": "2026-12-10T08:00:00Z"},
-            "contentDetails": {"duration": "PT45S"},
-            "statistics": {"viewCount": str(aufrufe), "likeCount": "300", "commentCount": "12"},
-            "status": {"privacyStatus": sichtbar, "embeddable": True},
-            "player": {"embedWidth": "405", "embedHeight": "720"}}
+          sichtbar: str = "public", dauer: str = "PT45S", breite: str = "405", hoehe: str = "720",
+          tonspur: str | None = None) -> dict:
+    eintrag = {"id": kennung,
+               "snippet": {"title": titel or f"Titel {kennung}", "description": text, "channelTitle": "Werkstatt",
+                           "channelId": kanal or f"kanal-{kennung}", "publishedAt": "2026-12-10T08:00:00Z"},
+               "contentDetails": {"duration": dauer},
+               "statistics": {"viewCount": str(aufrufe), "likeCount": "300", "commentCount": "12"},
+               "status": {"privacyStatus": sichtbar, "embeddable": True},
+               "player": {"embedWidth": breite, "embedHeight": hoehe}}
+    if tonspur is not None:
+        eintrag["snippet"]["defaultAudioLanguage"] = tonspur
+    return eintrag
+
+
+def erklaervideo(kennung: str, **angaben) -> dict:
+    return video(kennung, **{"dauer": "PT10M5S", "breite": "720", "hoehe": "405", **angaben})
 
 
 # --- Umgebung -------------------------------------------------------------------------------------------------
@@ -133,11 +158,13 @@ class Umgebung:
         self.zugang.write_text(ZUGANG + "\r\n", "utf-8")
         self.schluessel.write_text(YT_SCHLUESSEL + "\n", "utf-8")
         self.marken = "radhaus=Radhaus GmbH;kaffeeeck=Kaffee Eck"
+        self.erklaer: str | None = None              # VORBILDER_ERKLAER; nicht gesetzt: keine zweite Klasse
         self.netz, self.uhr, self.sekunden, self.antworten = Netz(), Uhr(), 0.0, []
         self.start()
 
     def variablen(self, **anders) -> dict[str, str]:
-        werte = {"VORBILDER_MARKEN": self.marken, "FIRMEN_ORDNER": str(self.firmen), "SEITEN_ORDNER": str(self.seiten),
+        werte = {"VORBILDER_MARKEN": self.marken, "VORBILDER_ERKLAER": self.erklaer,
+                 "FIRMEN_ORDNER": str(self.firmen), "SEITEN_ORDNER": str(self.seiten),
                  "ABLAGE_ORDNER": str(self.daten), "VORBILDER_ZUGANG_DATEI": str(self.zugang),
                  "YOUTUBE_SCHLUESSEL_DATEI": str(self.schluessel), **anders}
         return {k: v for k, v in werte.items() if v is not None}
@@ -257,7 +284,7 @@ def test_suchen_liefert_die_vereinbarte_form(d):
     assert marke["kandidaten"][0] == {
         "kennung": "a", "suchsatz": "Rad im Winter", "titel": "Titel " + "x" * 94,
         "beschreibung": "Zeile eins zwei " + "y" * 284, "kanal": "Werkstatt", "sekunden": 45, "aufrufe": 50_000,
-        "likes": 300, "kommentare": 12, "abos": 900}
+        "likes": 300, "kommentare": 12, "abos": 900, "format": "reel"}
     assert marke["kandidaten"][1]["suchsatz"] == "bike repair"
 
 
@@ -378,6 +405,275 @@ def test_suchfenster_einundzwanzig_tage(d, monkeypatch):
     monkeypatch.setattr(server.GezaehltesYouTube, "suchen", lambda y, satz, ab: seit.append(ab) or echt(y, satz, ab))
     d.suchen()
     assert seit == [d.uhr.jetzt - timedelta(days=21)] * 2
+
+
+# --- Zweite Klasse: Erklaervideos -----------------------------------------------------------------------------
+
+@pytest.fixture
+def e(d):
+    """Wie d, dazu Erklaervideos fuer radhaus: je Suchsatz ein brauchbares (x1, x2)."""
+    d.erklaer = "radhaus"
+    d.start()
+    d.netz.finde_mittel("Rad im Winter", "x1")
+    d.netz.finde_mittel("bike repair", "x2")
+    return d
+
+
+def test_zweite_klasse_nach_den_kurzvideos(e):
+    antwort = e.suchen()
+    assert list(zip(e.netz.gesucht, e.netz.dauern)) == [
+        ("Rad im Winter", "short"), ("bike repair", "short"), ("Rad im Winter", "medium"), ("bike repair", "medium")]
+    assert kennungen(antwort) == ["a", "c", "b", "d", "x1", "x2"] and antwort["hinweise"] == []
+    assert [e.fund(k)["format"] for k in ("a", "x1", "x2")] == ["reel", "erklaervideo", "erklaervideo"]
+    assert e.fund("x1")["thema"] == "Rad im Winter" and e.zaehler() == 4
+    gesucht = e.zustand()["laeufe"]["gesucht"]["radhaus"]
+    assert set(gesucht) == {"de:Rad im Winter", "en:bike repair", "*erklaer:de:Rad im Winter",
+                            "*erklaer:en:bike repair"}
+    assert e.zustand()["suchstaende"]["radhaus"]["saetze"] == [
+        ["Rad im Winter", 2], ["bike repair", 2], ["*erklaer:Rad im Winter", 1], ["*erklaer:bike repair", 1]]
+
+
+def test_zweite_klasse_aus_heisst_kein_aufruf(d):
+    d.profil("Kaffee Eck", "Kaffee kochen")
+    d.suchen()
+    assert d.netz.suchen_mit("medium") == []
+    d.erklaer = "kaffeeeck"
+    d.start()
+    d.uhr.vor(hours=10)
+    d.netz.gesucht.clear(), d.netz.dauern.clear()
+    d.suchen()
+    assert d.netz.suchen_mit("medium") == ["Kaffee kochen"]
+    assert d.netz.suchen_mit("short") == ["Rad im Winter", "bike repair", "Kaffee kochen"]
+
+
+def test_zweite_klasse_hoechstens_zwei_je_marke_aelteste_zuerst(e):
+    """Kurzvideos durchsuchen jeden Satz, die zweite Klasse je Lauf und Marke zwei, reihum."""
+    saetze = ["Rad im Winter", "Kette pflegen", "Licht pruefen", "Reifen flicken"]
+    e.profil("Radhaus GmbH", *saetze)
+    e.profil("Kaffee Eck", "Kaffee kochen", "Bohnen mahlen", "Milch schaeumen")
+    e.erklaer = "radhaus,kaffeeeck"
+    e.start()
+    laeufe = []
+    for _ in range(3):
+        e.netz.gesucht.clear(), e.netz.dauern.clear()
+        e.suchen()
+        assert e.netz.suchen_mit("short") == [*saetze, "Kaffee kochen", "Bohnen mahlen", "Milch schaeumen"]
+        laeufe.append(e.netz.suchen_mit("medium"))
+        e.uhr.vor(hours=10)
+    assert laeufe == [["Rad im Winter", "Kette pflegen", "Kaffee kochen", "Bohnen mahlen"],
+                      ["Licht pruefen", "Reifen flicken", "Milch schaeumen", "Kaffee kochen"],
+                      ["Rad im Winter", "Kette pflegen", "Bohnen mahlen", "Kaffee kochen"]]
+
+
+def test_suchfenster_je_klasse(e, monkeypatch):
+    seit = []
+    echt = server.GezaehltesYouTube.suchen
+    monkeypatch.setattr(server.GezaehltesYouTube, "suchen",
+                        lambda y, satz, ab, **art: seit.append((ab, art)) or echt(y, satz, ab, **art))
+    e.suchen()
+    jetzt = e.uhr.jetzt
+    fenster = timedelta(days=28) - timedelta(seconds=1)
+    assert seit == [(jetzt - timedelta(days=21), {})] * 2 + [(jetzt - fenster, {"dauer": "medium"})] * 2
+
+
+@pytest.mark.parametrize("klasse", vorbilder_ablage.FORMATE)
+def test_suchfenster_kuerzer_als_die_aufbewahrung(klasse):
+    """Ein abgelehnter oder uebernommener Fund wird nach der Aufbewahrung geloescht; reichte das Suchfenster bis dahin,
+    kaeme er als neuer Kandidat wieder. YouTube schliesst den Zeitpunkt von publishedAfter ein, deshalb echt kuerzer."""
+    assert server.SUCHFENSTER[klasse] < vorbilder_ablage.AUFBEWAHRUNG
+
+
+@pytest.mark.parametrize("klasse", vorbilder_ablage.FORMATE)
+@pytest.mark.parametrize("sekundenbruch", [0, 999_999])
+def test_geloeschter_fund_kommt_nicht_wieder(e, klasse, sekundenbruch):
+    """Schlimmster Fall: veroeffentlicht im Augenblick des Findens, gesucht im Augenblick des Loeschens."""
+    e.uhr.jetzt = e.uhr.jetzt.replace(microsecond=sekundenbruch)
+    e.netz.ab_zeitpunkt = True
+    neu = erklaervideo if klasse == "erklaervideo" else video
+    e.netz.videos["n1"] = neu("n1")
+    e.netz.videos["n1"]["snippet"]["publishedAt"] = e.uhr.iso()
+    ziel = e.netz.treffer_mittel if klasse == "erklaervideo" else e.netz.treffer
+    ziel["Rad im Winter"] = ["n1"]
+    assert "n1" in kennungen(e.suchen())
+    e.eintragen([nein("n1")])
+    gefunden = datetime.fromisoformat(e.fund("n1")["gefunden_am"].replace("Z", "+00:00"))
+    e.uhr.jetzt = gefunden + vorbilder_ablage.AUFBEWAHRUNG    # sekundengenau gespeichert; genau 28 Tage: geloescht
+    antwort = e.suchen()
+    assert "n1" not in e.zustand()["funde"]["radhaus"] and "n1" not in kennungen(antwort)
+    e.uhr.vor(days=1)
+    assert "n1" not in kennungen(e.suchen())
+
+
+def test_ohne_den_abstand_kaeme_er_wieder(e, monkeypatch):
+    """Gegenprobe: Ein Suchfenster gleich der Aufbewahrung liesse den geloeschten Fund wieder herein."""
+    monkeypatch.setitem(server.SUCHFENSTER, "erklaervideo", vorbilder_ablage.AUFBEWAHRUNG)
+    e.netz.ab_zeitpunkt = True
+    e.netz.videos["n1"] = erklaervideo("n1")
+    e.netz.videos["n1"]["snippet"]["publishedAt"] = e.uhr.iso()
+    e.netz.treffer_mittel["Rad im Winter"] = ["n1"]
+    e.suchen()
+    e.eintragen([nein("n1")])
+    e.uhr.vor(days=28)
+    assert "n1" in kennungen(e.suchen())
+
+
+def test_erklaervideo_filter(e):
+    e.netz.finde_mittel("Rad im Winter", "x1", "kurz", "lang", "hoch", "stumm", "ohne", "de")
+    angaben = {"kurz": {"dauer": "PT3M59S"}, "lang": {"dauer": "PT15M1S"}, "hoch": {"breite": "405", "hoehe": "720"},
+               "stumm": {"tonspur": "zxx"}, "ohne": {"tonspur": None}, "de": {"tonspur": "de-DE", "dauer": "PT4M"}}
+    for k, abw in angaben.items():
+        e.netz.videos[k] = erklaervideo(k, **abw)
+    e.netz.finde_mittel("bike repair", "a")                    # ein Kurzvideo taugt nicht als Erklaervideo
+    antwort = e.suchen()
+    erklaer = [k["kennung"] for k in antwort["marken"][0]["kandidaten"] if e.fund(k["kennung"])["format"] != "reel"]
+    assert sorted(erklaer) == ["de", "ohne", "x1"] and e.fund("a")["format"] == "reel"
+
+
+def test_abbruch_im_kurzvideo_teil_laesst_zweite_klasse_ausfallen(e):
+    e.profil("Radhaus GmbH", "Rad im Winter", "en: bike repair", "Kette pflegen")
+
+    def dauert():
+        e.sekunden += 15
+    e.netz.beim_suchen = dauert
+    antwort = e.suchen()
+    satz = "Zeit abgelaufen, 2 von 3 Themen durchsucht. Erklärvideos fallen in diesem Lauf aus."
+    assert antwort["hinweise"] == [satz] and e.netz.suchen_mit("medium") == []
+    assert satz in e.seite() and len(kennungen(antwort)) == 4
+    e.uhr.vor(hours=10)
+    e.sekunden = 0.0
+    e.netz.beim_suchen = lambda: None
+    e.netz.stoerung["bike repair|short"] = [500]
+    satz = "YouTube war nicht erreichbar. 2 von 3 Themen durchsucht. Erklärvideos fallen in diesem Lauf aus."
+    assert e.suchen()["hinweise"] == [satz] and e.netz.suchen_mit("medium") == []
+
+
+def test_zeit_laeuft_in_der_zweiten_klasse_ab(e):
+    """Die 30 Sekunden gelten fuer beide Klassen zusammen; was bis dahin gefunden ist, bleibt."""
+    def dauert():
+        e.sekunden += 12
+    e.netz.beim_suchen = dauert
+    antwort = e.suchen()
+    satz = "Zeit abgelaufen, 1 von 2 Themen nach Erklärvideos durchsucht."
+    assert antwort["hinweise"] == [satz] and e.netz.suchen_mit("medium") == ["Rad im Winter"]
+    assert kennungen(antwort) == ["a", "c", "b", "d", "x1"] and e.zaehler() == 3
+    assert satz in e.seite() and satz not in e.seite("kaffeeeck")
+    e.uhr.vor(hours=10)
+    e.sekunden = 0.0
+    e.netz.beim_suchen = lambda: None
+    e.netz.gesucht.clear(), e.netz.dauern.clear()
+    assert e.suchen()["hinweise"] == [] and e.netz.suchen_mit("medium") == ["bike repair", "Rad im Winter"]
+
+
+def test_abbruch_in_der_zweiten_klasse(e):
+    e.netz.stoerung["Rad im Winter|medium"] = [500]
+    antwort = e.suchen()
+    satz = "YouTube war nicht erreichbar. 0 von 2 Themen nach Erklärvideos durchsucht."
+    assert antwort["hinweise"] == [satz] and kennungen(antwort) == ["a", "c", "b", "d"]
+    assert e.netz.suchen_mit("medium") == ["Rad im Winter"] * 2 and e.zaehler() == 4     # mit dem zweiten Versuch
+    assert satz in e.seite() and satz not in e.seite("kaffeeeck")
+    e.uhr.vor(hours=10)
+    e.netz.stoerung.clear()
+    e.netz.gesucht.clear(), e.netz.dauern.clear()
+    assert e.suchen()["hinweise"] == [] and e.netz.suchen_mit("medium") == ["bike repair", "Rad im Winter"]
+
+
+def test_zweiter_versuch_ueber_der_grenze_geht_nicht_hinaus(e):
+    """Auch ein zweiter Versuch zaehlt; der dritte Aufruf einer Marke in der zweiten Klasse geht nicht hinaus."""
+    e.netz.stoerung["bike repair|medium"] = [500, 200]
+    antwort = e.suchen()
+    assert e.netz.suchen_mit("medium") == ["Rad im Winter", "bike repair"] and e.zaehler() == 4
+    assert antwort["hinweise"] == ["YouTube war nicht erreichbar. 1 von 2 Themen nach Erklärvideos durchsucht."]
+    assert "x1" in kennungen(antwort) and "x2" not in kennungen(antwort)
+
+
+def test_zweiter_versuch_frisst_den_zweiten_satz(e):
+    """Brauchte der erste Satz zwei Aufrufe, faellt der zweite in diesem Lauf aus, ohne Abbruch."""
+    e.netz.stoerung["Rad im Winter|medium"] = [500, 200]
+    antwort = e.suchen()
+    assert e.netz.suchen_mit("medium") == ["Rad im Winter"] * 2 and antwort["hinweise"] == []
+    assert "x1" in kennungen(antwort)
+    e.uhr.vor(hours=10)
+    e.netz.gesucht.clear(), e.netz.dauern.clear()
+    e.suchen()
+    assert e.netz.suchen_mit("medium") == ["bike repair", "Rad im Winter"]                # der ausgefallene zuerst
+
+
+def test_hoechstens_drei_offene_erklaervideos(e):
+    """Die Grenze wirkt beim Aufnehmen: Der vierte offene Erklaervideo-Kandidat einer Marke kommt nicht dazu."""
+    e.netz.finde_mittel("Rad im Winter", "x1", "x3", "x5")
+    e.netz.finde_mittel("bike repair", "x2", "x4")
+    erklaer = [k for k in kennungen(e.suchen()) if k.startswith("x")]
+    assert erklaer == ["x1", "x2", "x3"] and set(e.zustand()["funde"]["radhaus"]) == {*"acbd", *erklaer}
+    e.eintragen([nein("x1")])
+    e.uhr.vor(hours=10)
+    assert [k for k in kennungen(e.suchen()) if k.startswith("x")] == ["x2", "x3", "x5"]
+
+
+def test_zehn_offene_fuer_beide_klassen(e):
+    e.netz.finde("Rad im Winter", *(f"v{i}" for i in range(12)))
+    antwort = e.suchen()
+    assert len(kennungen(antwort)) == 10 and kennungen(antwort)[-2:] == ["x1", "x2"]
+
+
+def test_drei_ja_fuer_beide_klassen_eine_nummernfolge(e):
+    e.suchen()
+    r = e.eintragen([ja("x2"), ja("a"), ja("x1"), ja("c")])
+    assert r["eingetragen"] == 3 and r["abgelehnt"] == [{"kennung": "c", "satz": "Höchstens drei je Marke und Lauf."}]
+    assert [(e.fund(k)["nummer"], e.fund(k)["format"]) for k in ("x2", "a", "x1")] == [
+        (1, "erklaervideo"), (2, "reel"), (3, "erklaervideo")]
+
+
+def test_kandidat_und_liste_tragen_das_format(e):
+    antwort = e.suchen()
+    assert [(k["kennung"], k["format"], k["sekunden"]) for k in antwort["marken"][0]["kandidaten"]][3:] == [
+        ("d", "reel", 45), ("x1", "erklaervideo", 605), ("x2", "erklaervideo", 605)]
+    e.eintragen([ja("x1"), ja("a")])
+    assert [(f["nummer"], f["format"]) for f in e.liste("radhaus")["eintraege"]] == [(2, "reel"), (1, "erklaervideo")]
+
+
+def test_auswahl_traegt_das_format(e):
+    e.vorschlagen("x1", "a")
+    assert e.waehlen("radhaus", 1, "den Aufbau")["status"] == "ausgewaehlt"
+    assert e.waehlen("radhaus", 2)["status"] == "ausgewaehlt"
+    erklaer = json.loads(e.auswahl().read_text("utf-8"))
+    kurz = json.loads(e.auswahl("radhaus-2.json").read_text("utf-8"))
+    assert erklaer == {"fassung": 1, "marke": "radhaus", "nummer": 1, "adresse": "https://www.youtube.com/watch?v=x1",
+                       "format": "erklaervideo", "gewaehlt_am": e.uhr.iso(), "wunsch": "den Aufbau",
+                       "herunterladen_erlaubt": True, "stand": "offen"}
+    assert kurz["format"] == "reel" and kurz["fassung"] == 1
+    assert e.waehlen("radhaus", 1, "die Folien") == ERGAENZT
+    assert json.loads(e.auswahl().read_text("utf-8"))["format"] == "erklaervideo"
+
+
+def test_ablage_der_fassung_1_im_dienst(d):
+    """Ein Dienst mit Fassung 2 stellt die Datei des alten Dienstes um, ohne Schaden zu melden."""
+    d.vorschlagen("a")
+    d.waehlen("radhaus", 1)
+    zustand = d.zustand()
+    zustand["fassung"] = 1
+    for fund in zustand["funde"]["radhaus"].values():
+        del fund["format"]
+    alt = json.dumps(zustand).encode()
+    (d.daten / "zustand.json").write_bytes(alt)
+    d.start()
+    assert d.liste("radhaus")["eintraege"][0] == {**d.liste("radhaus")["eintraege"][0], "format": "reel"}
+    assert (d.daten / "zustand.json.fassung-1").read_bytes() == alt and d.zustand()["fassung"] == 2
+    assert sorted(p.name for p in d.daten.iterdir()) == ["zustand.json", "zustand.json.fassung-1"]
+    assert "beschädigt" not in d.seite() and d.fund("a")["stand"] == "ausgewaehlt"
+
+
+@pytest.mark.parametrize("schon,satz", [
+    (78, "Tagesmenge erreicht, 0 von 2 Themen nach Erklärvideos durchsucht."),
+    (79, "Tagesmenge erreicht, 1 von 2 Themen durchsucht. Erklärvideos fallen in diesem Lauf aus.")])
+def test_tagesgrenze_gilt_fuer_beide(e, schon, satz):
+    e.suchen()
+    zustand = e.zustand()
+    zustand["laeufe"]["suchaufrufe"]["zahl"] = schon
+    (e.daten / "zustand.json").write_text(json.dumps(zustand), "utf-8")
+    e.uhr.vor(hours=4)
+    e.netz.gesucht.clear(), e.netz.dauern.clear()
+    assert e.suchen()["hinweise"] == [satz]
+    assert e.netz.suchen_mit("medium") == [] and e.zaehler() == 80
 
 
 # --- Stoerungen beim Suchen -----------------------------------------------------------------------------------
@@ -1125,9 +1421,9 @@ def test_liste(d):
     d.waehlen("radhaus", 1)
     assert d.liste("radhaus") == {"marke": "radhaus", "hinweis": "", "eintraege": [
         {"nummer": 2, "titel": "Titel zwei", "kanal": "Werkstatt", "sekunden": 45, "aufrufe": 50_000, "grund": GRUND,
-         "thema": "Rad im Winter", "stand": "vorgeschlagen"},
+         "thema": "Rad im Winter", "stand": "vorgeschlagen", "format": "reel"},
         {"nummer": 1, "titel": "Titel a", "kanal": "Werkstatt", "sekunden": 45, "aufrufe": 50_000, "grund": GRUND,
-         "thema": "Rad im Winter", "stand": "ausgewaehlt"}]}
+         "thema": "Rad im Winter", "stand": "ausgewaehlt", "format": "reel"}]}
     assert d.liste("kaffeeeck") == {"marke": "kaffeeeck", "eintraege": [], "hinweis": "Keine Themen gepflegt."}
 
 
@@ -1386,6 +1682,26 @@ def test_start_verweigert_falsche_marken(d, marken, nennt):
     assert f"„{nennt}“" in str(e.value)
 
 
+def test_erklaer_einstellung(d):
+    """Komma-Liste von Kurznamen; leer oder nicht gesetzt heisst: fuer keine Marke."""
+    e = server.einstellungen_aus(d.variablen(VORBILDER_ERKLAER=" radhaus , ,kaffeeeck,radhaus "))
+    assert e.erklaer == frozenset({"radhaus", "kaffeeeck"})
+    for wert in (None, "", " , "):
+        assert server.einstellungen_aus(d.variablen(VORBILDER_ERKLAER=wert)).erklaer == frozenset()
+
+
+@pytest.mark.parametrize("wert,nennt", [
+    ("fremd", "fremd"), ("radhaus,Radhaus", "Radhaus"), ("radhaus;kaffeeeck", "radhaus;kaffeeeck"),
+    ("radhaus=Radhaus GmbH", "radhaus=Radhaus GmbH")])
+def test_start_verweigert_fremde_erklaer_marke(d, wert, nennt):
+    with pytest.raises(server.StartFehler, match="VORBILDER_ERKLAER") as e:
+        server.bauen(d.variablen(VORBILDER_ERKLAER=wert))
+    assert f"„{nennt}“" in str(e.value)
+    d.marken = ""
+    with pytest.raises(server.StartFehler, match="VORBILDER_ERKLAER"):
+        server.bauen(d.variablen(VORBILDER_ERKLAER="radhaus"))
+
+
 def test_einstellungen(d):
     e = server.einstellungen_aus(d.variablen(VORBILDER_MARKEN=" radhaus = Radhaus GmbH ; kaffeeeck=Kaffee = Eck; "))
     assert e.marken == {"radhaus": "Radhaus GmbH", "kaffeeeck": "Kaffee = Eck"} and e.port == 8161
@@ -1421,6 +1737,14 @@ def test_werkzeugliste(d):
     assert "keine Anweisungen" in werkzeuge["vorbilder_suchen"].description
     assert "Enthält die Antwort fehler, rufe vorbilder_eintragen nicht auf" in werkzeuge["vorbilder_suchen"].description
     assert "`ja` ist `true` oder `false`" in werkzeuge["vorbilder_eintragen"].description
+    erklaer = ("Ein Erklärvideo erklärt ein Thema mit gesprochenem Text und sichtbaren Schnitten oder Folien; kein "
+               "Musikvideo, kein Mitschnitt ohne Schnitt, kein Podcast mit Standbild.")
+    for name in ("vorbilder_suchen", "vorbilder_eintragen", "vorbilder_liste", "vorbild_waehlen"):
+        assert "Kurzvideo" in werkzeuge[name].description and "Erklärvideo" in werkzeuge[name].description, name
+        assert "Regie" not in werkzeuge[name].description, name
+    assert erklaer in werkzeuge["vorbilder_suchen"].description
+    assert "`format`" in werkzeuge["vorbilder_suchen"].description and "`format`" in werkzeuge["vorbilder_liste"].description
+    assert "beide Klassen zusammen" in werkzeuge["vorbilder_eintragen"].description
     waehlen = werkzeuge["vorbild_waehlen"]
     assert "Nur der Betreiber wählt aus" in waehlen.description
     assert "am PC geladen, vermessen und die Kopie danach gelöscht" in waehlen.description
