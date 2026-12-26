@@ -75,6 +75,7 @@ from .grenzen import (
     AUFBEWAHRUNG_TAGE,
     ERKLAERVIDEO,
     KURZNAME,
+    REEL,
     RECHTE,
     SPEICHER_MIN_GB,
     TAG_MAX,
@@ -475,6 +476,8 @@ class _Lauf:
         self._ordner: Path | None = None                 # Katalog-Eintrag, sobald angesehen wird
         if not isinstance(zustand.eintrag(self.s).get("begonnen"), str):   # Nachpruefung B: einmal, nie erneuert
             zustand.setzen(self.s, begonnen=werkzeuge.jetzt().isoformat())
+        if "format" not in zustand.eintrag(self.s):     # Nacharbeit 4: woran ein Formatwechsel erkannt wird
+            zustand.setzen(self.s, format=auswahl.format)
 
     # Zustand fortschreiben ----------------------------------------------------------------------
 
@@ -1062,6 +1065,28 @@ def _verschwundene_zaehlen(einstellungen: Einstellungen, zustand: Zustand, gut: 
                 zustand.setzen(schluessel, fehlt=fehlt)
 
 
+def _formatwechsel(einstellungen: Einstellungen, zustand: Zustand, auswahl: Auswahl) -> bool:
+    """Nacharbeit 4: Traegt eine offene Auswahl bei gleichem ``gewaehlt_am`` ein anderes Format als ihr Eintrag im
+    Zustand (ohne Angabe: ``reel``, Stufe 1 kannte nur das), gilt sie als geaenderte Auswahl: das alte Material geht
+    wie bei einer Zuruecknahme (``_material_weg``), und der Eintrag beginnt neu mit dem neuen Format. Nur der Eintrag
+    ``skill`` bleibt, denn Eigentum steht allein dort. Laesst sich das alte Material nicht sicher aufraeumen, wartet
+    die Auswahl und laeuft in diesem Durchgang nicht; Rueckgabe ``False``."""
+    eintrag = zustand.eintrag(auswahl.schluessel)
+    if not eintrag or eintrag.get("format", REEL) == auswahl.format:
+        return True
+    try:
+        _material_weg(einstellungen, auswahl.schluessel, eintrag, fassungen_ganz=True)
+    except (OSError, WissenUnsicher) as fehler:
+        LOG.warning("%s: altes Material nach dem Formatwechsel nicht aufgeraeumt (%s)", auswahl.anzeige,
+                    type(fehler).__name__)
+        zustand.setzen(auswahl.schluessel, stand=WARTET, satz=SATZ_AUFRAEUMEN_FEHLER)
+        return False
+    zustand.entfernen(auswahl.schluessel, *[feld for feld in eintrag if feld != "skill"])
+    zustand.setzen(auswahl.schluessel, format=auswahl.format)
+    LOG.info("%s: Format geaendert, die Uebernahme beginnt neu", auswahl.anzeige)
+    return True
+
+
 def durchgang(einstellungen: Einstellungen, werkzeuge: Werkzeuge) -> str:
     """Ein Durchgang; Rueckgabe ein kurzer Satz fuer das Log (ohne fremden Text)."""
     if not schalter_an():
@@ -1096,10 +1121,11 @@ def _durchgang(einstellungen: Einstellungen, werkzeuge: Werkzeuge, ordner: Path)
             LOG.warning("Stand-Notiz nicht geschrieben (%s)", type(fehler).__name__)
 
     _verschwundene_zaehlen(einstellungen, zustand, gut, werkzeuge.jetzt())
+    gehalten = {a.schluessel for a in gut if a.stand == OFFEN and not _formatwechsel(einstellungen, zustand, a)}
     for auswahl in gut:                  # Schritt 7 nachziehen, falls die Zentrale die Datei zurueckgesetzt hat
         if auswahl.stand == OFFEN and zustand.eintrag(auswahl.schluessel).get("stand") == FERTIG:
             stand_setzen(auswahl, UEBERNOMMEN)
-    offen = [a for a in gut if a.stand == OFFEN
+    offen = [a for a in gut if a.stand == OFFEN and a.schluessel not in gehalten
              and zustand.eintrag(a.schluessel).get("stand") not in (FERTIG, GESCHEITERT, ZURUECK)]
     ergebnis = "nichts zu tun"
     try:

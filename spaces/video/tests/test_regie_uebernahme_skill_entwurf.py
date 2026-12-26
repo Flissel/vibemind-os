@@ -283,6 +283,46 @@ def test_gemerkte_antwort_braucht_kein_modell_an_der_grenze(welt: Welt, monkeypa
     assert len(welt.anfragen) == 4 and _ordner(welt).is_dir()
 
 
+def test_formatwechsel_gilt_als_neue_auswahl(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nacharbeit 4: Aendert sich das Format bei gleichem ``gewaehlt_am``, laeuft nichts mit dem alten Katalog-Eintrag
+    und den alten Zaehlern weiter; das alte Material geht wie bei einer Zuruecknahme."""
+    welt.antworten = [modell.ModellWartet("Zeit abgelaufen")]
+    welt.waehlen()                                                  # reel
+    welt.lauf(monkeypatch)
+    alt = welt.zustand()
+    assert alt["stand"] == "wartet" and alt["eintrag"].startswith("reel-") and alt["anfragen"] == 1
+    alter_eintrag = katalog_ordner(welt.ablage) / alt["eintrag"]
+    alte_fassungen = uebernahme_ordner(welt.ablage) / "muster-2"
+    assert (alter_eintrag / "transkript.json").is_file() and any(alte_fassungen.iterdir())
+    welt.antworten = [antwort(entwurf(NAME))]
+    _waehlen(welt)                                                  # dasselbe gewaehlt_am, jetzt erklaervideo
+    welt.schritte.clear()
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert welt.schritte == ["laden", "laura", "messen", "laura-ende", "fragen"]
+    assert z["stand"] == "fertig" and z["eintrag"].startswith("erklaer-") and z["format"] == "erklaervideo"
+    assert z["versuche"] == 1 and z["anfragen"] == 1 and z["ansehen"] == 1 and _ordner(welt).is_dir()
+    assert not (alter_eintrag / "transkript.json").exists()        # das alte Material ist weg
+    assert len(z["fassungen"]) == 1 and len(list(alte_fassungen.iterdir())) == 1
+
+
+def test_formatwechsel_ohne_aufraeumen_laeuft_nicht_weiter(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
+    welt.antworten = [modell.ModellWartet("Zeit abgelaufen")]
+    welt.waehlen()
+    welt.lauf(monkeypatch)
+    _waehlen(welt)
+    welt.schritte.clear()
+
+    def unsicher(*_: Any, **__: Any) -> None:
+        raise ablauf.WissenUnsicher(ablauf.SATZ_ABLAGE)
+
+    monkeypatch.setattr(ablauf, "_material_weg", unsicher)
+    welt.lauf(monkeypatch)
+    z = welt.zustand()
+    assert welt.schritte == [] and z["stand"] == "wartet" and z["satz"] == ablauf.SATZ_AUFRAEUMEN_FEHLER
+    assert z["eintrag"].startswith("reel-") and z.get("format", "reel") == "reel"
+
+
 def test_absturz_vor_dem_schreiben(welt: Welt, monkeypatch: pytest.MonkeyPatch) -> None:
     echt = ablauf.entwurf_annehmen
 
