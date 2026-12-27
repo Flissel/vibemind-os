@@ -44,13 +44,14 @@
 5. **Ein offener Vorschlag geht nicht verloren:** die Video-Werte werden zu ihm gemischt, und ein neuer Chat-Vorschlag behält offene Video-Werte (wie heute die Pflichtangaben).
 6. **Der Marken-Chat kann die Video-Vorgaben in Stufe 1 nicht ändern**; sein Prompt bleibt unverändert.
 7. **Neue Prüfvektoren in eigener Datei** `steuerung_vektoren.json`. `konzept_vektoren.json` bleibt unverändert, weil ein Test es mit der nicht von Hand änderbaren Fork-Kopie vergleicht.
-8. **Zielgruppe:** Konzept, sonst Feld `zielgruppe` des Auftrags, sonst Abschnitt „Zielgruppe“ der Marke; eine Zeile, höchstens 300 Zeichen. Gibt es keine, entfällt die Zeile.
+8. **Zielgruppe:** Konzept, sonst Feld `zielgruppe` des Auftrags, sonst Abschnitt „Zielgruppe“ der Marke; eine Zeile, höchstens 300 Zeichen. Gibt es keine, entfällt die Zeile. Entsteht ein Video im Stil einer fremden Marke, kommen nur deren Auswahlwerte herüber. Ihr Abschnitt „Zielgruppe“ ist freier Text und gilt nur mit dem Zusatz `+fakten`, sonst zählt der Abschnitt der eigenen Marke (nachgetragen nach der Sicherheitsprüfung).
 9. **Gliederung mit Konzept und Wunsch:** Die feste Aufbau-Zeile weicht der Zeile „Der Aufbau folgt dem Konzept.“ Ohne Konzept steht dort der Baustein aus `ziel` und `erzaehlform`.
 10. **Anrede-Prüfung zählt nur Eindeutiges.** Bei `sie`: die Wörter du, dich, dir, dein (alle Formen), euch, euer (alle Formen). Bei `du`: großes Sie, Ihnen, Ihr (alle Formen) mitten im Satz; am Satzanfang ist es mehrdeutig und zählt nicht. Text in Anführungszeichen (wörtliche Rede) zählt nicht. Nicht geprüft wird, wenn nur das Bild neu ist oder der Wunsch des Betreibers selbst die Anrede nennt (Wunsch vor Konzept).
 11. **Quellenzeile entsteht beim Rendern**, nicht im gespeicherten Bildplan: ein Element im freien Streifen unter der Leuchtlinie. Die Vorlagen und die Zahlenprüfung bleiben unberührt. Nicht genannt werden `auftrag`, `konzept`, `konzept-datei` und `Marke.md`. Angezeigt wird der letzte Teil des Dokumentnamens ohne Dateiendung, höchstens drei Quellen.
 12. **Ungültige `steuerung` am Arbeiter** (kann nur an der Prüfung vorbei entstehen) zählt als nicht vorhanden; eine Logzeile ohne Inhalt.
 13. **Reels** (Eingabe mit `kurzvideo`) bleiben in der Werkbank unberührt: ihr Text kommt wörtlich aus dem Konzept.
 14. **Unbekannte Schlüssel in `steuerung`:** im Videokonzept geduldet (wie überall dort), aber nie weitergereicht; im Kurzvideo ein Fehler (wie überall dort). `null` ist ungültig.
+15. **Die Video-Zeilen der `Marke.md` gehen nie als Material an ein Modell** (Werkbank, Markenwissen, Marken-Chat), auch nicht als Hinweis auf einen ungültigen Wert.
 
 ## Review Focus
 
@@ -276,7 +277,7 @@ def test_kein_fehlalarm(text, anrede): assert anrede_fehler(text, anrede) == []
 **Files:** Create `spaces/marketing/scripts/steuerung_probe.py`, `spaces/marketing/scripts/steuerung_testkonzept.json`, `spaces/marketing/tests/test_steuerung_probe.py`
 
 **Interfaces:**
-- Consumes: `video_vorgabe`, `gliederung_prompt`, `szenen_prompt`, `gliederung_aus_konzept`, `werkbank_arbeiter._brief`, `auftrag_arbeiter.shim_fragen`
+- Consumes: `video_vorgabe`, `gliederung_prompt`, `szenen_prompt`, `gliederung_aus_konzept`, `werkbank_arbeiter._brief`, `werkbank_arbeiter.shim_fragen` (Modell-Tür der Werkbank mit ihrer Tagesgrenze, wie im Entwurf)
 - Produces: `python -m spaces.marketing.scripts.steuerung_probe --ziel <Ordner>` = Trockenlauf (Vorgabe): je Bündel (`bisher`, `fortbildung`, `entscheider`, `jung_locker`) `<bündel>/gliederung.md` (Auftrag ohne Konzept) und `<bündel>/szenen.md` (Testkonzept), je System und Nutzertext, dazu `uebersicht.md`. `--echt` fragt je Bündel die ersten drei Szenen über `shim_fragen` und legt `probetexte.md` nebeneinander ab; ohne `--echt` wird die Modell-Tür nie importiert oder gerufen. Kopf des Skripts und `--echt` nennen, dass jeder Lauf vier Anfragen braucht und das Wort des Betreibers.
 
 - [ ] **Step 1: Tests, rot:** Trockenlauf schreibt neun Dateien, ruft `shim_fragen` nie (Attrappe wirft); `bisher` ist gleich dem heutigen Prompt; die vier Szenen-Prompts unterscheiden sich nur in der Schreibvorgabe; `--echt` mit Attrappe fragt genau viermal. **Step 2:** Bauen, Tests grün, Trockenlauf nach `C:/Users/User/ClaudeWork/konzept-steuerung-probe/` ausführen (nicht committen), Commit `feat(marketing): Probeskript je Bündel mit Trockenlauf`.
@@ -287,12 +288,14 @@ def test_kein_fehlalarm(text, anrede): assert anrede_fehler(text, anrede) == []
 
 **Ausrollen, in dieser Reihenfolge. Erst jede Prüfung, zuletzt die Skills.**
 
-1. Rowboat-Dienst `rowboat-auftraege` (Zentrale): neue `konzept_lesen.py`, `kurzvideo_lesen.py`, `server.py`.
+1. Rowboat-Dienst `rowboat-auftraege` (Zentrale): neue `konzept_lesen.py`, `server.py`. (`kurzvideo_lesen.py` nutzt dort nur der Abnahmetest, sie kommt mit Schritt 3 an den PC.)
 2. Sales (Übergabe).
 3. PC: Marken-Arbeiter und Werkbank-Arbeiter zusammen (ein Betriebsstand). Sie verstehen jetzt Video-Werte, es gibt aber noch keine.
 4. VM: Marketing-API und Markenseite. Erst jetzt kann jemand etwas einstellen. Nie vor Schritt 3: ein alter Marken-Arbeiter schickte das Formular ans Modell und löschte `video_*` beim nächsten Schreiben der `Marke.md`.
 5. PC-Oberfläche von Rowboat (Lesefassung, Prüfung in TypeScript).
-6. Zuletzt die Skills: `rowboat-server.cjs` mit dem Videokonzept-Skill und der Ordner `kurzvideo-konzept` auf der Zentrale.
+6. Zuletzt die Skills: `rowboat-server.cjs` mit dem Videokonzept-Skill und der Ordner `kurzvideo-konzept` auf der Zentrale. Vorher prüfen, dass `SHIM_RESULT_LIMIT` überall, wo ein Skill über den Shim geladen wird, mindestens 60000 ist: Der Videokonzept-Skill ist jetzt rund 37.000 Zeichen lang, die Vorgabe des Shims sind 20000. In `compose.yml` steht 60000, der Startbefehl des Shims am PC setzt nichts.
+
+Bekannt und nicht gebaut: Die Sales-Oberfläche zeigt einen Marken-Vorschlag, der nur Video-Vorgaben enthält, als leere Karte. Bis das ergänzt ist, Video-Vorgaben auf der Markenseite im Marketing übernehmen.
 
 Vor Schritt 4 die Probe je Bündel zeigen: `steuerung_probe --echt`, nur auf das Wort des Betreibers (vier Modellanfragen).
 
