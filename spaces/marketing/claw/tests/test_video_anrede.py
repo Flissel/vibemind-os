@@ -1,4 +1,6 @@
 """Anrede im Sprechtext: gezaehlt wird nur Eindeutiges, ein Fehlalarm kostet eine zweite Frage an das Modell."""
+import time
+
 import pytest
 
 from spaces.marketing.claw.video_anrede import ANFANG, TEXT_MAX, anrede_fehler, wunsch_nennt_anrede
@@ -91,7 +93,13 @@ def test_anderes_ist_nie_ein_fehler(text, anrede):
     "Bitte überall Sie verwenden", "Bitte du verwenden", "Bitte Sie sagen", "Das Du ist gewollt", "Du ist in Ordnung",
     "Bitte Du lassen", "Schreib in Du", "„dir“ ist in Ordnung", "du oder Sie ist egal", "nicht Sie, sondern du",
     "Nutze Du", "verwende bitte „Sie“", "nimm das Du", "Hier passt „Ihnen“ gut", "Das Sie bleibt", "\"dein\" lassen",
-    "hier Du nehmen", "Lieber du benutzen", "‚dich‘ ist gut", "»Ihr« stehen lassen", "Bitte Du nutzen"])
+    "hier Du nehmen", "Lieber du benutzen", "‚dich‘ ist gut", "»Ihr« stehen lassen", "Bitte Du nutzen",
+    "Sag Du", "Sag bitte Sie", "Schreib du", "Benutz bitte Du", "Bleib bei Du", "Bei du bleiben", "Wir wollen Du",
+    "Kürzer. Du ist okay", "Sprich alle mit dir an", "Ändere du zu Sie", "Sie durch du ersetzen",
+    "Mach aus dem Sie ein Du", "Nicht so förmlich, eher du", "Ich möchte lieber Sie.", "Sag überall Du statt Sie",
+    "Bleib bitte beim „Du“", "Kürzer. Bitte Du", "Ersetze Du durch Sie", "Sie ist in Ordnung", "Wir wollen Sie, kein Du",
+    "Ein Du wäre schöner", "Schreib Sie, nicht du",
+    "Nicht Sie sagen", "Sag doch einfach du", "Bitte durchgehend Sie"])
 def test_wunsch_nennt_die_anrede(wunsch):
     assert wunsch_nennt_anrede(wunsch)
 
@@ -100,7 +108,38 @@ def test_wunsch_nennt_die_anrede(wunsch):
     "mach du das kürzer", "können Sie das kürzen", "Kannst du Form und Farbe ändern?", "Prüfen Sie Form und Farbe",
     "Das wirkt auf Sie zu lang?", "Nimm das Bild, das du hast, damit sie es sehen", "Ein Dutzend Beispiele",
     "anderes Bild", "Bitte kürzer", "Machen Sie bitte weiter", "ohne sie zu erklären", "womit du anfängst",
+    "Sag du mir, was fehlt", "Schreib du das kürzer", "Schreib sie um", "Nimm sie.", "Wir wollen Sie nicht langweilen",
+    "Die Szene ist zu lang. Sie ist langweilig", "Fang mit dir an", "Bleiben Sie dabei",
     "Sie sollen lachen", "Nimm sie aus dem Bild", "Verwenden Sie ein anderes Bild", "Nimm das Bild, das Sie nutzen",
     "", None, 5])
 def test_gewoehnlicher_wunsch_nennt_sie_nicht(wunsch):
     assert not wunsch_nennt_anrede(wunsch)
+
+
+@pytest.mark.parametrize("text", [
+    "Du kennst das: Die Liste ist voll, und du findest nichts. Wir zeigen dir, wie du in drei Schritten Ordnung "
+    "schaffst. Was immer du nutzen willst, das Programm, das du verwendest, bleibt. Damit hast du mehr Zeit für dich, "
+    "als du denkst. Sei einfach du. Das schaffst nur du. Jemand wie du passt zu uns.",
+    "Sie verwenden noch Zettel? Dann ist das Video für Sie. Wir zeigen Ihnen ein Werkzeug, mit dem Sie Zeit sparen. "
+    "Was immer Sie nutzen, das Programm, das Sie verwenden, bleibt. Es ist neu. Sie ist schnell, unsere Suche. "
+    "Wir wollen Sie überzeugen. Wir investieren in Sie. Wer profitiert? Sie! Nur Sie nutzen Ihre Daten.",
+    "Sie sagen: Das geht nicht. Sie nutzen, was da ist. Alle fragen dich oder deinen Chef.",
+    "Wenn du nicht dein Passwort kennst, hilft dir die Liste. Wir fangen mit dir an.",
+    "Der Raum, aus dem Sie kommen, spielt keine Rolle. Ihre Unterlagen werden durch Sie und Ihr Team gepflegt. "
+    "Rufen Sie an, wir kommen auf Sie zu. Das entscheiden Sie. Ein Termin, das Angebot, das Ihnen passt."])
+def test_auftragstext_in_du_oder_sie_form_nennt_sie_nicht(text):
+    """Die Beschreibung eines Auftrags ist länger als ein Wunsch und spricht oft selbst jemanden an."""
+    assert not wunsch_nennt_anrede(text)
+
+
+@pytest.mark.parametrize("satz", ["Bitte die Zuschauer duzen.", "Sprich sie mit Du an.", "Ansprache: per Sie.",
+                                  "Schreib Du.", "Wir wollen Du.", "Eher du als Sie."])
+def test_auftragstext_mit_einem_satz_zur_anrede(satz):
+    assert wunsch_nennt_anrede(f"Das Video zeigt die neue Liste. Sie spart Zeit. {satz} Es geht um kleine Firmen.")
+
+
+def test_langer_unsinn_bleibt_schnell():
+    beginn = time.perf_counter()
+    for text in ("\n" * 20000, "bitte " * 8000, "du " * 8000, "sprich " * 2000):
+        wunsch_nennt_anrede(text)
+    assert time.perf_counter() - beginn < 5

@@ -76,31 +76,71 @@ def anrede_fehler(sprechtext: str, anrede: str) -> list[str]:
     return []
 
 
-_Z = "[\"„“”»«‚‘’']?"      # ein Anfuehrungszeichen um das Wort
-_W = rf"{_Z}\b(?:du|dich|dir|dein|sie|ihnen)\b{_Z}"
+# --- Wunsch des Betreibers ------------------------------------------------------------------------------------------
 # Grosszuegig: ein Treffer zu viel laesst nur eine Pruefung aus, einer zu wenig verwirft, was der Betreiber wollte.
-_WUNSCH = re.compile("|".join((
+# Gelesen wird aber auch die Beschreibung eines Auftrags: ein laengerer Text, der oft selbst in Du- oder Sie-Form
+# steht. Darum zaehlt ein blosses "du" oder "Sie" nur dort, wo es keine gewoehnliche Anrede sein kann. Vor einem
+# Satzende ist das nach einer Aufforderung wie "sag" oder "schreib" so; ein kleines "sie" ist dort die Szene oder Figur.
+
+_Z = "[\"„“”»«‚‘’']?"      # ein Anfuehrungszeichen um das Wort
+_DU_WORT, _SIE_WORT = rf"{_Z}\b(?:du|dich|dir|dein)\b{_Z}", rf"{_Z}\b(?:sie|ihnen)\b{_Z}"
+_DU_SIE, _DU_SIE_KLEIN = rf"{_Z}\b(?:du|(?-i:Sie))\b{_Z}", rf"{_Z}\b(?:du|sie)\b{_Z}"
+_BEGINN = r"(?:\A|[.!?:;,\n(–—])\W{0,4}"            # Beginn eines Satzes oder Satzteils
+_ENDE = r"(?=\s*(?:[^\w\s]|\Z))"                     # sein Ende
+_FUELL = r"(?:(?:bitte|überall|hier|lieber|eher|besser|gern|gerne|immer|nur|doch|einfach|durchgehend|das|ein)\s+)*"
+_NUTZEN = r"(?:verwenden|benutzen|nehmen|sagen|schreiben|lassen|beibehalten)"
+_GILT = r"(?:ist|bleibt|passt|wäre|geht|klingt|wirkt|reicht|soll)"
+
+
+def _beide(davor: str, mitte: str) -> tuple[str, str]:
+    """Du-Form und Sie-Form nebeneinander, in beiden Reihenfolgen."""
+    return tuple(rf"{davor}{a}{mitte}{b}" for a, b in ((_DU_WORT, _SIE_WORT), (_SIE_WORT, _DU_WORT)))
+
+
+_BENANNT = (                                          # "bitte duzen", "die Anrede ändern", "Du-Form", "„dir“ ist gut"
     r"\b(?:ge)?(?:duz|siez)(?:e|en|t|est|end|form)?\b",
     r"\banrede",
     r"\b(?:du|sie|ihr)[-‐‑–]?(?:form|ansprache)\b",
     r"(?:\A\W*|\b(?:in|der|die|bitte)\s+)(?:du|sie|ihr)\s+form\b",
-    rf"\b(?:per|beim|zum|vom|in|im|ins|mit|kein)\s+{_Z}(?:du|sie)\b",        # "mit Sie": sonst hiesse es "mit Ihnen"
-    r"\bmit\s+(?:euch|ihr|ihnen)\s+an(?:zu)?(?:sprechen|reden)\b",
-    rf"\bauf\s+{_Z}(?:du\b|sie\b{_Z}\s+(?:um|wechseln|ändern))",
-    # "du und nicht Sie", "lieber Sie als du", "Du bitte statt Sie"
-    rf"{_W}[\s,]+(?:bitte\s+)?(?:(?:und|aber)\s+)?(?:nicht|statt|anstatt|anstelle\s+von|als|oder|sondern)\s+{_W}",
-    # "Bitte überall Sie verwenden", "Das Du ist gewollt"
-    rf"(?:\A\W*|\b(?:bitte|überall|hier|das|lieber|immer|nur)\s+){_W}\s+"
-    r"(?:verwenden|benutzen|nehmen|sagen|lassen|beibehalten|ist|bleibt|passt)\b",
-    rf"\b(?:bitte|überall|hier|lieber|immer|nur)\s+{_W}\s+nutzen\b",      # nicht "das Bild, das Sie nutzen"
-    rf"\b(?:nutze|benutze|verwende|nimm)\s+(?:(?:bitte|überall|hier|lieber|das)\s+)*{_Z}(?:du|(?-i:Sie))\b",
-    r"\bstatt\s+(?:du|sie)\b\W+(?:\w+\W+)?(?:du|sie)\b",
     "[\"„“»‚‘'](?:du|dich|dir|deine?|sie|ihnen|ihre?|euch|euer)[\"“”«‘’']",
+)
+_NUR_DAS_WORT = (                                     # der ganze Wunsch ("lieber Du") oder ein Satzteil ("eher du")
     r"\A\W*(?:(?:bitte|lieber|besser|nur|immer|überall)\W+)*(?:du|sie)(?:\W+bitte)?\W*\Z",
-)), re.IGNORECASE)
+    rf"\b(?:bitte|lieber|eher|besser|überall|durchgehend)\s+{_DU_SIE}{_ENDE}",
+)
+_NACH_VERHAELTNISWORT = (                             # "per Sie", "bei Du bleiben", "zu Sie ändern"; sonst hiesse es
+    rf"\b(?:per|beim|bei|zum|zu|vom|von|im|ins|mit|kein)\s+{_Z}(?:du|sie)\b",      # "mit Ihnen", "zu dir"
+    rf"\b(?:in|ein|einem|eines)\s+{_Z}du\b",
+    rf"\bein(?:em|es)?\s+{_Z}(?-i:Sie)\b",
+    rf"\b(?:schreib|sprich|text|formulier)\w*\s+{_FUELL}in\s+{_DU_SIE}",             # nicht "Wir investieren in Sie"
+    rf"\bauf\s+{_Z}(?:du\b|sie\b{_Z}\s+(?:um|wechseln|ändern))",
+    r"\bmit\s+(?:euch|ihr|ihnen|dir)\s+an(?:zu)?(?:sprechen|reden)\b",
+    rf"\b(?:sprich|sprecht|rede|redet)\b[^.!?\n]*\bmit\s+{_Z}(?:euch|ihr|ihnen|dir)\b{_Z}\s+an\b{_ENDE}",
+)
+_GEGENUEBER = (                                       # "du und nicht Sie", "Sie durch du ersetzen", "statt Du bitte Sie"
+    *_beide("", r"[\s,]+(?:bitte\s+)?(?:(?:und|aber)\s+)?"
+                r"(?:nicht|kein|statt|anstatt|anstelle\s+von|als|oder|sondern|durch|gegen)\s+"),
+    *_beide(r"\bstatt\s+", r"\W+(?:\w+\W+)?"),
+)
+_MIT_VERB = (                                         # "Sag bitte Sie", "Wir wollen Du", "Du ist okay", "Bitte Sie sagen"
+    rf"\b(?:sage?|sagt|schreibe?|schreibt|benutze?|nutze?|verwende|nimm|nehmt|wähle?)\s+{_FUELL}{_DU_SIE}"
+    rf"(?:{_ENDE}|(?=\s+(?:statt|anstatt|und\s+nicht|überall|durchgehend|zum|zu\s+den)\b))",
+    rf"\b(?:wir|ich)\s+(?:wollen|will|möchten?|hätten?|nehmen?|bevorzugen?)\s+{_FUELL}{_DU_SIE}{_ENDE}",
+    rf"(?<!\bwie )(?<!\bals ){_Z}\bdu\b{_Z}\s+{_GILT}\b",
+    rf"(?<!, )\b(?:bitte|überall|hier|das|lieber)\s+{_DU_SIE_KLEIN}\s+{_GILT}\b",       # nicht ", das Sie passt"
+    rf"{_BEGINN}{_DU_SIE_KLEIN}\s+(?:ist|wäre)\s+(?:okay|ok|in\s+ordnung|gewollt|erlaubt|pflicht)\b",
+    rf"\b(?:bitte|überall|hier|lieber|eher|besser|nicht)\s+{_DU_SIE_KLEIN}\s+(?:{_NUTZEN}|nutzen)\b",
+    # ohne "nutzen" und nicht nach einem Komma: "das Bild, das Sie verwenden"
+    rf"(?<!, )\bdas\s+{_DU_SIE_KLEIN}\s+{_NUTZEN}\b",
+    # nur als ganzer Satz, nicht "was immer Sie sagen" oder "Sie sagen: Das geht nicht"
+    rf"{_BEGINN}(?:(?:immer|nur)\s+)?{_DU_SIE_KLEIN}\s+(?:{_NUTZEN}|nutzen)\s*(?:[.!]|\Z)",
+)
+_WUNSCH = re.compile("|".join(_BENANNT + _NUR_DAS_WORT + _NACH_VERHAELTNISWORT + _GEGENUEBER + _MIT_VERB),
+                     re.IGNORECASE)
 
 
 def wunsch_nennt_anrede(wunsch: str) -> bool:
-    """Sagt der Wunsch des Betreibers etwas zur Anrede ("bitte duzen", "per Sie", "Du-Form")? Dann geht er der Vorgabe
-    vor. Ein Wunsch, der selbst nur in Du- oder Sie-Form geschrieben ist ("mach du das kürzer"), zaehlt nicht."""
+    """Sagt der Betreiber etwas zur Anrede ("bitte duzen", "per Sie", "Sag Du")? Dann geht das der Vorgabe vor. Ein
+    Text, der selbst nur in Du- oder Sie-Form geschrieben ist ("mach du das kürzer"), zaehlt nicht, auch kein
+    laengerer wie die Beschreibung eines Auftrags."""
     return isinstance(wunsch, str) and bool(_WUNSCH.search(wunsch))
