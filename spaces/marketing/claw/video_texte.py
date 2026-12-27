@@ -15,7 +15,7 @@ import math
 import unicodedata
 import re
 
-from spaces.marketing.claw import video_slides
+from spaces.marketing.claw import video_anrede, video_slides
 from spaces.marketing.claw.video_kontext import Kontext
 from spaces.marketing.claw.video_saetze import saetze
 from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX, KURZ_SZENEN_MAX
@@ -746,11 +746,13 @@ def _vollbild_fehler(bild: object) -> list[str]:
 
 
 def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext: str = "",
-                  format: str | None = None, figur_gross: bool | None = None) -> list[str]:
+                  format: str | None = None, figur_gross: bool | None = None,
+                  anrede: str | None = None) -> list[str]:
     """Mechanische Pruefung einer Szene; leer = darf ans Text-Tor. Wirft bei keiner Form der Modellantwort.
     `format` und `figur_gross` (Nachbesserung 22.12.2026) gehen an video_slides.bild_pruefen: hochkant mit grosser
     Figur verlangt es kuerzere Stichpunkte. Ohne Angabe gelten das Format der Szene (video_slides.format_von) und
-    szene["erklaer"]["figur_gross"] (der Rahmen, mit dem gerendert wird); ohne beides bleibt alles wie bisher."""
+    szene["erklaer"]["figur_gross"] (der Rahmen, mit dem gerendert wird); ohne beides bleibt alles wie bisher.
+    `anrede` (du oder sie, aus der Video-Steuerung) prueft dazu die Anrede im Sprechtext; None prueft sie nicht."""
     if not isinstance(szene, dict):
         return ["Die Szene ist kein Objekt."]
     if format is None:
@@ -816,6 +818,9 @@ def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext:
     fehler += _vollbild_fehler(szene.get("bild"))
     # Regel 7 (N4): die Grenzen der API fuer Belege - sonst 422 beim Abgeben und kein sichtbarer Grund
     fehler += belege_grenzen(belege)
+    # Regel 8: die Anrede der Video-Vorgabe
+    if anrede is not None:
+        fehler += video_anrede.anrede_fehler(sprech, anrede)
     return fehler
 
 

@@ -33,9 +33,9 @@ from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from spaces.marketing.claw import (markenprofil, markenwissen, stil_werkbank, ton_dienst, video_bild, video_code,
-                                   video_figuren, video_kontext, video_setup, video_slides, video_steuerung,
-                                   video_texte, video_vorgabe)
+from spaces.marketing.claw import (markenprofil, markenwissen, stil_werkbank, ton_dienst, video_anrede, video_bild,
+                                   video_code, video_figuren, video_kontext, video_setup, video_slides,
+                                   video_steuerung, video_texte, video_vorgabe)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import konto_stimmen as konto_liste
 from spaces.marketing.workers import (kurzform_probe, lippen, video_rendern, video_stimme, video_takt,
@@ -1206,17 +1206,23 @@ def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: 
 
 
 def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str = "",
-              werk: dict | None = None, figur: dict | None = None) -> list[str]:
+              werk: dict | None = None, figur: dict | None = None, anrede: str | None = None) -> list[str]:
+    """Fehlersaetze einer Szene. `anrede` ist die der Video-Vorgaben (None = nicht pruefen); sie gilt nicht fuer einen
+    alten Text, zu dem nur das Bild neu ist, und nicht, wenn der Wunsch des Betreibers selbst die Anrede nennt."""
     if szene is None:
         return ["Die Szene fehlt in der Antwort oder ist nicht lesbar."]
     if zeile.get("rueckgabe_von") == "clip" and szene.get("aendert_text") is False:
         szene["sprechtext"] = str(zeile.get("sprechtext") or "")     # nur das Bild ist neu: der Text bleibt, wie er war
+        anrede = None
+    elif video_anrede.wunsch_nennt_anrede(zeile.get("wunsch")):
+        anrede = None
     # Code-Folien: die Zeilen kommen aus der Datei, nicht vom Modell (vor der Pruefung, damit die Form stimmt);
     # Bildschirm-Folien: das genannte Bild muss es in einem freigegebenen Bildordner geben (mit Schalter nur in den
     # Ordnern der Marke, _ordner_der_marke; sonst alle wie bisher)
     bild_ordner, code_ordner = _ordner_der_marke(werk)
     return (video_code.aufloesen(szene, code_ordner) + video_bild.aufloesen(szene, bild_ordner)
-            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept, *_format_und_figur(werk, zeile, szene, figur)))
+            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept, *_format_und_figur(werk, zeile, szene, figur),
+                                        anrede=anrede))
 
 
 def _format_und_figur(werk: dict | None, zeile: dict, szene: dict, figur: dict | None = None) -> tuple[str, bool]:
@@ -1276,17 +1282,19 @@ SAETZE_PROBLEM = {
     "quelle": "Szene {nr}: Quelle fehlt – bitte Material ergänzen.",
     "laenge": "Szene {nr}: Der Text passt nicht in die Länge – bitte Wunsch ergänzen.",
     "bild": "Szene {nr}: Die Bildschritte ließen sich nicht bauen – bitte Wunsch ergänzen.",
+    "anrede": "Szene {nr}: Die Anrede passt nicht zur Vorgabe – bitte Wunsch ergänzen.",
     "text": "Szene {nr} ließ sich nicht schreiben – bitte Wunsch ergänzen.",
 }
 # Vorne die Saetze mit festem Anfang (Grenzen der API, 422): sie nennen "Beleg"/"Quelle" und gingen sonst als
 # "Quelle fehlt" durch. Ein 422 ist neutral ("text"), sein API-Text geht nur an die Nachfrage.
 _ANFAENGE = (("viele", video_texte.GRENZE_VIELE), ("aussage", video_texte.GRENZE_AUSSAGE),
-             ("quellname", video_texte.GRENZE_QUELLE), ("text", ABGELEHNT))
+             ("quellname", video_texte.GRENZE_QUELLE), ("text", ABGELEHNT),
+             ("anrede", video_anrede.ANFANG))
 
 
 def _problem(fehler: list[str]) -> tuple[str, str]:
-    """(Art, Satz mit {nr}) nach der ersten Regel, die gescheitert ist: Grenzen und 422 vor Quelle vor Laenge vor
-    Bild."""
+    """(Art, Satz mit {nr}) nach der ersten Regel, die gescheitert ist: Grenzen und 422 vor Anrede vor Quelle vor
+    Laenge vor Bild."""
     for art, anfang in _ANFAENGE:
         if any(f.startswith(anfang) for f in fehler):
             return art, SAETZE_PROBLEM[art]
@@ -1346,9 +1354,11 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
         figur = _figur(c, werk)                            # dieselbe Figur wie spaeter der Render
+        v = _vorgaben(c, werk)
+        anrede = v.steuerung["anrede"] if v is not None else None
         for gruppe in gruppen:
             antworten = _szenen_fragen(c, werk, ktx, gruppe, None, ziel)
-            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk, figur)
+            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk, figur, anrede)
                          for z in gruppe}
             bestanden = {nr: antworten[nr] for nr, f in fehler_je.items() if not f}
             if bestanden:                                  # nur in der ersten Runde: Abwechslung und Laenge
@@ -1371,7 +1381,7 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
             antworten = _szenen_fragen(c, werk, ktx, [z for z, _ in stapel], {z["nr"]: f for z, f in stapel}, ziel)
             for zeile, _alt in stapel:
                 szene = antworten.get(zeile["nr"])
-                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk, figur)
+                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk, figur, anrede)
                 versuch: list[tuple[dict, list[str]]] = []
                 if not fehler:
                     abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, szene, versuch)

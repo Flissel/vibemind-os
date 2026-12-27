@@ -9,13 +9,13 @@ import logging
 
 import pytest
 
-from spaces.marketing.claw import stil_werkbank, stilprofil, video_texte
+from spaces.marketing.claw import stil_werkbank, stilprofil, video_anrede, video_texte
 from spaces.marketing.claw.markenprofil import Profil
 from spaces.marketing.claw.video_steuerung import BUENDEL, GRUNDSATZ
 from spaces.marketing.claw.video_vorgabe import AUFBAU_KONZEPT, BAUSTEINE, ZIELGRUPPE_MAX, aufbau, schreibvorgabe
 from spaces.marketing.workers import werkbank_arbeiter as wa
-from spaces.marketing.workers.tests.test_werkbank_arbeiter import (AID_B, GLIEDERUNG, F,  # noqa: F401
-                                                                    FakeApi, Fragen, _konzept, werk, zeile)
+from spaces.marketing.workers.tests.test_werkbank_arbeiter import (AID_B, BILD, GLIEDERUNG, SATZ, F,  # noqa: F401
+                                                                    FakeApi, Fragen, _konzept, szene_dict, werk, zeile)
 from spaces.marketing.workers.werkbank_arbeiter import Vorgaben, ein_durchlauf
 
 LOCKER = {**GRUNDSATZ, "ton": "locker"}
@@ -264,3 +264,79 @@ def test_stilprofil_haengt_hinter_der_vorgabe_und_weicht_ihr(tmp_path, monkeypat
     assert "Wir packen das an." in text and "Was wäre, wenn?" not in text
     ohne = wa._brief_mit_stil(_c(Marke()), {**_werk(), "mandant": "vibemind"})
     assert ohne == ALTER_SATZ + "\n\n" + stil_werkbank.schreibvorgabe("vibemind") and "Was wäre, wenn?" in ohne
+
+
+# --- Anrede als Pruefung der Szene ----------------------------------------------------------------------------------
+
+MIT_DU = SATZ + " Das hilft dir."
+MIT_SIE = SATZ + " So sparen Sie Zeit."
+SIE, DU = {"video_anrede": "sie"}, {"video_anrede": "du"}
+
+
+def _szene(F, text, marke, *, danach=None, aendert_text=True, werk_=None, **zeile_kw):
+    """(api, fragen) nach einem Durchlauf mit Szene 3: `text` in der ersten Antwort, `danach` in der Nachfrage."""
+    def szene(nr, nachricht):
+        nachfrage = "Deine letzte Antwort" in nachricht
+        return szene_dict(nr, sprechtext=danach if nachfrage and danach else text, aendert_text=aendert_text)
+    w = {**(werk_ or _werk()), "gliederung_stand": "text_ok", "gliederung": GLIEDERUNG,
+         "szenen": [zeile(3, **zeile_kw)]}
+    api, f = FakeApi([w]), Fragen(szene=szene)
+    ein_durchlauf(api, fragen=f, marken_profil=Marke(marke), **F)
+    return api, f
+
+
+@pytest.mark.parametrize("text,marke,wort", [(MIT_DU, SIE, "dir"), (MIT_SIE, DU, "Sie")])
+def test_falsche_anrede_eine_nachfrage_dann_hinweis_und_aufgabe(F, text, marke, wort):
+    api, f = _szene(F, text, marke)
+    assert len(f.nachrichten) == 2 and not api.rufe("szene_text")
+    nachfrage = f.nachrichten[1].split("# Deine letzte Antwort")[1]
+    assert f"Szene 3: {video_anrede.ANFANG}" in nachfrage and f"„{wort}“" in nachfrage
+    satz = "Szene 3: Die Anrede passt nicht zur Vorgabe – bitte Wunsch ergänzen."
+    assert [(h["key"], h["satz"]) for h in api.rufe("hinweis")] == [("anrede_s3_f0", satz)]
+    assert [a["grund"] for a in api.rufe("szene_aufgegeben")] == [satz]
+
+
+def test_nachfrage_behebt_die_anrede(F):
+    api, f = _szene(F, MIT_DU, SIE, danach=MIT_SIE)
+    assert len(f.nachrichten) == 2 and not api.rufe("hinweis")
+    assert [t["sprechtext"] for t in api.rufe("szene_text")] == [MIT_SIE]
+
+
+@pytest.mark.parametrize("text,marke", [(MIT_SIE, SIE), (MIT_DU, DU), (MIT_DU, {}), (MIT_SIE, {}),
+                                        (MIT_DU, {"video_buendel": "bisher"})])
+def test_passende_anrede_oder_keine_steuerung_ohne_nachfrage(F, text, marke):
+    api, f = _szene(F, text, marke)
+    assert len(f.nachrichten) == 1 and len(api.rufe("szene_text")) == 1
+
+
+def test_anrede_des_konzepts_schlaegt_die_der_marke(F):
+    api, f = _szene(F, MIT_DU, DU, werk_=_werk(dict(FORTBILDUNG)))
+    assert len(f.nachrichten) == 2 and api.rufe("hinweis")[0]["key"] == "anrede_s3_f0"
+
+
+def test_nur_das_bild_neu_prueft_den_alten_text_nicht(F):
+    alt = dict(wunsch="anderes Bild", rueckgabe_von="clip", sprechtext=MIT_DU, bild=BILD)
+    api, f = _szene(F, "ganz anders", SIE, aendert_text=False, **alt)
+    assert len(f.nachrichten) == 1 and len(api.rufe("szene_bild")) == 1 and not api.rufe("szene_text")
+
+
+def test_neuer_text_einer_zurueckgegebenen_szene_wird_geprueft(F):
+    alt = dict(wunsch="anderes Bild", sprechtext=MIT_DU, bild=BILD)
+    api, f = _szene(F, MIT_DU, SIE, rueckgabe_von="clip", **alt)
+    assert len(f.nachrichten) == 2 and api.rufe("hinweis")
+    api, f = _szene(F, MIT_DU, SIE, aendert_text=False, rueckgabe_von="text", **alt)
+    assert len(f.nachrichten) == 2 and api.rufe("hinweis")          # am Text-Tor geht der neue Text immer hinaus
+
+
+def test_wunsch_zur_anrede_geht_vor(F):
+    zurueck = dict(rueckgabe_von="text", sprechtext=MIT_SIE, bild=BILD)
+    api, f = _szene(F, MIT_DU, SIE, wunsch="bitte duzen", **zurueck)
+    assert len(f.nachrichten) == 1 and len(api.rufe("szene_text")) == 1
+    api, f = _szene(F, MIT_DU, SIE, wunsch="mach du das kürzer", **zurueck)
+    assert len(f.nachrichten) == 2 and not api.rufe("szene_text")
+
+
+def test_art_des_problems_ist_die_anrede():
+    fehler = [video_anrede.ANFANG + " Im Sprechtext steht „dir“."]
+    assert wa._problem(fehler)[0] == "anrede"
+    assert wa._problem([video_texte.GRENZE_VIELE + " 30", *fehler])[0] == "viele"
