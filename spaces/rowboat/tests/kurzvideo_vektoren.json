@@ -3775,6 +3775,357 @@
    ],
    "gueltig": false,
    "fehler_enthaelt": "Im Kurzvideo-Konzept fehlt \"version\"."
+  },
+  {
+   "name": "steuerung_gueltig",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "laie",
+      "ziel": "entscheiden",
+      "ton": "freundlich_sachlich",
+      "anrede": "sie",
+      "humor": "leicht",
+      "spannung": "mittel",
+      "erzaehlform": "erklaerung",
+      "belege": "unterlagen"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "steuerung_buendel_entscheider",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "praktiker",
+      "ziel": "entscheiden",
+      "ton": "nuechtern",
+      "anrede": "sie",
+      "humor": "keiner",
+      "spannung": "mittel",
+      "erzaehlform": "erklaerung",
+      "belege": "unterlagen"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "steuerung_buendel_jung_locker",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "laie",
+      "ziel": "neugier",
+      "ton": "locker",
+      "anrede": "du",
+      "humor": "deutlich",
+      "spannung": "aufregend",
+      "erzaehlform": "fallgeschichte",
+      "belege": "unterlagen"
+     }
+    ]
+   ],
+   "gueltig": true
+  },
+  {
+   "name": "steuerung_quelle_nennen",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "fachperson",
+      "ziel": "lernen",
+      "ton": "freundlich_sachlich",
+      "anrede": "sie",
+      "humor": "keiner",
+      "spannung": "ruhig",
+      "erzaehlform": "erklaerung",
+      "belege": "quelle_nennen"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung.belege\" fehlt oder ist ungültig (erlaubt: unterlagen).",
+   "saetze": 1
+  },
+  {
+   "name": "steuerung_null",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     null
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung\" muss ein Objekt sein.",
+   "saetze": 1
+  },
+  {
+   "name": "steuerung_text",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     "entscheider"
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung\" muss ein Objekt sein.",
+   "saetze": 1
+  },
+  {
+   "name": "steuerung_liste",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     [
+      {
+       "vorwissen": "laie",
+       "ziel": "entscheiden",
+       "ton": "freundlich_sachlich",
+       "anrede": "sie",
+       "humor": "leicht",
+       "spannung": "mittel",
+       "erzaehlform": "erklaerung",
+       "belege": "unterlagen"
+      }
+     ]
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung\" muss ein Objekt sein.",
+   "saetze": 1
+  },
+  {
+   "name": "steuerung_leer",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {}
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung.vorwissen\" fehlt oder ist ungültig (erlaubt: laie, praktiker, fachperson).",
+   "saetze": 8
+  },
+  {
+   "name": "steuerung_ton_fehlt",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "laie",
+      "ziel": "entscheiden",
+      "anrede": "sie",
+      "humor": "leicht",
+      "spannung": "mittel",
+      "erzaehlform": "erklaerung",
+      "belege": "unterlagen"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung.ton\" fehlt oder ist ungültig (erlaubt: locker, freundlich_sachlich, nuechtern).",
+   "saetze": 1
+  },
+  {
+   "name": "steuerung_anrede_gross",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "laie",
+      "ziel": "entscheiden",
+      "ton": "freundlich_sachlich",
+      "anrede": "Du",
+      "humor": "leicht",
+      "spannung": "mittel",
+      "erzaehlform": "erklaerung",
+      "belege": "unterlagen"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung.anrede\" fehlt oder ist ungültig (erlaubt: du, sie).",
+   "saetze": 1
+  },
+  {
+   "name": "steuerung_humor_wahr",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "laie",
+      "ziel": "entscheiden",
+      "ton": "freundlich_sachlich",
+      "anrede": "sie",
+      "humor": true,
+      "spannung": "mittel",
+      "erzaehlform": "erklaerung",
+      "belege": "unterlagen"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung.humor\" fehlt oder ist ungültig (erlaubt: keiner, leicht, deutlich).",
+   "saetze": 1
+  },
+  {
+   "name": "steuerung_ziel_liste",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "laie",
+      "ziel": [
+       "lernen"
+      ],
+      "ton": "freundlich_sachlich",
+      "anrede": "sie",
+      "humor": "leicht",
+      "spannung": "mittel",
+      "erzaehlform": "erklaerung",
+      "belege": "unterlagen"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung.ziel\" fehlt oder ist ungültig (erlaubt: neugier, entscheiden, lernen, handeln).",
+   "saetze": 1
+  },
+  {
+   "name": "steuerung_unbekannt",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "laie",
+      "ziel": "entscheiden",
+      "ton": "freundlich_sachlich",
+      "anrede": "sie",
+      "humor": "leicht",
+      "spannung": "mittel",
+      "erzaehlform": "erklaerung",
+      "belege": "unterlagen",
+      "tempo": "schnell"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung.tempo\" ist unbekannt.",
+   "saetze": 1
+  },
+  {
+   "name": "steuerung_unbekannt_zuerst",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     {
+      "vorwissen": "laie",
+      "ziel": "entscheiden",
+      "anrede": "sie",
+      "humor": "leicht",
+      "spannung": "mittel",
+      "erzaehlform": "erklaerung",
+      "belege": "unterlagen",
+      "tonfall": "locker",
+      "tempo": "schnell"
+     }
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung.tonfall\" ist unbekannt.",
+   "saetze": 2
+  },
+  {
+   "name": "steuerung_nach_auftrag",
+   "aenderung": [
+    [
+     "setze",
+     [
+      "auftrag"
+     ],
+     "XYZ"
+    ],
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     null
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"auftrag\" muss null",
+   "saetze": 2
+  },
+  {
+   "name": "steuerung_vor_abschnitte",
+   "aenderung": [
+    [
+     "entferne",
+     [
+      "abschnitte"
+     ]
+    ],
+    [
+     "setze",
+     [
+      "steuerung"
+     ],
+     null
+    ]
+   ],
+   "gueltig": false,
+   "fehler_enthaelt": "\"steuerung\" muss ein Objekt sein.",
+   "saetze": 2
   }
  ]
 }

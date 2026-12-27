@@ -8,8 +8,6 @@ import ast
 import copy
 import importlib.util
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -100,9 +98,12 @@ def test_vektoren_vollstaendig():
         # Abschlusspruefung: ein Satz je Feld, "bei" ueber Satzzeichen, Grenzfaelle
         "clips_und_motive_zu_viele", "bei_ueber_gedankenstrich", "motive_20", "clips_drei", "bei_60",
         "sagt_30_woerter", "felder_punkte_zwei", "felder_punkte_fuenf", "version_fehlt",
+        # Steuerung (27.12.2026): einziges freiwilliges Feld
+        "steuerung_gueltig", "steuerung_quelle_nennen", "steuerung_null", "steuerung_leer", "steuerung_unbekannt",
+        "steuerung_nach_auftrag", "steuerung_vor_abschnitte",
     ):
         assert muss in namen, muss
-    assert len(FAELLE) == 186
+    assert len(FAELLE) == 202
 
 
 def test_basis_zeigt_alle_bildarten_und_beide_quellen():
@@ -391,18 +392,3 @@ def test_quelle_ist_ascii_und_ohne_fremde_importe():
     doku = ast.get_docstring(baum)
     assert "byte" in doku.lower()
     assert {"lesen", "pruefen"} <= {n.name for n in baum.body if isinstance(n, ast.FunctionDef)}
-
-
-def test_konzept_lesen_unveraendert():
-    if shutil.which("git") is None:
-        pytest.skip("git fehlt")
-    wurzel = TESTS.parents[2]
-    vorhanden = subprocess.run(["git", "cat-file", "-e", "d379222e^{commit}"], cwd=wurzel,
-                               capture_output=True, check=False)
-    if vorhanden.returncode != 0:
-        pytest.skip("Commit d379222e fehlt")
-    pfad = (ORDNER / "konzept_lesen.py").relative_to(wurzel).as_posix()
-    lauf = subprocess.run(["git", "diff", "--quiet", "d379222e", "--", pfad], cwd=wurzel,
-                          capture_output=True, check=False)
-    assert lauf.returncode == 0, lauf.stderr
-

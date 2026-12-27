@@ -1,0 +1,683 @@
+{
+ "_hinweis": "Gemeinsame Pruefvektoren fuer das Feld steuerung im Videokonzept (konzept_lesen._video_fehler hier, checkVideoKonzept im Fork, dazu Sales). Massgeblich ist diese Datei; jede Kopie ist gleich. Je Fall: basis (gueltig, ohne steuerung), dann die Felder aus setze (freiwillig) oben in video setzen, dann steuerung (fehlt der Schluessel im Fall, bleibt er auch in video weg; null heisst null). fehler sind ALLE Saetze in genau dieser Reihenfolge; leer heisst gueltig.",
+ "basis": {
+  "thema": "KI im Alltag",
+  "zielgruppe": "Handwerker",
+  "minuten": 4,
+  "hook": "Was wäre, wenn?",
+  "kernaussage": "KI spart Zeit.",
+  "stufen": [
+   {
+    "name": "Einstieg",
+    "szenen": [
+     {
+      "kurz": "Szene 1",
+      "bildart": "slide"
+     },
+     {
+      "kurz": "Szene 2",
+      "bildart": "slide"
+     },
+     {
+      "kurz": "Szene 3",
+      "bildart": "slide"
+     },
+     {
+      "kurz": "Szene 4",
+      "bildart": "slide"
+     },
+     {
+      "kurz": "Szene 5",
+      "bildart": "slide"
+     },
+     {
+      "kurz": "Szene 6",
+      "bildart": "slide"
+     },
+     {
+      "kurz": "Szene 7",
+      "bildart": "slide"
+     },
+     {
+      "kurz": "Szene 8",
+      "bildart": "slide"
+     }
+    ]
+   }
+  ],
+  "abschluss": "Probier es aus.",
+  "auftrag": null
+ },
+ "faelle": [
+  {
+   "name": "fehlt",
+   "fehler": []
+  },
+  {
+   "name": "null",
+   "steuerung": null,
+   "fehler": [
+    "\"steuerung\" muss ein Objekt sein."
+   ]
+  },
+  {
+   "name": "text",
+   "steuerung": "fortbildung",
+   "fehler": [
+    "\"steuerung\" muss ein Objekt sein."
+   ]
+  },
+  {
+   "name": "leerer_text",
+   "steuerung": "",
+   "fehler": [
+    "\"steuerung\" muss ein Objekt sein."
+   ]
+  },
+  {
+   "name": "zahl",
+   "steuerung": 1,
+   "fehler": [
+    "\"steuerung\" muss ein Objekt sein."
+   ]
+  },
+  {
+   "name": "wahr",
+   "steuerung": true,
+   "fehler": [
+    "\"steuerung\" muss ein Objekt sein."
+   ]
+  },
+  {
+   "name": "falsch",
+   "steuerung": false,
+   "fehler": [
+    "\"steuerung\" muss ein Objekt sein."
+   ]
+  },
+  {
+   "name": "liste",
+   "steuerung": [],
+   "fehler": [
+    "\"steuerung\" muss ein Objekt sein."
+   ]
+  },
+  {
+   "name": "liste_mit_objekt",
+   "steuerung": [
+    {
+     "vorwissen": "laie",
+     "ziel": "entscheiden",
+     "ton": "freundlich_sachlich",
+     "anrede": "sie",
+     "humor": "leicht",
+     "spannung": "mittel",
+     "erzaehlform": "erklaerung",
+     "belege": "unterlagen"
+    }
+   ],
+   "fehler": [
+    "\"steuerung\" muss ein Objekt sein."
+   ]
+  },
+  {
+   "name": "leer",
+   "steuerung": {},
+   "fehler": [
+    "\"steuerung.vorwissen\" fehlt oder ist ungültig (erlaubt: laie, praktiker, fachperson).",
+    "\"steuerung.ziel\" fehlt oder ist ungültig (erlaubt: neugier, entscheiden, lernen, handeln).",
+    "\"steuerung.ton\" fehlt oder ist ungültig (erlaubt: locker, freundlich_sachlich, nuechtern).",
+    "\"steuerung.anrede\" fehlt oder ist ungültig (erlaubt: du, sie).",
+    "\"steuerung.humor\" fehlt oder ist ungültig (erlaubt: keiner, leicht, deutlich).",
+    "\"steuerung.spannung\" fehlt oder ist ungültig (erlaubt: ruhig, mittel, aufregend).",
+    "\"steuerung.erzaehlform\" fehlt oder ist ungültig (erlaubt: erklaerung, fallgeschichte, frage_antwort, schritt_fuer_schritt).",
+    "\"steuerung.belege\" fehlt oder ist ungültig (erlaubt: unterlagen, quelle_nennen)."
+   ]
+  },
+  {
+   "name": "grundsatz",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": []
+  },
+  {
+   "name": "buendel_fortbildung",
+   "steuerung": {
+    "vorwissen": "fachperson",
+    "ziel": "lernen",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "keiner",
+    "spannung": "ruhig",
+    "erzaehlform": "erklaerung",
+    "belege": "quelle_nennen"
+   },
+   "fehler": []
+  },
+  {
+   "name": "buendel_entscheider",
+   "steuerung": {
+    "vorwissen": "praktiker",
+    "ziel": "entscheiden",
+    "ton": "nuechtern",
+    "anrede": "sie",
+    "humor": "keiner",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": []
+  },
+  {
+   "name": "buendel_jung_locker",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "neugier",
+    "ton": "locker",
+    "anrede": "du",
+    "humor": "deutlich",
+    "spannung": "aufregend",
+    "erzaehlform": "fallgeschichte",
+    "belege": "unterlagen"
+   },
+   "fehler": []
+  },
+  {
+   "name": "vorwissen_fehlt",
+   "steuerung": {
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.vorwissen\" fehlt oder ist ungültig (erlaubt: laie, praktiker, fachperson)."
+   ]
+  },
+  {
+   "name": "ziel_fehlt",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.ziel\" fehlt oder ist ungültig (erlaubt: neugier, entscheiden, lernen, handeln)."
+   ]
+  },
+  {
+   "name": "ton_fehlt",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.ton\" fehlt oder ist ungültig (erlaubt: locker, freundlich_sachlich, nuechtern)."
+   ]
+  },
+  {
+   "name": "anrede_fehlt",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.anrede\" fehlt oder ist ungültig (erlaubt: du, sie)."
+   ]
+  },
+  {
+   "name": "humor_fehlt",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.humor\" fehlt oder ist ungültig (erlaubt: keiner, leicht, deutlich)."
+   ]
+  },
+  {
+   "name": "spannung_fehlt",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.spannung\" fehlt oder ist ungültig (erlaubt: ruhig, mittel, aufregend)."
+   ]
+  },
+  {
+   "name": "erzaehlform_fehlt",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.erzaehlform\" fehlt oder ist ungültig (erlaubt: erklaerung, fallgeschichte, frage_antwort, schritt_fuer_schritt)."
+   ]
+  },
+  {
+   "name": "belege_fehlt",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung"
+   },
+   "fehler": [
+    "\"steuerung.belege\" fehlt oder ist ungültig (erlaubt: unterlagen, quelle_nennen)."
+   ]
+  },
+  {
+   "name": "vorwissen_falscher_wert",
+   "steuerung": {
+    "vorwissen": "experte",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.vorwissen\" fehlt oder ist ungültig (erlaubt: laie, praktiker, fachperson)."
+   ]
+  },
+  {
+   "name": "ziel_falscher_wert",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "verkaufen",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.ziel\" fehlt oder ist ungültig (erlaubt: neugier, entscheiden, lernen, handeln)."
+   ]
+  },
+  {
+   "name": "ton_falscher_wert",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "ruhig",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.ton\" fehlt oder ist ungültig (erlaubt: locker, freundlich_sachlich, nuechtern)."
+   ]
+  },
+  {
+   "name": "anrede_falscher_wert",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "Du",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.anrede\" fehlt oder ist ungültig (erlaubt: du, sie)."
+   ]
+  },
+  {
+   "name": "humor_falscher_wert",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.humor\" fehlt oder ist ungültig (erlaubt: keiner, leicht, deutlich)."
+   ]
+  },
+  {
+   "name": "spannung_falscher_wert",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": " mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.spannung\" fehlt oder ist ungültig (erlaubt: ruhig, mittel, aufregend)."
+   ]
+  },
+  {
+   "name": "erzaehlform_falscher_wert",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "constructor",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.erzaehlform\" fehlt oder ist ungültig (erlaubt: erklaerung, fallgeschichte, frage_antwort, schritt_fuer_schritt)."
+   ]
+  },
+  {
+   "name": "belege_falscher_wert",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "quellen"
+   },
+   "fehler": [
+    "\"steuerung.belege\" fehlt oder ist ungültig (erlaubt: unterlagen, quelle_nennen)."
+   ]
+  },
+  {
+   "name": "vorwissen_zahl",
+   "steuerung": {
+    "vorwissen": 1,
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.vorwissen\" fehlt oder ist ungültig (erlaubt: laie, praktiker, fachperson)."
+   ]
+  },
+  {
+   "name": "ziel_liste",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": [
+     "lernen"
+    ],
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.ziel\" fehlt oder ist ungültig (erlaubt: neugier, entscheiden, lernen, handeln)."
+   ]
+  },
+  {
+   "name": "ton_wahr",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": true,
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.ton\" fehlt oder ist ungültig (erlaubt: locker, freundlich_sachlich, nuechtern)."
+   ]
+  },
+  {
+   "name": "anrede_null",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": null,
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.anrede\" fehlt oder ist ungültig (erlaubt: du, sie)."
+   ]
+  },
+  {
+   "name": "humor_zahl",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": 0,
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.humor\" fehlt oder ist ungültig (erlaubt: keiner, leicht, deutlich)."
+   ]
+  },
+  {
+   "name": "spannung_liste",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": [
+     "mittel"
+    ],
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.spannung\" fehlt oder ist ungültig (erlaubt: ruhig, mittel, aufregend)."
+   ]
+  },
+  {
+   "name": "erzaehlform_wahr",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": true,
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "\"steuerung.erzaehlform\" fehlt oder ist ungültig (erlaubt: erklaerung, fallgeschichte, frage_antwort, schritt_fuer_schritt)."
+   ]
+  },
+  {
+   "name": "belege_objekt",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": {
+     "unterlagen": true
+    }
+   },
+   "fehler": [
+    "\"steuerung.belege\" fehlt oder ist ungültig (erlaubt: unterlagen, quelle_nennen)."
+   ]
+  },
+  {
+   "name": "zwei_fehler_in_schluessel_reihenfolge",
+   "steuerung": {
+    "belege": "x",
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung"
+   },
+   "fehler": [
+    "\"steuerung.ton\" fehlt oder ist ungültig (erlaubt: locker, freundlich_sachlich, nuechtern).",
+    "\"steuerung.belege\" fehlt oder ist ungültig (erlaubt: unterlagen, quelle_nennen)."
+   ]
+  },
+  {
+   "name": "andere_reihenfolge_der_schluessel",
+   "steuerung": {
+    "belege": "unterlagen",
+    "erzaehlform": "erklaerung",
+    "spannung": "mittel",
+    "humor": "leicht",
+    "anrede": "sie",
+    "ton": "freundlich_sachlich",
+    "ziel": "entscheiden",
+    "vorwissen": "laie"
+   },
+   "fehler": []
+  },
+  {
+   "name": "zusaetzlicher_schluessel",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen",
+    "tempo": "schnell"
+   },
+   "fehler": []
+  },
+  {
+   "name": "zusaetzlicher_schluessel_ersetzt_keinen",
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "anrede": "sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen",
+    "tonfall": "locker"
+   },
+   "fehler": [
+    "\"steuerung.ton\" fehlt oder ist ungültig (erlaubt: locker, freundlich_sachlich, nuechtern)."
+   ]
+  },
+  {
+   "name": "zwischen_firma_und_stufen",
+   "setze": {
+    "firma": 7,
+    "stufen": null
+   },
+   "steuerung": {
+    "vorwissen": "laie",
+    "ziel": "entscheiden",
+    "ton": "freundlich_sachlich",
+    "anrede": "Sie",
+    "humor": "leicht",
+    "spannung": "mittel",
+    "erzaehlform": "erklaerung",
+    "belege": "unterlagen"
+   },
+   "fehler": [
+    "Die Firma muss ein Text sein.",
+    "\"steuerung.anrede\" fehlt oder ist ungültig (erlaubt: du, sie).",
+    "Die Stufen fehlen oder sind keine Liste."
+   ]
+  },
+  {
+   "name": "kein_objekt_zwischen_firma_und_stufen",
+   "setze": {
+    "firma": 7,
+    "stufen": null
+   },
+   "steuerung": null,
+   "fehler": [
+    "Die Firma muss ein Text sein.",
+    "\"steuerung\" muss ein Objekt sein.",
+    "Die Stufen fehlen oder sind keine Liste."
+   ]
+  },
+  {
+   "name": "fehlt_zwischen_firma_und_stufen",
+   "setze": {
+    "firma": 7,
+    "stufen": null
+   },
+   "fehler": [
+    "Die Firma muss ein Text sein.",
+    "Die Stufen fehlen oder sind keine Liste."
+   ]
+  }
+ ]
+}

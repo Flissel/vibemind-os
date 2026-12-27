@@ -560,7 +560,8 @@ MCP-Server `rowboat-auftraege` (Streamable HTTP, `http://127.0.0.1:8156/mcp`, da
 Werkzeug, `video_auftrag_aus_konzept(pfad, marke=None)`: Er liest ein Videokonzept `knowledge/Konzepte/**/*.html`
 (höchstens 1 MB, nie unter `knowledge/Kanal/`) selbst aus dem nur lesend eingehängten Wissensordner, prüft den
 Datenblock wie die App (`auftraege/konzept_lesen.py`, Nachbau von `readKonzept`/`checkVideoKonzept`, gemessen an
-den 236 Fällen in `tests/konzept_vektoren.json`) und legt in Sales eine **vorbereitete Übergabe** an
+den 236 Fällen in `tests/konzept_vektoren.json`, das Feld `steuerung` an `tests/steuerung_vektoren.json`)
+und legt in Sales eine **vorbereitete Übergabe** an
 (`POST /api/auftraege/video`, `SALES_UI_URL`, Vorgabe `http://127.0.0.1:8791`). Quelle: `auftraege/`, Konzept-Fläche
 Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md`, Aufgaben 5 und 10).
 
@@ -581,6 +582,10 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
   an Sales. Bei `angelegt` reicht der Dienst `marke` aus der Antwort von Sales durch (z. B. `vibemind`; fehlt bei
   einem älteren Sales) und ergänzt `hinweis`, wenn das Konzept eine andere Marke nennt („Das Konzept nennt
   die Marke … Das Video geht an die aktive Marke markeb.").
+- **Steuerung (freiwillig):** Das Videokonzept darf unter `video` das Objekt `steuerung` tragen: acht Vorgaben für Ton
+  und Aufbau (`vorwissen`, `ziel`, `ton`, `anrede`, `humor`, `spannung`, `erzaehlform`, `belege`; erlaubte Werte in
+  `konzept_lesen.STEUERUNG_WERTE`). Fehlt es, bleibt der Rumpf an Sales wie bisher. Ist es da, müssen alle acht gültig
+  sein, sonst lehnt der Dienst das Konzept mit einem Satz ab; an Sales gehen genau diese acht als `konzept.steuerung`.
 - **Was zum Modell zurückgeht, ist geprüft:** nur `status`, `auftrag` bzw. `vorgang` (genau 8 Kleinbuchstaben-Hex),
   `marke` und `hinweis` (s. o.) und `link` (http(s), höchstens 300 Zeichen, nur druckbares ASCII, ohne Zugangsdaten; bei `angelegt` und 409 muss
   er, ist `MARKETING_ANZEIGE_URL` gesetzt, genau auf deren Ursprung zeigen, sonst fällt er weg; bei `vorbereitet`

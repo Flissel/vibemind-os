@@ -327,7 +327,8 @@ def rumpf_bauen(video: dict, pfad: str, marke: str | None = None) -> dict:
     """Rumpf von ``POST /api/auftraege/video``: nur bekannte Felder. Getrimmt wird wie in der App
     (``konzept_lesen.js_trim`` = ``String.prototype.trim``): ``beschreibung`` = trim(kernaussage) + Leerzeile +
     trim(abschluss). Mit ``marke`` (aktive Marke der App, schon geprueft) sind ``konzept.firma`` und
-    ``konzept.marke`` diese Marke, egal was das Konzept nennt; ohne bleibt der Rumpf byte-gleich wie vor Welle 1c."""
+    ``konzept.marke`` diese Marke, egal was das Konzept nennt; ohne bleibt der Rumpf byte-gleich wie vor Welle 1c.
+    ``konzept.steuerung`` gibt es nur, wenn das Konzept sie traegt, dann mit genau ihren acht Schluesseln."""
     trim = konzept_lesen.js_trim
     datei = pfad.rsplit("/", 1)[-1]
     konzept: dict[str, Any] = {
@@ -339,6 +340,8 @@ def rumpf_bauen(video: dict, pfad: str, marke: str | None = None) -> dict:
                    for s in video["stufen"]],
         "abschluss": video["abschluss"], "auftrag": video["auftrag"],
     }
+    if "steuerung" in video:
+        konzept["steuerung"] = {s: video["steuerung"][s] for s, _ in konzept_lesen.STEUERUNG_WERTE}
     if marke is not None:
         konzept["firma"] = marke
         # Eigenes Feld: Sales liest seine Freigabeliste nur fuer eine Marke, die dieser Dienst gesetzt hat, nie fuer

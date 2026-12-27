@@ -1,8 +1,9 @@
 """Datenblock eines Kurzvideo-Konzepts (Reel) lesen und pruefen.
 
-Stand: 2026-12-23, Version 2 des Konzepts (woertlicher Sprechtext, Folien mit woertlichen Feldern, Wortzahl passend
+Stand: 2026-12-27, Version 2 des Konzepts (woertlicher Sprechtext, Folien mit woertlichen Feldern, Wortzahl passend
 zur Laenge, bis zu drei Bilder je Abschnitt mit Wortanker). Ein Konzept der Version 1 bekommt genau einen Satz und
-wird nicht weiter geprueft.
+wird nicht weiter geprueft. Einziges freiwilliges Feld ist ``steuerung`` (acht Vorgaben fuer Ton und Aufbau, Werte wie
+im Videokonzept; bei ``belege`` nur ``unterlagen``, weil ein Kurzvideo keine Quellen zeigt).
 
 Eine Konzeptseite traegt im Datenblock ``rowboat-konzept`` neben ``"art": "konzept"`` und ``bezuege`` das Objekt
 ``kurzvideo``. Dieses Modul holt es aus der Seite und prueft es gegen feste Grenzen. Massstab sind die Pruefvektoren
@@ -20,17 +21,20 @@ Oeffentlich:
 - ``lesen(html, kl) -> (kurzvideo | None, satz | None)``: ``(kurzvideo, None)``, ``(None, satz)`` bei unbrauchbarem
   Block, ``(None, None)``, wenn die Seite keinen Datenblock hat. Das Objekt ist ungeprueft.
 - ``pruefen(objekt) -> list[str]``: alle Fehlersaetze in fester Reihenfolge, leer heisst gueltig; wirft nie. Je Feld
-  der obersten Ebene hoechstens ein Satz (mit dem Feldnamen in doppelten Anfuehrungszeichen), je Abschnitt hoechstens
-  einer (beginnt mit ``Abschnitt <n>: ``). Mindestlaengen zaehlen die Zeichen ohne Leerraum an den Raendern
-  (``str.strip``), Hoechstlaengen den rohen Text samt Leerraum (auch die Summe aus Hook, Kernaussage und Abschluss).
+  der obersten Ebene hoechstens ein Satz (mit dem Feldnamen in doppelten Anfuehrungszeichen), nur bei ``steuerung``
+  einer je Schluessel, und je Abschnitt hoechstens einer (beginnt mit ``Abschnitt <n>: ``).
+  Mindestlaengen zaehlen die Zeichen ohne Leerraum an den Raendern (``str.strip``), Hoechstlaengen den rohen Text samt
+  Leerraum (auch die Summe aus Hook, Kernaussage und Abschluss).
   Woerter zaehlen nach ``str.split()``; Anfang und Ende von ``sagt`` gelten nach ``str.strip``.
   Ganzzahlige Gleitwerte (``60.0``) gelten als ganze Zahl: so kommt JSON in Python an, wenn es nicht ueber ``kl`` geht.
+- ``steuerung_fehler(roh) -> list[str]``: die Saetze zum Wert von ``steuerung`` (Teil von ``pruefen``), gleich denen in
+  ``konzept_lesen``; ein unbekannter Schluessel ist hier ein Fehler.
 - ``bildfolge(abschnitt) -> list[int] | str``: das Startwort (ab 0, nach ``sagt.split()``) je Bild eines Abschnitts,
   erstes immer 0, streng steigend, Laenge ``1 + len(weitere)``; oder ein Fehlersatz ohne Praefix. Vorbedingung:
   ``sagt`` ist Text, ``weitere`` fehlt oder ist eine Liste von Objekten; dann wirft sie nie. Die Werkbank legt damit
   die Bildwechsel auf die Woerter; ``pruefen`` nimmt ihren Fehlersatz als Satz des Abschnitts.
 - Die Grenzen als Konstanten (``VERSION`` bis ``FELD_MAX``, dazu ``MOTIVE_MAX``, ``WEITERE_MAX``,
-  ``WEITERE_BILDER`` und ``BEI_MAX``); die Folienfelder stehen hier, nicht im Folienbau.
+  ``WEITERE_BILDER``, ``BEI_MAX`` und ``STEUERUNG_WERTE``); die Folienfelder stehen hier, nicht im Folienbau.
 """
 from __future__ import annotations
 
@@ -72,6 +76,17 @@ FOLIEN_FELDER = {
 }
 FELD_MAX = {"zeile": ZEILE_MAX, "unterzeile": ZEILE_MAX, "zahl": ZAHL_MAX, "einheit": ZEILE_MAX,
             "erklaerung": PUNKT_MAX, "zitat": PUNKT_MAX, "von": ZEILE_MAX, "ueberschrift": ZEILE_MAX}
+# wie konzept_lesen.STEUERUNG_WERTE, nur "belege" ohne "quelle_nennen"
+STEUERUNG_WERTE = (
+    ("vorwissen", ("laie", "praktiker", "fachperson")),
+    ("ziel", ("neugier", "entscheiden", "lernen", "handeln")),
+    ("ton", ("locker", "freundlich_sachlich", "nuechtern")),
+    ("anrede", ("du", "sie")),
+    ("humor", ("keiner", "leicht", "deutlich")),
+    ("spannung", ("ruhig", "mittel", "aufregend")),
+    ("erzaehlform", ("erklaerung", "fallgeschichte", "frage_antwort", "schritt_fuer_schritt")),
+    ("belege", ("unterlagen",)),
+)
 
 _ALTE_VERSION = 1
 _SAGT_ANFANG = '"\u201e\u201c\u00bb\u00ab\'\u2018(['
@@ -79,7 +94,7 @@ _SAGT_SCHLUSS = '"\u201c\u201d\u201e\u2019\')\u00bb\u00ab'
 _SAGT_ENDE = (".", "!", "?")
 
 _FELDER = ("version", "thema", "zielgruppe", "bauanleitung", "sekunden", "hook", "kernaussage", "abschluss",
-           "auftrag", "abschnitte")
+           "auftrag", "abschnitte", "steuerung")
 _ERLAUBT = {
     "avatar": ("sagt", "bild", "schlagwort", "unterzeile", "weitere"),
     "bild": ("sagt", "bild", "schlagwort", "unterzeile", "datei", "motiv", "weitere"),
@@ -492,6 +507,24 @@ def _feld(v: dict, k: str, ok, satz: str, f: list[str]) -> bool:
     return True
 
 
+def steuerung_fehler(roh: object) -> list[str]:
+    """Alle Saetze zum Wert von ``steuerung``: der erste unbekannte Schluessel, dann je Schluessel hoechstens einer in
+    der Reihenfolge von ``STEUERUNG_WERTE``."""
+    if not isinstance(roh, dict):
+        return ['"steuerung" muss ein Objekt sein.']
+    f: list[str] = []
+    namen = [schluessel for schluessel, _ in STEUERUNG_WERTE]
+    for k in roh:
+        if k not in namen:
+            f.append(f'"steuerung.{k}" ist unbekannt.')
+            break
+    for schluessel, werte in STEUERUNG_WERTE:
+        wert = roh.get(schluessel)
+        if not isinstance(wert, str) or wert not in werte:
+            f.append(f'"steuerung.{schluessel}" fehlt oder ist ung\u00fcltig (erlaubt: {", ".join(werte)}).')
+    return f
+
+
 def pruefen(objekt: object) -> list[str]:
     """Alle Fehlersaetze zum Objekt ``kurzvideo`` in fester Reihenfolge; leer heisst gueltig."""
     if not isinstance(objekt, dict):
@@ -509,6 +542,8 @@ def pruefen(objekt: object) -> list[str]:
         f.append(f'"hook", "kernaussage" und "abschluss" d\u00fcrfen zusammen h\u00f6chstens {KOPF_MAX} '
                  'Zeichen lang sein; "abschluss" bitte k\u00fcrzen.')
     _feld(v, "auftrag", _auftrag_ok, '"auftrag" muss null oder genau 8 Zeichen aus 0-9 und a-f sein.', f)
+    if "steuerung" in v:
+        f.extend(steuerung_fehler(v["steuerung"]))
     if _hat_nul(v):
         f.append("Ein Text im Kurzvideo-Konzept enth\u00e4lt das Zeichen U+0000 oder ein einzelnes Surrogat "
                  "(U+D800 bis U+DFFF).")
