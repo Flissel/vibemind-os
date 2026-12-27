@@ -27,8 +27,8 @@ RUNTIME = ROWBOAT / "rowboat" / "apps" / "x" / "packages" / "core" / "src" / "ru
 WORKER = WURZEL / "spaces" / "marketing" / "workers"
 
 WERKZEUGE = ["file-readText", "file-writeText", "file-editText", "file-mkdir", "file-list", "file-grep", "file-glob"]
-UEBERSCHRIFTEN = ["## Wann", "## Ablauf", "## Harte Regeln", "## Datenblock", "## Bildart wählen", "## Vorlage",
-                  "## Ändern", "## Übergabe", "## Vor dem Abschluss"]
+UEBERSCHRIFTEN = ["## Wann", "## Ablauf", "## Harte Regeln", "## Datenblock", "## Steuerung", "## Bildart wählen",
+                  "## Vorlage", "## Ändern", "## Übergabe", "## Vor dem Abschluss"]
 BLOCK = '<script type="application/json" id="rowboat-konzept">'
 
 
@@ -41,6 +41,7 @@ def _laden(name: str, datei: Path):
 
 kl = _laden("auftraege_konzept_lesen_fuer_skill", AUFTRAEGE / "konzept_lesen.py")
 kv = _laden("auftraege_kurzvideo_lesen_fuer_skill", AUFTRAEGE / "kurzvideo_lesen.py")
+vs = _laden("video_steuerung_fuer_skill", WURZEL / "spaces" / "marketing" / "claw" / "video_steuerung.py")
 
 _HTML_BLOCK = re.compile(r"```html\n(.*?)```", re.S)
 
@@ -94,8 +95,11 @@ def test_werkzeuge_gibt_es_im_fork():
 
 def test_laenge():
     # Version 2 beschreibt mehr Form (Wortlaut, weitere Bilder, Folienfelder), darum 24000 statt 19200; der Lader
-    # selbst kennt keine Grenze. Nicht weiter anheben, sondern kuerzen.
-    assert len(_text()) <= 24000
+    # selbst kennt keine Grenze. Die Steuerung (27.12.2026) hat ihr eigenes Mass, der Rest bleibt darunter.
+    # Nicht weiter anheben, sondern kuerzen.
+    steuerung = len(_abschnitt("## Steuerung"))
+    assert steuerung <= 6200
+    assert len(_text()) - steuerung <= 25500
 
 
 def test_ueberschriften_in_reihenfolge():
@@ -541,6 +545,142 @@ def test_fusszeile_zaehlt_eigene_clips_extra(tmp_path):
     seiten = _seiten(tmp_path, faelle)
     for name, (_, fuss) in erwartet.items():
         assert seiten[name]["fuss"] == fuss, name
+
+
+# --- Steuerung: acht Vorgaben fuer Ton und Aufbau ------------------------------------------------------------
+
+STEUERUNG_NAMEN = {
+    "vorwissen": ("Vorwissen", {"laie": "Laie", "praktiker": "Praktiker", "fachperson": "Fachperson"}),
+    "ziel": ("Ziel", {"neugier": "Neugier", "entscheiden": "Entscheiden", "lernen": "Lernen", "handeln": "Handeln"}),
+    "ton": ("Ton", {"locker": "locker", "freundlich_sachlich": "freundlich-sachlich", "nuechtern": "nüchtern"}),
+    "anrede": ("Anrede", {"du": "du", "sie": "Sie"}),
+    "humor": ("Humor", {"keiner": "keiner", "leicht": "leicht", "deutlich": "deutlich"}),
+    "spannung": ("Spannung", {"ruhig": "ruhig", "mittel": "mittel", "aufregend": "aufregend"}),
+    "erzaehlform": ("Erzählform", {"erklaerung": "Erklärung", "fallgeschichte": "Fallgeschichte",
+                                   "frage_antwort": "Frage und Antwort",
+                                   "schritt_fuer_schritt": "Schritt für Schritt"}),
+    "belege": ("Belege", {"unterlagen": "aus den Unterlagen"}),
+}
+
+
+def _steuerung_text() -> str:
+    return " ".join(_abschnitt("## Steuerung").split())
+
+
+def _grundsatz() -> dict:
+    """Die Steuerung im JSON-Beispiel des Abschnitts."""
+    (block,) = re.findall(r"```json\n(.*?)```", _abschnitt("## Steuerung"), re.S)
+    return json.loads("{" + block + "}")["steuerung"]
+
+
+def test_steuerung_hat_je_wert_genau_einen_baustein():
+    teil = _abschnitt("## Steuerung")
+    gefunden = []
+    for zeile in teil.splitlines():
+        feld = re.match(r"^\*\*`(\w+)`\*\*", zeile)
+        wert = re.match(r"^- `(\w+)`: \S", zeile)
+        if feld:
+            gefunden.append((feld.group(1), []))
+        elif wert and gefunden:          # davor stehen die Buendel
+            gefunden[-1][1].append(wert.group(1))
+    # genau die Werte des Pruefprogramms, in seiner Reihenfolge; bei "belege" also nur "unterlagen"
+    assert [(k, tuple(w)) for k, w in gefunden] == list(kv.STEUERUNG_WERTE)
+
+
+def test_steuerung_beispiel_ist_der_grundsatz_und_gueltig():
+    grundsatz = _grundsatz()
+    assert kv.steuerung_fehler(grundsatz) == []
+    assert list(grundsatz) == list(vs.SCHLUESSEL) and grundsatz == vs.GRUNDSATZ
+
+
+def test_steuerung_nennt_die_buendel():
+    teil = _steuerung_text()
+    ohne_belege = [s for s in vs.SCHLUESSEL if s != "belege"]
+    for name, werte in vs.BUENDEL.items():
+        if werte:
+            assert f"`{name}`: {', '.join(werte[s] for s in ohne_belege)}" in teil, name
+    assert "`belege` ist im Kurzvideo immer `unterlagen`, auch wenn bei der Marke `quelle_nennen` steht" in teil
+
+
+def test_steuerung_wann_sie_geschrieben_wird():
+    teil = _steuerung_text()
+    for satz in ("`knowledge/companys/<Firma>/Marke.md`", "`video_buendel`", "`video_<schluessel>`",
+                 "eigene Wert, sonst der des Bündels, sonst der Grundsatz",
+                 "„Marke steht auf Sie und nüchtern, für diese Zielgruppe schlage ich du und leichten Humor vor.“",
+                 "nur `video_buendel: bisher`", "alle acht", "lass den Schlüssel weg, auch in einer Hintergrundaufgabe",
+                 "deutschen Namen"):
+        assert satz in teil, satz
+
+
+def test_steuerung_loest_widersprueche_auf():
+    teil = _steuerung_text()
+    for satz in ("vor `Ton` und `Aufbau` der Bauanleitung", "Ein Wunsch des Betreibers geht den Bausteinen vor",
+                 "Einen nächsten Schritt am Ende gibt es nur bei `handeln`"):
+        assert satz in teil, satz
+    # Ein Reel braucht immer einen Einstieg, der haelt: "ruhig" nimmt nur die Lautstaerke, nicht den Hook.
+    ruhig = next(z for z in _abschnitt("## Steuerung").splitlines() if z.startswith("- `ruhig`:"))
+    assert "Der Hook bleibt" in ruhig
+
+
+def test_steuerung_ist_der_einzige_freiwillige_schluessel():
+    regel = " ".join(_abschnitt("## Datenblock").split())
+    assert "Alle Schlüssel von `kurzvideo` müssen da sein, nur `steuerung` ist freiwillig" in regel
+    schluss = " ".join(_abschnitt("## Vor dem Abschluss").split())
+    assert "`steuerung`" in schluss and "alle acht" in schluss
+    # Das Beispiel bleibt ohne: es wird uebernommen und wuerde sonst jede Marke umstellen.
+    assert "steuerung" not in _beispiel()["kurzvideo"]
+    daten = _beispiel()["kurzvideo"]
+    daten["steuerung"] = _grundsatz()
+    assert kv.pruefen(daten) == []
+
+
+def _steuerung_zeilen(seite: dict) -> list[str] | None:
+    """Die Eintraege des Blocks "Steuerung" im Kopf oder None, wenn es ihn nicht gibt."""
+    kinder = seite["kopf"]["kinder"]
+    stelle = next((i for i, k in enumerate(kinder) if k["tag"] == "h2" and k["text"] == "Steuerung"), None)
+    return None if stelle is None else [k["text"] for k in kinder[stelle + 1]["kinder"]]
+
+
+def _seite_mit_steuerung(tmp_path, steuerung) -> dict:
+    return _seiten(tmp_path, {"s": _mit(lambda v: v.update(steuerung=steuerung))})["s"]
+
+
+def test_vorlage_kennt_jeden_erlaubten_wert(tmp_path):
+    assert {k: tuple(w) for k, (_, w) in STEUERUNG_NAMEN.items()} == dict(kv.STEUERUNG_WERTE)
+    faelle, erwartet = {}, {}
+    for feld, werte in kv.STEUERUNG_WERTE:
+        for wert in werte:
+            steuerung = {**_grundsatz(), feld: wert}
+            faelle[f"{feld}.{wert}"] = _mit(lambda v, s=steuerung: v.update(steuerung=s))
+            erwartet[f"{feld}.{wert}"] = [f"{name}: {namen[steuerung[k]]}"
+                                          for k, (name, namen) in STEUERUNG_NAMEN.items()]
+    seiten = _seiten(tmp_path, faelle)
+    for fall, zeilen in erwartet.items():
+        assert _steuerung_zeilen(seiten[fall]) == zeilen, fall
+
+
+def test_vorlage_ohne_steuerung_bleibt_wie_sie_war(tmp_path):
+    seiten = _seiten(tmp_path, {"ohne": _mit(lambda v: None),
+                                "mit": _mit(lambda v: v.update(steuerung=_grundsatz()))})
+    ohne, mit = seiten["ohne"], seiten["mit"]
+    assert _steuerung_zeilen(ohne) is None and "Steuerung" not in json.dumps(ohne, ensure_ascii=False)
+    # Der Block steht am Ende des Kopfs; alles andere ist gleich.
+    assert [k["text"] for k in mit["kopf"]["kinder"][-2:]] == ["Steuerung", ""]
+    del mit["kopf"]["kinder"][-2:]
+    assert mit == ohne
+
+
+@pytest.mark.parametrize("steuerung", [None, "x", 3, [], {}, ["ton"], {"ton": None}, {"ton": 3}, {"fremd": "x"}],
+                         ids=repr)
+def test_vorlage_laesst_unbrauchbare_steuerung_weg(tmp_path, steuerung):
+    seite = _seite_mit_steuerung(tmp_path, steuerung)
+    assert _steuerung_zeilen(seite) is None and "warnung" not in json.dumps(seite)
+
+
+def test_vorlage_zeigt_unbekannten_wert_als_text(tmp_path):
+    seite = _seite_mit_steuerung(tmp_path, {**_grundsatz(), "ton": "<b>lustig</b>", "ziel": "constructor"})
+    zeilen = _steuerung_zeilen(seite)
+    assert "Ton: <b>lustig</b>" in zeilen and "Ziel: constructor" in zeilen and len(zeilen) == 8
 
 
 def test_uebergabe_gibt_es_noch_nicht():
