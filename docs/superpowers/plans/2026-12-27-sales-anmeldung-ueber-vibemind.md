@@ -48,6 +48,8 @@ Alle auf dem Zweig `cc/sales-vibemind-anmeldung`:
 - Conventional Commits mit der Zeile `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`; nur genannte Dateien stagen; kein Push, kein Merge, kein Ausrollen.
 - pytest mit `--basetemp` auf C:, nie mit `--env-file`; am PC `127.0.0.1` statt `localhost`; schwere Läufe einzeln.
 - Datenbank-Tests laufen nur gegen eine Wegwerf-Postgres mit dem Aufbau aus `.github/workflows/tests.yml`, nie gegen `sales_test` der echten Datenbank.
+- Docker Desktop am PC startet nur der Betreiber, auch nicht über WSL oder die Kommandozeile. Läuft Docker, vor dem Container den freien Speicher der Docker-VM messen (mindestens 2,5 GB) und der Koordination Bescheid geben. Läuft es bis zum Ende nicht, stehen die Datenbank-Tests im Bericht ausdrücklich als „nicht geprüft“.
+- Alles, was ohne Datenbank prüfbar ist, wird ohne sie geprüft: `SALES_DB_URL` zeigt dann auf einen geschlossenen Port am eigenen Rechner, die Datenbankzugriffe sind im Test ersetzt.
 
 ## Rollen
 
@@ -160,6 +162,7 @@ Feste Texte (Titel / Text):
 - Create: `db/zugang-konto.sql`, `db/zugang-konto-zurueck.sql`
 - Create: `sales-mcp/vibemind_benutzer.py`, `sales-mcp/benutzer_verbinden.py`
 - Modify: `.github/workflows/tests.yml` (Skript zweimal auf `sales_test`, wie `video-uebergabe.sql`)
+- Create: `scripts/testdb-wegwerf.ps1` (Wegwerf-Postgres `pgvector/pgvector:pg16` ohne veröffentlichten Port, Aufbau wie in `tests.yml`, genannte Testdateien, Abbau auch nach Fehlern; bricht unter 2,5 GB freiem Speicher und ohne laufendes Docker ab, startet Docker nie)
 - Test: `sales-mcp/tests/test_vibemind_benutzer.py`
 
 **Interfaces:**
@@ -200,7 +203,7 @@ def test_verbinden_loest_die_automatische_zeile_ab(): ...
 def test_rueckweg_und_wieder_hin(): ...          # zurueck.sql, dann zugang-konto.sql: Tabelle wieder wie vorher
 ```
 
-- [ ] **Step 3: Rot sehen,** im Test-Image gegen die Wegwerf-Postgres.
+- [ ] **Step 3: Rot sehen,** `test_rollen` ohne Datenbank; die übrigen mit `scripts/testdb-wegwerf.ps1`, sobald Docker läuft. Bis dahin wird der Code geschrieben, die Aufgabe bleibt aber offen.
 - [ ] **Step 4: Bauen.** Neue Zeile mit `insert … on conflict do nothing`, danach nach `zugang_konto` lesen. Gespeichert wird immer Rolle `lesen`; die wirksame Rolle rechnet `rolle_fuer` bei jeder Anfrage. Text von `KeinBenutzer`: Titel „Benutzer nicht zugeordnet“, Text „Zu deiner Anmeldung passt hier kein Benutzer. Das ordnet der Betreiber zu.“ `benutzer_verbinden.py <name> <kennung>` und `benutzer_verbinden.py --loesen <name>` nach dem Muster von `benutzer_anlegen.py`.
 - [ ] **Step 5: Grün sehen,** dazu `tests/test_login.py`.
 - [ ] **Step 6: Commit** `feat(anmeldung): Benutzer mit dem VibeMind-Konto verknuepfen`
@@ -217,7 +220,7 @@ def test_rueckweg_und_wieder_hin(): ...          # zurueck.sql, dann zugang-kont
 - Consumes: `Anmeldung.pruefen`, `KOPF_HINWEIS`, `benutzer_fuer`, `KeinBenutzer`.
 - Produces: `ui.VIBEMIND_ANMELDUNG: Anmeldung` (beim Import aus `os.environ`, in Tests ersetzbar); `ui._WIRT_ERLAUBT` und `ui._UEBER_VIBEMIND` als `ContextVar[bool]` mit Vorgabe `True` und `False`; Hinweis-Antworten mit Kopf `X-VibeMind-Hinweis: 1`.
 
-- [ ] **Step 1: Rote Tests** mit `TestClient(ui.app)`, `HOST_OK`, Fixture `scharf` und einer gefälschten `Anmeldung`.
+- [ ] **Step 1: Rote Tests** mit `HOST_OK`, Fixture `scharf` und einer gefälschten `Anmeldung`. Ohne Datenbank: `AnmeldeWache` um eine kleine Probe-App, die Name und Rolle zurückgibt, `benutzer_fuer` und `_benutzer_lesen` ersetzt. Nur Tests, die echte Seiten oder Entwürfe brauchen (`test_admin_gibt_frei_mit_seinem_namen`, `test_mitglied_sieht_und_aendert_nicht`), kommen in `test_vibemind_seiten.py` und laufen gegen die Wegwerf-Postgres.
 
 ```python
 def test_aus_alles_wie_heute(): ...             # mit beiden Koepfen: GET / -> 303 /login
@@ -241,7 +244,7 @@ def test_ohne_ui_secret(): ...                  # UI_SESSION_SECRET leer, scharf
 
 - [ ] **Step 2: Rot sehen.**
 - [ ] **Step 3: Bauen.** In `AnmeldeWache` nach den Ausnahmen für die Dienstwege, Schrift und Bild und vor `/login` und dem Cookie: `await run_in_threadpool(VIBEMIND_ANMELDUNG.pruefen, …)`. `person` setzt `benutzer_name` und `benutzer_rolle` und läuft durch dieselben Prüfungen für Pfad und Nur-Lesen wie eine eigene Sitzung. `eigene` geht den heutigen Weg. `abgelehnt` und `KeinBenutzer` ergeben eine schlichte Seite ohne Menü und Zähler. `_pfad_erlaubt` lehnt die drei Wirt-Seiten ab, wenn `_WIRT_ERLAUBT` falsch ist.
-- [ ] **Step 4: Grün sehen,** dann die ganze Suite im Test-Image, Zahlen gegen einen Lauf der Basis `01de32b` in eigenem Arbeitsbaum.
+- [ ] **Step 4: Grün sehen,** dann, sobald Docker läuft, die ganze Suite im Test-Image, Zahlen gegen einen Lauf der Basis `01de32b` in eigenem Arbeitsbaum.
 - [ ] **Step 5: Commit** `feat(ui): Anmeldung aus der App annehmen, eigene Anmeldung bleibt`
 
 ---
