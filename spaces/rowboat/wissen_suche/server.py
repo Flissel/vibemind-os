@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -76,6 +77,8 @@ class Einstellungen:
     aufnahme_parallel: int = 4
     # Datei mit gesperrten Namen (liegt nicht im Repo). Ohne sie startet der Dienst mit Aufnahme nicht.
     sperrliste_datei: str = ""
+    # Zweiter Anschluss, der NUR ``erinnern`` traegt (fuer fremde Agenten). 0 = aus.
+    erinnern_port: int = 0
 
 
 _ENV = {"wissen_ordner": "WISSEN_ORDNER", "index_datei": "WISSEN_INDEX", "ollama_url": "OLLAMA_URL",
@@ -87,7 +90,8 @@ _ENV = {"wissen_ordner": "WISSEN_ORDNER", "index_datei": "WISSEN_INDEX", "ollama
         "faeden": "MODELL_FAEDEN", "erinnern_ordner": "ERINNERN_ORDNER",
         "hindsight_url": "HINDSIGHT_URL", "hindsight_bank": "HINDSIGHT_BANK", "fakten_anzahl": "FAKTEN_ANZAHL",
         "aufnahme_abstand_s": "AUFNAHME_ABSTAND_S", "aufnahme_hoechstens": "AUFNAHME_HOECHSTENS",
-        "aufnahme_parallel": "AUFNAHME_PARALLEL", "sperrliste_datei": "SPERRLISTE_DATEI"}
+        "aufnahme_parallel": "AUFNAHME_PARALLEL", "sperrliste_datei": "SPERRLISTE_DATEI",
+        "erinnern_port": "ERINNERN_PORT"}
 
 
 def einstellungen_laden(env: Mapping[str, str]) -> Einstellungen:
@@ -180,18 +184,63 @@ def baue_server(e: Einstellungen, einbetter: Einbetter | None = None,
         if not (wurzel / ordner).is_dir():
             log.warning("erinnern: freigegebener Ordner %s fehlt unter %s (Schreibweise?)", ordner, wurzel)
     if freigegeben:
-        @mcp.tool(name="erinnern", description=ERINNERN_BESCHREIBUNG)
-        async def _erinnern(frage: str, anzahl: int = 3, bereich: str = "") -> str:
-            ergebnis = await anyio.to_thread.run_sync(lambda: erinnern(
-                frage, anzahl, index, wurzel, einbetter, nachsortierer, freigegeben, bereich,
-                kandidaten=e.sortier_kandidaten, gedaechtnis=gedaechtnis, fakten_anzahl=e.fakten_anzahl))
-            return json.dumps(ergebnis, ensure_ascii=False)
+        _erinnern_anmelden(mcp, e, einbetter, index, nachsortierer, gedaechtnis, freigegeben)
+    _gesund_anmelden(mcp)
+    return mcp
 
+
+def _erinnern_anmelden(mcp: FastMCP, e: Einstellungen, einbetter: Einbetter, index: WissensIndex,
+                       nachsortierer: Nachsortierer | None, gedaechtnis: Gedaechtnis | None,
+                       freigegeben: tuple[str, ...]) -> None:
+    wurzel = Path(e.wissen_ordner)
+
+    @mcp.tool(name="erinnern", description=ERINNERN_BESCHREIBUNG)
+    async def _erinnern(frage: str, anzahl: int = 3, bereich: str = "") -> str:
+        ergebnis = await anyio.to_thread.run_sync(lambda: erinnern(
+            frage, anzahl, index, wurzel, einbetter, nachsortierer, freigegeben, bereich,
+            kandidaten=e.sortier_kandidaten, gedaechtnis=gedaechtnis, fakten_anzahl=e.fakten_anzahl))
+        return json.dumps(ergebnis, ensure_ascii=False)
+
+
+def _gesund_anmelden(mcp: FastMCP) -> None:
     @mcp.custom_route("/gesund", methods=["GET"])
     async def _gesund(_: Request) -> JSONResponse:
         return JSONResponse({"ok": True})
 
+
+def baue_erinnern_server(e: Einstellungen, einbetter: Einbetter, index: WissensIndex,
+                         nachsortierer: Nachsortierer | None = None,
+                         gedaechtnis: Gedaechtnis | None = None) -> FastMCP | None:
+    """Zweiter Anschluss mit genau einem Werkzeug, ``erinnern``; ``None``, wenn ``ERINNERN_PORT`` fehlt.
+
+    Fuer Agenten ausserhalb von Rowboat: am ersten Anschluss haengt auch ``wissen_suchen``, das ohne
+    Freigabe-Filter durch alle Notizen sucht. Dieser hier teilt Index und Modelle mit dem ersten und
+    liefert nur aus den freigegebenen Ordnern. Ohne Freigabe oder mit dem Port des ersten Anschlusses
+    endet der Start.
+    """
+    if not e.erinnern_port:
+        return None
+    freigegeben = ordner_liste(e.erinnern_ordner)
+    if not freigegeben:
+        raise ValueError("ERINNERN_PORT ist gesetzt, aber ERINNERN_ORDNER ist leer: es gaebe nichts zu liefern")
+    if e.erinnern_port == e.port:
+        raise ValueError("ERINNERN_PORT muss ein anderer Port sein als WISSEN_PORT")
+    mcp = FastMCP("erinnern", host=HOST, port=e.erinnern_port, stateless_http=True, json_response=True,
+                  streamable_http_path="/mcp")
+    _erinnern_anmelden(mcp, e, einbetter, index, nachsortierer, gedaechtnis, freigegeben)
+    _gesund_anmelden(mcp)
     return mcp
+
+
+def _im_faden_bedienen(mcp: FastMCP) -> None:
+    """Bedient einen weiteren Anschluss in einem eigenen Faden. Scheitert er, bleibt er zu und es steht im Log."""
+    def lauf() -> None:
+        try:
+            mcp.run(transport="streamable-http")
+        except BaseException:  # noqa: BLE001 - auch SystemExit von uvicorn (Port belegt) gehoert ins Log
+            log.exception("Anschluss %s:%d ist NICHT erreichbar", HOST, mcp.settings.port)
+
+    threading.Thread(target=lauf, name="wissen-erinnern-anschluss", daemon=True).start()
 
 
 def main() -> None:
@@ -212,6 +261,10 @@ def main() -> None:
              ", ".join(ordner_liste(e.erinnern_ordner)) or "aus", "an" if gedaechtnis else "aus",
              f"alle {e.aufnahme_abstand_s} s" if aufnahme else "aus", HOST, e.port)
     mcp = baue_server(e, einbetter, index=index, nachsortierer=nachsortierer, gedaechtnis=gedaechtnis)
+    zweiter = baue_erinnern_server(e, einbetter, index, nachsortierer, gedaechtnis)
+    if zweiter is not None:
+        log.info("rowboat-wissen: zweiter Anschluss nur fuer erinnern auf %s:%d/mcp", HOST, e.erinnern_port)
+        _im_faden_bedienen(zweiter)
     Indexer(index, Path(e.wissen_ordner), einbetter, intervall_s=e.intervall_s).start()
     if aufnahme is not None:
         aufnahme.start()

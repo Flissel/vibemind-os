@@ -276,3 +276,114 @@ services:
       timeout: 5s
       start_period: 20s
       retries: 3
+
+  # Abo-Zugang NUR fuer das Gedaechtnis: derselbe Bau-Kontext wie rowboat-shim, aber eigener Abbild-Name (ein Neubau
+  # tauscht nichts unter dem laufenden rowboat-shim), eigener Port 8192, eigener Budget-Name rowboat-gedaechtnis
+  # (200 Aufrufe am Tag, config/agent_budget.yaml), festes Modell (jeder Aufruf laeuft mit Haiku, egal was der
+  # Aufrufer verlangt) und ohne die eingebauten Werkzeuge der CLI. Teilt Token-Datei und Zaehl-Ordner mit rowboat-shim; gezaehlt wird je Budget-Name.
+  # Profil "gedaechtnis": ein "docker compose up -d" fuer den ganzen Stapel startet den Dienst nicht. Start nur mit
+  # "docker compose --profile gedaechtnis up -d rowboat-gedaechtnis-shim rowboat-gedaechtnis".
+  rowboat-gedaechtnis-shim:
+    profiles: ["gedaechtnis"]
+    build: ./shim
+    image: rowboat-gedaechtnis-shim:local
+    network_mode: host
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: "1.0"
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    env_file: ./claude-token
+    environment:
+      VIBEMIND_AGENT: rowboat-gedaechtnis
+      VIBEMIND_BUDGET_DIR: /budget
+      SHIM_NUR_MODELL: claude-code-haiku
+      # Hindsight schickt Notiztext mit. Die CLI laeuft darum ohne ihre eingebauten Werkzeuge: keine Shell, kein
+      # Lesen oder Schreiben von Dateien in diesem Container, der den Abo-Token traegt.
+      SHIM_OHNE_WERKZEUGE: "1"
+    command: ["python3", "/opt/shim/rowboat_shim_huelle.py", "--host", "127.0.0.1", "--port", "8192", "--timeout", "300"]
+    volumes:
+      - type: bind
+        source: ./budget
+        target: /budget
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8192/v1/models', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  # Gedaechtnis: Hindsight 1.4.1 (Open Source) zieht aus freigegebenen Notizen kurze Fakten, die rowboat-wissen im
+  # Werkzeug erinnern mitliefert. Nur auf 127.0.0.1:8190 (Hindsight hat keine Anmeldung); die eingebaute Datenbank
+  # lauscht auf 127.0.0.1:8191 und liegt in ./gedaechtnis-daten. Der Dienst sieht den Wissensordner NIE: Notizen
+  # bekommt er einzeln von rowboat-wissen, erst nach der Datenschutz-Pruefung. Das Sprachmodell erreicht er nur ueber
+  # rowboat-gedaechtnis-shim (Haiku, eigener Deckel); die zwei Hilfsmodelle sind Dateien in ./wissen-modelle.
+  # Kein Token, kein Schluessel in diesem Container. Jeder andere Weg ins Netz endet am toten Port 9.
+  # Hindsight verdichtet Fakten im Hintergrund und ruft dafuer das Sprachmodell auch ohne Auftrag auf (README).
+  # Profil "gedaechtnis" wie oben. Fehlt ./gedaechtnis-daten oder ./wissen-modelle, legt compose den Container nicht an.
+  rowboat-gedaechtnis:
+    profiles: ["gedaechtnis"]
+    build: ./gedaechtnis
+    image: rowboat-gedaechtnis:local
+    network_mode: host
+    restart: unless-stopped
+    mem_limit: 1536m
+    cpus: "2.0"
+    pids_limit: 256
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      rowboat-gedaechtnis-shim:
+        condition: service_healthy
+    environment:
+      HINDSIGHT_API_HOST: 127.0.0.1
+      HINDSIGHT_API_PORT: "8190"
+      HINDSIGHT_API_DATABASE_URL: "pg0://vibemind:8191?data_dir=/daten/pgdata"
+      HINDSIGHT_API_LLM_PROVIDER: openai
+      HINDSIGHT_API_LLM_BASE_URL: http://127.0.0.1:8192/v1
+      HINDSIGHT_API_LLM_MODEL: claude-code-haiku
+      # Platzhalter: der Zugang auf 8192 prueft keinen Schluessel, die Anmeldung liegt allein in dessen Token-Datei.
+      HINDSIGHT_API_LLM_API_KEY: lokal-kein-schluessel
+      HINDSIGHT_API_LLM_MAX_CONCURRENT: "2"
+      # Fester Arbeiter-Name. Ohne ihn nimmt Hindsight den Rechnernamen (im Host-Netz den des Mini-PC) und
+      # holt nach einem Namenswechsel liegen gebliebene Aufgaben nie nach.
+      HINDSIGHT_API_WORKER_ID: rowboat-gedaechtnis
+      HINDSIGHT_API_EMBEDDINGS_PROVIDER: onnx
+      HINDSIGHT_API_EMBEDDINGS_ONNX_MODEL_PATH: /modelle/e5/model_qint8_avx512_vnni.onnx
+      HINDSIGHT_API_EMBEDDINGS_ONNX_TOKENIZER_NAME_OR_PATH: /modelle/e5
+      HINDSIGHT_API_EMBEDDINGS_ONNX_DIMENSIONS: "384"
+      HINDSIGHT_API_RERANKER_PROVIDER: onnx
+      HINDSIGHT_API_RERANKER_ONNX_MODEL_PATH: /modelle/sortierer/model.onnx
+      HINDSIGHT_API_RERANKER_ONNX_TOKENIZER_NAME_OR_PATH: /modelle/sortierer
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      LITELLM_TELEMETRY: "False"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      OTEL_SDK_DISABLED: "true"
+      DO_NOT_TRACK: "1"
+      HTTPS_PROXY: http://127.0.0.1:9
+      HTTP_PROXY: http://127.0.0.1:9
+      NO_PROXY: 127.0.0.1,localhost
+    volumes:
+      - type: bind
+        source: ./gedaechtnis-daten
+        target: /daten
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./wissen-modelle
+        target: /modelle
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:8190/health', timeout=4).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 120s
+      retries: 3

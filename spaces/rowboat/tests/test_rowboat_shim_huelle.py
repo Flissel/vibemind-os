@@ -448,3 +448,83 @@ def test_echtes_werkzeugmodul_reicht_bild_weiter(echter_shim):
         _gegen_echten_shim(shim, aufrufe, werkzeuge.render_messages_with_tools)
     finally:
         sys.modules.pop(name, None)
+
+
+# -- Festes Modell (Zugang des Gedaechtnisses: nur Haiku) --------------------------------------
+
+def test_festes_modell_ersetzt_die_wahl_des_aufrufers():
+    shim = FalscherShim()
+    shim._MODEL_ALIASES = {"claude-code-haiku": "haiku", "claude-code-opus": "opus"}
+    huelle.modell_festlegen(shim, "claude-code-haiku")
+    shim.run_claude(model="claude-code-opus", transcript="x")
+    shim.run_claude(transcript="y")                       # ohne Angabe waehlte die CLI das Modell des Kontos
+    assert [a["model"] for a in shim.aufrufe] == ["claude-code-haiku", "claude-code-haiku"]
+
+
+def test_festes_modell_muss_der_shim_kennen():
+    shim = FalscherShim()
+    shim._MODEL_ALIASES = {"claude-code-haiku": "haiku"}
+    with pytest.raises(SystemExit, match="SHIM_NUR_MODELL"):
+        huelle.modell_festlegen(shim, "haiku")           # kein Name des Shims: sonst liefe das Modell des Kontos
+
+
+def test_festes_modell_liegt_unter_dem_budget():
+    shim, budget = FalscherShim(), FalschesBudget(erlaubt=False)
+    shim._MODEL_ALIASES = {"claude-code-haiku": "haiku"}
+    huelle.umhuellen(shim, budget, "rowboat-gedaechtnis")
+    huelle.modell_festlegen(shim, "claude-code-haiku")
+    with pytest.raises(ShimError, match="tagesgrenze"):
+        shim.run_claude(model="claude-code-opus")
+    assert shim.aufrufe == []
+
+
+def test_festes_modell_aus_umgebung():
+    assert huelle.modell_aus_umgebung({}) == ""
+    assert huelle.modell_aus_umgebung({"SHIM_NUR_MODELL": " claude-code-haiku\r"}) == "claude-code-haiku"
+
+
+# -- Ohne eingebaute Werkzeuge (Zugang des Gedaechtnisses: reine Textantwort) -------------------
+
+class ShimMitSchalter:
+    ShimError = ShimError
+    _MODEL_ALIASES = {"claude-code-haiku": "haiku"}
+
+    def __init__(self) -> None:
+        self.aufrufe: list[dict] = []
+
+        def run_claude(*, transcript: str = "", model=None, disable_builtin_tools: bool = False):
+            self.aufrufe.append({"model": model, "disable_builtin_tools": disable_builtin_tools})
+            return "antwort"
+
+        self.run_claude = run_claude
+
+
+def test_ohne_werkzeuge_gilt_fuer_jeden_aufruf():
+    shim = ShimMitSchalter()
+    huelle.umhuellen(shim, FalschesBudget(), "rowboat-gedaechtnis")
+    huelle.werkzeuge_abschalten(shim)
+    shim.run_claude(transcript="x")
+    shim.run_claude(transcript="y", disable_builtin_tools=False)      # der Aufrufer kann es nicht zuruecknehmen
+    assert [a["disable_builtin_tools"] for a in shim.aufrufe] == [True, True]
+
+
+def test_ohne_werkzeuge_braucht_einen_shim_der_den_schalter_kennt():
+    with pytest.raises(SystemExit, match="SHIM_OHNE_WERKZEUGE"):
+        huelle.werkzeuge_abschalten(FalscherShim())     # sonst liefe die CLI still MIT ihren Werkzeugen
+
+
+def test_ohne_werkzeuge_aus_umgebung():
+    assert huelle.ohne_werkzeuge({}) is False
+    assert huelle.ohne_werkzeuge({"SHIM_OHNE_WERKZEUGE": " 1\r"}) is True
+    assert huelle.ohne_werkzeuge({"SHIM_OHNE_WERKZEUGE": "0"}) is False
+
+
+def test_zugang_des_gedaechtnisses_ruft_die_cli_mit_haiku_und_ohne_werkzeuge(echter_shim):
+    shim, aufrufe = echter_shim
+    huelle.umhuellen(shim, FalschesBudget(), "rowboat-gedaechtnis")
+    huelle.modell_festlegen(shim, "claude-code-haiku")
+    huelle.werkzeuge_abschalten(shim)
+    assert shim.run_claude(system_prompt="S", transcript="Notiztext", model="claude-code-opus", timeout=5) == ERGEBNIS
+    argv, _ = aufrufe[-1]
+    assert paar_folgt(argv, "--model", "haiku")
+    assert paar_folgt(argv, "--tools", "")               # keine Shell, kein Lesen, kein Schreiben in der CLI

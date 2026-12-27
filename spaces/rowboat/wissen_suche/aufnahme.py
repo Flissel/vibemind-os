@@ -15,7 +15,8 @@ Rowboat-Notizen bleiben die Quelle: Buch und Gedaechtnis lassen sich jederzeit n
 
 Von Hand: ``python -m wissen_suche.aufnahme --einmal`` (eine Runde), ``--aufraeumen`` (eine Runde, die auch
 sehr viele Notizen auf einmal loescht) oder ``--liste`` (gesperrte Notizen). Nicht neben einer laufenden
-Runde des Dienstes starten: beide naehmen dieselben Notizen auf.
+Runde des Dienstes starten: beide naehmen dieselben Notizen auf. ``--trocken`` zaehlt nur, was die
+Pruefung sperrte: ohne Gedaechtnis, ohne Buch, ohne Aufruf eines Sprachmodells.
 """
 from __future__ import annotations
 
@@ -236,6 +237,32 @@ def aufnahme_runde(wurzel: Path, ordner: tuple[str, ...], buch: AufnahmeBuch, ge
     return erg
 
 
+def trockenlauf(wurzel: Path, ordner: tuple[str, ...], sperrwoerter: frozenset[str],
+                max_zeichen: int = MAX_ZEICHEN) -> dict:
+    """Was sperrte die Pruefung heute? Nur Zahlen, nie Pfade oder Werte; nichts wird gesendet oder gemerkt.
+
+    ``gruende`` zaehlt je Stichwort die Notizen, in denen es anschlug (eine Notiz kann mehrere haben).
+    """
+    wurzel = Path(wurzel)
+    bestand = bestand_scannen(wurzel)
+    erlaubt = sorted(rel for rel in freigegebene(wurzel, bestand, ordner) if rel.lower().endswith(".md"))
+    erg: dict = {"notizen": 0, "sauber": 0, "gesperrt": 0, "zu_lang": 0, "gruende": {}}
+    for pfad in erlaubt:
+        text = _lesen(datei_pfad(wurzel, pfad), max_zeichen * 4)
+        if text is None:
+            continue
+        erg["notizen"] += 1
+        if len(text) > max_zeichen:
+            erg["zu_lang"] += 1
+            continue
+        funde = list(dict.fromkeys(gruende(pfad, sperrwoerter) + gruende(text, sperrwoerter)))
+        erg["gesperrt" if funde else "sauber"] += 1
+        for grund in funde:
+            erg["gruende"][grund] = erg["gruende"].get(grund, 0) + 1
+    erg["gruende"] = dict(sorted(erg["gruende"].items()))
+    return erg
+
+
 class Aufnahme(threading.Thread):
     """Faden: eine Runde nach dem Start, danach alle ``abstand_s`` Sekunden."""
 
@@ -289,6 +316,18 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     e = einstellungen_laden(os.environ)
+    if argv == ["--trocken"]:
+        ordner = ordner_liste(e.erinnern_ordner)
+        if not ordner:
+            print("ERINNERN_ORDNER muss gesetzt sein", file=sys.stderr)
+            return 2
+        try:
+            sperrwoerter = sperrliste_laden(e.sperrliste_datei)
+        except SperrlisteFehlt as exc:
+            print(f"Trockenlauf nur mit Sperrliste: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(trockenlauf(Path(e.wissen_ordner), ordner, sperrwoerter), ensure_ascii=False))
+        return 0
     buch = AufnahmeBuch(buch_datei(e.index_datei))
     try:
         if argv == ["--liste"]:
@@ -297,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(buch.zahlen(), ensure_ascii=False))
             return 0
         if argv not in (["--einmal"], ["--aufraeumen"]):
-            print("Aufruf: python -m wissen_suche.aufnahme --einmal | --aufraeumen | --liste", file=sys.stderr)
+            print("Aufruf: python -m wissen_suche.aufnahme --einmal | --aufraeumen | --liste | --trocken", file=sys.stderr)
             return 2
         gedaechtnis = baue_gedaechtnis(e)
         ordner = ordner_liste(e.erinnern_ordner)

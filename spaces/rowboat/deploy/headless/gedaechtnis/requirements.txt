@@ -1,0 +1,8 @@
+# Hindsight (Gedaechtnis fuer Agenten, MIT) genau in der am PC erprobten Fassung; die schlanke Ausgabe ohne grosse Rechenpakete.
+hindsight-api-slim==1.4.1
+# Eingebaute Datenbank (PostgreSQL mit pgvector), laeuft im selben Container, Daten im Ordner /daten.
+pg0-embedded==0.18.1
+# Laufzeit fuer die zwei kleinen Hilfsmodelle (Einbetter, Nachsortierer). Die Modell-Dateien liegen ausserhalb des Images.
+onnxruntime==1.32.0
+transformers==5.27.1
+tokenizers==0.23.3

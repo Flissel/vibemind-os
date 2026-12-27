@@ -39,6 +39,11 @@
   Mit -NurAuftraege: kein npm-Bau; kopiert nur Schritt 7 plus compose.yml, .dockerignore und mcp-eintrag.json.
   Mit -NurVorbilder: kein npm-Bau; kopiert nur Schritt 8 plus den Skill vorbilder, compose.yml, .dockerignore und
   mcp-eintrag.json.
+  Mit -NurGedaechtnis: kein npm-Bau; kopiert den Bau-Kontext des Gedaechtnisses (gedaechtnis/: Dockerfile,
+  requirements.txt, constraints.txt, start.sh) sowie die Kontexte von Shim (Schritt 3) und Bedeutungssuche (Schritt 4),
+  dazu compose.yml, compose.gedaechtnis.yml und .dockerignore. Legt gedaechtnis-daten, wissen-modelle, wissen-geheim,
+  wissen-index und budget (je 0700) an. Bricht ab, wenn agent_budget.yaml rowboat-gedaechtnis nicht kennt.
+  Modell-Dateien, Sperrliste und Token-Datei legt dieses Skript NIE an (README "Gedaechtnis ausrollen").
   Loescht nichts auf der VM; vorhandene Dateien gleichen Namens werden ueberschrieben.
   Der Container wird hier NICHT gestartet (siehe README.md).
 
@@ -50,6 +55,7 @@ param(
     [switch]$NurWerkzeuge,
     [switch]$NurAuftraege,
     [switch]$NurVorbilder,
+    [switch]$NurGedaechtnis,
     [string]$Quelle = 'C:/Users/User/ClaudeWork/vibemind-betrieb/spaces/rowboat/rowboat/apps/x',
     [string]$Ziel = 'offload-vm:~/rowboat-headless/app/',
     [string]$ShimQuelle = (Join-Path $HOME '.local/bin'),
@@ -113,7 +119,50 @@ function Test-VorbilderKontext {
     if (-not (Test-Path (Join-Path $vorbilderSkillOrdner 'SKILL.md'))) { throw "Skill fehlt: $vorbilderSkillOrdner/SKILL.md" }
 }
 
+# Shim-Kontext vor dem langen Bau pruefen: (Ordner, Datei) - scp laeuft je Ordner mit relativen Namen.
+$shimTeile = @(
+    @((Join-Path $PSScriptRoot 'shim'), @('Dockerfile', 'start.sh', 'rowboat_shim_huelle.py')),
+    @($ShimQuelle, @('claude_code_openai_shim.py', 'claude_code_openai_tools.py')),
+    @((Join-Path $BudgetRepo 'scripts'), @('claude_budget.py')),
+    @((Join-Path $BudgetRepo 'config'), @('agent_budget.yaml'))
+)
+# Bau-Kontext der Bedeutungssuche (rowboat-wissen): (Ordner, Dateien, Unterordner unter ~/rowboat-headless).
+# Vom Paket nur die *.py-Dateien (kein __pycache__ aus lokalen Testlaeufen).
+$wissenPaket = Join-Path $PSScriptRoot '../../wissen_suche'
+$wissenTeile = @(
+    @((Join-Path $PSScriptRoot 'wissen'), @('Dockerfile', 'requirements.txt'), 'wissen'),
+    @($wissenPaket, @(Get-ChildItem -LiteralPath $wissenPaket -Filter '*.py' -Name), 'wissen/wissen_suche')
+)
+# Gedaechtnis (Hindsight): Bau-Kontext unter ~/rowboat-headless/gedaechtnis/.
+$gedaechtnisOrdner = Join-Path $PSScriptRoot 'gedaechtnis'
+$gedaechtnisDateien = @('Dockerfile', 'requirements.txt', 'constraints.txt', 'start.sh')
+
 if ($Ziel -match 'rowboat-data') { throw "Ziel darf nicht im Arbeitsordner rowboat-data liegen: $Ziel" }
+if ($NurGedaechtnis) {
+    # Kein npm-Bau: Kontexte von Gedaechtnis, Shim und Bedeutungssuche, compose.yml, compose.gedaechtnis.yml, .dockerignore.
+    foreach ($datei in $gedaechtnisDateien) {
+        if (-not (Test-Path (Join-Path $gedaechtnisOrdner $datei))) { throw "Gedaechtnis-Kontext unvollstaendig: $gedaechtnisOrdner/$datei" }
+    }
+    foreach ($teil in ($shimTeile + $wissenTeile)) {
+        foreach ($datei in $teil[1]) {
+            if (-not (Test-Path (Join-Path $teil[0] $datei))) { throw "Kontext unvollstaendig: $(Join-Path $teil[0] $datei)" }
+        }
+    }
+    $budgetYaml = Get-Content -Raw (Join-Path $BudgetRepo 'config/agent_budget.yaml')
+    if ($budgetYaml -notmatch '(?m)^\s+rowboat-gedaechtnis:') { throw 'agent_budget.yaml kennt rowboat-gedaechtnis nicht (ohne Eintrag lehnt der Waechter jeden Aufruf ab)' }
+    $vmHost, $appPfad, $basis = Get-ZielTeile $Ziel
+    Invoke-Schritt $PSScriptRoot @('ssh', $vmHost, "mkdir -p $basis/gedaechtnis $basis/shim $basis/wissen/wissen_suche && mkdir -p -m 0700 $basis/gedaechtnis-daten && mkdir -p -m 0700 $basis/wissen-modelle && mkdir -p -m 0700 $basis/wissen-geheim && mkdir -p -m 0700 $basis/wissen-index && mkdir -p -m 0700 $basis/budget")
+    Invoke-Schritt $gedaechtnisOrdner (@('scp', '-q') + $gedaechtnisDateien + @("${vmHost}:$basis/gedaechtnis/"))
+    foreach ($teil in $shimTeile) {
+        Invoke-Schritt $teil[0] (@('scp', '-q') + $teil[1] + @("${vmHost}:$basis/shim/"))
+    }
+    foreach ($teil in $wissenTeile) {
+        Invoke-Schritt $teil[0] (@('scp', '-q') + $teil[1] + @("${vmHost}:$basis/$($teil[2])/"))
+    }
+    Invoke-Schritt $PSScriptRoot @('scp', '-q', 'compose.yml', 'compose.gedaechtnis.yml', '.dockerignore', "${vmHost}:$basis/")
+    Write-Host "Gedaechtnis uebertragen nach ${vmHost}:$basis - nichts gestartet. Weiter nach README 'Gedaechtnis ausrollen' (Modell-Dateien, Sperrliste, dann: docker compose --profile gedaechtnis up -d --build rowboat-gedaechtnis-shim rowboat-gedaechtnis)"
+    return
+}
 if ($NurAuftraege) {
     # Kein npm-Bau: nur Auftraege-Kontext, compose.yml, .dockerignore und mcp-eintrag.json uebertragen.
     Test-AuftraegeKontext
@@ -148,20 +197,6 @@ if ($NurWerkzeuge) {
 if (-not (Test-Path (Join-Path $Quelle 'package.json'))) { throw "Keine Rowboat-Quelle: $Quelle" }
 $server = Join-Path $Quelle 'apps/server'
 
-# Shim-Kontext vor dem langen Bau pruefen: (Ordner, Datei) - scp laeuft je Ordner mit relativen Namen.
-$shimTeile = @(
-    @((Join-Path $PSScriptRoot 'shim'), @('Dockerfile', 'start.sh', 'rowboat_shim_huelle.py')),
-    @($ShimQuelle, @('claude_code_openai_shim.py', 'claude_code_openai_tools.py')),
-    @((Join-Path $BudgetRepo 'scripts'), @('claude_budget.py')),
-    @((Join-Path $BudgetRepo 'config'), @('agent_budget.yaml'))
-)
-# Bau-Kontext der Bedeutungssuche (rowboat-wissen): (Ordner, Dateien, Unterordner unter ~/rowboat-headless).
-# Vom Paket nur die *.py-Dateien (kein __pycache__ aus lokalen Testlaeufen).
-$wissenPaket = Join-Path $PSScriptRoot '../../wissen_suche'
-$wissenTeile = @(
-    @((Join-Path $PSScriptRoot 'wissen'), @('Dockerfile', 'requirements.txt'), 'wissen'),
-    @($wissenPaket, @(Get-ChildItem -LiteralPath $wissenPaket -Filter '*.py' -Name), 'wissen/wissen_suche')
-)
 # Disk-Skill fuer Rowboat: nur dieser eine Ordner unter ~/rowboat-data/skills/ wird ueberschrieben.
 $skillOrdner = Join-Path $PSScriptRoot 'skills/wissen-suchen'
 $skillZiel = '~/rowboat-data/skills/wissen-suchen'
