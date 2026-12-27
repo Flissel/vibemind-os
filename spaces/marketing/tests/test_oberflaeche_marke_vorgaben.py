@@ -8,7 +8,10 @@ Eine Liste, die den gemeldeten Wert nicht vorbelegt (Absenden loeschte ihn still
 der Seite; ein Buendel, dessen Inhalt niemand erfaehrt oder dessen Zeile vom Code abweicht; die Behauptung, ohne
 Buendel gelte fuer offene Felder etwas anderes als der Grundsatz; ein Auftrag ohne Aenderung; ein fehlendes Feld, das
 als "entfernen" zaehlt; Absenden ohne CSRF oder in eine andere Marke als die der Seite; der Block in einer Einrichtung
-oder in "Alle Marken"; Video-Werte, die "x von y" verschieben; deutsche Reste auf der englischen Seite.
+oder in "Alle Marken"; ein vorgemerkter, noch nicht uebernommener Wert, den das naechste Absenden still zuruecknimmt
+(Vorbelegung ohne den offenen Vorschlag, eine veraltete Seite, Absenden waehrend der Assistent arbeitet); eine Zeile
+"kein Bündel | kein Bündel" im Vorschlag; Video-Werte, die "x von y" verschieben; deutsche Reste auf der englischen
+Seite.
 """
 from __future__ import annotations
 
@@ -21,8 +24,10 @@ from fastapi.testclient import TestClient
 from spaces.marketing.api import marke as api_marke
 from spaces.marketing.api import oberflaeche
 from spaces.marketing.api.oberflaeche import daten, huelle, marke, marke_ansicht, marke_vorgaben
+from spaces.marketing.claw import markenprofil
 from spaces.marketing.claw import video_steuerung as vs
 from spaces.marketing.tests.test_oberflaeche_marke import anmeldung, stufe
+from spaces.marketing.workers import marken_arbeiter
 
 KEY = "test-ui-schluessel-vorgaben"
 H = {"Authorization": f"Bearer {KEY}"}
@@ -102,7 +107,44 @@ def _post(c, felder, csrf=True, firma="vibemind", kopf=None):
         felder = {"firma": firma, **felder}
     if csrf:
         felder = {**felder, "csrf": huelle.csrf_marke()}
+    felder = {"stand": marke_vorgaben.stand(daten.marke("vibemind")), **felder}      # wie eine frisch geladene Seite
     return c.post(WEG, headers=kopf or H, data=felder, follow_redirects=False)
+
+
+def _felder(a: str) -> dict[str, str]:
+    """Was ein Browser aus dem Formular der Seite schickt."""
+    werte = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', a))
+    return {**werte, **{s: _gewaehlt(a, s)[0] for s in vs.MARKE_SCHLUESSEL}}
+
+
+def _absenden(c, a: str, **auswahl):
+    """Die geladene Seite `a` mit geaenderter Auswahl abschicken."""
+    return c.post(WEG, headers=H, data={**_felder(a), **auswahl}, follow_redirects=False)
+
+
+class _Spur:
+    def schritt(self, *_):
+        pass
+
+    def ende(self):
+        pass
+
+
+def _arbeiter(v) -> list[dict]:
+    """Der echte Schritt des Marken-Arbeiters fuer den letzten Auftrag; sein Vorschlag wird der offene. -> Aenderungen"""
+    gesendet = []
+
+    class Api:
+        def vorschlag(self, _aid, koerper):
+            gesendet.append(koerper["vorschlag"])
+
+    offen = (v["marke"].get("vorschlag") or {}).get("vorschlag") or {}
+    profil = markenprofil.Profil(werte=dict(v["marke"]["profil"]["werte"]))
+    assert marken_arbeiter._video_vormerken(Api(), "a1", v["auftraege"][-1][1], offen, profil, _Spur()) == "fertig"
+    v["marke"]["vorschlag"] = {"id": f"{len(v['auftraege']):08d}-aaaa-4bbb-8ccc-000000000005",
+                               "vorschlag": gesendet[0]}
+    v["marke"]["laeuft"] = False
+    return gesendet[0]["aenderungen"]
 
 
 # --- Anzeige ----------------------------------------------------------------------------------------------------
@@ -137,7 +179,8 @@ def test_auswahl_kennt_genau_die_erlaubten_werte_mit_lesbaren_namen(c, v):
 
 
 def test_nichts_gesetzt_leere_auswahl(c, v):
-    for m in ({"name": "VibeMind"}, {}, {"profil": "kaputt"}, {"profil": {"werte": {"video_ton": 5}, "abschnitte": {}}}):
+    for m in ({"name": "VibeMind"}, {}, {"profil": "kaputt"},
+              {"profil": {"werte": {"video_ton": 5}, "abschnitte": {}}}):
         v["marke"] = m
         a = _seite(c)
         assert all(_gewaehlt(a, s) == [""] for s in vs.MARKE_SCHLUESSEL)
@@ -153,12 +196,35 @@ def test_aktuelle_werte_vorgewaehlt(c, v):
     assert _gewaehlt(_seite(c), "video_buendel") == [""]
 
 
-def test_offener_vorschlag_belegt_nichts_vor(c, v):
-    """Wie jedes andere Formular der Seite: vorbelegt ist das Profil, nicht der offene Vorschlag."""
-    _werte(v, video_ton="locker")
-    v["marke"]["vorschlag"] = {"id": VID, "vorschlag": {"video_ton": "nuechtern", "aenderungen": [
-        {"feld": "video_ton", "vorher": "locker", "nachher": "nuechtern"}]}}
-    assert _gewaehlt(_seite(c), "video_ton") == ["locker"]
+def _offen(v, **werte):
+    v["marke"]["vorschlag"] = {"id": VID, "vorschlag": {**werte, "aenderungen": []}}
+
+
+def test_offener_vorschlag_belegt_vor_und_die_seite_sagt_es(c, v):
+    _werte(v, video_ton="locker", video_anrede="du", video_humor="leicht")
+    assert "noch nicht übernommen" not in _seite(c)
+    _offen(v, video_ton="nuechtern", video_anrede="", video_humor="sehr viel", akzent="#000000")
+    a = _seite(c)
+    assert _gewaehlt(a, "video_ton") == ["nuechtern"]
+    assert _gewaehlt(a, "video_anrede") == [""]                    # "" im Vorschlag heisst entfernen
+    assert _gewaehlt(a, "video_humor") == ["leicht"]               # ein fremder Wert im Vorschlag zaehlt nicht
+    assert a.count("noch nicht übernommen") == 1
+    _offen(v, video_ton="locker", akzent="#000000")                # nichts anderes als im Profil: kein Satz
+    assert "noch nicht übernommen" not in _seite(c)
+    for kaputt in ("x", {"id": VID}, {"id": VID, "vorschlag": "x"}, {"id": VID, "vorschlag": {"video_ton": 5}}):
+        v["marke"]["vorschlag"] = kaputt
+        assert _gewaehlt(_seite(c), "video_ton") == ["locker"]
+
+
+@pytest.mark.parametrize("zustand", [{"laeuft": True}, {"uebernahme": "laeuft"}])
+def test_arbeitet_der_assistent_ist_die_auswahl_gesperrt(c, v, zustand):
+    """Der Stand der Seite ist dann der von vorher: der Auftrag oder die Uebernahme steht noch nicht darin."""
+    a = _seite(c)
+    assert "Der Assistent arbeitet gerade" not in a and " disabled" not in a and a.count("<button") == 1
+    v["marke"].update(zustand)
+    a = _seite(c)
+    assert "Der Assistent arbeitet gerade" in a and "neu" in a and "<button" not in a
+    assert a.count("<select") == a.count(" disabled>") == 9
 
 
 def test_jedes_buendel_sagt_was_drin_ist(c, v):
@@ -201,7 +267,11 @@ def test_englisch(c, v):
     _werte(v, video_ton="nuechtern")
     a = _seite(c)
     assert "<h2>Video settings</h2>" in a and '<option value="nuechtern" selected>matter-of-fact</option>' in a
-    text = _sichtbar(a)
+    _offen(v, video_ton="locker")
+    text = _sichtbar(a) + _sichtbar(_seite(c))
+    v["marke"]["laeuft"] = True
+    text += _sichtbar(_seite(c))
+    assert "not accepted yet" in text and "The assistant is working" in text
     for deutsch in (*ROH, "Bündel", "bisher", "Vorwissen", "Fachperson", "Erklärung", "Quellen", "Anrede", "keiner"):
         assert deutsch not in text, deutsch
 
@@ -263,11 +333,11 @@ def test_leeren_entfernt(c, v):
     assert v["auftraege"] == [("vibemind", {"video": LEER})]
 
 
-@pytest.mark.parametrize("werte", [{}, {"video_buendel": "bisher"}, {"video_buendel": "entscheider", "video_humor": "leicht"}])
+@pytest.mark.parametrize("werte", [{}, {"video_buendel": "bisher"},
+                                   {"video_buendel": "entscheider", "video_humor": "leicht"}])
 def test_ohne_aenderung_kein_auftrag(c, v, werte):
     _werte(v, **werte)
-    a = _seite(c)
-    r = _post(c, {s: _gewaehlt(a, s)[0] for s in vs.MARKE_SCHLUESSEL})
+    r = _absenden(c, _seite(c))
     assert r.status_code == 303 and r.headers["location"] == f"{SEITE}?unveraendert=1" and v["auftraege"] == []
 
 
@@ -291,6 +361,61 @@ def test_csrf_und_marke_der_seite(c, v):
     assert v["auftraege"] == []
     assert _post(c, felder, kopf=anmeldung("vibemind")).status_code == 303
     assert v["auftraege"] == [("vibemind", {"video": felder})]
+
+
+def test_zwei_felder_nacheinander_bleiben_beide(c, v):
+    """Der Befund: Ton absenden, dann Anrede. Das zweite Absenden nahm den vorgemerkten Ton still zurueck."""
+    assert _absenden(c, _seite(c), video_ton="locker").headers["location"] == f"{SEITE}?gesendet=1"
+    assert [(a["feld"], a["nachher"]) for a in _arbeiter(v)] == [("video_ton", "locker")]
+    assert _absenden(c, _seite(c), video_anrede="du").headers["location"] == f"{SEITE}?gesendet=1"
+    assert [(a["feld"], a["nachher"]) for a in _arbeiter(v)] == [("video_ton", "locker"), ("video_anrede", "du")]
+    a = _seite(c)
+    assert _gewaehlt(a, "video_ton") == ["locker"] and _gewaehlt(a, "video_anrede") == ["du"]
+    assert _absenden(c, a).headers["location"] == f"{SEITE}?unveraendert=1" and len(v["auftraege"]) == 2
+
+
+def test_vorgemerkten_wert_zuruecknehmen(c, v):
+    _absenden(c, _seite(c), video_ton="locker", video_anrede="du")
+    _arbeiter(v)
+    assert _absenden(c, _seite(c), video_ton="").headers["location"] == f"{SEITE}?gesendet=1"
+    assert [(a["feld"], a["nachher"]) for a in _arbeiter(v)] == [("video_anrede", "du")]
+
+
+def test_veraltete_seite_wird_abgelehnt(c, v):
+    alt = _seite(c)                                                       # vor dem ersten Absenden geladen
+    _absenden(c, alt, video_ton="locker")
+    _arbeiter(v)
+    for r in (_absenden(c, alt, video_anrede="du"), _absenden(c, alt), _absenden(c, alt, stand="")):
+        assert r.status_code == 422 and "neu laden" in r.text and "Geändert wurde nichts." in r.text
+    vorgemerkt = _seite(c)
+    v["marke"]["vorschlag"] = None                                        # inzwischen verworfen
+    assert _absenden(c, vorgemerkt, video_anrede="du").status_code == 422
+    assert len(v["auftraege"]) == 1
+    _werte(v, video_ton="locker")                                         # oder uebernommen: gleicher Stand, gilt
+    assert _absenden(c, vorgemerkt, video_anrede="du").status_code == 303
+
+
+@pytest.mark.parametrize("zustand", [{"laeuft": True}, {"uebernahme": "laeuft"}])
+def test_absenden_waehrend_der_assistent_arbeitet(c, v, zustand):
+    """Zwischen Absenden und Vorschlag steht der erste Wert noch nirgends auf der Seite: kein zweiter Auftrag, und
+    auch nie "Nichts geändert"."""
+    a = _seite(c)
+    v["marke"].update(zustand)
+    for r in (_absenden(c, a, video_anrede="du"), _absenden(c, a)):
+        assert r.status_code == 422 and "Der Assistent arbeitet gerade" in r.text
+    assert v["auftraege"] == []
+
+
+def test_bisher_von_hand_erzeugt_keine_leere_zeile(c, v):
+    """`bisher` in der Marke.md und die leere Auswahl heissen dasselbe: es bleibt stehen, statt entfernt zu werden."""
+    _werte(v, video_buendel="bisher")
+    _absenden(c, _seite(c), video_ton="locker")
+    assert v["auftraege"][-1][1]["video"]["video_buendel"] == "bisher"
+    assert [a["feld"] for a in _arbeiter(v)] == ["video_ton"]
+    _absenden(c, _seite(c), video_buendel="fortbildung")
+    assert [a["feld"] for a in _arbeiter(v)] == ["video_buendel", "video_ton"]
+    _absenden(c, _seite(c), video_buendel="")                             # das vorgemerkte Buendel wieder zurueck
+    assert [a["feld"] for a in _arbeiter(v)] == ["video_ton"]
 
 
 def test_absage_der_api_ist_eine_seite(c, v):
