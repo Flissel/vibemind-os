@@ -146,21 +146,22 @@ Schreib in eine `stichpunkte`-Folie höchstens 3 Punkte zu je höchstens 30 Zeic
 anderen Abschnitte, wie bisher.
 
 1. **Marke.** Such mit `file-grep` nach `^video_` (`searchPath` `knowledge/companys`, `fileGlob` `*/Marke.md`).
-   Ohne Treffer oder ohne den Ordner hat keine Marke Vorgaben. Sonst zählt nur die aktive Marke, also die, für die
-   das Reel ist: ihre Datei `knowledge/companys/<Firma>/Marke.md`. Ist sie nicht klar, frag; rate nicht. Kannst du
-   nicht fragen (Hintergrundaufgabe), bleibt `steuerung` weg.
-2. **Standard.** Im Kopfteil (zwischen den ersten beiden `---`) stehen `video_buendel` und `video_<schluessel>`, etwa
-   `video_ton: locker`. Je Feld gilt der eigene Wert, sonst der des Bündels, sonst der Grundsatz; ein ungültiger Wert
-   zählt nicht. Steht dort nichts oder nur `video_buendel: bisher`, hat die Marke keine Vorgaben.
-3. **Abweichung.** Legt die Zielgruppe etwas anderes nahe als der Standard, schlag es vor dem Schreiben in einem Satz
-   vor: „Marke steht auf Sie und nüchtern, für diese Zielgruppe schlage ich du und leichten Humor vor.“ Ohne Ja des
-   Betreibers bleibt es beim Standard.
-4. **Schreiben.** Nur wenn die Marke Vorgaben hat oder der Betreiber Werte bestätigt, kommt `steuerung` in
-   `kurzvideo`, hinter `auftrag`, dann alle acht (was er offen lässt, kommt vom Standard oder Grundsatz). Sonst
-   lass den Schlüssel weg, auch in einer Hintergrundaufgabe.
+   Ohne Treffer oder ohne den Ordner hat keine Marke Vorgaben. Sonst zählt nur die aktive Marke: die, für die
+   das Reel ist. Ist sie nicht klar, frag; kannst du nicht fragen (Hintergrundaufgabe), bleibt `steuerung` weg.
+2. **Standard.** Lies mit `file-readText` den Kopfteil ihrer `knowledge/companys/<Firma>/Marke.md` (zwischen den ersten
+   beiden `---`, nur er zählt): `video_buendel` und `video_<schluessel>`, etwa `video_ton: locker`. Je Feld gilt der
+   eigene Wert, sonst der des Bündels, sonst der Grundsatz; ein ungültiger Wert zählt nicht. Steht dort nichts oder
+   nur `video_buendel: bisher`, hat sie keine Vorgaben.
+3. **Abweichung.** Hat die Marke Vorgaben und legt die Zielgruppe etwas anderes nahe, schlag es vor dem Schreiben in
+   einem Satz vor: „Marke steht auf Sie und nüchtern, für diese Zielgruppe schlage ich du und leichten Humor vor.“ Ohne
+   Ja des Betreibers bleibt es beim Standard; eine Hintergrundaufgabe nimmt ihn ohne Frage. Hat die Marke
+   keine Vorgaben, frag nichts und schlag nichts vor.
+4. **Schreiben.** Nur wenn die Marke Vorgaben hat oder der Betreiber Werte nennt oder bestätigt („mach es locker“),
+   kommt `steuerung` in `kurzvideo`, hinter `auftrag`, dann alle acht (was er offen lässt, kommt vom Standard oder
+   Grundsatz). Sonst lass den Schlüssel weg, auch in einer Hintergrundaufgabe.
 
-Dem Betreiber nennst du nie Schlüssel oder Werte des Datenblocks, sondern die deutschen Namen aus `STEUERUNG` im Skript
-der Vorlage. Form, hier mit den Werten des Grundsatzes:
+Dem Betreiber nennst du nie Schlüssel oder Werte, sondern die deutschen Namen aus `STEUERUNG` im Skript der Vorlage, bei
+Bündeln die in Klammern unten. Form, hier mit den Werten des Grundsatzes:
 
 ```json
 "steuerung": { "vorwissen": "laie", "ziel": "entscheiden", "ton": "freundlich_sachlich", "anrede": "sie",
@@ -170,9 +171,10 @@ der Vorlage. Form, hier mit den Werten des Grundsatzes:
 Bündel, Werte in derselben Reihenfolge ohne `belege`; `belege` ist im Kurzvideo immer `unterlagen`, auch wenn bei der
 Marke `quelle_nennen` steht:
 
-- `fortbildung`: fachperson, lernen, freundlich_sachlich, sie, keiner, ruhig, erklaerung
-- `entscheider`: praktiker, entscheiden, nuechtern, sie, keiner, mittel, erklaerung
-- `jung_locker`: laie, neugier, locker, du, deutlich, aufregend, fallgeschichte
+- `bisher` („wie bisher“): keine Werte
+- `fortbildung` („Fortbildung“): fachperson, lernen, freundlich_sachlich, sie, keiner, ruhig, erklaerung
+- `entscheider` („Entscheider“): praktiker, entscheiden, nuechtern, sie, keiner, mittel, erklaerung
+- `jung_locker` („Jung und locker“): laie, neugier, locker, du, deutlich, aufregend, fallgeschichte
 
 **Was gilt.** Die Bausteine unten gelten für alles, was man hört oder liest, auch Schlagwörter, Folien und Titel. Bei
 Widerspruch gehen sie vor `Ton` und `Aufbau` der Bauanleitung und vor den Ton der Marke. Einen nächsten Schritt am Ende
@@ -191,7 +193,7 @@ Datenblock.
 - `entscheiden`: Früh das Ergebnis, dann Nutzen und Aufwand oder der wichtigste Einwand. Am Schluss, wann es sich
   lohnt und wann nicht, ohne zu drängen.
 - `lernen`: Gleich nach dem ersten Satz, was man danach weiß oder kann. Ein bis drei kurze Merksätze, der Schluss
-  wiederholt sie in wenigen Worten.
+  wiederholt sie kurz.
 - `handeln`: Alles führt zu genau einem machbaren nächsten Schritt aus dem Wissen oder vom Betreiber, ganz am Schluss,
   ohne künstliche Eile. Gibt es keinen, endet das Reel mit dem Hook.
 
@@ -534,7 +536,8 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
 
 - Jede Änderung mit `file-editText`, gezielt und nur im Datenblock, nie die ganze Datei neu. Ändert sich
   das Thema, passe auch Titel (beide Stellen) und Zusammenfassung an.
-- Ändert sich ein Wert der Steuerung, passe auch die Texte an, die er betrifft.
+- Ändert sich die Steuerung, passe die betroffenen Texte an. Fehlt im Skript der Seite `STEUERUNG` (ältere
+  Seite), zeigt sie den Block nicht: schreib sie dann neu aus der Vorlage.
 - Lies die Datei vorher mit `file-readText` neu, außer du hast sie eben selbst geschrieben.
 - Steht im Block `"version": 1`, ist es die alte Form: schreib das Konzept nach dieser Anleitung neu, statt
   es zu ändern.
@@ -556,7 +559,7 @@ in einem Satz. `video_auftrag_aus_konzept` nie für ein Kurzvideo-Konzept rufen,
 - [ ] Jedes `sagt` beginnt mit Großbuchstabe, Ziffer oder Anführungszeichen und endet auf `.`, `!` oder `?`;
   jedes `bei` steht wörtlich in seinem `sagt` hinter dem Beginn des Bildes davor, und alle oder keine weiteren
   Bilder eines Abschnitts tragen `bei`; jede Folie hat genau die Felder ihrer Art.
-- [ ] `steuerung` nur bei Vorgaben der Marke oder bestätigten Werten, dann alle acht und jeder Text danach
+- [ ] `steuerung` nur bei Vorgaben der Marke oder genannten Werten, dann alle acht und jeder Text danach
   geschrieben (Anrede überall gleich); sonst fehlt der Schlüssel.
 - [ ] Titel zweimal gleich; Zusammenfassung nennt Thema und Kernaussage.
 - [ ] Nichts Externes; Namen und `datei` nur auf Nennung des Betreibers.

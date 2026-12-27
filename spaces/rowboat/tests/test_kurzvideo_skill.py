@@ -94,9 +94,10 @@ def test_werkzeuge_gibt_es_im_fork():
 
 
 def test_laenge():
-    # Version 2 beschreibt mehr Form (Wortlaut, weitere Bilder, Folienfelder), darum 24000 statt 19200; der Lader
-    # selbst kennt keine Grenze. Die Steuerung (27.12.2026) hat ihr eigenes Mass, der Rest bleibt darunter.
-    # Nicht weiter anheben, sondern kuerzen.
+    # Harte Grenze: Der Shim schneidet jedes Werkzeugergebnis bei SHIM_RESULT_LIMIT ab (60000 in
+    # deploy/headless/compose.yml, ohne Einstellung 20000, siehe Commit 47a302d9); was dahinter steht, sieht das
+    # Modell nie. Die zwei Zahlen hier sind nur ein Kontextbudget, weil der Skill bei jeder Nutzung ganz gelesen
+    # wird: eine fuer die Steuerung, eine fuer alles andere. Nicht weiter anheben, sondern kuerzen.
     steuerung = len(_abschnitt("## Steuerung"))
     assert steuerung <= 6200
     assert len(_text()) - steuerung <= 25500
@@ -593,12 +594,18 @@ def test_steuerung_beispiel_ist_der_grundsatz_und_gueltig():
     assert list(grundsatz) == list(vs.SCHLUESSEL) and grundsatz == vs.GRUNDSATZ
 
 
+BUENDEL_NAMEN = {"bisher": "wie bisher", "fortbildung": "Fortbildung", "entscheider": "Entscheider",
+                 "jung_locker": "Jung und locker"}
+
+
 def test_steuerung_nennt_die_buendel():
     teil = _steuerung_text()
+    assert set(BUENDEL_NAMEN) == set(vs.BUENDEL)
+    assert f"`bisher` („{BUENDEL_NAMEN['bisher']}“)" in teil
     ohne_belege = [s for s in vs.SCHLUESSEL if s != "belege"]
     for name, werte in vs.BUENDEL.items():
         if werte:
-            assert f"`{name}`: {', '.join(werte[s] for s in ohne_belege)}" in teil, name
+            assert f"`{name}` („{BUENDEL_NAMEN[name]}“): {', '.join(werte[s] for s in ohne_belege)}" in teil, name
     assert "`belege` ist im Kurzvideo immer `unterlagen`, auch wenn bei der Marke `quelle_nennen` steht" in teil
 
 
@@ -607,9 +614,29 @@ def test_steuerung_wann_sie_geschrieben_wird():
     for satz in ("`knowledge/companys/<Firma>/Marke.md`", "`video_buendel`", "`video_<schluessel>`",
                  "eigene Wert, sonst der des Bündels, sonst der Grundsatz",
                  "„Marke steht auf Sie und nüchtern, für diese Zielgruppe schlage ich du und leichten Humor vor.“",
-                 "nur `video_buendel: bisher`", "alle acht", "lass den Schlüssel weg, auch in einer Hintergrundaufgabe",
+                 "nur `video_buendel: bisher`", "der Betreiber Werte nennt oder bestätigt", "alle acht", "lass den Schlüssel weg, auch in einer Hintergrundaufgabe",
                  "deutschen Namen"):
         assert satz in teil, satz
+
+
+def test_steuerung_ohne_vorgaben_der_marke_kein_vorschlag():
+    # Sonst loeste jedes gewoehnliche Reel einen Vorschlag und eine Wartezeit aus.
+    teil = _steuerung_text()
+    assert "3. **Abweichung.** Hat die Marke Vorgaben und legt die Zielgruppe etwas anderes nahe" in teil
+    assert "Hat die Marke keine Vorgaben, frag nichts und schlag nichts vor." in teil
+    assert "eine Hintergrundaufgabe nimmt ihn ohne Frage" in teil
+
+
+def test_steuerung_liest_den_kopfteil_der_marke():
+    teil = _steuerung_text()
+    assert "Lies mit `file-readText` den Kopfteil ihrer `knowledge/companys/<Firma>/Marke.md`" in teil
+    assert "nur er zählt" in teil
+
+
+def test_steuerung_auf_aelteren_seiten():
+    teil = " ".join(_abschnitt("## Ändern").split())
+    assert "Fehlt im Skript der Seite `STEUERUNG` (ältere Seite), zeigt sie den Block nicht" in teil
+    assert "schreib sie dann neu aus der Vorlage" in teil
 
 
 def test_steuerung_loest_widersprueche_auf():
