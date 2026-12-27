@@ -22,13 +22,15 @@ import time
 import urllib.parse
 
 from spaces.marketing.claw import (bild_comfy, denkspur, einrichtung, logo_bearbeiten, markenprofil, marken_prompt,
-                                   markenwissen, pdf_bilder, skills, stimmen, unterlagen, webseite, webseite_speicher)
+                                   markenwissen, pdf_bilder, skills, stimmen, unterlagen, video_steuerung, webseite,
+                                   webseite_speicher)
 from spaces.marketing.workers import chat_worker as cw
 from spaces.marketing.workers import stil_arbeiter
 from spaces.marketing.workers.bild_worker import ApiFehler
 
 ABGLEICH_S = 600
-PROFIL_WERTE = ("akzent", "zweitfarbe", "grund", "text", "schrift_anzeige", "schrift_text", "stimme", "webseite")
+PROFIL_WERTE = ("akzent", "zweitfarbe", "grund", "text", "schrift_anzeige", "schrift_text", "stimme", "webseite",
+                *marken_prompt.VIDEO_SCHLUESSEL)
 PROFIL_MAX = 60 * 1024     # wie api/marke.PROFIL_MAX (die DB nimmt hoechstens 64 KB)
 PROFIL_ZU_GROSS = "Profil zu groß für die Vorbefüllung des Formulars – nicht gemeldet"
 FEHLER_TAKT_S = 60         # nach einem gescheiterten Abgleich (VM weg) nicht 10 Minuten warten
@@ -39,6 +41,8 @@ UNBEKANNT = "Unbekannte Auftragsart"
 VON_VORGABE = "Marken-Chat"
 UEBERNOMMEN = "Die Marke ist übernommen."
 PFLICHT_UEBERNOMMEN = "Die Pflichtangaben sind übernommen."
+VIDEO_VORGEMERKT = "Video-Vorgaben vorgemerkt. Mit „Übernehmen“ gelten sie."
+VIDEO_NICHT = "Video-Vorgaben nicht vorgemerkt: "
 SPIEGEL_FEHLER = "Spiegel nicht aktualisiert: "
 DIREKT_MAX = 60_000        # E5: groesser gespeichert gilt nicht direkt (Review Focus 3)
 QUELLEN_MAX = 12           # wie api/marke.QUELLEN_MAX (078)
@@ -598,6 +602,34 @@ def _offene_pflicht(offen: dict, hinweise: list[str]) -> dict:
                              if k in PFLICHT_GRENZEN and isinstance(w, str) and w.strip()}, hinweise)
 
 
+def _offene_video(offen: dict) -> dict:
+    """Video-Vorgaben eines offenen Vorschlags ("" = entfernen): ein neuer Vorschlag ersetzt ihn in der DB und
+    verloere sie sonst still. Ungueltiges faellt weg."""
+    return {k: offen[k] for k in marken_prompt.VIDEO_SCHLUESSEL
+            if k in offen and (offen[k] == "" or video_steuerung.marke_wert_gueltig(k, offen[k]))}
+
+
+def _video_vormerken(api, aid: str, formular: dict, offen: dict, profil, spur) -> str:
+    """Formular "Video-Vorgaben" {"video": {"video_ton": ...}}: Auswahlwerte brauchen kein Modell, sie werden gleich
+    zum Vorschlag. Ein offener Vorschlag bleibt darin erhalten. Es gilt nie direkt, erst mit "Übernehmen"."""
+    video = formular["video"]
+    if (set(formular) != {"video"} or not isinstance(video, dict) or not video
+            or set(video) - set(marken_prompt.VIDEO_SCHLUESSEL)):
+        raise _Aufgeben(VIDEO_NICHT + "Das Formular ist leer oder enthält unbekannte Felder")
+    try:
+        video = marken_prompt.video_werte_pruefen(video)
+    except marken_prompt.AntwortFehler as e:
+        raise _Aufgeben(VIDEO_NICHT + str(e)) from None
+    bleibt = {k: w for k, w in offen.items()
+              if k not in (*marken_prompt.VIDEO_SCHLUESSEL, "direkt", "aenderungen")}
+    gespeichert, _ = _gespeichert({**bleibt, **_offene_video(offen), **video}, profil)
+    spur.schritt("Vorschlag abgelegt (Video-Vorgaben)")
+    spur.ende()
+    api.vorschlag(aid, {"vorschlag": {**gespeichert, "direkt": False}, "antwort": VIDEO_VORGEMERKT,
+                        "hinweise": _hinweise(profil.hinweise), "direkt": False})
+    return "fertig"
+
+
 def chat_bearbeiten(api, auftrag: dict, fragen_strom, webseite_lesen, logo_laden, wurzel: str,
                     uhr, schlafen, halten_takt_s, *, comfy=bild_comfy, jetzt=datetime.datetime.now,
                     seite_lesen=webseite.einzelseite, arbeit_ordner: str | None = None) -> str:
@@ -633,11 +665,13 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
                 and isinstance(kontext.get("formular"), dict) else None)
     if auftrag.get("art") == "bearbeitung" and formular is None:     # nie als freier Chat mit Websuche (R4b)
         raise _Aufgeben("Bearbeitung ohne Formular – nichts geändert")
+    offen = marken_prompt.offener_vorschlag(auftrag) or {}
+    if formular is not None and "video" in formular:
+        return _video_vormerken(api, aid, formular, offen, markenprofil.lesen(wurzel, mandant, name), spur)
     # Einrichtung (/marke_neu): nur der freie Chat folgt dem Skill, die Formular-Bearbeitung bleibt wie sie ist
     in_einrichtung = auftrag.get("einrichtung") == "laeuft" and auftrag.get("art") == "chat"
     skill = _einrichtung_skill() if in_einrichtung else None
     laden = _einmal(logo_laden)
-    offen = marken_prompt.offener_vorschlag(auftrag) or {}
     bilder: list[tuple[str, str]] = []
     with cw.halten(api, aid, halten_takt_s) as halter:          # Anhaenge, Webseite und Wissen dauern
         profil = markenprofil.lesen(wurzel, mandant, name)
@@ -770,6 +804,7 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
             vorschlag.pop("stimme", None)
         if bisher:
             vorschlag.update({k: offen[k] for k in marken_prompt.WERKZEUG_FELDER if isinstance(offen.get(k), str)})
+        vorschlag.update(_offene_video(offen))
         gespeichert, direkt = _gespeichert(vorschlag, profil)
         offene = _offene_pflicht(offen, hinweise)      # ein offener Pflichtteil geht nicht still verloren (091)
         if offene:
@@ -796,6 +831,8 @@ def _chat_mit_spur(api, auftrag: dict, aid: str, spur, fragen_strom, webseite_le
             vorschlag["logo"] = bisher        # null = "Logo bleibt" - beim offenen Vorschlag also dessen Logo
         if bisher and vorschlag.get("logo") == bisher:     # dunkle Fassung und Original gehoeren zum Logo
             vorschlag.update({k: offen[k] for k in marken_prompt.WERKZEUG_FELDER if isinstance(offen.get(k), str)})
+    if not in_einrichtung:
+        vorschlag.update(_offene_video(offen))
     gespeichert, direkt = _gespeichert(vorschlag, profil, immer_direkt=in_einrichtung)
     if not in_einrichtung:
         # Pflichtangaben des offenen Vorschlags (schon belegt) bleiben, neue gewinnen; nie direkt (091)
@@ -971,7 +1008,8 @@ def _uebernehmen_mit_spur(api, auftrag: dict, aid: str, spur, wurzel: str, jetzt
     v = (auftrag.get("vorschlag") or {}).get("vorschlag") if isinstance(auftrag.get("vorschlag"), dict) else None
     if not isinstance(v, dict):
         raise _Aufgeben("Übernehmen nicht möglich: Vorschlag fehlt")
-    if isinstance(v.get("pflichtteil"), dict) and not any(k in v for k in (*NICHT_TEXT, "abschnitte", "mustertext")):
+    if isinstance(v.get("pflichtteil"), dict) and not any(
+            k in v for k in (*NICHT_TEXT, "abschnitte", "mustertext", *marken_prompt.VIDEO_SCHLUESSEL)):
         # Nur Pflichtangaben (091): die DB hat sie beim Übernehmen schon gemischt, Rowboat bleibt unberuehrt
         spur.schritt("Pflichtangaben übernommen")
         spur.ende()
@@ -981,8 +1019,10 @@ def _uebernehmen_mit_spur(api, auftrag: dict, aid: str, spur, wurzel: str, jetzt
         try:
             # Ein reiner Text-Vorschlag (Rueckgaengig, 078) nennt keine Farben, Schriften, Logos und keine
             # Webseite: dann bleiben die bisherigen Werte. Nennt er eines davon, gilt die volle Pruefung.
+            # Video-Vorgaben stehen fuer sich und verlangen keine Farben.
             nur_text = not any(k in v for k in NICHT_TEXT)
             neue_werte = {} if nur_text else marken_prompt.werte_pruefen(v)
+            neue_werte.update(marken_prompt.video_werte_pruefen(v))
             abschnitte = marken_prompt.abschnitte_pruefen(v.get("abschnitte"))
         except marken_prompt.AntwortFehler as e:
             raise _Aufgeben(f"Übernehmen nicht möglich: {e}") from None

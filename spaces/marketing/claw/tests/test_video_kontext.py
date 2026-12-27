@@ -632,3 +632,30 @@ def test_reservierter_name_wird_abgelehnt_vermerkt_und_aehnliche_namen_bleiben(t
     assert "konzept/Plan" in namen and "Video-Material/konzept.md" in namen
     assert any("2 Dokument(e) mit dem reservierten Namen" in h for h in k.hinweise)
     assert "reserviert" in caplog.text and "Falsch" not in caplog.text
+
+
+# --- Video-Vorgaben der Marke sind kein Material (27.12.) ---------------------------------------------------------
+
+def _marke_text():
+    k = holen("Acme", "Schulung", quellen=lambda: {"ok": False}, dokumente=lambda *a: {})
+    return next(x.text for x in k.dokumente if x.name == "Marke.md")
+
+
+def test_marke_md_ohne_video_vorgaben_im_kontext(tmp_path, monkeypatch):
+    """Das Konzept kann sie ueberstimmen: das Modell darf den Wert der Marke nicht daneben lesen."""
+    firma(tmp_path, monkeypatch)
+    datei = tmp_path / "companys" / "Acme" / "Marke.md"
+    rest = "## Ton\nvideo_ton: im Text bleibt." + LANG
+    datei.write_text("---\nakzent: #112233\nvideo_ton: locker\nvideo_buendel: fortbildung\n---\n" + rest,
+                     encoding="utf-8")
+    assert _marke_text() == "---\nakzent: #112233\n---\n" + rest
+    ohne = "---\nakzent:  #112233 \nstand: heute\n---\n" + rest
+    datei.write_text(ohne, encoding="utf-8")
+    assert _marke_text() == ohne                                                    # ohne sie Zeichen fuer Zeichen
+
+
+def test_bezug_auf_marke_md_ohne_video_vorgaben(tmp_path, monkeypatch):
+    ablage, rel = _mit_bezuegen(tmp_path, monkeypatch, ["[[companys/Acme/Marke]]"])
+    (ablage / "knowledge" / "companys" / "Acme" / "Marke.md").write_text(
+        "---\nakzent: #112233\nvideo_ton: locker\n---\nText.", encoding="utf-8")
+    assert [x.text for x in video_kontext.konzept_bezuege(rel, "Acme")] == ["---\nakzent: #112233\n---\nText."]

@@ -307,6 +307,19 @@ def _aenderungen(inhalt: dict) -> list[dict]:
     return [a for a in roh if isinstance(a, dict) and isinstance(a.get("feld"), str)] if isinstance(roh, list) else []
 
 
+def _aenderung_zeile(k: Kontext, a: dict) -> str:
+    """Eine Zeile der Tabelle vorher/nachher. Werte des Formulars und Video-Vorgaben stehen mit ihrem Namen da, eine
+    Video-Vorgabe auch mit lesbaren Werten; jedes andere Feld ist ein Abschnitt und bleibt, wie er heisst."""
+    from spaces.marketing.api.oberflaeche import marke_vorgaben     # im Rumpf: marke_vorgaben importiert marke
+    feld, vorher, nachher = a["feld"], a.get("vorher"), a.get("nachher")
+    if feld in marke_vorgaben.FELDER:
+        zellen = (marke_vorgaben.feld_name(k, feld), marke_vorgaben.wert_name(k, feld, vorher),
+                  marke_vorgaben.wert_name(k, feld, nachher))
+    else:
+        zellen = (k.t(TEXTE, "w_" + feld) if feld in WERTE else feld, str(vorher or ""), str(nachher or ""))
+    return "<tr>" + "".join(f"<td>{e(z)}</td>" for z in zellen) + "</tr>"
+
+
 def vorschlag_html(k: Kontext, d: dict, einrichtung: str | None = None) -> str:
     v = _dict(d.get("vorschlag"))
     vid = str(v.get("id") or "")
@@ -320,9 +333,7 @@ def vorschlag_html(k: Kontext, d: dict, einrichtung: str | None = None) -> str:
     if any(inhalt.get(s) is not None for s in ("logo", "logo_bearbeiten")):
         teile.append(f'<p class="meta">{e(k.t(TEXTE, "vorschlag_logo"))}</p>')
     if liste:
-        zeilen = "".join(
-            f'<tr><td>{e(k.t(TEXTE, "w_" + a["feld"]) if a["feld"] in WERTE else a["feld"])}</td>'
-            f'<td>{e(str(a.get("vorher") or ""))}</td><td>{e(str(a.get("nachher") or ""))}</td></tr>' for a in liste)
+        zeilen = "".join(_aenderung_zeile(k, a) for a in liste)
         teile.append(f'<table class="aenderungen"><thead><tr><th>{e(k.t(TEXTE, "feld"))}</th>'
                      f'<th>{e(k.t(TEXTE, "vorher"))}</th><th>{e(k.t(TEXTE, "nachher"))}</th></tr></thead>'
                      f'<tbody>{zeilen}</tbody></table>')
@@ -504,7 +515,7 @@ def einrichten_html(k: Kontext) -> tuple[str, str]:
 
 
 async def bauen(k: Kontext) -> tuple[str, str]:
-    from spaces.marketing.api.oberflaeche import marke_unterlagen, marke_video, marken_liste
+    from spaces.marketing.api.oberflaeche import marke_unterlagen, marke_video, marke_vorgaben, marken_liste
     if k.fest and k.zustand == huelle.FEHLT:
         return einrichten_html(k)             # huelle.seiten_route laesst nur /marke?einrichtung=<Marke> bis hier
     if k.request.query_params.get("ansicht") == marken_liste.ANSICHT:
@@ -542,6 +553,7 @@ async def bauen(k: Kontext) -> tuple[str, str]:
         haupt = (_meldung(k) + in_einrichtung_html(k, laufend)
                  + "".join(stand) + vorschlag_html(k, d) + profil_html(k, d, von_hand=True))
         haupt += await marke_unterlagen.abschnitt_html(k)        # Unterlagen (Stufe 2, 09.12.), nach den Gruppen
+        haupt += marke_vorgaben.abschnitt_html(k, d)             # Video-Vorgaben (27.12.), direkt ueber "Video"
         haupt += await marke_video.abschnitt_html(k)             # Video-Setup (117, 16.12.), unter den Unterlagen
     # Gemeinsamer Chat (08.12.): setzt nur Bezug und Einrichtung; die eine Leiste haengt huelle.seite an
     assistent.leiste(k, "marke", ein)

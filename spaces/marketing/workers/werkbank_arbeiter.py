@@ -27,13 +27,16 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import MappingProxyType
 
-from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_figuren, video_kontext,
-                                   video_setup, video_slides, video_texte)
+from spaces.marketing.claw import (markenprofil, markenwissen, stil_werkbank, ton_dienst, video_anrede, video_bild,
+                                   video_code, video_figuren, video_kontext, video_quellen, video_setup,
+                                   video_slides, video_steuerung, video_texte, video_vorgabe)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import konto_stimmen as konto_liste
 from spaces.marketing.workers import (kurzform_probe, lippen, video_rendern, video_stimme, video_takt,
@@ -249,10 +252,100 @@ def fakten_mandant(werk: dict) -> str:
     return _werk_mandant(werk)
 
 
+@dataclass(frozen=True)
+class Vorgaben:
+    """Video-Steuerung eines Werks: die acht Werte (video_steuerung) und wer zuschaut (eine Zeile, "" = unbekannt).
+    Alle Schritte eines Durchlaufs teilen sie sich, darum sind auch die Werte nicht aenderbar."""
+    steuerung: Mapping[str, str]
+    zielgruppe: str
+
+    def __post_init__(self):
+        object.__setattr__(self, "steuerung", MappingProxyType(dict(self.steuerung)))
+
+
+def marken_profil_lesen(mandant: str, name: str) -> markenprofil.Profil:
+    """Das Profil aus der Marke.md am PC, gefunden ueber Kennung oder Name der Marke."""
+    return markenprofil.lesen(markenwissen.wurzel(), mandant, name)
+
+
+def _gleicher_mandant(a: str, b: str) -> bool:
+    return a.strip().casefold() == b.strip().casefold()
+
+
+def _marken_profil(c: _Lauf, werk: dict, mandant: str) -> markenprofil.Profil:
+    """Profil der Marke `mandant`; leer ohne Leser (Tests) und wenn er scheitert. Der Name der Marke aus /arbeit
+    gehoert zum Mandanten des Werks, nie zu einer fremden Erklaer-Marke."""
+    if c.marken_profil is None:
+        return markenprofil.Profil()
+    name = str(werk.get("mandant_name") or "").strip() if _gleicher_mandant(mandant, _werk_mandant(werk)) else ""
+    try:
+        return c.marken_profil(mandant, name or mandant)
+    except Exception as e:  # noqa: BLE001 - ohne Marke geht es weiter; nie der Text: er koennte einen Pfad tragen
+        LOG.warning("Profil der Marke nicht lesbar: %s", type(e).__name__)
+        return markenprofil.Profil()
+
+
+def _vorgaben(c: _Lauf, werk: dict) -> Vorgaben | None:
+    """Was fuer dieses Werk gilt: die Steuerung aus dem Konzept, sonst aus der Marke, und die Zielgruppe (Konzept,
+    Auftrag, Abschnitt der Marke). None = nichts gesetzt (alles wie bisher) oder ein Reel (sein Text kommt woertlich aus
+    dem Konzept). Je Auftrag und Durchlauf einmal festgestellt (auch ein Fehler), damit alle Schritte dasselbe sehen.
+    Wirft nie."""
+    if _ist_reel(werk):
+        return None
+    aid, gemerkt = str(werk.get("auftrag")), getattr(c, "vorgaben", {})
+    if aid not in gemerkt:
+        try:
+            gemerkt[aid] = _vorgaben_feststellen(c, werk)
+        except Exception as e:  # noqa: BLE001 - dann schreibt die Werkbank wie bisher
+            LOG.warning("Video-Vorgaben nicht feststellbar: %s", type(e).__name__)
+            gemerkt[aid] = None
+    return gemerkt[aid]
+
+
+def _vorgaben_feststellen(c: _Lauf, werk: dict) -> Vorgaben | None:
+    """Die Werte kommen aus der Marke, in deren Stil das Video entsteht (`stil_mandant`). Ihr Abschnitt Zielgruppe ist
+    freier Text: er gilt nur, wenn auch ihre Fakten erlaubt sind (`fakten_mandant`), sonst der der eigenen Marke."""
+    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
+    konzept = eingabe.get("konzept") if isinstance(eingabe.get("konzept"), dict) else {}
+    if "steuerung" in konzept and not video_steuerung.gueltig(konzept["steuerung"]):
+        LOG.warning("Steuerung im Konzept ungueltig, sie zaehlt als nicht vorhanden")
+    stil = stil_mandant(werk)
+    profil = _marken_profil(c, werk, stil)
+    steuerung = video_steuerung.aufloesen(konzept.get("steuerung"), profil.werte)
+    if steuerung is None:
+        return None
+    zielgruppe = _eine_zeile(konzept.get("zielgruppe")) or _eine_zeile(eingabe.get("zielgruppe"))
+    if not zielgruppe:
+        fakten = fakten_mandant(werk)
+        if not _gleicher_mandant(fakten, stil):
+            profil = _marken_profil(c, werk, fakten)
+        zielgruppe = _eine_zeile(profil.abschnitte.get("Zielgruppe"))
+    return Vorgaben(steuerung, zielgruppe)
+
+
+def _eine_zeile(wert: object) -> str:
+    return " ".join(wert.split()) if isinstance(wert, str) else ""
+
+
 def _brief_mit_stil(c, werk: dict) -> str:
-    """Schreibvorgabe plus Ton und Hooks aus dem Stilprofil der Marke (leer ohne Profil: wie vorher)."""
-    zusatz = stil_werkbank.schreibvorgabe(stil_mandant(werk))
-    return c.brief() + ("\n\n" + zusatz if zusatz else "")
+    """Schreibvorgabe plus Ton und Hooks aus dem Stilprofil der Marke (leer ohne Profil: wie vorher). Mit Vorgaben
+    aus Konzept oder Marke kommt sie aus Kern und Bausteinen (video_vorgabe), sonst aus video_brief.md."""
+    v = _vorgaben(c, werk)
+    if v is None:
+        text, zusatz = c.brief(), stil_werkbank.schreibvorgabe(stil_mandant(werk))
+    else:
+        text = video_vorgabe.schreibvorgabe(v.steuerung, v.zielgruppe)
+        zusatz = stil_werkbank.schreibvorgabe(stil_mandant(werk), v.steuerung)
+    return text + ("\n\n" + zusatz if zusatz else "")
+
+
+def _aufbau(c: _Lauf, werk: dict) -> str:
+    """Aufbau-Zeilen fuer den Prompt der Gliederung; "" ohne Vorgaben (dann gilt die feste Zeile wie bisher)."""
+    v = _vorgaben(c, werk)
+    if v is None:
+        return ""
+    konzept = werk["eingabe"].get("konzept") if isinstance(werk.get("eingabe"), dict) else None
+    return video_vorgabe.AUFBAU_KONZEPT if konzept and isinstance(konzept, dict) else video_vorgabe.aufbau(v.steuerung)
 
 
 class _Lauf:
@@ -260,8 +353,14 @@ class _Lauf:
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
                  stimme_bereit=None, tageszaehler=None, stimmen=None, konto_stimmen=None, lippen_bereit=None,
-                 figur_felder=None, personen=None, ordner_namen=None):
+                 figur_felder=None, personen=None, ordner_namen=None, marken_profil=None):
         self.stimme_bereit = stimme_bereit
+        # Profil der Marke (Video-Vorgaben, Zielgruppe): im Betrieb (echtes szene_sprechen) aus ihrer Marke.md; mit
+        # eingespritztem `sprechen` ohne eingespritzten Leser (Tests) wird nichts gelesen.
+        if marken_profil is None and sprechen is szene_sprechen:
+            marken_profil = marken_profil_lesen
+        self.marken_profil = marken_profil
+        self.vorgaben: dict[str, Vorgaben | None] = {}   # Video-Vorgaben je Auftrag in diesem Durchlauf (_vorgaben)
         # Figur der Marke (Aufgabe 9): Vorgaben sind die echten Funktionen, Tests spritzen sie ein
         self.lippen_pruefen = lippen_bereit if lippen_bereit is not None else lippen_laufzeit_bereit
         self.figur_felder = figur_felder if figur_felder is not None else lippen.figur_felder
@@ -579,7 +678,7 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
                         stil_mandant=fakten_mandant(werk))
         vorige = werk.get("gliederung") if wunsch and isinstance(werk.get("gliederung"), dict) and werk["gliederung"] else None
         system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, _brief_mit_stil(c, werk), wunsch, vorige,
-                                                      _eingebaute_wuensche(werk))
+                                                      _eingebaute_wuensche(werk), aufbau=_aufbau(c, werk))
         geholt = {d.name for d in ktx.dokumente}
         konzept = video_texte.konzepttext(eingabe)
         belegtexte = [auftrag, *([konzept] if konzept else []), *(d.text for d in ktx.dokumente)]   # M11: Zahlen in Titel, Hook, Stufennamen
@@ -1125,18 +1224,47 @@ def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: 
     return {s["nr"]: s for s in gelesen}
 
 
+def _anrede_der_szene(v: Vorgaben | None, werk: dict, zeile: dict) -> str | None:
+    """Die Anrede, auf die der neue Text der Szene geprueft wird; None = nicht pruefen. Was der Betreiber selbst gesagt
+    oder schon bekommen hat, geht der Vorgabe vor: sein Wunsch zur Szene, die vorige Fassung (ein frueherer Wunsch hat
+    ihre Anrede geaendert), ohne Konzept der Auftrag und die Wuensche zur Gliederung, und ein Konzept ohne eigene
+    Steuerung, dessen Hook oder Schluss anders anredet. Wirft nie."""
+    if v is None:
+        return None
+    anrede, nennt = v.steuerung["anrede"], video_anrede.wunsch_nennt_anrede
+    if nennt(zeile.get("wunsch")):
+        return None
+    if zeile.get("rueckgabe_von") and video_anrede.anrede_fehler(zeile.get("sprechtext"), anrede):
+        return None
+    werk = werk if isinstance(werk, dict) else {}
+    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
+    konzept = eingabe.get("konzept")
+    if konzept and isinstance(konzept, dict):
+        anders = not video_steuerung.gueltig(konzept.get("steuerung")) and any(
+            video_anrede.anrede_fehler(konzept.get(feld), anrede) for feld in ("hook", "abschluss"))
+    else:
+        wuensche = werk.get("gliederung_wuensche")
+        texte = [w.get("text") for w in (wuensche if isinstance(wuensche, list) else []) if isinstance(w, dict)]
+        anders = any(nennt(t) for t in (eingabe.get("beschreibung"), werk.get("gliederung_wunsch"), *texte))
+    return None if anders else anrede
+
+
 def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str = "",
-              werk: dict | None = None, figur: dict | None = None) -> list[str]:
+              werk: dict | None = None, figur: dict | None = None, anrede: str | None = None) -> list[str]:
+    """Fehlersaetze einer Szene. `anrede` kommt aus _anrede_der_szene (None = nicht pruefen); sie gilt nicht fuer einen
+    alten Text, zu dem nur das Bild neu ist."""
     if szene is None:
         return ["Die Szene fehlt in der Antwort oder ist nicht lesbar."]
     if zeile.get("rueckgabe_von") == "clip" and szene.get("aendert_text") is False:
         szene["sprechtext"] = str(zeile.get("sprechtext") or "")     # nur das Bild ist neu: der Text bleibt, wie er war
+        anrede = None
     # Code-Folien: die Zeilen kommen aus der Datei, nicht vom Modell (vor der Pruefung, damit die Form stimmt);
     # Bildschirm-Folien: das genannte Bild muss es in einem freigegebenen Bildordner geben (mit Schalter nur in den
     # Ordnern der Marke, _ordner_der_marke; sonst alle wie bisher)
     bild_ordner, code_ordner = _ordner_der_marke(werk)
     return (video_code.aufloesen(szene, code_ordner) + video_bild.aufloesen(szene, bild_ordner)
-            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept, *_format_und_figur(werk, zeile, szene, figur)))
+            + video_texte.szene_pruefen(szene, auftrag, ktx, konzept, *_format_und_figur(werk, zeile, szene, figur),
+                                        anrede=anrede))
 
 
 def _format_und_figur(werk: dict | None, zeile: dict, szene: dict, figur: dict | None = None) -> tuple[str, bool]:
@@ -1196,6 +1324,7 @@ SAETZE_PROBLEM = {
     "quelle": "Szene {nr}: Quelle fehlt – bitte Material ergänzen.",
     "laenge": "Szene {nr}: Der Text passt nicht in die Länge – bitte Wunsch ergänzen.",
     "bild": "Szene {nr}: Die Bildschritte ließen sich nicht bauen – bitte Wunsch ergänzen.",
+    "anrede": "Szene {nr}: Die Anrede passt nicht zur Vorgabe – bitte Wunsch ergänzen.",
     "text": "Szene {nr} ließ sich nicht schreiben – bitte Wunsch ergänzen.",
 }
 # Vorne die Saetze mit festem Anfang (Grenzen der API, 422): sie nennen "Beleg"/"Quelle" und gingen sonst als
@@ -1206,14 +1335,17 @@ _ANFAENGE = (("viele", video_texte.GRENZE_VIELE), ("aussage", video_texte.GRENZE
 
 def _problem(fehler: list[str]) -> tuple[str, str]:
     """(Art, Satz mit {nr}) nach der ersten Regel, die gescheitert ist: Grenzen und 422 vor Quelle vor Laenge vor
-    Bild."""
+    Bild vor Anrede. Die Saetze zur Anrede zitieren den Sprechtext, darum zaehlen sie bei den anderen Regeln nicht."""
+    zur_anrede = [f for f in fehler if f.startswith(video_anrede.ANFANG)]
+    fehler = [f for f in fehler if f not in zur_anrede]
     for art, anfang in _ANFAENGE:
         if any(f.startswith(anfang) for f in fehler):
             return art, SAETZE_PROBLEM[art]
     for art, muster in (("quelle", _QUELLE), ("laenge", _LAENGE), ("bild", _BILD)):
         if any(muster.search(f) for f in fehler):
             return art, SAETZE_PROBLEM[art]
-    return "text", SAETZE_PROBLEM["text"]
+    art = "anrede" if zur_anrede else "text"
+    return art, SAETZE_PROBLEM[art]
 
 
 def _fertige_folgen(werk: dict) -> dict[int, list[str]]:
@@ -1266,9 +1398,11 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
         gruppen = [neu[i:i + BLOCK] for i in range(0, len(neu), BLOCK)] + [[s] for s in zeilen if s.get("rueckgabe_von")]
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
         figur = _figur(c, werk)                            # dieselbe Figur wie spaeter der Render
+        v = _vorgaben(c, werk)
         for gruppe in gruppen:
             antworten = _szenen_fragen(c, werk, ktx, gruppe, None, ziel)
-            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk, figur)
+            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk, figur,
+                                            _anrede_der_szene(v, werk, z))
                          for z in gruppe}
             bestanden = {nr: antworten[nr] for nr, f in fehler_je.items() if not f}
             if bestanden:                                  # nur in der ersten Runde: Abwechslung und Laenge
@@ -1291,7 +1425,8 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
             antworten = _szenen_fragen(c, werk, ktx, [z for z, _ in stapel], {z["nr"]: f for z, f in stapel}, ziel)
             for zeile, _alt in stapel:
                 szene = antworten.get(zeile["nr"])
-                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk, figur)
+                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk, figur,
+                                   _anrede_der_szene(v, werk, zeile))
                 versuch: list[tuple[dict, list[str]]] = []
                 if not fehler:
                     abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, szene, versuch)
@@ -2616,6 +2751,19 @@ def _ton_behalten(aid: str, nr: int, ordner: Path, gesprochen, meta: dict) -> No
         LOG.warning("Ton der Szene %d nicht behalten: %s", nr, type(e).__name__)
 
 
+def _quellenzeile(c: _Lauf, werk: dict, zeile: dict) -> str:
+    """Text der Quellenzeile auf der Folie, nur bei belege = quelle_nennen; "" sonst und ohne nennbare Quelle. Sie
+    entsteht beim Rendern aus den gespeicherten Belegen und wird nirgends gespeichert. Wirft nie."""
+    try:
+        v = _vorgaben(c, werk)
+        if v is None or v.steuerung["belege"] != "quelle_nennen":
+            return ""
+        return video_quellen.quellenzeile(zeile.get("belege"))
+    except Exception as e:  # noqa: BLE001 - eine Zugabe: der Ton ist schon bezahlt, die Szene entsteht ohne sie
+        LOG.warning("Quellenzeile nicht feststellbar: %s", type(e).__name__)
+        return ""
+
+
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     _fehler_nachmelden(c, werk)
@@ -2715,6 +2863,9 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
             szene = {**(geprueft or zeile), "variante": _layout_variante(zeile, variante)}     # nur fuers Layout (115)
             if rahmen is not None:
                 szene["erklaer"] = rahmen
+            quelle = _quellenzeile(c, werk, zeile)
+            if quelle:                    # nur an der gerenderten Szene, nie im gespeicherten Bildplan
+                szene["quellenzeile"] = quelle
             bild_ordner = _ordner_der_marke(werk)[0]
             if bild_ordner is not None:   # nur mit Schalter: die Ordner der Marke (video_rendern._bild_ordner)
                 szene["bild_ordner"] = sorted(bild_ordner)
@@ -2932,7 +3083,7 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
                   stimmen=None, konto_stimmen=None, lippen_bereit=None, figur_felder=None, personen=None,
-                  ordner_namen=None) -> str:
+                  ordner_namen=None, marken_profil=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, neue Bilder eines Reels einsetzen (_motive), hoechstens eine Szene erzeugen, fertigstellen.
     Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, motiv, clip, video, wartet, deckel, tagesgrenze,
@@ -2945,10 +3096,11 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     `lippen_bereit()` -> bool (Vorgabe lippen_laufzeit_bereit), `figur_felder(werte, holen_bild, holen_clip)` (Vorgabe
     lippen.figur_felder) und `personen()` -> frozenset oder None (Vorgabe api.personen, siehe _personen_aufraeumen).
     `ordner_namen()` -> (Bild-Namen, Code-Namen) dieses Rechners (im Betrieb ordner_namen_lesen, siehe
-    _ordner_feststellen)."""
+    _ordner_feststellen). `marken_profil(mandant, name)` -> markenprofil.Profil (im Betrieb marken_profil_lesen, siehe
+    _vorgaben)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
               stimme_bereit, tageszaehler, stimmen, konto_stimmen, lippen_bereit, figur_felder, personen,
-              ordner_namen)
+              ordner_namen, marken_profil)
     _personen_aufraeumen(c)          # vor jedem Schritt eines Auftrags; hoechstens stuendlich, wirft nie
     _stimmen_feststellen(c)
     _konto_feststellen(c)

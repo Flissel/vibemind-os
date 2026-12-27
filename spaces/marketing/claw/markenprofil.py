@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from spaces.marketing.claw import markenwissen as mw
 from spaces.marketing.claw import stimmen
+from spaces.marketing.claw import video_steuerung
 from spaces.marketing.claw.schriften import REGISTER
 
 DATEI = "Marke.md"
@@ -34,7 +35,7 @@ _MIN_KANTE = 16
 _LESE_MAX = 200_000
 
 KOPF_REIHENFOLGE = ("akzent", "zweitfarbe", "grund", "text", "schrift_anzeige", "schrift_text", "stimme",
-                    "logo", "logo_dunkel", "webseite", "stand")
+                    "logo", "logo_dunkel", "webseite", *video_steuerung.MARKE_SCHLUESSEL, "stand")
 _LOGOS = (("logo", "logo_pfad"), ("logo_dunkel", "logo_dunkel_pfad"))
 WEBSEITE_MAX = 300
 _FARBEN = ("akzent", "zweitfarbe", "grund", "text")
@@ -97,6 +98,8 @@ def _gueltig(schluessel: str, wert: object) -> bool:
         return webseite_gueltig(wert)
     if schluessel == "stimme":      # nur das Namensmuster; die Liste prueft werte_pruefen (MARKETING_STIMMEN)
         return stimmen.NAME.fullmatch(wert) is not None
+    if schluessel in video_steuerung.MARKE_SCHLUESSEL:
+        return video_steuerung.marke_wert_gueltig(schluessel, wert)
     return bool(wert.strip()) and "\n" not in wert and "\r" not in wert  # stand
 
 
@@ -106,6 +109,17 @@ def _logo_typ(roh: bytes) -> str | None:
     if roh.startswith(_JPEG):
         return "jpg"
     return None
+
+
+def _ungueltig(schluessel: str) -> str:
+    return f"Marke.md: {schluessel} ungültig"
+
+
+def ohne_video_hinweise(hinweise) -> list[str]:
+    """Die Hinweise ohne die zu ungueltigen Video-Vorgaben: der Betreiber sieht sie auf der Markenseite, in den Text
+    fuer ein Modell gehoeren sie nicht (wie die Werte selbst, fuer_prompt)."""
+    video = {_ungueltig(k) for k in video_steuerung.MARKE_SCHLUESSEL}
+    return [h for h in hinweise if h not in video]
 
 
 # --- Lesen ----------------------------------------------------------------------
@@ -173,7 +187,7 @@ def _auswerten(profil: Profil, text: str) -> None:
         if _gueltig(schluessel, wert):
             profil.werte[schluessel] = wert
         else:
-            profil.hinweise.append(f"Marke.md: {schluessel} ungültig")
+            profil.hinweise.append(_ungueltig(schluessel))
     for schluessel, attribut in _LOGOS:
         name = profil.werte.get(schluessel)
         if not name:
@@ -183,7 +197,7 @@ def _auswerten(profil: Profil, text: str) -> None:
             setattr(profil, attribut, ziel)
         else:
             profil.werte.pop(schluessel)
-            profil.hinweise.append(f"Marke.md: {schluessel} ungültig")
+            profil.hinweise.append(_ungueltig(schluessel))
 
 
 def hat_kopfteil(text: str) -> bool:
@@ -242,7 +256,8 @@ def text(werte: dict, abschnitte: dict) -> str:
 
 
 def fuer_prompt(profil: Profil) -> str:
-    """Kopfteil als lesbare Zeilen, danach die Abschnitte. Leeres Profil => ''."""
+    """Kopfteil als lesbare Zeilen, danach die Abschnitte. Leeres Profil => ''. Die Video-Vorgaben fehlen mit
+    Absicht: sie steuern nur die Werkbank (video_steuerung)."""
     zeilen = []
     for k, bezeichnung in _ANZEIGE.items():
         if profil.werte.get(k):

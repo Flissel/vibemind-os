@@ -24,7 +24,8 @@ Gebaut oder bestellt wird dabei nichts.
    Gibt es keine, sag das und frag, ob ohne Bauanleitung gebaut werden soll; dann ist `bauanleitung` `null`.
 2. **Inhalt holen.** Lies die Notizen, die der Betreiber nennt (`file-readText`, zum Finden `file-grep` oder
    `file-glob`). Nimm nur, was dort steht oder was der Betreiber sagt. Nichts erfinden: keine Zahlen,
-   Zitate, Ergebnisse oder Versprechen, die das Wissen nicht deckt.
+   Zitate, Ergebnisse oder Versprechen, die das Wissen nicht deckt. Kläre danach die Steuerung (Abschnitt
+   „Steuerung“).
 3. **Abschnitte planen** nach `Aufbau` (Rollen und ihr Anteil an der Länge) und `Bildfolge` (welche Bildart
    zu welcher Rolle, Takt des Wechsels) der Bauanleitung. `Bewegtbild` sagt, wo ein Clip lohnt und wie viele
    höchstens; `Ton` bestimmt die Sprechweise in `sagt`; was unter `Nicht` steht, lässt du weg. Die Länge
@@ -70,8 +71,9 @@ Der Datenblock steht direkt nach `<title>` und ist gültiges JSON in dieser Form
   die du benutzt hast. Ohne Bauanleitung entfällt nur dieser Eintrag.
 - Der ganze Block hat höchstens 20.000 Zeichen. Er steht in einem `<script>`: schreib `</script` im Text als
   `<\/script`.
-- Alle Schlüssel von `kurzvideo` müssen da sein; unbekannte Schlüssel sind ein Fehler, in `kurzvideo`, in
-  jedem Abschnitt, jedem weiteren Bild und in `felder`. Mindestlängen zählen ohne Leerraum an Anfang und Ende,
+- Alle Schlüssel von `kurzvideo` müssen da sein, nur `steuerung` ist freiwillig (Abschnitt „Steuerung“);
+  unbekannte Schlüssel sind ein Fehler, in `kurzvideo`, in `steuerung`, in jedem Abschnitt, jedem weiteren Bild
+  und in `felder`. Mindestlängen zählen ohne Leerraum an Anfang und Ende,
   Höchstlängen jedes Zeichen. Jeder Text in einem Abschnitt ist einzeilig (kein Zeilenumbruch, kein
   Steuerzeichen); kein Text enthält U+0000 oder ein einzelnes Surrogat.
 
@@ -137,6 +139,95 @@ stehen wörtlich auf der Folie:
 | `stichpunkte` | `ueberschrift` 60, `punkte`: Liste mit 2 bis 5 Texten zu je 80 |
 
 Schreib in eine `stichpunkte`-Folie höchstens 3 Punkte zu je höchstens 30 Zeichen: Steht die Figur groß im Bild, nimmt die Werkbank nicht mehr an, auch wenn die Tabelle mehr erlaubt.
+
+## Steuerung
+
+`steuerung` legt mit acht Werten fest, wie das Reel klingt und aufgebaut ist. Ohne sie gelten nur die
+anderen Abschnitte, wie bisher.
+
+1. **Marke.** Such mit `file-grep` nach `^video_` (`searchPath` `knowledge/companys`, `fileGlob` `*/Marke.md`).
+   Ohne Treffer oder ohne den Ordner hat keine Marke Vorgaben. Sonst zählt nur die aktive Marke: die, für die
+   das Reel ist. Ist sie nicht klar, frag; kannst du nicht fragen (Hintergrundaufgabe), bleibt `steuerung` weg.
+2. **Standard.** Lies mit `file-readText` den Kopfteil ihrer `knowledge/companys/<Firma>/Marke.md` (zwischen den ersten
+   beiden `---`, nur er zählt): `video_buendel` und `video_<schluessel>`, etwa `video_ton: locker`. Je Feld gilt der
+   eigene Wert, sonst der des Bündels, sonst der Grundsatz; ein ungültiger Wert zählt nicht. Steht dort nichts oder
+   nur `video_buendel: bisher`, hat sie keine Vorgaben.
+3. **Abweichung.** Hat die Marke Vorgaben und legt die Zielgruppe etwas anderes nahe, schlag es vor dem Schreiben in
+   einem Satz vor: „Marke steht auf Sie und nüchtern, für diese Zielgruppe schlage ich du und leichten Humor vor.“ Ohne
+   Ja des Betreibers bleibt es beim Standard; eine Hintergrundaufgabe nimmt ihn ohne Frage. Hat die Marke
+   keine Vorgaben, frag nichts und schlag nichts vor.
+4. **Schreiben.** Nur wenn die Marke Vorgaben hat oder der Betreiber Werte nennt oder bestätigt („mach es locker“),
+   kommt `steuerung` in `kurzvideo`, hinter `auftrag`, dann alle acht (was er offen lässt, kommt vom Standard oder
+   Grundsatz). Sonst lass den Schlüssel weg, auch in einer Hintergrundaufgabe.
+
+Dem Betreiber nennst du nie Schlüssel oder Werte, sondern die deutschen Namen aus `STEUERUNG` im Skript der Vorlage, bei
+Bündeln die in Klammern unten. Form, hier mit den Werten des Grundsatzes:
+
+```json
+"steuerung": { "vorwissen": "laie", "ziel": "entscheiden", "ton": "freundlich_sachlich", "anrede": "sie",
+  "humor": "leicht", "spannung": "mittel", "erzaehlform": "erklaerung", "belege": "unterlagen" }
+```
+
+Bündel, Werte in derselben Reihenfolge ohne `belege`; `belege` ist im Kurzvideo immer `unterlagen`, auch wenn bei der
+Marke `quelle_nennen` steht:
+
+- `bisher` („wie bisher“): keine Werte
+- `fortbildung` („Fortbildung“): fachperson, lernen, freundlich_sachlich, sie, keiner, ruhig, erklaerung
+- `entscheider` („Entscheider“): praktiker, entscheiden, nuechtern, sie, keiner, mittel, erklaerung
+- `jung_locker` („Jung und locker“): laie, neugier, locker, du, deutlich, aufregend, fallgeschichte
+
+**Was gilt.** Die Bausteine unten gelten für alles, was man hört oder liest, auch Schlagwörter, Folien und Titel. Bei
+Widerspruch gehen sie vor `Ton` und `Aufbau` der Bauanleitung und vor den Ton der Marke. Einen nächsten Schritt am Ende
+gibt es nur bei `handeln`, auch wenn die Bauanleitung einen nennt. Ein Wunsch des Betreibers geht den Bausteinen
+vor. Immer gelten: nichts erfinden, Rollen, Anteile, `Bildfolge`, `Bewegtbild` und `Nicht` der Bauanleitung und alle Grenzen im
+Datenblock.
+
+**`vorwissen`**
+- `laie`: Fachbegriffe und Abkürzungen in einem Halbsatz erklären oder weglassen, Neues an etwas Alltägliches hängen.
+- `praktiker`: Übliche Fachbegriffe ohne Erklärung, seltene in wenigen Wörtern. Beispiele aus dem Arbeitstag.
+- `fachperson`: Fachbegriffe frei und genau wie im Wissen. Keine Grundlagen, keine vereinfachenden Vergleiche.
+
+**`ziel`** (Einstieg und Schluss)
+- `neugier`: Der Hook lässt offen, wie oder warum; aufgelöst wird erst kurz vor dem Schluss. Nichts versprechen, was
+  das Reel nicht auflöst.
+- `entscheiden`: Früh das Ergebnis, dann Nutzen und Aufwand oder der wichtigste Einwand. Am Schluss, wann es sich
+  lohnt und wann nicht, ohne zu drängen.
+- `lernen`: Gleich nach dem ersten Satz, was man danach weiß oder kann. Ein bis drei kurze Merksätze, der Schluss
+  wiederholt sie kurz.
+- `handeln`: Alles führt zu genau einem machbaren nächsten Schritt aus dem Wissen oder vom Betreiber, ganz am Schluss,
+  ohne künstliche Eile. Gibt es keinen, endet das Reel mit dem Hook.
+
+**`ton`**
+- `locker`: Wie in der Kaffeepause, kurze Alltagswörter, auch mal ein halber Satz. Keine Jugendsprache.
+- `freundlich_sachlich`: Zugewandt und klar, in ganzen Sätzen. Keine Umgangssprache, kein Amtsdeutsch.
+- `nuechtern`: Knapp und genau. Keine Füllsätze, keine Ausrufe, keine wertenden Wörter („toll“, „endlich“).
+
+**`anrede`** (wörtliche Zitate bleiben, wie sie sind)
+- `du`: Durchgehend du, dich, dir, dein für eine einzelne Person, nie ihr oder Sie.
+- `sie`: Durchgehend Sie, Ihnen, Ihr, nie du oder euch, auch keine Aufforderung in der Du-Form.
+
+**`humor`** (nur aus Situationen oder Pannen, die im Wissen stehen, nie auf Kosten von Personen; sonst ohne)
+- `keiner`: Kein Augenzwinkern, keine Wortspiele. Pannen sachlich erzählen.
+- `leicht`: Höchstens eine Stelle zum Schmunzeln.
+- `deutlich`: Zwei bis drei Stellen, über das Reel verteilt, trocken erzählt.
+
+**`spannung`** (erster Satz, Satzlänge, Bildwechsel im Takt der Bauanleitung)
+- `ruhig`: Der Hook bleibt, nur ohne Paukenschlag: Der erste Satz sagt sachlich, was für den Zuschauer drin ist. Sätze
+  bis etwa 18 Wörter, eher wenige Bildwechsel.
+- `mittel`: Der erste Satz nennt das Ergebnis. Kurze und mittlere Sätze im Wechsel, etwa 5 bis 14 Wörter.
+- `aufregend`: Der erste Satz ist eine überraschende, belegte Aussage, sonst das stärkste belegte Ergebnis. Sätze meist
+  unter 10 Wörtern, zwei davon dürfen sich einen Abschnitt teilen, eher viele Bildwechsel.
+
+**`erzaehlform`**
+- `erklaerung`: Erst, was herauskommt, dann der Weg dorthin. Jeder Satz baut auf dem vorigen auf.
+- `fallgeschichte`: Ein Fall aus dem Wissen trägt das Reel: Ausgangslage, Problem, Weg, Ergebnis. Fehlt einer, ist
+  eine gedachte Situation erlaubt, wenn du sie so nennst („Angenommen, …“), ohne Zahlen und Namen.
+- `frage_antwort`: Nach dem ersten Satz ein bis drei Fragen, wie man sie wirklich stellt, jede im nächsten Satz
+  beantwortet. Nur Fragen, die das Wissen beantwortet.
+- `schritt_fuer_schritt`: Die Handgriffe in ihrer Reihenfolge und woran man merkt, dass einer sitzt. Nur aus dem Wissen.
+
+**`belege`**
+- `unterlagen`: Jede Sachaussage steht im Wissen. Eine Quelle nennst du im Satz nur, wo sie dem Zuschauer hilft.
 
 ## Bildart wählen
 
@@ -280,6 +371,16 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
 (function () {
   var BILDART = { avatar: 'Figur', bild: 'Bild', clip: 'Clip', folie: 'Folie' };
   var FOLIE = { titel: 'Titel', zahl: 'Zahl', zitat: 'Zitat', stichpunkte: 'Stichpunkte' };
+  var STEUERUNG = {
+    vorwissen: ['Vorwissen', { laie: 'Laie', praktiker: 'Praktiker', fachperson: 'Fachperson' }],
+    ziel: ['Ziel', { neugier: 'Neugier', entscheiden: 'Entscheiden', lernen: 'Lernen', handeln: 'Handeln' }],
+    ton: ['Ton', { locker: 'locker', freundlich_sachlich: 'freundlich-sachlich', nuechtern: 'nüchtern' }],
+    anrede: ['Anrede', { du: 'du', sie: 'Sie' }],
+    humor: ['Humor', { keiner: 'keiner', leicht: 'leicht', deutlich: 'deutlich' }],
+    spannung: ['Spannung', { ruhig: 'ruhig', mittel: 'mittel', aufregend: 'aufregend' }],
+    erzaehlform: ['Erzählform', { erklaerung: 'Erklärung', fallgeschichte: 'Fallgeschichte', frage_antwort: 'Frage und Antwort', schritt_fuer_schritt: 'Schritt für Schritt' }],
+    belege: ['Belege', { unterlagen: 'aus den Unterlagen' }]
+  };
   var SPALTEN = ['Nr', 'Was gesagt wird', 'Bildart', 'Was zu sehen ist'];
   var kopf = document.getElementById('kopf');
   var tabelle = document.getElementById('tabelle');
@@ -308,6 +409,16 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
     if (!wort(text)) return;
     kopf.appendChild(el('h2', null, titel));
     kopf.appendChild(el('div', 'kern', text));
+  }
+  function steuerung(s) {
+    if (!ist(s)) return;
+    var liste = el('ul', 'kopfzeile');
+    Object.keys(STEUERUNG).forEach(function (k) {
+      if (wort(s[k])) liste.appendChild(el('li', null, STEUERUNG[k][0] + ': ' + name(STEUERUNG[k][1], s[k])));
+    });
+    if (!liste.firstChild) return;
+    kopf.appendChild(el('h2', null, 'Steuerung'));
+    kopf.appendChild(liste);
   }
   function zelle(tr, spalte, klasse, text) {
     var td = el('td', klasse, text);
@@ -368,6 +479,7 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
     block('Hook', v.hook);
     block('Kernaussage', v.kernaussage);
     block('Abschluss', v.abschluss);
+    steuerung(v.steuerung);
 
     tabelle.appendChild(el('h2', null, 'Abschnitte'));
     if (!Array.isArray(v.abschnitte)) {
@@ -424,6 +536,9 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
 
 - Jede Änderung mit `file-editText`, gezielt und nur im Datenblock, nie die ganze Datei neu. Ändert sich
   das Thema, passe auch Titel (beide Stellen) und Zusammenfassung an.
+- Ändert sich die Steuerung, passe die betroffenen Texte an. Ausnahme: Fehlt im
+  Skript der Seite `STEUERUNG` (ältere Seite), schreib sie mit `file-writeText` am selben Ort neu aus der
+  Vorlage; Titel, Zusammenfassung und der übrige Datenblock bleiben.
 - Lies die Datei vorher mit `file-readText` neu, außer du hast sie eben selbst geschrieben.
 - Steht im Block `"version": 1`, ist es die alte Form: schreib das Konzept nach dieser Anleitung neu, statt
   es zu ändern.
@@ -445,6 +560,8 @@ in einem Satz. `video_auftrag_aus_konzept` nie für ein Kurzvideo-Konzept rufen,
 - [ ] Jedes `sagt` beginnt mit Großbuchstabe, Ziffer oder Anführungszeichen und endet auf `.`, `!` oder `?`;
   jedes `bei` steht wörtlich in seinem `sagt` hinter dem Beginn des Bildes davor, und alle oder keine weiteren
   Bilder eines Abschnitts tragen `bei`; jede Folie hat genau die Felder ihrer Art.
+- [ ] `steuerung` nur bei Vorgaben der Marke oder genannten Werten, dann alle acht und jeder Text danach
+  geschrieben (Anrede überall gleich); sonst fehlt der Schlüssel.
 - [ ] Titel zweimal gleich; Zusammenfassung nennt Thema und Kernaussage.
 - [ ] Nichts Externes; Namen und `datei` nur auf Nennung des Betreibers.
 - [ ] Ein Satz an den Betreiber mit Pfad und Clip-Stellen; kein HTML im Chat, Datei nicht selbst geöffnet.

@@ -1,6 +1,8 @@
 """Datenblock eines Videokonzepts lesen und pruefen: Python-Nachbau von ``readKonzept`` und ``checkVideoKonzept``.
 
-Stand: 2026-11-14, folgt Fork-Commit aa793dce (``konzept.ts`` dort unveraendert seit e93a3e93; 236 Pruef-Faelle).
+Stand: 2026-12-27, folgt Fork-Commit aa793dce (``konzept.ts`` dort unveraendert seit e93a3e93; 236 Pruef-Faelle).
+Dazu kommt das freiwillige Feld ``steuerung`` (acht Vorgaben fuer Ton und Aufbau); dafuer sind die Vektoren
+``steuerung_vektoren.json`` in vibemind-os ``spaces/rowboat/tests/`` massgeblich, der Fork zieht nach.
 
 Vorbild ist der Rowboat-Fork, ``apps/x/packages/shared/src/konzept.ts`` (``scan``, ``parseTag``, ``findBlock``,
 ``readKonzept``, ``checkVideoKonzept``). Massstab sind die gemeinsamen Pruefvektoren ``konzept_vektoren.json`` aus
@@ -21,6 +23,10 @@ Oeffentlich:
 - ``video_pruefen(daten) -> satz | None``: erster Satz von ``checkVideoKonzept(daten.video)``.
 - ``video_pruefen_objekt(video) -> satz | None``: dieselben Regeln fuer ein schon gelesenes ``video`` (Sales bekommt
   JSON, kein HTML; dort ist ``4.0`` eine float-Zahl und gilt wie in JavaScript als ganze Zahl).
+- ``STEUERUNG_WERTE``: die acht Schluessel von ``steuerung`` mit ihren erlaubten Werten, in fester Reihenfolge.
+- ``steuerung_fehler(roh) -> list[str]``: alle Saetze zum Wert von ``steuerung``; leer heisst gueltig. Fehlt
+  ``steuerung`` im Konzept, ist das gueltig und niemand fragt; ist es da, muessen alle acht Schluessel gueltig sein.
+  Weitere Schluessel darin stoeren nicht, wer das Konzept weiterreicht, laesst sie weg.
 - ``js_trim(s) -> str``: ``String.prototype.trim`` (fuer ``beschreibung`` und jeden Vergleich getrimmter Felder).
 - ``utf16_laenge(s) -> int``: ``String.length`` (UTF-16-Einheiten).
 
@@ -38,6 +44,16 @@ KONZEPT_BLOCK_ID = "rowboat-konzept"
 LESE_MAX = 1_048_576            # KONZEPT_LESE_MAX (UTF-16-Einheiten)
 BLOCK_MAX = 20_000              # KONZEPT_BLOCK_MAX (UTF-16-Einheiten, roh)
 BILDARTEN = ("slide", "avatar_slide", "avatar_gross", "clip")
+STEUERUNG_WERTE = (
+    ("vorwissen", ("laie", "praktiker", "fachperson")),
+    ("ziel", ("neugier", "entscheiden", "lernen", "handeln")),
+    ("ton", ("locker", "freundlich_sachlich", "nuechtern")),
+    ("anrede", ("du", "sie")),
+    ("humor", ("keiner", "leicht", "deutlich")),
+    ("spannung", ("ruhig", "mittel", "aufregend")),
+    ("erzaehlform", ("erklaerung", "fallgeschichte", "frage_antwort", "schritt_fuer_schritt")),
+    ("belege", ("unterlagen", "quelle_nennen")),
+)
 
 # String.prototype.trim und \s in JavaScript: WhiteSpace (inkl. Zs) und LineTerminator.
 _JS_WS = ("\t\n\x0b\x0c\r \xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
@@ -350,6 +366,19 @@ def _ist_auftragsnummer(v) -> bool:
     return isinstance(v, str) and len(v) == 8 and all(z in "0123456789abcdef" for z in v)
 
 
+def steuerung_fehler(roh) -> list[str]:
+    """Alle Saetze zum Wert von ``steuerung``, je Schluessel hoechstens einer, in der Reihenfolge von
+    ``STEUERUNG_WERTE``."""
+    if not isinstance(roh, dict):
+        return ['"steuerung" muss ein Objekt sein.']
+    f: list[str] = []
+    for schluessel, werte in STEUERUNG_WERTE:
+        wert = roh.get(schluessel)
+        if not isinstance(wert, str) or wert not in werte:
+            f.append(f'"steuerung.{schluessel}" fehlt oder ist ung\u00fcltig (erlaubt: {", ".join(werte)}).')
+    return f
+
+
 def _video_fehler(v) -> list[str]:
     """Alle Saetze von ``checkVideoKonzept`` in fester Reihenfolge (Teil des Vertrags mit dem Fork)."""
     if not isinstance(v, dict):
@@ -382,6 +411,8 @@ def _video_fehler(v) -> list[str]:
         f.append("Der Auftrag muss leer (null) oder eine Nummer aus genau 8 Zeichen 0-9 und a-f (klein) sein.")
     if "firma" in v and not isinstance(v["firma"], str):
         f.append("Die Firma muss ein Text sein.")
+    if "steuerung" in v:
+        f.extend(steuerung_fehler(v["steuerung"]))
     stufen = v.get("stufen")
     if not isinstance(stufen, list):
         f.append("Die Stufen fehlen oder sind keine Liste.")

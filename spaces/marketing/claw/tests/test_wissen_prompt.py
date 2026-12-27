@@ -67,3 +67,14 @@ def test_r9_platzhalter_im_wissens_lauf_gesperrt(neu):
               {"antwort": "x", "markenhandbuch": "# H\n" + neu, "ersetzungen": []}):
         with pytest.raises(wp.AntwortFehler, match="Platzhalter"):
             wp.antwort_lesen(json.dumps(d))
+
+
+def test_video_vorgaben_stehen_nicht_im_wissens_lauf():
+    """Die Video-Vorgaben steuern nur die Werkbank: sie gehoeren weder in Dokumente noch ins Markenhandbuch."""
+    dokument = Kandidat(rel="Projekte/Plan.md", pfad="x", text="Plan")
+    alt = ALT.replace("---\n##", "video_ton: locker\n---\n##")
+    neu = NEU.replace("---\n##", "Video_Ton : nuechtern\nvideo_buendel: gibt_es_nicht\n---\n##")
+    assert "video_ton" in alt and "Video_Ton" in neu
+    assert wp.nutzer_text("Muster GmbH", alt, neu, [dokument]) == wp.nutzer_text("Muster GmbH", ALT, NEU, [dokument])
+    text = "---\nakzent: #5eead4\n---\n## Ton\nvideo_ton: so heißt das Feld\n"      # nur der Kopfteil, nie der Text
+    assert "video_ton: so heißt das Feld" in wp.nutzer_text("Muster GmbH", "", text, [])

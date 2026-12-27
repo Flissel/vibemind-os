@@ -246,13 +246,13 @@ def _hat_kopfteil(text: str) -> bool:
 
 def _marke_lesbar(text: str, ordner: str, hinweise: list[str]) -> str:
     """Marke.md mit Kopfteil (Marke per Chat) wird lesbar uebersetzt statt roh durchgereicht:
-    gueltige Werte als Zeilen ("- Akzentfarbe #…"), ungueltige als Hinweis. Ohne Kopfteil bleibt
-    der Text, wie er ist."""
+    gueltige Werte als Zeilen ("- Akzentfarbe #…"), ungueltige als Hinweis (ohne die Video-Vorgaben).
+    Ohne Kopfteil bleibt der Text, wie er ist."""
     from spaces.marketing.claw import markenprofil   # markenprofil importiert dieses Modul
     if not markenprofil.hat_kopfteil(text):
         return text
     profil = markenprofil.aus_text(text, ordner)
-    hinweise += profil.hinweise
+    hinweise += markenprofil.ohne_video_hinweise(profil.hinweise)
     return markenprofil.fuer_prompt(profil)
 
 

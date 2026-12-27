@@ -539,3 +539,14 @@ def test_wissen_verlauf_ist_nie_markenwissen_und_ohne_marke(tmp_path):
     assert "ALTE SICHERUNG" not in w.text and "ALTES PROFIL" not in w.text and "### Marke.md" in w.text
     ohne = mw.laden(str(tmp_path), "vibemind", "VibeMind", "Angebote", ohne_marke=True)
     assert "### Marke.md" not in ohne.text and "### Angebote.md" in ohne.text
+
+
+def test_hinweise_auf_video_vorgaben_gehen_nicht_weiter(wurzel):
+    """Die Hinweise stehen im Prompt des Newsletter- und des Seiten-Agenten; die Video-Vorgaben gehen sie nichts an."""
+    ordner = os.path.join(str(wurzel), "Muster GmbH")
+    os.makedirs(ordner)
+    with open(os.path.join(ordner, "Marke.md"), "w", encoding="utf-8") as f:
+        f.write("---\nakzent: #12\nvideo_ton: lustig\n---\n## Ton\nLocker und freundlich, per Du mit allen.\n")
+    w = mw.laden(str(wurzel), "m1", "Muster GmbH", "")
+    assert "Marke.md: akzent ungültig" in w.hinweise and "Locker und freundlich" in w.text
+    assert "video_" not in " ".join(w.hinweise) + w.text

@@ -1,0 +1,16 @@
+/* Quellenzeile (27.12.2026): eine kleine Zeile unten links nennt die Quellen der Szene (Vorgabe `belege` =
+   quelle_nennen). video_slides.komposition haengt diese Datei nur an, wenn es eine Zeile gibt, und nur quer; sonst
+   bleibt das HTML byte-gleich. Die Zeile steht im freien Streifen zwischen der Leuchtlinie des Erklaer-Rahmens
+   (y 1013-1016) und dem Fortschrittsbalken (ab y 1074), Schrift y 1032-1062. z-index 8: ueber den Vollbild-Schritten
+   (7), unter der Blende (9). Der Schatten ohne Unschaerfe legt eine Platte in der Grundfarbe um die Zeile, damit
+   --leise auch auf einem Bild oder Clip lesbar ist; auf einer Folie sieht man die Platte nicht. */
+.quellenzeile { position: absolute; left: 56px; bottom: 18px; z-index: 8; max-width: 1808px; overflow: hidden;
+  white-space: nowrap; text-overflow: ellipsis; font-size: 22px; line-height: 30px; color: var(--leise);
+  background: var(--grund); box-shadow: 0 0 0 6px var(--grund); pointer-events: none; }
+/* Kennzeichen einer Person (erklaer.css, unten rechts im selben Streifen, "KI-generiert" ab etwa x 1630) */
+.kennzeichen ~ .quellenzeile { max-width: 1400px; }
+/* Ohne Erklaer-Rahmen reicht die Akzentflaeche von Layout 2 (440px) bis zum unteren Rand: die Zeile beginnt dort, wo
+   der Inhalt beginnt. Im Erklaervideo endet die Flaeche ueber der Leuchtlinie. */
+.wurzel:not(.erklaer) > .v2 ~ .quellenzeile { left: 568px; max-width: 1296px; }
+/* Bildschirm-Folie in Layout 0 ohne Rahmen: mit 760px reicht eine zweizeilige Unterschrift bis in den Streifen */
+.wurzel:not(.erklaer) .v0 .bildschirm-bild { max-height: 700px; }

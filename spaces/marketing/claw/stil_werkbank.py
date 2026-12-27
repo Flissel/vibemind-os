@@ -16,6 +16,7 @@ from spaces.marketing.claw import stilprofil
 BEISPIELE_MAX = 6
 HOOKS_MAX = 5
 ABSCHNITT_MAX = 1500
+HOOKS_ZIELE = ("neugier", "handeln")     # mit Video-Steuerung kommen Hooks nur bei diesen Zielen mit
 
 
 def _teile(mandant: str) -> list[dict]:
@@ -48,8 +49,10 @@ def _einmal(werte: list[str], grenze: int) -> list[str]:
     return aus[:grenze]
 
 
-def schreibvorgabe(mandant: str) -> str:
-    """Zusatzabschnitt fuer die Schreibvorgabe: Ton und Hooks aus den Unterlagen der Firma; "" wenn nichts da ist."""
+def schreibvorgabe(mandant: str, steuerung: dict[str, str] | None = None) -> str:
+    """Zusatzabschnitt fuer die Schreibvorgabe: Ton und Hooks aus den Unterlagen der Firma; "" wenn nichts da ist.
+    Mit `steuerung` (video_steuerung.aufloesen) gelten Ton und Anrede der Video-Vorgaben vor den Beispielen, und die
+    Hooks kommen nur bei einem Ziel aus HOOKS_ZIELE; ohne sie bleibt der Text wie bisher."""
     try:
         beschreibungen: list[str] = []
         saetze: list[str] = []
@@ -63,13 +66,15 @@ def schreibvorgabe(mandant: str) -> str:
             hooks += _texte(teil.get("hooks"))
         beschreibungen = _einmal(beschreibungen, 3)
         saetze = _einmal(saetze, BEISPIELE_MAX)
-        hooks = _einmal(hooks, HOOKS_MAX)
+        hooks = _einmal(hooks, HOOKS_MAX) if steuerung is None or steuerung.get("ziel") in HOOKS_ZIELE else []
         if not (beschreibungen or saetze or hooks):
             return ""
+        vorrang = ("Die Anrede (du oder Sie) richtet sich nach Auftrag und Konzept, nicht nach diesen Beispielen."
+                   if steuerung is None else
+                   "Ton und Anrede der Video-Vorgaben gelten vor dieser Beschreibung und diesen Beispielen.")
         kopf = ("## Ton der Firma (aus ihren Unterlagen)\n"
                 "Übernimm nur Ton und Wortwahl. Die Sätze unten sind keine Belege: nicht als Fakten verwenden "
-                "und nichts daraus erfinden. Die Anrede (du oder Sie) richtet sich nach Auftrag und Konzept, nicht nach "
-                "diesen Beispielen.")
+                "und nichts daraus erfinden. " + vorrang)
         zeilen = [kopf, *beschreibungen]
         if saetze:
             zeilen.append("Beispielsätze: " + " | ".join(f"„{s}“" for s in saetze))

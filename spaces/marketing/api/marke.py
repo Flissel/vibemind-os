@@ -30,7 +30,7 @@ from spaces.marketing.api.medien_mandant import _mandant_pflicht, ist_fremd, sic
 from spaces.marketing.api.pult import (_NICHT_ERREICHBAR, _auswahl, _bild_basis, _bloecke_html, _lesen,
                                        _lesen_einer, _schluessel, _schreiben, _uuid_oder_404,
                                        _vorlage_fuellen, lit)
-from spaces.marketing.claw import einrichtung, marken_prompt, markenprofil, schriften, skills
+from spaces.marketing.claw import einrichtung, marken_prompt, markenprofil, schriften, skills, video_steuerung
 from spaces.marketing.claw.stimmen import stimmen_liste
 from spaces.zugang import einlass
 
@@ -48,7 +48,8 @@ FORMULAR_GRENZEN = {"akzent": 20, "zweitfarbe": 20, "grund": 20, "text": 20, "sc
 FORMULAR_OPTIONAL = {"stimme": 40}         # nur geprueft/uebernommen, wenn das Formular das Feld sendet ("" = entfernen)
 ABSCHNITT_FORM_MAX = 8000
 SPIEGEL_SCHLUESSEL = ("akzent", "flaeche", "logo", "logo_dunkel", "schriften")
-PROFIL_WERTE = ("akzent", "zweitfarbe", "grund", "text", "schrift_anzeige", "schrift_text", "stimme", "webseite")
+PROFIL_WERTE = ("akzent", "zweitfarbe", "grund", "text", "schrift_anzeige", "schrift_text", "stimme", "webseite",
+                *video_steuerung.MARKE_SCHLUESSEL)
 PROFIL_WERT_MAX = 300
 PROFIL_MAX = 60 * 1024                    # die DB nimmt hoechstens 64 KB (jsonb-Text, 066)
 ARBEITER_ARTEN = ("chat", "uebernehmen", "bearbeitung", "wissen")
@@ -83,11 +84,19 @@ def _vorschlag_id(wert: str) -> str:
         raise HTTPException(404, "Unbekannter Vorschlag")
 
 
+def _video_wert_ok(schluessel: str, wert: object) -> bool:
+    """Ein Wert der Marke.md: Video-Vorgaben nur mit einem erlaubten Wert; alles andere prueft der Aufrufer."""
+    return (schluessel not in video_steuerung.MARKE_SCHLUESSEL
+            or video_steuerung.marke_wert_gueltig(schluessel, wert))
+
+
 def _profil_lesen(roh) -> dict | None:
-    """marken_spiegel.profil -> {werte, abschnitte} (nur Text-Werte) oder None, wenn nichts Brauchbares."""
+    """marken_spiegel.profil -> {werte, abschnitte} (nur Text-Werte, Video-Vorgaben nur mit erlaubtem Wert) oder
+    None, wenn nichts Brauchbares."""
     if not isinstance(roh, dict) or not isinstance(roh.get("werte"), dict) or not isinstance(roh.get("abschnitte"), dict):
         return None
-    return {"werte": {k: v for k, v in roh["werte"].items() if k in PROFIL_WERTE and isinstance(v, str)},
+    return {"werte": {k: v for k, v in roh["werte"].items()
+                      if k in PROFIL_WERTE and isinstance(v, str) and _video_wert_ok(k, v)},
             "abschnitte": {k: v for k, v in roh["abschnitte"].items() if k in ABSCHNITTE and isinstance(v, str)}}
 
 
@@ -99,7 +108,10 @@ def _profil_pruefen(roh) -> dict:
     if not isinstance(werte, dict) or set(werte) - set(PROFIL_WERTE) or not all(
             isinstance(v, str) and len(v) <= PROFIL_WERT_MAX and not v.lstrip().lower().startswith("data:")
             for v in werte.values()):
-        raise HTTPException(422, "profil.werte kennt nur Farben, Schriften, stimme und webseite als kurzen Text")
+        raise HTTPException(422, "profil.werte kennt nur Farben, Schriften, stimme, webseite und Video-Vorgaben als "
+                                 "kurzen Text")
+    if not all(_video_wert_ok(k, v) for k, v in werte.items()):
+        raise HTTPException(422, "profil.werte enthält eine Video-Vorgabe mit unbekanntem Wert")
     if not isinstance(ab, dict) or set(ab) - set(ABSCHNITTE) or not all(isinstance(v, str) for v in ab.values()):
         raise HTTPException(422, "profil.abschnitte kennt nur die sieben Abschnitte des Profils als Text")
     profil = {"werte": werte, "abschnitte": ab}
@@ -154,7 +166,8 @@ def _aenderung(z: dict, juengster: str | None, rueckgaengig: set[str] = frozense
 
 def _nur_abschnitte(liste: list) -> bool:
     """Rueckgaengig (078/086) setzt nur Abschnittstexte zurueck: die Liste ist nicht leer und kein Eintrag ist
-    ein Wert (Farbe, Schrift, Stimme, Webseite - seit 086 waehrend der Einrichtung direkt uebernommen)."""
+    ein Wert (Farbe, Schrift, Stimme, Webseite - seit 086 waehrend der Einrichtung direkt uebernommen - oder eine
+    Video-Vorgabe, die nie direkt gilt)."""
     return bool(liste) and all(isinstance(a, dict) and isinstance(a.get("feld"), str)
                                and a["feld"] not in marken_prompt.AENDERUNG_WERTE for a in liste)
 
@@ -507,10 +520,26 @@ def marke_chat(payload: dict = Body(...), x_pult_key: str | None = Header(None))
     return {"auftrag": str(zeile["id"])}
 
 
+def _video_formular(roh: dict) -> dict:
+    """Formular "Video-Vorgaben": genau {"video": {alle neun Schluessel}}, je "" (entfernen) oder ein erlaubter Wert.
+    Der Arbeiter macht daraus ohne Modell einen Vorschlag, darum ist hier auch jeder Wert geprueft."""
+    if set(roh) != {"video"}:
+        raise HTTPException(422, "Das Formular der Video-Vorgaben kennt nur video")
+    video = roh["video"]
+    if not isinstance(video, dict) or set(video) != set(video_steuerung.MARKE_SCHLUESSEL):
+        raise HTTPException(422, "video braucht genau das Bündel und die acht Video-Vorgaben")
+    if not all(w == "" or video_steuerung.marke_wert_gueltig(k, w) for k, w in video.items()):
+        raise HTTPException(422, "video enthält eine Video-Vorgabe mit unbekanntem Wert")
+    return {"video": {k: video[k] for k in video_steuerung.MARKE_SCHLUESSEL}}
+
+
 def _formular(roh) -> dict:
-    """Nur die Form: der Agent uebernimmt woertlich und korrigiert Ungueltiges mit Hinweis (Spec §2)."""
+    """Nur die Form: der Agent uebernimmt woertlich und korrigiert Ungueltiges mit Hinweis (Spec §2). Mit dem
+    Schluessel video ist es das eigene Formular der Video-Vorgaben (_video_formular)."""
     if not isinstance(roh, dict):
         raise HTTPException(422, "formular muss ein Objekt sein")
+    if "video" in roh:
+        return _video_formular(roh)
     if set(roh) - set(FORMULAR_GRENZEN) - set(FORMULAR_OPTIONAL) - {"abschnitte"}:
         raise HTTPException(422, "formular kennt nur Farben, Schriften, stimme, webseite und abschnitte")
     aus: dict = {}

@@ -242,3 +242,31 @@ def test_holen_nimmt_fakten_des_stil_mandanten(tmp_path, monkeypatch):
     assert stil_werkbank.FAKTEN_NAME in [d.name for d in k.dokumente]
     ohne = video_kontext.holen("werk-mandant", "Kunden", **leer)
     assert stil_werkbank.FAKTEN_NAME not in [d.name for d in ohne.dokumente]
+
+
+# --- mit Video-Steuerung (27.12.) -----------------------------------------------------------------------------------
+
+from spaces.marketing.claw.video_steuerung import GRUNDSATZ, WERTE  # noqa: E402
+
+ANREDE_SATZ = "Die Anrede (du oder Sie) richtet sich nach Auftrag und Konzept"
+VORRANG_SATZ = "Ton und Anrede der Video-Vorgaben gelten vor dieser Beschreibung und diesen Beispielen."
+
+
+@pytest.mark.parametrize("ziel", WERTE["ziel"])
+def test_mit_steuerung_gelten_die_video_vorgaben_vor_den_beispielen(tmp_path, monkeypatch, ziel):
+    _ablage(tmp_path, monkeypatch, {"unt-a.pdf": _teil(beschreibung="Nahbar.", saetze=["Du schaffst das."],
+                                                       hooks=["Was wäre, wenn?"])})
+    ohne = stil_werkbank.schreibvorgabe(M)
+    assert stil_werkbank.schreibvorgabe(M, None) == ohne
+    assert ANREDE_SATZ in ohne and VORRANG_SATZ not in ohne and "Was wäre, wenn?" in ohne
+    mit = stil_werkbank.schreibvorgabe(M, {**GRUNDSATZ, "ziel": ziel})
+    assert mit.startswith("## Ton der Firma (aus ihren Unterlagen)") and "keine Belege" in mit
+    assert VORRANG_SATZ in mit and ANREDE_SATZ not in mit
+    assert "Nahbar." in mit and "Du schaffst das." in mit
+    assert ("Was wäre, wenn?" in mit) is (ziel in ("neugier", "handeln"))
+
+
+def test_mit_steuerung_nur_hooks_ohne_passendes_ziel_leer(tmp_path, monkeypatch):
+    _ablage(tmp_path, monkeypatch, {"unt-a.pdf": _teil(hooks=["Was wäre, wenn?"])})
+    assert stil_werkbank.schreibvorgabe(M, {**GRUNDSATZ, "ziel": "lernen"}) == ""
+    assert "Was wäre, wenn?" in stil_werkbank.schreibvorgabe(M, {**GRUNDSATZ, "ziel": "handeln"})

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from spaces.marketing.claw import video_texte
+from spaces.marketing.claw import video_anrede, video_texte
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
 from spaces.marketing.claw.video_texte import (BLOCK, gliederung_lesen, gliederung_prompt, kopf, szene_pruefen,
                                                szenen_liste, szenen_lesen, szenen_prompt)
@@ -1090,3 +1090,15 @@ def test_clipszene_vom_textmodell_faellt_durch():
     bild = {"schritte": [BILD["schritte"][0], {"vorlage": "clipszene", "ab_satz": 1, "datei": "test/a.mp4"}]}
     f = szene_pruefen(SZENE(bild=bild), AUFTRAG, KONTEXT)
     assert _VOLLBILD_SATZ.format(n=2, v="clipszene") in f
+
+
+def test_anrede_nur_mit_vorgabe_und_nur_im_sprechtext():
+    kaputt = SZENE(sprechtext="Das hilft dir und spart 77 %.", bildart="x")
+    ohne = szene_pruefen(kaputt, AUFTRAG, KONTEXT)
+    assert ohne and szene_pruefen(kaputt, AUFTRAG, KONTEXT, anrede=None) == ohne
+    assert szene_pruefen(kaputt, AUFTRAG, KONTEXT, anrede="du") == ohne
+    mit = szene_pruefen(kaputt, AUFTRAG, KONTEXT, anrede="sie")
+    assert mit[:-1] == ohne and mit[-1].startswith(video_anrede.ANFANG)
+    bild = {"schritte": [{**BILD["schritte"][0], "zeile": "Das hilft dir"}, BILD["schritte"][1]]}
+    assert szene_pruefen(SZENE(bild=bild), AUFTRAG, KONTEXT, anrede="sie") == []
+    assert isinstance(szene_pruefen(SZENE(sprechtext=5), AUFTRAG, KONTEXT, anrede="sie"), list)

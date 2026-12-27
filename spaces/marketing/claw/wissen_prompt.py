@@ -7,6 +7,7 @@ import json
 from spaces.marketing.claw import markenprofil
 from spaces.marketing.claw.agent_prompt import _ZAUN, _objekte
 from spaces.marketing.claw.marken_prompt import PLATZHALTER
+from spaces.marketing.claw.video_steuerung import marke_ohne_video
 
 MAX_ANTWORT = 2000
 MAX_ERSETZUNGEN = 200
@@ -58,6 +59,8 @@ def aenderungen(alt_text: str, neu_text: str) -> list[str]:
 
 
 def nutzer_text(firma: str, alt_text: str, neu_text: str, kandidaten) -> str:
+    # die Video-Vorgaben steuern nur die Werkbank: sie gehoeren weder in Dokumente noch ins Markenhandbuch
+    alt_text, neu_text = marke_ohne_video(alt_text), marke_ohne_video(neu_text)
     teile = [f"FIRMA: {firma}", "NEUES PROFIL (Marke.md, Material):", neu_text.strip() or "(leer)",
              "ALTES PROFIL (Material):", alt_text.strip() or "(kein früheres Profil gesichert)",
              "ÄNDERUNGEN:", *(aenderungen(alt_text, neu_text) or ["- keine erkennbaren"]),

@@ -563,3 +563,60 @@ def test_nutzer_text_mit_stand():
     t = kp.nutzer_text(AUFTRAG, mp.Profil(), None, "", [], [], einrichtung_stand="STAND-XYZ")
     assert t.index("NACHRICHT:") < t.index("STAND-XYZ") < t.index("AKTUELLES PROFIL")
     assert "STAND-XYZ" not in kp.nutzer_text(AUFTRAG, mp.Profil(), None, "", [], [])
+
+
+# --- Video-Vorgaben (Konzept-Steuerung Stufe 1) -------------------------------------
+
+def test_video_werte_pruefen_nur_vorhandene_schluessel():
+    assert kp.video_werte_pruefen({}) == {} and kp.video_werte_pruefen(VORSCHLAG) == {}
+    v = {**VORSCHLAG, "video_buendel": "bisher", "video_ton": "locker", "video_anrede": ""}
+    assert kp.video_werte_pruefen(v) == {"video_buendel": "bisher", "video_ton": "locker", "video_anrede": ""}
+    for schlecht in ("lustig", "Locker", None, 5, ["locker"]):
+        with pytest.raises(kp.AntwortFehler, match="video_ton"):
+            kp.video_werte_pruefen({"video_ton": schlecht})
+
+
+def test_modell_darf_keine_video_vorgaben_senden():
+    with pytest.raises(kp.AntwortFehler, match="unbekannte Felder: video_ton"):
+        kp.antwort_lesen(_antwort(_mit(video_ton="locker")))
+    assert "video_" not in kp.SYSTEM and "video_" not in kp.system_einrichtung(_skill())
+
+
+def test_video_werte_zaehlen_als_werte_und_sind_nie_direkt():
+    alt = mp.aus_text("---\nvideo_anrede: du\nvideo_humor: leicht\n---\n")
+    v = {"video_ton": "locker", "video_anrede": "", "video_humor": "leicht", "video_ziel": "",
+         "abschnitte": {"Ton": "Neu"}}
+    liste = kp.aenderungen(alt, v)
+    assert liste == [{"feld": "video_ton", "vorher": "", "nachher": "locker"},
+                     {"feld": "video_anrede", "vorher": "du", "nachher": ""},
+                     {"feld": "Ton", "vorher": "", "nachher": "Neu"}]
+    w = kp.wirksam(v, liste)
+    assert w == {"video_ton": "locker", "video_anrede": "", "abschnitte": {"Ton": "Neu"}}
+    assert kp.ist_direkt(w) is False
+
+
+def test_nutzer_text_nennt_keine_video_werte():
+    profil = mp.aus_text("---\nakzent: #b45309\nvideo_ton: locker\n---\n")
+    video = {"video_ton": "nuechtern", "direkt": False,
+             "aenderungen": [{"feld": "video_ton", "vorher": "locker", "nachher": "nuechtern"}]}
+    ohne = kp.nutzer_text(AUFTRAG, profil, None, "")
+    assert "video_" not in ohne
+    # Ein Vorschlag nur aus Video-Vorgaben ist fuer das Modell keiner: es uebernaehme sonst "Unveraendertes" aus
+    # einem Vorschlag ohne Farben statt aus dem Profil.
+    assert kp.nutzer_text({**AUFTRAG, "vorschlag": {"id": "v1", "vorschlag": video}}, profil, None, "") == ohne
+    beides = {"id": "v1", "vorschlag": {**VORSCHLAG, **video}}
+    text = kp.nutzer_text({**AUFTRAG, "vorschlag": beides}, profil, None, "")
+    assert "OFFENER VORSCHLAG" in text and "video_" not in text
+
+
+def test_nutzer_text_ohne_hinweise_auf_video_vorgaben():
+    ohne = kp.nutzer_text(AUFTRAG, None, None, "")
+    assert kp.nutzer_text(AUFTRAG, None, None, "", hinweise=["Marke.md: video_buendel ungültig"]) == ohne
+
+
+def test_nutzer_text_video_vorgaben_mit_pflichtangaben_ohne_leeren_vorschlag():
+    """Wie der reine Video-Vorschlag: kein OFFENER VORSCHLAG ohne Farben, nur die Zeile der Pflichtangaben."""
+    offen = {"video_ton": "locker", "pflichtteil": {"impressum": "Muster GmbH"}, "direkt": False, "aenderungen": []}
+    text = kp.nutzer_text({**AUFTRAG, "vorschlag": {"id": "v1", "vorschlag": offen}}, None, None, "")
+    assert "- pflichtteil vorgeschlagen (impressum), bleibt" in text
+    assert "OFFENER VORSCHLAG" not in text and "- logo null" not in text and "video_" not in text

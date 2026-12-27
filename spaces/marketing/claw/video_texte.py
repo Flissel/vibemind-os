@@ -15,7 +15,7 @@ import math
 import unicodedata
 import re
 
-from spaces.marketing.claw import video_slides
+from spaces.marketing.claw import video_anrede, video_slides
 from spaces.marketing.claw.video_kontext import Kontext
 from spaces.marketing.claw.video_saetze import saetze
 from spaces.marketing.claw.werkbank_grenzen import BELEG_AUSSAGE_MAX, BELEG_QUELLE_MAX, BELEGE_MAX, KURZ_SZENEN_MAX
@@ -269,27 +269,31 @@ def _notizen_je_nr(konzept: dict, szenen: list[dict]) -> dict[int, str]:
 GLIEDERUNG_FORM = """{"titel": "…", "hook": "ein Satz, der am Ende wiederholt wird",
  "stufen": [{"name": "Einstieg", "szenen": [{"kurz": "worum es in der Szene geht", "bildart": "slide|avatar_gross|avatar_slide|clip", "quellen": ["Dokumentname oder auftrag"]}]}],
  "fehlt": ["dazu fehlt mir Material: …"]}"""
+AUFBAU_FEST = ("- Die erste Stufe heißt \"Einstieg\" (Ergebnis, Einwand, Agenda), die letzte enthält die ehrlichen Grenzen "
+               "und die Wiederholung des Hooks. Dazwischen Stufen mit eigenem Ergebnis.")
 
 
 def gliederung_prompt(eingabe: dict, kontext: Kontext, brief: str, wunsch: str = "",
-                      vorige: dict | None = None, fruehere_wuensche: int = 0) -> tuple[str, str]:
+                      vorige: dict | None = None, fruehere_wuensche: int = 0, *,
+                      aufbau: str = "") -> tuple[str, str]:
     """(system, nutzer) fuer die Gliederung. Mit `vorige` und `wunsch` ist es eine Ueberarbeitung;
-    `fruehere_wuensche` = Zahl der Wuensche, die die bisherige Gliederung schon umgesetzt hat."""
+    `fruehere_wuensche` = Zahl der Wuensche, die die bisherige Gliederung schon umgesetzt hat. `aufbau` (aus
+    video_vorgabe, Zeilen mit "- ") ersetzt AUFBAU_FEST; leer bleibt der Prompt Zeichen fuer Zeichen wie bisher."""
+    form = GLIEDERUNG_FORM.replace('"name": "Einstieg"', '"name": "Name der Stufe"') if aufbau else GLIEDERUNG_FORM
     minuten = eingabe.get("minuten")
     woerter = f" (etwa {int(minuten) * 200} gesprochene Wörter)" if isinstance(minuten, int) else ""
     teile = [
         "Schreibe die Gliederung eines Erklärvideos.", "# Auftrag\n" + _auftrag_text(eingabe),
         "# Material (Quellen mit ihren Namen)\n" + _dokumente_text(kontext),
         f"# Aufgabe\n- Gesamt {SZENEN_MIN} bis {SZENEN_MAX} Szenen über alle Stufen{woerter}.\n"
-        "- Die erste Stufe heißt \"Einstieg\" (Ergebnis, Einwand, Agenda), die letzte enthält die ehrlichen Grenzen "
-        "und die Wiederholung des Hooks. Dazwischen Stufen mit eigenem Ergebnis.\n"
+        f"{aufbau or AUFBAU_FEST}\n"
         "- Titel, Hook und Stufennamen enthalten nur Zahlen, die wörtlich im Auftrag oder im Material stehen "
         "(\"Stufe 2\" als Gliederungsnummer ist frei).\n"
         "- Jede Szene hat ein kurzes `kurz` (ein Satz, was gesagt und gezeigt wird), eine `bildart` und die "
         "`quellen`, aus denen ihre Sachaussagen kommen (leer, wenn sie keine hat). Erlaubte Quellen: "
         f"\"{AUFTRAG}\" und die Dokumentnamen oben, exakt geschrieben.\n"
         f"- `fehlt`: je fehlendem Material ein Satz \"{FEHLT_PRAEFIX} …\". Leere Liste, wenn nichts fehlt.",
-        "# Antwortform (nur dieses JSON)\n" + GLIEDERUNG_FORM,
+        "# Antwortform (nur dieses JSON)\n" + form,
     ]
     konzept = _konzept(eingabe)
     if konzept:
@@ -742,11 +746,13 @@ def _vollbild_fehler(bild: object) -> list[str]:
 
 
 def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext: str = "",
-                  format: str | None = None, figur_gross: bool | None = None) -> list[str]:
+                  format: str | None = None, figur_gross: bool | None = None,
+                  anrede: str | None = None) -> list[str]:
     """Mechanische Pruefung einer Szene; leer = darf ans Text-Tor. Wirft bei keiner Form der Modellantwort.
     `format` und `figur_gross` (Nachbesserung 22.12.2026) gehen an video_slides.bild_pruefen: hochkant mit grosser
     Figur verlangt es kuerzere Stichpunkte. Ohne Angabe gelten das Format der Szene (video_slides.format_von) und
-    szene["erklaer"]["figur_gross"] (der Rahmen, mit dem gerendert wird); ohne beides bleibt alles wie bisher."""
+    szene["erklaer"]["figur_gross"] (der Rahmen, mit dem gerendert wird); ohne beides bleibt alles wie bisher.
+    `anrede` (du oder sie, aus der Video-Steuerung) prueft dazu die Anrede im Sprechtext; None prueft sie nicht."""
     if not isinstance(szene, dict):
         return ["Die Szene ist kein Objekt."]
     if format is None:
@@ -812,6 +818,9 @@ def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext:
     fehler += _vollbild_fehler(szene.get("bild"))
     # Regel 7 (N4): die Grenzen der API fuer Belege - sonst 422 beim Abgeben und kein sichtbarer Grund
     fehler += belege_grenzen(belege)
+    # Regel 8: die Anrede der Video-Vorgabe
+    if anrede is not None:
+        fehler += video_anrede.anrede_fehler(sprech, anrede)
     return fehler
 
 

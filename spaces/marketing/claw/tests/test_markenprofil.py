@@ -477,3 +477,63 @@ def test_stimme_steht_im_prompt_nicht_in_der_gestalt():
     p = mp.aus_text("---\nstimme: eigene-b\n---\n")
     assert "eigene-b" in mp.fuer_prompt(p)
     assert "stimme" not in mp.gestalt(dict(WERTE, stimme="eigene-b"), None, None)
+
+
+# --- Video-Vorgaben (Konzept-Steuerung Stufe 1) -------------------------------------
+
+VIDEO_ZEILEN = ["video_buendel: fortbildung", "video_vorwissen: laie", "video_ziel: neugier", "video_ton: locker",
+                "video_anrede: du", "video_humor: leicht", "video_spannung: mittel",
+                "video_erzaehlform: frage_antwort", "video_belege: unterlagen"]
+
+
+def test_video_werte_werden_gelesen_und_ungueltige_verworfen(wurzel):
+    _marke(wurzel, "---\nakzent: #C8102E\nvideo_buendel: fortbildung\nvideo_ton: locker\n---\n## Ton\nLocker.\n")
+    p = mp.lesen(wurzel, "m1", "VibeMind")
+    assert p.werte == {"akzent": "#C8102E", "video_buendel": "fortbildung", "video_ton": "locker"}
+    assert p.hinweise == []
+    _marke(wurzel, "---\nakzent: #C8102E\nvideo_buendel: fortbildung\nvideo_ton: lustig\nvideo_anrede: du\n---\n")
+    p = mp.lesen(wurzel, "m1", "VibeMind")
+    assert p.werte == {"akzent": "#C8102E", "video_buendel": "fortbildung", "video_anrede": "du"}
+    assert p.hinweise == ["Marke.md: video_ton ungültig"]
+
+
+def test_video_werte_schreiben_reihenfolge_erhalten_und_entfernen(wurzel):
+    video = dict(z.split(": ") for z in reversed(VIDEO_ZEILEN))
+    werte = dict(WERTE, webseite="https://muster.example/", **video)
+    mp.schreiben(wurzel, "m1", "VibeMind", werte, ABSCHNITTE, None, "Betreiber", JETZT)
+    datei = os.path.join(wurzel, "VibeMind", "Marke.md")
+    with open(datei, encoding="utf-8") as f:
+        kopf = f.read().split("---")[1].strip().splitlines()
+    assert kopf[-11:-1] == ["webseite: https://muster.example/", *VIDEO_ZEILEN] and kopf[-1].startswith("stand: ")
+    gelesen = mp.lesen(wurzel, "m1", "VibeMind").werte
+    assert {k: gelesen[k] for k in video} == video
+    mp.schreiben(wurzel, "m1", "VibeMind", dict(gelesen, video_ton=""), ABSCHNITTE, None, "Betreiber", JETZT)
+    with open(datei, encoding="utf-8") as f:
+        text = f.read()
+    assert "video_ton" not in text and "video_anrede: du" in text
+
+
+@pytest.mark.parametrize("schluessel, wert", [("video_ton", "lustig"), ("video_buendel", "gibt_es_nicht"),
+                                              ("video_anrede", 5)])
+def test_video_wert_ungueltig_wird_nicht_geschrieben(wurzel, schluessel, wert):
+    with pytest.raises(mp.MarkenFehler, match=schluessel):
+        mp.schreiben(wurzel, "m1", "VibeMind", {**WERTE, schluessel: wert}, ABSCHNITTE, None, "Betreiber", JETZT)
+    assert not os.path.exists(os.path.join(wurzel, "VibeMind"))
+
+
+def test_marke_ohne_video_werte_wird_byte_gleich_geschrieben(wurzel):
+    mp.schreiben(wurzel, "m1", "VibeMind", dict(WERTE, webseite="https://muster.example/"), ABSCHNITTE, None, "Betreiber",
+                 JETZT)
+    with open(os.path.join(wurzel, "VibeMind", "Marke.md"), "rb") as f:
+        assert f.read().decode("utf-8") == (
+            "---\nakzent: #C8102E\nzweitfarbe: #F4EFE6\ngrund: #FFFFFF\ntext: #222222\nschrift_anzeige: playfair\n"
+            "schrift_text: dm-sans\nwebseite: https://muster.example/\nstand: 2026-10-07 14:05 von Betreiber\n---\n\n"
+            "## Wer wir sind\nWir bauen Werkzeuge.\n\n## Ton\nLocker, Du-Form.\n")
+
+
+def test_video_werte_stehen_nie_im_prompt_und_nicht_in_der_gestalt():
+    kopf = "---\nakzent: #C8102E\n"
+    ohne = mp.aus_text(kopf + "---\n## Ton\nLocker.\n")
+    mit = mp.aus_text(kopf + "\n".join(VIDEO_ZEILEN) + "\n---\n## Ton\nLocker.\n")
+    assert len(mit.werte) == 10 and mp.fuer_prompt(mit) == mp.fuer_prompt(ohne)
+    assert mp.gestalt(mit.werte, None, None) == mp.gestalt(ohne.werte, None, None)

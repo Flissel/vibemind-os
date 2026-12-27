@@ -205,7 +205,7 @@ def test_modul_ist_rein_und_vendorbar():
     doku = ast.get_docstring(baum)
     assert "Stand: " in doku and "folgt Fork-Commit aa793dce" in doku
     assert "sales-claw" in doku and "byte" in doku.lower()
-    oeffentlich = {"lesen", "video_pruefen", "video_pruefen_objekt", "js_trim", "utf16_laenge"}
+    oeffentlich = {"lesen", "video_pruefen", "video_pruefen_objekt", "steuerung_fehler", "js_trim", "utf16_laenge"}
     assert oeffentlich <= {n.name for n in baum.body if isinstance(n, ast.FunctionDef)}
 
 
