@@ -2466,3 +2466,15 @@ def test_uebernehmen_ganzer_vorschlag_ohne_video_werte_behaelt_sie(wurzel):
 def test_profil_daten_meldet_video_werte():
     p = mp.aus_text("---\nakzent: #123456\nvideo_buendel: fortbildung\nvideo_ton: lustig\n---\n")
     assert ma.profil_daten(p)["werte"] == {"akzent": "#123456", "video_buendel": "fortbildung"}
+
+
+@pytest.mark.parametrize("art", ["chat", "bearbeitung"])
+def test_hinweis_auf_ungueltige_video_vorgabe_geht_nur_an_den_betreiber(wurzel, art):
+    (wurzel / "Radhaus").mkdir()
+    (wurzel / "Radhaus" / "Marke.md").write_text("---\nakzent: #12\nvideo_ton: lustig\n---\n## Ton\nLocker\n",
+                                                 encoding="utf-8")
+    api, fragen = Api(dict(CHAT if art == "chat" else BEARB)), Fragen(_antwort())
+    assert _lauf(api, fragen) == "fertig"
+    text = _text(fragen)
+    assert "video_" not in text and "HINWEISE: Marke.md: akzent ungültig" in text      # andere Hinweise bleiben
+    assert {"Marke.md: akzent ungültig", "Marke.md: video_ton ungültig"} <= set(_gesendet(api)["hinweise"])

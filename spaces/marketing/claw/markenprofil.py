@@ -111,6 +111,17 @@ def _logo_typ(roh: bytes) -> str | None:
     return None
 
 
+def _ungueltig(schluessel: str) -> str:
+    return f"Marke.md: {schluessel} ungültig"
+
+
+def ohne_video_hinweise(hinweise) -> list[str]:
+    """Die Hinweise ohne die zu ungueltigen Video-Vorgaben: der Betreiber sieht sie auf der Markenseite, in den Text
+    fuer ein Modell gehoeren sie nicht (wie die Werte selbst, fuer_prompt)."""
+    video = {_ungueltig(k) for k in video_steuerung.MARKE_SCHLUESSEL}
+    return [h for h in hinweise if h not in video]
+
+
 # --- Lesen ----------------------------------------------------------------------
 
 def _zerlegen(text: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -176,7 +187,7 @@ def _auswerten(profil: Profil, text: str) -> None:
         if _gueltig(schluessel, wert):
             profil.werte[schluessel] = wert
         else:
-            profil.hinweise.append(f"Marke.md: {schluessel} ungültig")
+            profil.hinweise.append(_ungueltig(schluessel))
     for schluessel, attribut in _LOGOS:
         name = profil.werte.get(schluessel)
         if not name:
@@ -186,7 +197,7 @@ def _auswerten(profil: Profil, text: str) -> None:
             setattr(profil, attribut, ziel)
         else:
             profil.werte.pop(schluessel)
-            profil.hinweise.append(f"Marke.md: {schluessel} ungültig")
+            profil.hinweise.append(_ungueltig(schluessel))
 
 
 def hat_kopfteil(text: str) -> bool:

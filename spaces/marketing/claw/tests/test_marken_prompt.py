@@ -607,3 +607,16 @@ def test_nutzer_text_nennt_keine_video_werte():
     beides = {"id": "v1", "vorschlag": {**VORSCHLAG, **video}}
     text = kp.nutzer_text({**AUFTRAG, "vorschlag": beides}, profil, None, "")
     assert "OFFENER VORSCHLAG" in text and "video_" not in text
+
+
+def test_nutzer_text_ohne_hinweise_auf_video_vorgaben():
+    ohne = kp.nutzer_text(AUFTRAG, None, None, "")
+    assert kp.nutzer_text(AUFTRAG, None, None, "", hinweise=["Marke.md: video_buendel ungültig"]) == ohne
+
+
+def test_nutzer_text_video_vorgaben_mit_pflichtangaben_ohne_leeren_vorschlag():
+    """Wie der reine Video-Vorschlag: kein OFFENER VORSCHLAG ohne Farben, nur die Zeile der Pflichtangaben."""
+    offen = {"video_ton": "locker", "pflichtteil": {"impressum": "Muster GmbH"}, "direkt": False, "aenderungen": []}
+    text = kp.nutzer_text({**AUFTRAG, "vorschlag": {"id": "v1", "vorschlag": offen}}, None, None, "")
+    assert "- pflichtteil vorgeschlagen (impressum), bleibt" in text
+    assert "OFFENER VORSCHLAG" not in text and "- logo null" not in text and "video_" not in text
