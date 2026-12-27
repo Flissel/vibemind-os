@@ -15,6 +15,8 @@ from spaces.marketing.claw import markenprofil, pdf_bilder, stimmen
 from spaces.marketing.claw.agent_prompt import _ZAUN, _objekte
 from spaces.marketing.claw.schoenheit import KONTRAST_TEXT, kontrast
 from spaces.marketing.claw.schriften import REGISTER
+from spaces.marketing.claw.video_steuerung import MARKE_SCHLUESSEL as VIDEO_SCHLUESSEL
+from spaces.marketing.claw.video_steuerung import marke_wert_gueltig
 from spaces.marketing.claw.vorlagen_marke import FAST_SCHWARZ
 
 FAEHIGKEITEN: tuple[str, ...] = ("Webseiten lesen, die du nennst oder die ich finde", "im Web suchen (mit Quellen)",
@@ -43,7 +45,9 @@ MAX_LESEN_PFAD = 200
 MAX_QUELLEN = 5                        # Modellquellen (art websuche) je Antwort
 QUELLE_TITEL_MAX, QUELLE_URL_MAX = 120, 500          # wie api/marke (078: marketing._marke_quellen_pruefen)
 DIREKT_SCHLUESSEL = frozenset({"abschnitte", "mustertext"})   # E4: nur Text gilt sofort
-AENDERUNG_WERTE = (*FARBEN, *SCHRIFTEN, "stimme", "webseite")
+# Die Video-Vorgaben zaehlen als Werte, stehen aber nicht in SCHLUESSEL: das Modell darf sie nicht senden, sie kommen
+# nur aus dem Formular "Video-Vorgaben" (workers/marken_arbeiter).
+AENDERUNG_WERTE = (*FARBEN, *SCHRIFTEN, "stimme", "webseite", *VIDEO_SCHLUESSEL)
 _STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f]")
 FREISTELLEN = ("farbe", "ki", "nein")
 WERKZEUG_FELDER = ("logo_dunkel", "logo_original")      # setzt nur der Arbeiter
@@ -202,6 +206,12 @@ def offener_vorschlag(auftrag: dict) -> dict | None:
     return inhalt if isinstance(inhalt, dict) else None
 
 
+def _nur_video(v: dict) -> bool:
+    """Traegt der Vorschlag nichts ausser Video-Vorgaben? Fuer das Modell ist er dann keiner: es uebernaehme sonst
+    Farben und Texte aus einem Vorschlag, der keine hat, statt aus dem Profil."""
+    return any(k in v for k in VIDEO_SCHLUESSEL) and set(v) <= {*VIDEO_SCHLUESSEL, "direkt", "aenderungen"}
+
+
 def bisheriges_logo(auftrag: dict) -> str | None:
     """Logo-Wert des offenen Vorschlags (anhang:<name> oder abgelegter Medienname), sonst None."""
     logo = (offener_vorschlag(auftrag) or {}).get("logo")
@@ -257,7 +267,7 @@ def nutzer_text(auftrag: dict, profil, fund, unterlagen: str,
     teile += ["AKTUELLES PROFIL (Material):", aktuell or "Noch kein Branding – noch nichts hinterlegt."]
     teile.append("STIMMEN (erlaubte Namen für \"stimme\"): " + (", ".join(stimmen.stimmen_liste()) or "keine eingerichtet"))
     offen = offener_vorschlag(auftrag)
-    if offen is not None:
+    if offen is not None and not _nur_video(offen):
         teile += _offen_text(offen)
     verlauf = [v for v in (auftrag.get("verlauf") or []) if isinstance(v, dict)][-MAX_VERLAUF:]
     if verlauf:
@@ -379,6 +389,16 @@ def werte_pruefen(v: dict) -> dict:
         if not isinstance(stimme, str) or (stimme and stimme not in stimmen.stimmen_liste()):
             raise AntwortFehler("Feld stimme muss leer oder ein Name aus der Stimmenliste sein")
         aus["stimme"] = stimme
+    return aus
+
+
+def video_werte_pruefen(v: dict) -> dict[str, str]:
+    """Die Video-Vorgaben, die `v` nennt (video_buendel, video_ton ...): ein erlaubter Wert oder "" = entfernen. Was
+    fehlt, bleibt; andere Felder zaehlen nicht. Auch beim Uebernehmen genutzt (wie werte_pruefen)."""
+    aus = {k: v[k] for k in VIDEO_SCHLUESSEL if k in v}
+    for k, wert in aus.items():
+        if wert != "" and not marke_wert_gueltig(k, wert):
+            raise AntwortFehler(f"Feld {k} muss leer oder ein erlaubter Wert sein")
     return aus
 
 

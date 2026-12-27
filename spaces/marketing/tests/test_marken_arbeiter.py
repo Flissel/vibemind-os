@@ -2321,3 +2321,148 @@ def test_unterlagen_auftrag_ohne_stil_ablage_hinweis_hinten_und_vorschlag_wie_bi
     assert daten["hinweise"][-1] == ma.stil_arbeiter.ABLAGE_FEHLT
     assert daten["vorschlag"]["akzent"] == VORSCHLAG["akzent"]
     assert ma.stil_arbeiter.ABLAGE_FEHLT not in _text(fragen)        # Hinweise des Stil-Schritts gehen nicht an Claude
+
+
+# --- Video-Vorgaben (Konzept-Steuerung Stufe 1) ----------------------------------------
+
+VIDEO_SATZ = "Video-Vorgaben vorgemerkt. Mit „Übernehmen“ gelten sie."
+
+
+def _video(video, offen=None):
+    return {**BEARB, "kontext": {"formular": {"video": video}, "woertlich": True},
+            "vorschlag": {"id": "v0", "vorschlag": offen} if offen is not None else None}
+
+
+def _mit_video(wurzel, **video):
+    """Marke.md mit den Werten und Abschnitten von VORSCHLAG und den genannten Video-Vorgaben."""
+    mp.schreiben(str(wurzel), "radhaus", "Radhaus", {**WERTE, **video}, dict(VORSCHLAG["abschnitte"]), None, "T", JETZT)
+
+
+def test_video_formular_wird_ohne_modell_zum_vorschlag(wurzel):
+    _mit_video(wurzel, video_anrede="du", video_humor="leicht")
+    api, fragen = Api(_video({"video_ton": "locker", "video_anrede": "", "video_humor": "leicht"})), Fragen()
+    assert _lauf(api, fragen, webseite_lesen=lambda u: pytest.fail("keine Webseite")) == "fertig"
+    assert fragen.gesehen == []
+    daten = _gesendet(api)
+    assert daten["vorschlag"] == {
+        "video_ton": "locker", "video_anrede": "", "video_humor": "leicht", "direkt": False,
+        "aenderungen": [{"feld": "video_ton", "vorher": "", "nachher": "locker"},
+                        {"feld": "video_anrede", "vorher": "du", "nachher": ""}]}
+    assert daten["direkt"] is False and daten["antwort"] == VIDEO_SATZ and daten["hinweise"] == []
+
+
+def test_video_formular_behaelt_den_offenen_vorschlag(wurzel):
+    _mit_video(wurzel)
+    offen = {**VORSCHLAG, "akzent": "#9a3412", "logo": "marke-radhaus-logo-0123456789.png",
+             "pflichtteil": {"impressum": "Muster GmbH"}, "video_ton": "locker", "video_ziel": "lernen",
+             "direkt": True, "aenderungen": [{"feld": "akzent", "vorher": "#b45309", "nachher": "#9a3412"}]}
+    api = Api(_video({"video_ton": "", "video_anrede": "du"}, offen))
+    assert _lauf(api, Fragen()) == "fertig"
+    daten = _gesendet(api)
+    assert daten["vorschlag"] == {
+        **offen, "video_ton": "", "video_anrede": "du", "direkt": False,
+        "aenderungen": [{"feld": "akzent", "vorher": "#b45309", "nachher": "#9a3412"},
+                        {"feld": "video_ziel", "vorher": "", "nachher": "lernen"},
+                        {"feld": "video_anrede", "vorher": "", "nachher": "du"}]}
+    assert daten["direkt"] is False
+
+
+def test_video_formular_macht_offenen_text_vorschlag_nie_direkt(wurzel):
+    """Ein offener Text-Vorschlag gilt auch dann nicht von selbst, wenn die Video-Werte nichts aendern."""
+    _mit_video(wurzel, video_ton="locker")
+    api = Api(_video({"video_ton": "locker"}, {"abschnitte": {"Ton": "Neu."}}))
+    assert _lauf(api, Fragen()) == "fertig"
+    daten = _gesendet(api)
+    assert daten["direkt"] is False and daten["vorschlag"]["direkt"] is False
+    assert [a["feld"] for a in daten["vorschlag"]["aenderungen"]] == ["Ton"]
+
+
+@pytest.mark.parametrize("formular, grund", [
+    ({"video": {"video_ton": "lustig"}}, "video_ton"), ({"video": {"video_ton": None}}, "video_ton"),
+    ({"video": {"ton": "locker"}}, "Formular"), ({"video": {}}, "Formular"), ({"video": "locker"}, "Formular"),
+    ({"video": {"video_ton": "locker"}, "akzent": "#123456"}, "Formular")])
+def test_video_formular_ungueltig_wird_zurueckgegeben(formular, grund):
+    api, fragen = Api({**BEARB, "kontext": {"formular": formular}}), Fragen()
+    assert _lauf(api, fragen) == "fehler"
+    (_, _, satz), = api.aufrufe("zurueck")
+    assert satz.startswith("Video-Vorgaben nicht vorgemerkt: ") and grund in satz
+    assert fragen.gesehen == [] and api.aufrufe("vorschlag") == []
+
+
+@pytest.mark.parametrize("art", ["chat", "bearbeitung"])
+def test_neuer_vorschlag_behaelt_offene_video_werte(wurzel, art):
+    _mit_video(wurzel)
+    offen = {"video_ton": "locker", "video_ziel": "", "video_anrede": "kaputt", "direkt": False, "aenderungen": []}
+    api = Api({**(CHAT if art == "chat" else BEARB), "vorschlag": {"id": "v0", "vorschlag": offen}})
+    fragen = Fragen(_antwort())
+    assert _lauf(api, fragen) == "fertig"
+    daten = _gesendet(api)
+    v = daten["vorschlag"]
+    assert v["akzent"] == VORSCHLAG["akzent"] and v["video_ton"] == "locker" and v["video_ziel"] == ""
+    assert "video_anrede" not in v                          # Ungueltiges faellt weg, statt das Uebernehmen zu sperren
+    assert {"feld": "video_ton", "vorher": "", "nachher": "locker"} in v["aenderungen"]
+    assert daten["direkt"] is False and v["direkt"] is False
+    assert "video_" not in _text(fragen)
+
+
+def test_chat_nur_pflichtangaben_behaelt_offene_video_werte():
+    offen = {"video_ton": "locker", "direkt": False,
+             "aenderungen": [{"feld": "video_ton", "vorher": "", "nachher": "locker"}]}
+    api = Api({**AKTIV, "nachricht": f"Impressum: {IMPRESSUM}", "vorschlag": {"id": "v0", "vorschlag": offen}})
+    assert _lauf(api, Fragen(_einr_antwort(pflichtteil={"impressum": IMPRESSUM}))) == "fertig"
+    assert _gesendet(api)["vorschlag"] == {**offen, "pflichtteil": {"impressum": IMPRESSUM}}
+
+
+def test_einrichtung_chat_bleibt_ohne_offene_video_werte(wurzel):
+    _mit_video(wurzel)
+    api = Api({**EINR, "vorschlag": {"id": "v0", "vorschlag": {"video_ton": "locker"}}})
+    assert _lauf(api, Fragen(_einr_antwort({**VORSCHLAG, "akzent": "#9a3412"}))) == "fertig"
+    daten = _gesendet(api)
+    assert daten["direkt"] is True and "video_ton" not in daten["vorschlag"]
+
+
+def test_uebernehmen_nur_video_werte_laesst_den_rest_stehen(wurzel):
+    mp.schreiben(str(wurzel), "radhaus", "Radhaus",
+                 {**WERTE, "webseite": "https://radhaus.example/", "video_anrede": "du", "video_humor": "leicht"},
+                 {"Ton": "Laut.", "Zielgruppe": "Pendler"}, (LOGO, "image/png"), "T", JETZT)
+    alt = mp.lesen(str(wurzel), "radhaus", "Radhaus")
+    api = Api(_uebernehmen({"video_ton": "locker", "video_anrede": "", "direkt": False, "aenderungen": []}))
+    assert _lauf(api, Fragen()) == "fertig"
+    neu = mp.lesen(str(wurzel), "radhaus", "Radhaus")
+    erwartet = {k: w for k, w in alt.werte.items() if k not in ("video_anrede", "stand")}
+    assert {k: w for k, w in neu.werte.items() if k != "stand"} == {**erwartet, "video_ton": "locker"}
+    assert neu.abschnitte == alt.abschnitte
+    assert (wurzel / "Radhaus" / "logo.png").read_bytes() == LOGO and api.aufrufe("medium") == []
+    assert "video_anrede" not in (wurzel / "Radhaus" / "Marke.md").read_text(encoding="utf-8")
+    (_, _, profil), = api.aufrufe("profil")
+    assert profil["werte"]["video_ton"] == "locker" and profil["werte"]["video_humor"] == "leicht"
+
+
+def test_uebernehmen_pflichtteil_und_video_werte_schreibt_die_marke(wurzel):
+    _mit_video(wurzel)
+    api = Api(_uebernehmen({"pflichtteil": {"impressum": IMPRESSUM}, "video_ton": "locker"}))
+    assert _lauf(api, Fragen()) == "fertig"
+    assert mp.lesen(str(wurzel), "radhaus", "Radhaus").werte["video_ton"] == "locker"
+    assert api.aufrufe("fertig")[0][2]["antwort"] == ma.UEBERNOMMEN
+
+
+def test_uebernehmen_ungueltiger_video_wert_schreibt_nichts(wurzel):
+    _mit_video(wurzel)
+    vorher = (wurzel / "Radhaus" / "Marke.md").read_bytes()
+    api = Api(_uebernehmen({**VORSCHLAG, "video_ton": "lustig"}))
+    assert _lauf(api, Fragen()) == "fehler"
+    satz = api.aufrufe("zurueck")[0][2]
+    assert satz.startswith("Übernehmen nicht möglich: ") and "video_ton" in satz
+    assert (wurzel / "Radhaus" / "Marke.md").read_bytes() == vorher
+
+
+def test_uebernehmen_ganzer_vorschlag_ohne_video_werte_behaelt_sie(wurzel):
+    _mit_video(wurzel, video_ton="locker")
+    api = Api(_uebernehmen())
+    assert _lauf(api, Fragen()) == "fertig"
+    assert mp.lesen(str(wurzel), "radhaus", "Radhaus").werte["video_ton"] == "locker"
+
+
+def test_profil_daten_meldet_video_werte():
+    p = mp.aus_text("---\nakzent: #123456\nvideo_buendel: fortbildung\nvideo_ton: lustig\n---\n")
+    assert ma.profil_daten(p)["werte"] == {"akzent": "#123456", "video_buendel": "fortbildung"}
