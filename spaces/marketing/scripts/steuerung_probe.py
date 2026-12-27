@@ -139,8 +139,9 @@ In `szenen.md` ist Teil 2 bei allen Bündeln gleich.
 
 ## Fertige Texte zum Vergleichen
 
-Die Dateien hier sind nur die Anfragen, keine Videotexte. Die Texte stehen in `{PROBETEXTE}`. Diese Datei gibt es erst
-nach einem Lauf mit `--echt`. Er braucht vier Anfragen an das Abo und das Wort des Betreibers.
+Die Dateien in den Ordnern sind nur die Anfragen, keine Videotexte. Die Texte kommen in `{PROBETEXTE}`. Diese Datei
+schreibt erst ein echter Lauf mit dem Modell (`--echt`). Er braucht vier Anfragen an das Abo und das Wort des
+Betreibers.
 """
 
 
@@ -149,8 +150,9 @@ def _schreiben(pfad: Path, text: str) -> None:
     pfad.write_text(text, encoding="utf-8", newline="\n")
 
 
-def _probetexte(test: dict, texte: dict[str, dict[int, str]], unlesbar: str = "") -> str:
-    """probetexte.md: je Szene eine Zeile, je Buendel eine Spalte. `unlesbar` ist eine Antwort ohne lesbare Szenen."""
+def _probetexte(test: dict, texte: dict[str, dict[int, str]], roh: str = "") -> str:
+    """probetexte.md: je Szene eine Zeile, je Buendel eine Spalte. `roh` ist eine Antwort, in der Szenen fehlen (oder
+    alle: nicht lesbar); sie steht unveraendert unter der Tabelle."""
     def zelle(buendel: str, nr: int) -> str:
         if buendel not in texte:
             return "(kein Text)"
@@ -159,7 +161,7 @@ def _probetexte(test: dict, texte: dict[str, dict[int, str]], unlesbar: str = ""
     return ("# Probetexte je Bündel\n\nDie ersten drei Szenen zum selben erfundenen Testkonzept. Es sind erste "
             "Fassungen: Die Prüfungen der Werkbank (Belege, Zahlen, Länge) liefen hier nicht.\n\n"
             + _tabelle(["Szene", *(BUENDEL_NAMEN[b] for b in BUENDEL)], zeilen) + "\n"
-            + (f"\n## Antwort, die sich nicht lesen ließ\n\n{ZAUN}text\n{unlesbar}\n{ZAUN}\n" if unlesbar else ""))
+            + (f"\n## Rohe Antwort, in der Szenen fehlen\n\n{ZAUN}text\n{roh}\n{ZAUN}\n" if roh else ""))
 
 
 def _echt(ziel: Path, test: dict, fragen_je_buendel: dict[str, tuple[str, str]]) -> int:
@@ -167,8 +169,8 @@ def _echt(ziel: Path, test: dict, fragen_je_buendel: dict[str, tuple[str, str]])
     from spaces.marketing.workers.werkbank_arbeiter import BudgetErschoepft, LlmFehler, shim_fragen
     print("Jetzt folgen vier Anfragen an das Abo, eine je Bündel. Sie zählen auf die Tagesgrenze der Werkbank.")
     texte: dict[str, dict[int, str]] = {}
+    fertig = 0
     for buendel, (system, nutzer) in fragen_je_buendel.items():
-        unlesbar = ""
         try:
             antwort = shim_fragen(system, nutzer)
         except BudgetErschoepft:
@@ -176,17 +178,18 @@ def _echt(ziel: Path, test: dict, fragen_je_buendel: dict[str, tuple[str, str]])
         except LlmFehler as e:
             fehler = f"Die Modell-Tür der Werkbank antwortet nicht richtig ({e})."
         else:
-            gelesen = video_texte.szenen_lesen(antwort)
-            fehler = "" if gelesen else "Die Antwort war nicht lesbar."
+            gelesen = {s["nr"]: s["sprechtext"] for s in video_texte.szenen_lesen(antwort) or []}
+            fehlen = [str(nr) for nr in range(1, SZENEN + 1) if nr not in gelesen]
+            fehler = ("Die Antwort war nicht lesbar." if not gelesen
+                      else f"In der Antwort fehlt Szene {', '.join(fehlen)}." if fehlen else "")
             if gelesen:
-                texte[buendel] = {s["nr"]: s["sprechtext"] for s in gelesen}
-            else:
-                unlesbar = antwort
-            _schreiben(ziel / PROBETEXTE, _probetexte(test, texte, unlesbar))
+                texte[buendel] = gelesen
+            _schreiben(ziel / PROBETEXTE, _probetexte(test, texte, antwort if fehlen else ""))
         if fehler:
-            print(f"Abgebrochen bei „{BUENDEL_NAMEN[buendel]}“: {fehler} Fertige Bündel: {len(texte)} von "
-                  f"{len(BUENDEL)}. Ein neuer Lauf fragt wieder alle vier.", file=sys.stderr)
+            print(f"Abgebrochen bei „{BUENDEL_NAMEN[buendel]}“: {fehler} Fertige Bündel: {fertig} von "
+                  f"{len(BUENDEL)}. Ein neuer Lauf in einen anderen Ordner fragt wieder alle vier.", file=sys.stderr)
             return 1
+        fertig += 1
         print(f"{BUENDEL_NAMEN[buendel]}: fertig")
     print(f"Die Texte stehen in {ziel / PROBETEXTE}")
     return 0

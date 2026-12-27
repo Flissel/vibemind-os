@@ -28,8 +28,8 @@ class Tuer:
         return antwort
 
 
-def _antwort(text):
-    return json.dumps({"szenen": [{"nr": n, "sprechtext": f"{text} {n} | Ende."} for n in (1, 2, 3)]})
+def _antwort(text, nummern=(1, 2, 3)):
+    return json.dumps({"szenen": [{"nr": n, "sprechtext": f"{text} {n} | Ende."} for n in nummern]})
 
 
 @pytest.fixture(autouse=True)
@@ -136,6 +136,8 @@ def test_uebersicht_nennt_ordner_und_einstellungen():
     text = probe.uebersicht()
     assert all(f"`{b}`" in text for b in BUENDEL)
     assert all(name in text for name in video_vorgabe.NAMEN.values())
+    assert "Die Texte kommen in `probetexte.md`" in text
+    assert "ein echter Lauf mit dem Modell (`--echt`)" in " ".join(text.split())
     assert "Fachperson" in text and "fachperson" not in text and "quelle_nennen" not in text
     assert set(probe.WERT_NAMEN) == {w for werte in WERTE.values() for w in werte}
 
@@ -161,10 +163,24 @@ def test_echt_hoert_beim_ersten_fehler_auf(tmp_path, tuer, capsys, fehler, wort)
     t = tuer(_antwort("bisher"), fehler)
     assert probe.main(["--ziel", str(tmp_path), "--echt"]) == 1
     assert len(t.fragen) == 2
-    assert wort in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert wort in err and "in einen anderen Ordner" in err       # derselbe Ordner wird wegen probetexte.md abgelehnt
     text = (tmp_path / "probetexte.md").read_text(encoding="utf-8")
     assert "bisher 1 " in text                                    # die bezahlte Antwort bleibt
     assert ("kein JSON" in text) == (fehler == "kein JSON")       # auch eine, die sich nicht lesen laesst
+
+
+def test_echt_behaelt_die_rohe_antwort_wenn_eine_szene_fehlt(tmp_path, tuer, capsys):
+    roh = _antwort("fortbildung", (1, 2))
+    t = tuer(_antwort("bisher"), roh)
+    assert probe.main(["--ziel", str(tmp_path), "--echt"]) == 1
+    assert len(t.fragen) == 2
+    aus = capsys.readouterr()
+    assert "Fortbildung: fertig" not in aus.out and "wie bisher: fertig" in aus.out
+    assert "fehlt Szene 3" in aus.err and "Fertige Bündel: 1 von 4" in aus.err
+    tabelle, _, darunter = (tmp_path / "probetexte.md").read_text(encoding="utf-8").partition("\n## ")
+    assert "fortbildung 2 " in tabelle and "(fehlt in der Antwort)" in tabelle
+    assert roh in darunter
 
 
 def test_echt_ueberschreibt_keine_probetexte(tmp_path, tuer, capsys):
