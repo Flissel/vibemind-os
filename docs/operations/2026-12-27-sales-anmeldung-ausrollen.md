@@ -71,10 +71,16 @@ Vor Schritt 2 im `WORKBOARD.md` und in der maschinenweiten Koordination claimen 
 
 ## Vorher zu entscheiden, bevor außer dem Betreiber jemand hineinkommt
 
-- **Jedes zugelassene Mitglied sieht fast den ganzen Laden.** Die Rolle `lesen` zeigt alle Kontakte, Entwürfe und
-  Chats, nur keine fremden Postfächer. Wer in der Marke keine eigene Auswahl an Bereichen hat, bekommt Sales von selbst,
-  sobald die Marke den Bereich hat. Wer das nicht sehen soll, bekommt den Bereich vorher entzogen.
-- **Wer ist Admin der Marke?** Jeder Admin darf in Sales freigeben, also auch Nachrichten nach außen.
+- **Wer darf hinein?** Es zählen **zwei** Mitgliederlisten: die der Marke und die der übergeordneten Organisation. Deren
+  Mitglieder kommen mit hinein, solange die Mitarbeit in der Marke an ist, und das ist die Vorgabe. Wer keine eigene
+  Auswahl an Bereichen hat, bekommt Sales von selbst.
+- **Was sehen sie?** Fast den ganzen Laden. Schon die Rolle `lesen` zeigt alle Kontakte, Entwürfe und Chats, nur keine
+  fremden Postfächer.
+- **Wer darf freigeben?** Alle Admins aus **beiden** Listen, also auch Nachrichten nach außen. Alle anderen dürfen nur
+  lesen, oder Kalender pflegen, wenn ihre Zeile in Sales `kalender` sagt.
+- Steht jemand in beiden Listen, zählt nur die der Marke.
+
+Umgesetzt wird das in Schritt 6 a.
 
 ## Schritte
 
@@ -94,8 +100,8 @@ eingeschaltet. In `aus` liest Sales die neue Spalte nicht, es kann also keine au
   der App ab.
 - Sales fragt heute im Browser nach Name und Passwort. Tut es das nicht, ist `UI_SESSION_SECRET` leer. Dann steht Sales
   auch in `melden` jedem offen, und die Probe in Schritt 7 beweist nichts. Erst mit dem Betreiber klären.
-- Die Marke hat in der Verwaltung den Bereich `sales`. Fehlt er der Organisation, kann ihn nur der Betreiber ergänzen,
-  mit eigenem Ja und vor dem Einschalten.
+- In der Verwaltung nachsehen und notieren: Haben die Marke und die übergeordnete Organisation den Bereich `sales`? Ist
+  die Mitarbeit in der Marke an? Geändert wird hier nichts, das kommt in Schritt 6 a.
 - Der Betreiber ist Mitglied der Marke, oder der übergeordneten Organisation, wenn diese in der Marke mitarbeiten darf.
   Ihm selbst ist der Bereich `sales` nicht entzogen. Betreiber zu sein genügt allein nicht: Ohne Mitgliedschaft
   antwortet der Zugangsdienst mit 403.
@@ -193,7 +199,27 @@ Das Ja gilt für alles, was oben unter „Vorsicht beim Ausrollen von Sales“ s
   Späteres Verknüpfen repariert das.
 - **Rückweg:** `benutzer_verbinden.py --loesen <name>`, aber nur in Stufe `aus`.
 
-### Schritt 6: Stufe `melden`
+### Schritt 6: Bereich `sales` freigeben, dann Stufe `melden`
+
+Zwei Dinge, je ein eigenes Ja.
+
+**a) Bereich `sales`.** In der Verwaltung des Zugangsdienstes. Die Bereiche einer Organisation ändert nur der Betreiber.
+Ist die Mitarbeit in der Marke aus, entfallen die Punkte 1 und 2.
+
+1. **Zuerst die übergeordnete Organisation:** Sie bekommt den Bereich `sales`. Hat ihn nur die Marke, kommt jedes Mitglied
+   der übergeordneten in Sales hinein, und einzeln ausnehmen lässt sich dort niemand.
+2. **Ihre Mitgliederliste durchgehen.** Wer Sales nicht sehen soll, bekommt eine Auswahl ohne `sales`. Sie gilt für alle
+   Marken, in die die Person nur über die übergeordnete Organisation kommt.
+3. **Dann die Marke:** Bereich `sales` geben und ihre Mitgliederliste sofort genauso durchgehen. Hat sie den Bereich
+   schon, nur die Liste durchgehen.
+4. In beiden Listen ansehen, wer Admin ist. Diese Personen dürfen freigeben.
+
+- **Prüfen:** Wer in beiden Listen übrig bleibt, ist genau der Kreis, den der Betreiber entschieden hat. Er selbst ist
+  dabei.
+- **Rückweg:** Den in Schritt 1 notierten Stand wieder einstellen. Hatte die Marke den Bereich vorher nicht, ihn **zuerst
+  dort** wegnehmen, dann bei der übergeordneten Organisation.
+
+**b) Stufe `melden`.**
 
 - In der `.env` auf `melden` stellen und `sales-ui` neu erzeugen (Handbuch, „Einschalten“; ein `restart` genügt nicht).
 - **Prüfen:** `sperren-pruefen` meldet GRUEN. Der Befehl mit `env` aus Schritt 4 zeigt `melden`. Die eigene Anmeldung
@@ -217,17 +243,26 @@ Mit ihm kommt alles andere, was seit dem laufenden Stand dazugekommen ist. Vorhe
 Stand, neu starten.
 
 **b) Schalter.** `SALES_ANMELDUNG=an` dort eintragen, wo auch `SALES_UI_URL` steht. Die App neu starten, anmelden und die
-Marke `<kurzname>` wählen. Die Anmeldung der App selbst muss eingeschaltet sein. **Rückweg:** Schalter entfernen, App neu
-starten. Das wirkt allein, auch wenn Sales auf `melden` oder `scharf` steht.
+Marke `<kurzname>` wählen. Die Anmeldung der App selbst muss eingeschaltet sein (`VIBEMIND_ANMELDUNG=an`).
+**Rückweg:** Schalter entfernen, App neu starten. Das wirkt allein, auch wenn Sales auf `melden` oder `scharf` steht.
 
 **Prüfen, in dieser Reihenfolge:**
 
 1. Im Reiter Sales „Abmelden“ drücken. Sonst gewinnt in `melden` die eigene Sitzung, und man prüft nur den alten Weg.
 2. Jetzt steht dort die Anmeldeseite, auch wenn alles stimmt. Den Reiter zu wechseln lädt sie nicht neu. In der Leiste
-   darüber **„⌂ Start“** drücken. Fehlt die Leiste, die App neu starten.
+   darüber **„⌂ Start“** drücken. Fehlt die Leiste, die App neu starten. Fehlt der Reiter Sales ganz, hat die Person in
+   dieser Marke den Bereich `sales` nicht (Schritt 6 a).
 3. **Gelungen:** Sales öffnet ohne Anmeldeseite, im Menü fehlt „Abmelden“, und der Betreiber sieht unter „Mails“
    sein eigenes Postfach. Fehlt das Postfach, ist seine Zeile nicht verknüpft (Schritt 5).
 4. Erst danach das Log lesen (Handbuch, „Einschalten“, mit der Bedeutung jeder Art).
+
+**Anmeldeseite kommt wieder und das Log ist leer:** Dann sendet die App diesem Laden nichts. Mögliche Gründe:
+
+- `SALES_ANMELDUNG` steht nicht auf `an`, oder der App-Stand ist zu alt (Punkt a).
+- Die Anmeldung der App ist aus: `VIBEMIND_ANMELDUNG` steht nicht auf `an`.
+- `SALES_UI_URL` ist eine `http`-Adresse zu einem anderen Rechner. Dann steht im Log der **App** „Anmeldung geht nur
+  verschluesselt oder an diesen Rechner“.
+- `SALES_UI_URL` zeigt auf einen anderen Laden. Dann steht die Meldung in dessen Log, oder nirgends, wenn dort `aus` gilt.
 
 **Ein leeres Log beweist nichts.** Eine gelungene Anmeldung über die App steht nie darin, und solange eine eigene Sitzung
 gilt, fragt Sales nicht nach der Zeile der Person. Es zählt nur, was in Punkt 3 zu sehen ist.
@@ -239,7 +274,7 @@ Probleme **nicht**, denn dort gewinnt die eigene Sitzung. In `scharf` zählt sie
 
 - **Nicht verknüpft:** Die Person bekommt eine neue, leere Zeile ohne ihre Mails und ihren privaten Kalender, oder den
   Hinweis „Benutzer nicht zugeordnet“.
-- **`freigeben` in der Tabelle, aber kein Admin der Marke:** Sie darf nur noch lesen.
+- **`freigeben` in der Tabelle, aber in VibeMind kein Admin:** Sie darf nur noch lesen.
 
 So geht es:
 
@@ -251,7 +286,8 @@ So geht es:
    ```
 
 2. Für jede dieser Personen prüfen: Mitglied der Marke oder der übergeordneten Organisation? Bereich `sales`? Soll sie
-   freigeben, muss sie Admin der Marke sein. Das entscheidet der Betreiber.
+   freigeben, muss sie Admin sein: in der Marke, wenn sie dort Mitglied ist, sonst in der übergeordneten Organisation. Dort
+   ist sie es dann für alle Marken mit Mitarbeit. Das entscheidet der Betreiber.
 3. Ihre Zeile verknüpfen, wie in Schritt 5. Jede Verknüpfung mit Ja des Betreibers.
 4. Die Prüfung aus Schritt 7 mit jeder Person an ihrer App wiederholen, auch „Abmelden“ und „⌂ Start“.
 
@@ -307,8 +343,8 @@ reicht so weit wie Schritt 4.
 <!-- ZAHLEN: voller Lauf -->
 
 - **Geprüft:** Welche Felder Sales vom Zugangsdienst liest, hält `spaces/zugang/tests/test_vertrag_sales.py` fest,
-  auch mit dem Leser, den Sales wirklich benutzt (`einlass.py`). Der Weg über echtes HTTP mit Öffnen, Ändern und Sperren steht im Sales-Repo in
-  `sales-mcp/tests/test_vibemind_durchstich.py`, gegen einen nachgestellten Zugangsdienst.
+  auch mit dem Leser, den Sales wirklich benutzt (`einlass.py`). Der Weg über echtes HTTP mit Öffnen, Ändern und Sperren
+  steht im Sales-Repo in `sales-mcp/tests/test_vibemind_durchstich.py`, gegen einen nachgestellten Zugangsdienst.
 - **Datenbank-Tests** liefen auf einem Wegwerf-PostgreSQL 16 ohne Docker und ohne die Erweiterung `vector`. Der Test im
   Durchstich, der einen echten Entwurf freigibt, war beim Schreiben dieser Liste noch nicht gelaufen.
 - **Nicht geprüft:** der echte Stand der Sales-Datenbank (darum Schritt 2), das echte Fenster der App mit dem Reiter
