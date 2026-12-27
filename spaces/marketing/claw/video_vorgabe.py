@@ -3,9 +3,12 @@ Feld der Steuerung genau ein Baustein, dazu der Aufbau fuer den Prompt der Glied
 weiter `video_brief.md`; dieses Modul wird dann nicht gebraucht.
 
 Regeln fuer die Bausteine, damit jede Kombination der acht Felder zusammenpasst: jeder regelt nur sein eigenes Feld.
-Den ersten Satz, die Satzlaenge und die Zahl der Bildschritte regelt nur `spannung`, Fachbegriffe nur `vorwissen`, die
-Abfolge nur `erzaehlform`, Anfang und Schluss nur `ziel`. Beispielsaetze reden ausserhalb von `anrede` niemanden an und
-tragen keine Ziffern (eine uebernommene Zahl fiele in der Quellenpruefung durch).
+Den ersten Satz des Videos, die Satzlaenge und die Zahl der Bildschritte regelt nur `spannung`, Fachbegriffe nur
+`vorwissen`. Bei Szenen und Stufen treffen sich drei Felder: `erzaehlform` regelt die Abfolge und wie eine Stufe beginnt
+(`frage_antwort`: mit einer Frage), `ziel` den Inhalt von Anfang und Schluss des Videos und bei `lernen` das Ende der
+Stufe. `aufregend` wuenscht auch ein Szenenende, das weiterzieht, und tritt dabei hinter `ziel` und `erzaehlform`
+zurueck. Beispielsaetze reden ausserhalb von `anrede` niemanden an und tragen keine Ziffern (eine uebernommene Zahl fiele in der
+Quellenpruefung durch).
 """
 from __future__ import annotations
 
@@ -23,9 +26,9 @@ NAMEN: dict[str, str] = {
 BAUSTEINE: dict[str, dict[str, str]] = {
     "vorwissen": {
         "laie": (
-            "- Der Zuschauer kennt das Fach nicht. Jeden Fachbegriff und jede Abkürzung erklärst du beim ersten "
-            "Vorkommen in einem Halbsatz: „Die Schnittstelle, also die Leitung zwischen zwei Programmen, überträgt "
-            "die Aufträge.“ Begriffe, die er nicht braucht, lässt du weg.\n"
+            "- Der Zuschauer kennt das Fach nicht. Begriffe, die er nicht braucht, lässt du weg.\n"
+            "- Alle anderen Fachbegriffe und Abkürzungen erklärst du beim ersten Vorkommen in einem Halbsatz: „Die "
+            "Schnittstelle, also die Leitung zwischen zwei Programmen, überträgt die Aufträge.“\n"
             "- Hänge das Neue an etwas, das jeder aus dem Alltag kennt: „Das ist wie ein Einkaufszettel, der sich "
             "selbst schreibt.“\n"
             "- Erklärung und Vergleich machen nur den Begriff verständlich. Neue Tatsachen oder Zahlen bringen sie "
@@ -73,7 +76,8 @@ BAUSTEINE: dict[str, dict[str, str]] = {
             "ohne Aufforderung.\n"
             "- Nenne ihn ganz am Ende, klar und machbar: „Der nächste Schritt: alle offenen Anfragen in eine Liste "
             "schreiben.“\n"
-            "- Es bleibt bei dieser einen Aufforderung, ohne Druck und ohne künstliche Eile."),
+            "- Zu mehr als diesem einen Schritt nach dem Video forderst du nicht auf. Handgriffe, die das Video "
+            "zeigt, zählen nicht dazu. Kein Druck, keine künstliche Eile."),
     },
     "ton": {
         "locker": (
@@ -112,14 +116,14 @@ BAUSTEINE: dict[str, dict[str, str]] = {
             "auch für Titel und Folien.\n"
             "- Steht ein Fehler oder ein Problem im Material, erzählst du es sachlich, als Teil der Erklärung."),
         "leicht": (
-            "- Höchstens ein oder zwei Stellen im ganzen Video lassen schmunzeln, der Rest kommt ohne Witz aus: „Die "
-            "Liste war vollständig. Nur gefunden hat sie niemand.“\n"
+            "- Höchstens ein oder zwei Stellen im ganzen Video lassen schmunzeln: „Die Liste war vollständig. Nur "
+            "gefunden hat sie niemand.“ Schreibst du nur einen Teil der Szenen, reicht eine Stelle oder keine.\n"
             "- Der Humor kommt aus einer Situation oder einer ehrlichen Panne, die im Material oder im Auftrag steht, "
             "nie aus Wortspielen oder Übertreibung. Steht dort keine, bleibt das Video ohne Humor.\n"
             "- Nie auf Kosten von Personen."),
         "deutlich": (
-            "- Humor gehört fest dazu: in mindestens drei Szenen, über das ganze Video verteilt. Gibt das Material "
-            "weniger her, sind es weniger.\n"
+            "- Humor gehört fest dazu: in mindestens drei Szenen, über das ganze Video verteilt. Schreibst du nur "
+            "einen Teil der Szenen oder gibt das Material weniger her, sind es entsprechend weniger.\n"
             "- Erzähle ehrliche Pannen und stell trockene Beobachtungen daneben: „Der Ordner hieß ‚Neu‘. Er war der "
             "älteste.“\n"
             "- Nur Belegtes: Jede Panne und jede Situation steht im Material oder im Auftrag. Keine erfundenen "
@@ -143,11 +147,11 @@ BAUSTEINE: dict[str, dict[str, str]] = {
             "- 3 bis 4 Bildschritte je Szene."),
         "aufregend": (
             "- Der erste Satz des Videos ist eine überraschende, belegte Aussage: „Die Übergabe am Morgen ist "
-            "überflüssig.“ Gibt das Material keine her, nimmst du das stärkste belegte Ergebnis. Übertreibe nicht.\n"
+            "überflüssig.“ Gibt das Material keine her, nimmst du das stärkste belegte Ergebnis.\n"
             "- Sehr kurze Sätze, meist unter 10 Wörtern. Mehr als 8 Sätze hat eine Szene trotzdem nie; ist mehr Länge "
             "verlangt, mischst du einzelne längere Sätze dazu.\n"
-            "- Jede Szene außer der letzten endet mit etwas, das weiterzieht: ein Ergebnis, ein Widerspruch oder eine "
-            "Frage.\n"
+            "- Die meisten Szenen enden mit etwas, das weiterzieht: ein Ergebnis, ein Widerspruch oder eine Frage. "
+            "Verlangt Ziel oder Erzählform ein anderes Ende, gilt das.\n"
             "- 4 bis 5 Bildschritte je Szene, also auch mindestens so viele Sätze."),
     },
     "erzaehlform": {
@@ -162,12 +166,13 @@ BAUSTEINE: dict[str, dict[str, str]] = {
             "Erklärung hängt an einer Stelle dieses Falls.\n"
             "- Am Anfang darfst du vorwegnehmen, wie es ausging. Danach erzählst du der Reihe nach.\n"
             "- Steht kein Fall im Material, nimmst du eine gedachte Situation und sagst das auch: „Angenommen, am "
-            "Montagmorgen ist das Postfach voll.“ In ihr kommen keine Zahlen und keine Namen vor, und was du über die "
-            "Sache selbst sagst, bleibt belegt."),
+            "Montagmorgen ist das Postfach voll.“\n"
+            "- In der gedachten Situation kommen keine Zahlen und keine Namen vor. Was du über die Sache selbst sagst, "
+            "bleibt belegt."),
         "frage_antwort": (
-            "- Jede Stufe beginnt mit einer Frage, die der Zuschauer an dieser Stelle hat, und der nächste Satz "
-            "beantwortet sie: „Muss dafür alles umgestellt werden? Nein, die alte Liste bleibt.“ Danach begründest du "
-            "die Antwort.\n"
+            "- Jede Stufe beginnt mit einer Frage, die der Zuschauer an dieser Stelle hat. Der nächste Satz "
+            "beantwortet sie, dann kommt die Begründung: „Muss dafür alles umgestellt werden? Nein, die alte Liste "
+            "bleibt.“\n"
             "- Nur im Einstieg steht vor der ersten Frage der Eröffnungssatz.\n"
             "- Nimm nur Fragen, die das Material beantwortet, und stell sie so, wie man sie wirklich ausspricht.\n"
             "- Länger offen bleiben darf höchstens eine große Frage, die durch das ganze Video führt."),
@@ -203,17 +208,18 @@ AUFBAU_FORM: dict[str, str] = {
         "Ihre erste Szene nennt es, die übrigen zeigen den Weg dorthin."),
     "fallgeschichte": (
         "- Die Stufen in der Mitte (zusammen 5 bis 9 Szenen) erzählen einen einzigen Fall aus dem Material: "
-        "Ausgangslage, Problem, Weg, Ergebnis. Die Stufennamen sagen, was in dem Fall geschieht. Steht kein Fall im "
-        "Material, nimmst du eine gedachte Situation ohne Zahlen und Namen und schreibst in `kurz` dazu, dass sie "
-        "gedacht ist."),
+        "Ausgangslage, Problem, Weg, Ergebnis. Die Stufennamen sagen, was in dem Fall geschieht.\n"
+        "- Steht kein Fall im Material, nimmst du eine gedachte Situation ohne Zahlen und Namen und schreibst in "
+        "`kurz` dazu, dass sie gedacht ist."),
     "frage_antwort": (
         "- Jede Stufe in der Mitte (zusammen 5 bis 9 Szenen) beantwortet eine Frage, die der Zuschauer wirklich hat "
-        "und die das Material beantwortet. Die Frage ist der Name der Stufe. Ihre erste Szene stellt und beantwortet "
-        "sie, die übrigen begründen die Antwort. Auch die erste und die letzte Stufe greifen eine Frage auf."),
+        "und die das Material beantwortet. Die Frage ist der Name der Stufe.\n"
+        "- Die erste Szene einer solchen Stufe stellt und beantwortet die Frage, die übrigen begründen die Antwort. "
+        "Auch die erste und die letzte Stufe des Videos greifen eine Frage auf."),
     "schritt_fuer_schritt": (
         "- Die Stufen in der Mitte (zusammen 5 bis 9 Szenen) sind die Handgriffe aus Auftrag oder Material, in der "
-        "Reihenfolge der Ausführung; kleine Handgriffe, die zusammengehören, teilen sich eine Stufe. Zu jeder Stufe "
-        "gehört, woran man merkt, dass der Schritt sitzt."),
+        "Reihenfolge der Ausführung. Kleine Handgriffe, die zusammengehören, teilen sich eine Stufe.\n"
+        "- Zu jeder Stufe gehört, woran man merkt, dass der Schritt sitzt."),
 }
 AUFBAU_ZIEL: dict[str, str] = {
     "neugier": (

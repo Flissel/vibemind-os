@@ -53,5 +53,5 @@ noch ihren Inhalt.
 - [ ] Jede Szene 35 bis 110 Wörter in 2 bis 8 Sätzen, mit 2 bis 5 Bildschritten
 - [ ] Auf dem Bild passiert mindestens alle vier Sekunden etwas
 - [ ] Jede Sachaussage hat einen Beleg, nichts ist erfunden, auch kein Einwand
-- [ ] Jede Vorgabe unter „Für dieses Video“ ist im Text zu hören
+- [ ] Jede Vorgabe unter „Für dieses Video“ ist eingehalten
 - [ ] Am Ende steht der Hinweis, dass das Video mit KI erstellt wurde (steht in der Beschreibung, nicht im Text)

@@ -80,6 +80,22 @@ def test_beispiele_tragen_keine_zahl_ohne_beleg():
         assert video_texte._zahlen(_beispiele(BAUSTEINE[s][w])) == []
 
 
+def test_bausteine_lassen_einander_platz():
+    """Paare, die sich ohne diese Saetze widersprechen."""
+    # handeln: ein Aufruf am Ende; schritt_fuer_schritt sagt bei jedem Schritt, was zu tun ist
+    assert "Handgriffe, die das Video zeigt, zählen nicht dazu" in BAUSTEINE["ziel"]["handeln"]
+    # aufregend zieht am Szenenende weiter; lernen endet mit dem Merksatz, frage_antwort laesst nur eine Frage offen
+    assert "Verlangt Ziel oder Erzählform ein anderes Ende, gilt das" in BAUSTEINE["spannung"]["aufregend"]
+    # unterlagen und humor=keiner soll man gerade nicht hoeren
+    assert "„Für dieses Video“ ist eingehalten" in _kern() and "ist im Text zu hören" not in _kern()
+
+
+@pytest.mark.parametrize("wert", ["leicht", "deutlich"])
+def test_humor_nennt_die_menge_auch_fuer_einen_teil_der_szenen(wert):
+    """Szenen entstehen in Bloecken oder einzeln, ohne die uebrigen im Blick."""
+    assert "Schreibst du nur einen Teil der Szenen" in BAUSTEINE["humor"][wert]
+
+
 # --- Kern ---------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("name", ["Bildarten", "Übergänge"])
