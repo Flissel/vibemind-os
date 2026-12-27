@@ -6,7 +6,7 @@ der Marke (`video_buendel`). Ist nirgends etwas gesetzt, gilt der Zustand `bishe
 ohne Steuerung waren. Ist mindestens ein Feld gesetzt, kommen die uebrigen aus GRUNDSATZ, nicht aus `bisher`.
 
 Ein ungueltiger Wert zaehlt als nicht gesetzt; ein Konzept gilt nur ganz (alle acht Schluessel gueltig) oder gar
-nicht. Keine Funktion wirft, gleich welche Form die Eingabe hat.
+nicht. Keine Funktion wirft, gleich welche Form die Eingabe hat (nur `marke_ohne_video` verlangt einen Text).
 """
 from __future__ import annotations
 
@@ -57,6 +57,18 @@ def marke_wert_gueltig(schluessel: str, wert: object) -> bool:
     if schluessel == MARKE_BUENDEL:
         return isinstance(wert, str) and wert in BUENDEL
     return _erlaubt(schluessel.removeprefix(MARKE_PRAEFIX), wert)
+
+
+def marke_ohne_video(text: str) -> str:
+    """Der Text einer Marke.md ohne die Zeilen der Video-Vorgaben (MARKE_SCHLUESSEL) im Kopfteil: sie steuern nur die
+    Werkbank und sind kein Material fuer ein Modell. Alles andere bleibt Zeichen fuer Zeichen, auch ein Text ohne
+    (geschlossenen) Kopfteil."""
+    zeilen = text.split("\n")
+    ende = next((i for i, z in enumerate(zeilen) if i and z.strip() == "---"), None)
+    if ende is None or zeilen[0].lstrip("\ufeff").strip() != "---":
+        return text
+    kopf = [z for z in zeilen[:ende] if z.partition(":")[0].strip().casefold() not in MARKE_SCHLUESSEL]
+    return "\n".join(kopf + zeilen[ende:])
 
 
 def gueltig(roh: object) -> bool:

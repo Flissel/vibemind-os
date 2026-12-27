@@ -8,7 +8,8 @@ import pytest
 
 from spaces.marketing.claw import video_steuerung
 from spaces.marketing.claw.video_steuerung import (BUENDEL, GRUNDSATZ, MARKE_BUENDEL, MARKE_SCHLUESSEL, SCHLUESSEL,
-                                                   WERTE, aufloesen, gueltig, marke_wert_gueltig)
+                                                   WERTE, aufloesen, gueltig, marke_ohne_video,
+                                                   marke_wert_gueltig)
 
 UNGUELTIG = [None, "", " ", "lustig", "Locker", " locker", 3, True, ["locker"], {"locker": 1}]
 
@@ -142,6 +143,28 @@ def test_marke_wert_gueltig():
         assert marke_wert_gueltig("video_buendel", wert) is False
     for schluessel in ("ton", "akzent", "video_", "video_fremd", "", None, 3, ["video_ton"]):
         assert marke_wert_gueltig(schluessel, "locker") is False
+
+
+# --- Marke.md ohne die Video-Vorgaben -----------------------------------------------------------
+
+KOPF = "---\nakzent: #112233\nvideo_buendel: fortbildung\n Video_Ton : locker\nstand: heute\n---\n"
+REST = "## Ton\nvideo_ton: locker\n---\nvideo_humor: keiner\n"
+
+
+def test_marke_ohne_video_nimmt_nur_die_zeilen_im_kopfteil():
+    assert marke_ohne_video(KOPF + REST) == "---\nakzent: #112233\nstand: heute\n---\n" + REST
+    assert marke_ohne_video("\ufeff" + KOPF) == "\ufeff---\nakzent: #112233\nstand: heute\n---\n"
+    assert marke_ohne_video(KOPF.replace("\n", "\r\n")) == "---\r\nakzent: #112233\r\nstand: heute\r\n---\r\n"
+    for schluessel in MARKE_SCHLUESSEL:
+        assert marke_ohne_video(f"---\n{schluessel}: x\n---\nText") == "---\n---\nText"
+
+
+@pytest.mark.parametrize("text", [
+    "", "Nur Text", REST, "---\nakzent: #112233\n---\n" + REST, "---\r\nakzent: #112233 \r\n---\r\n" + REST,
+    "---\nvideo_ton: locker\nohne Ende", "\n---\nvideo_ton: locker\n---\n",
+    "---\nvideoton: a\ntext: video_ton\n---"])
+def test_marke_ohne_video_sonst_byte_gleich(text):
+    assert marke_ohne_video(text) == text
 
 
 # --- eigenstaendig ------------------------------------------------------------------------------

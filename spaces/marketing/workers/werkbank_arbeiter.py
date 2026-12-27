@@ -28,12 +28,14 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-from spaces.marketing.claw import (stil_werkbank, ton_dienst, video_bild, video_code, video_figuren, video_kontext,
-                                   video_setup, video_slides, video_texte)
+from spaces.marketing.claw import (markenprofil, markenwissen, stil_werkbank, ton_dienst, video_bild, video_code,
+                                   video_figuren, video_kontext, video_setup, video_slides, video_steuerung,
+                                   video_texte, video_vorgabe)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import konto_stimmen as konto_liste
 from spaces.marketing.workers import (kurzform_probe, lippen, video_rendern, video_stimme, video_takt,
@@ -249,10 +251,82 @@ def fakten_mandant(werk: dict) -> str:
     return _werk_mandant(werk)
 
 
+@dataclass(frozen=True)
+class Vorgaben:
+    """Video-Steuerung eines Werks: die acht Werte (video_steuerung) und wer zuschaut (eine Zeile, "" = unbekannt)."""
+    steuerung: dict[str, str]
+    zielgruppe: str
+
+
+def marken_profil_lesen(mandant: str, name: str) -> markenprofil.Profil:
+    """Das Profil aus der Marke.md am PC, gefunden ueber Kennung oder Name der Marke."""
+    return markenprofil.lesen(markenwissen.wurzel(), mandant, name)
+
+
+def _marken_profil(c: _Lauf, werk: dict) -> markenprofil.Profil:
+    """Profil der Marke, in deren Stil das Video entsteht (`stil_mandant`); leer ohne Leser (Tests) und wenn er
+    scheitert. Der Name der Marke aus /arbeit gehoert zum Mandanten des Werks, nie zu einer fremden Erklaer-Marke."""
+    if c.marken_profil is None:
+        return markenprofil.Profil()
+    mandant = stil_mandant(werk)
+    eigene = mandant.strip().casefold() == _werk_mandant(werk).strip().casefold()
+    name = str(werk.get("mandant_name") or "").strip() if eigene else ""
+    try:
+        return c.marken_profil(mandant, name or mandant)
+    except Exception as e:  # noqa: BLE001 - ohne Marke geht es weiter; nie der Text: er koennte einen Pfad tragen
+        LOG.warning("Profil der Marke nicht lesbar: %s", type(e).__name__)
+        return markenprofil.Profil()
+
+
+def _vorgaben(c: _Lauf, werk: dict) -> Vorgaben | None:
+    """Was fuer dieses Werk gilt: die Steuerung aus dem Konzept, sonst aus der Marke, und die Zielgruppe (Konzept,
+    Auftrag, Abschnitt der Marke). None = nichts gesetzt (alles wie bisher) oder ein Reel (sein Text kommt woertlich aus
+    dem Konzept). Je Auftrag und Durchlauf einmal festgestellt, damit alle Schritte dasselbe sehen. Wirft nie."""
+    if _ist_reel(werk):
+        return None
+    try:
+        aid = str(werk.get("auftrag"))
+        if aid not in c.vorgaben:
+            c.vorgaben[aid] = _vorgaben_feststellen(c, werk)
+        return c.vorgaben[aid]
+    except Exception as e:  # noqa: BLE001 - dann schreibt die Werkbank wie bisher
+        LOG.warning("Video-Vorgaben nicht feststellbar: %s", type(e).__name__)
+        return None
+
+
+def _vorgaben_feststellen(c: _Lauf, werk: dict) -> Vorgaben | None:
+    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
+    konzept = eingabe.get("konzept") if isinstance(eingabe.get("konzept"), dict) else {}
+    if "steuerung" in konzept and not video_steuerung.gueltig(konzept["steuerung"]):
+        LOG.warning("Steuerung im Konzept ungueltig, sie zaehlt als nicht vorhanden")
+    profil = _marken_profil(c, werk)
+    steuerung = video_steuerung.aufloesen(konzept.get("steuerung"), profil.werte)
+    if steuerung is None:
+        return None
+    angaben = (konzept.get("zielgruppe"), eingabe.get("zielgruppe"), profil.abschnitte.get("Zielgruppe"))
+    zeilen = (" ".join(a.split()) for a in angaben if isinstance(a, str))
+    return Vorgaben(steuerung, next((z for z in zeilen if z), ""))
+
+
 def _brief_mit_stil(c, werk: dict) -> str:
-    """Schreibvorgabe plus Ton und Hooks aus dem Stilprofil der Marke (leer ohne Profil: wie vorher)."""
-    zusatz = stil_werkbank.schreibvorgabe(stil_mandant(werk))
-    return c.brief() + ("\n\n" + zusatz if zusatz else "")
+    """Schreibvorgabe plus Ton und Hooks aus dem Stilprofil der Marke (leer ohne Profil: wie vorher). Mit Vorgaben
+    aus Konzept oder Marke kommt sie aus Kern und Bausteinen (video_vorgabe), sonst aus video_brief.md."""
+    v = _vorgaben(c, werk)
+    if v is None:
+        text, zusatz = c.brief(), stil_werkbank.schreibvorgabe(stil_mandant(werk))
+    else:
+        text = video_vorgabe.schreibvorgabe(v.steuerung, v.zielgruppe)
+        zusatz = stil_werkbank.schreibvorgabe(stil_mandant(werk), v.steuerung)
+    return text + ("\n\n" + zusatz if zusatz else "")
+
+
+def _aufbau(c: _Lauf, werk: dict) -> str:
+    """Aufbau-Zeilen fuer den Prompt der Gliederung; "" ohne Vorgaben (dann gilt die feste Zeile wie bisher)."""
+    v = _vorgaben(c, werk)
+    if v is None:
+        return ""
+    konzept = werk["eingabe"].get("konzept") if isinstance(werk.get("eingabe"), dict) else None
+    return video_vorgabe.AUFBAU_KONZEPT if konzept and isinstance(konzept, dict) else video_vorgabe.aufbau(v.steuerung)
 
 
 class _Lauf:
@@ -260,8 +334,14 @@ class _Lauf:
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
                  stimme_bereit=None, tageszaehler=None, stimmen=None, konto_stimmen=None, lippen_bereit=None,
-                 figur_felder=None, personen=None, ordner_namen=None):
+                 figur_felder=None, personen=None, ordner_namen=None, marken_profil=None):
         self.stimme_bereit = stimme_bereit
+        # Profil der Marke (Video-Vorgaben, Zielgruppe): im Betrieb (echtes szene_sprechen) aus ihrer Marke.md; mit
+        # eingespritztem `sprechen` ohne eingespritzten Leser (Tests) wird nichts gelesen.
+        if marken_profil is None and sprechen is szene_sprechen:
+            marken_profil = marken_profil_lesen
+        self.marken_profil = marken_profil
+        self.vorgaben: dict[str, Vorgaben | None] = {}   # Video-Vorgaben je Auftrag in diesem Durchlauf (_vorgaben)
         # Figur der Marke (Aufgabe 9): Vorgaben sind die echten Funktionen, Tests spritzen sie ein
         self.lippen_pruefen = lippen_bereit if lippen_bereit is not None else lippen_laufzeit_bereit
         self.figur_felder = figur_felder if figur_felder is not None else lippen.figur_felder
@@ -579,7 +659,7 @@ def _gliederung(c: _Lauf, werk: dict) -> str | None:
                         stil_mandant=fakten_mandant(werk))
         vorige = werk.get("gliederung") if wunsch and isinstance(werk.get("gliederung"), dict) and werk["gliederung"] else None
         system, nachricht = video_texte.gliederung_prompt(eingabe, ktx, _brief_mit_stil(c, werk), wunsch, vorige,
-                                                      _eingebaute_wuensche(werk))
+                                                      _eingebaute_wuensche(werk), aufbau=_aufbau(c, werk))
         geholt = {d.name for d in ktx.dokumente}
         konzept = video_texte.konzepttext(eingabe)
         belegtexte = [auftrag, *([konzept] if konzept else []), *(d.text for d in ktx.dokumente)]   # M11: Zahlen in Titel, Hook, Stufennamen
@@ -2932,7 +3012,7 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
                   stimmen=None, konto_stimmen=None, lippen_bereit=None, figur_felder=None, personen=None,
-                  ordner_namen=None) -> str:
+                  ordner_namen=None, marken_profil=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, neue Bilder eines Reels einsetzen (_motive), hoechstens eine Szene erzeugen, fertigstellen.
     Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, motiv, clip, video, wartet, deckel, tagesgrenze,
@@ -2945,10 +3025,11 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     `lippen_bereit()` -> bool (Vorgabe lippen_laufzeit_bereit), `figur_felder(werte, holen_bild, holen_clip)` (Vorgabe
     lippen.figur_felder) und `personen()` -> frozenset oder None (Vorgabe api.personen, siehe _personen_aufraeumen).
     `ordner_namen()` -> (Bild-Namen, Code-Namen) dieses Rechners (im Betrieb ordner_namen_lesen, siehe
-    _ordner_feststellen)."""
+    _ordner_feststellen). `marken_profil(mandant, name)` -> markenprofil.Profil (im Betrieb marken_profil_lesen, siehe
+    _vorgaben)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
               stimme_bereit, tageszaehler, stimmen, konto_stimmen, lippen_bereit, figur_felder, personen,
-              ordner_namen)
+              ordner_namen, marken_profil)
     _personen_aufraeumen(c)          # vor jedem Schritt eines Auftrags; hoechstens stuendlich, wirft nie
     _stimmen_feststellen(c)
     _konto_feststellen(c)

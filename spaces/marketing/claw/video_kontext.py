@@ -15,6 +15,8 @@ andere (Termine/, Bereiche/, Wochenbild/, Agent-Notizen/, Kontakte, unbekannte O
 Innerhalb der erlaubten Menge sperrt die Wortliste `_GESPERRT` weiter (Video-Material/Kontakte.md bleibt draussen).
 Eine Datei muss real im Firmenordner liegen; eine Verknuepfung nach aussen wird ignoriert. Ausgelassene Dateien
 stehen nur als Anzahl in `hinweise`, ohne Dateinamen (Namen koennen Personennamen sein).
+Aus dem Kopfteil von Marke.md fallen die Video-Vorgaben (`video_*`) weg, auch bei einem Bezug: sie steuern die
+Schreibvorgabe, und ein Konzept kann sie ueberstimmen. Das Modell darf sie nicht daneben als Material lesen.
 
 ROWBOAT (zweite Quelle) ist ebenfalls gesperrt, solange nichts freigegeben ist: Dokumente kommen nur aus Rowboat-
 Wissensquellen, deren NAME in der Umgebungsvariable WERKBANK_ROWBOAT_QUELLEN steht (kommagetrennt, genauer Name
@@ -61,6 +63,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
 from spaces.marketing.claw import markenwissen, werkzeuge, wissen
+from spaces.marketing.claw.video_steuerung import marke_ohne_video
 
 BUDGET_VORGABE = 60_000
 RESERVIERT = "konzept"           # Quellenname des Konzepts im Auftrag; kein Dokument darf so heissen
@@ -166,9 +169,12 @@ def _marke(mandant: str, hinweise: list[str]) -> list[Dokument]:
             gesperrt += 1
             continue
         text = markenwissen._lesen(rel, pfad, intern)
+        ist_marke = rel.casefold() == "marke.md"
+        if text is not None and ist_marke:
+            text = marke_ohne_video(text)
         if text is None or markenwissen.ist_leer(text):
             continue
-        grenze = markenwissen.MARKE_MAX if rel.casefold() == "marke.md" else DOKUMENT_MAX
+        grenze = markenwissen.MARKE_MAX if ist_marke else DOKUMENT_MAX
         dokumente.append(Dokument(rel, _kappen(text, grenze), "marke", pfad=pfad))
     # interne Hinweise nennen Dateinamen: nur die zu erlaubten Dateien bleiben, der Rest zaehlt nur als Anzahl
     for h in intern:
@@ -480,6 +486,8 @@ def _bezuege(daten: dict | None, selbst: str | None, mandant: str | None = None)
                 fehlt += 1               # eine Verknuepfung in einen gesperrten Ordner
                 continue
             text = markenwissen._lesen(rel, ziel, [])
+            if text is not None and os.path.basename(ziel).casefold() == "marke.md":
+                text = marke_ohne_video(text)
             text = _datei_text(text, ziel.casefold().endswith(".html"))[0] if text is not None else ""
             if not text:
                 fehlt += 1

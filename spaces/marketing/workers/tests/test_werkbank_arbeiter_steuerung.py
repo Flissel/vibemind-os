@@ -1,0 +1,266 @@
+"""Werkbank-Arbeiter: Schreibvorgabe und Aufbau nach der Video-Steuerung aus Konzept und Marke (27.12.2026).
+
+Die Werte des Konzepts stehen in eingabe.konzept.steuerung, die der Marke im Kopfteil ihrer Marke.md (hier als
+eingespritztes Profil). Ohne gesetzten Wert bleibt alles, wie es war (test_steuerung_bestand vergleicht die Bytes)."""
+from __future__ import annotations
+
+import json
+import logging
+
+import pytest
+
+from spaces.marketing.claw import stil_werkbank, stilprofil, video_texte
+from spaces.marketing.claw.markenprofil import Profil
+from spaces.marketing.claw.video_steuerung import BUENDEL, GRUNDSATZ
+from spaces.marketing.claw.video_vorgabe import AUFBAU_KONZEPT, BAUSTEINE, ZIELGRUPPE_MAX, aufbau, schreibvorgabe
+from spaces.marketing.workers import werkbank_arbeiter as wa
+from spaces.marketing.workers.tests.test_werkbank_arbeiter import (AID_B, GLIEDERUNG, F,  # noqa: F401
+                                                                    FakeApi, Fragen, _konzept, werk, zeile)
+from spaces.marketing.workers.werkbank_arbeiter import Vorgaben, ein_durchlauf
+
+LOCKER = {**GRUNDSATZ, "ton": "locker"}
+FORTBILDUNG = BUENDEL["fortbildung"]
+ALTER_SATZ = "Dieser Satz steht nur in der alten Vorgabe."
+
+
+@pytest.fixture(autouse=True)
+def umgebung(monkeypatch):
+    for name in ("WERKBANK_ERKLAER", "WERKBANK_ERKLAER_MARKEN", stilprofil.ENV):
+        monkeypatch.delenv(name, raising=False)
+
+
+class Marke:
+    """Eingespritzter Profil-Leser: Kopfwerte und Abschnitte je Mandant (casefold); merkt sich jeden Aufruf."""
+
+    def __init__(self, werte=None, zielgruppe="", je=None):
+        self.je = je if je is not None else {"vibemind": (werte or {}, zielgruppe)}
+        self.rufe = []
+
+    def __call__(self, mandant, name):
+        self.rufe.append((mandant, name))
+        werte, zielgruppe = self.je.get(mandant.casefold(), ({}, ""))
+        return Profil(werte=dict(werte), abschnitte={"Zielgruppe": zielgruppe} if zielgruppe else {})
+
+
+def kaputt(mandant, name):
+    raise OSError("geheimer Pfad")
+
+
+class Mitschrift(Fragen):
+    """Wie Fragen, merkt sich dazu jeden System-Prompt."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.systeme = []
+
+    def __call__(self, system, nachricht):
+        self.systeme.append(system)
+        return super().__call__(system, nachricht)
+
+
+def _c(marke=None):
+    return wa._Lauf(FakeApi(), fragen=None, kontext=None, sprechen=None, rendern=None, fertigstellen=None, warte=None,
+                    marke=None, ordner=None, brief=lambda: ALTER_SATZ, jetzt=lambda: 0.0, heute=None,
+                    marken_profil=marke)
+
+
+def _werk(steuerung=None, *, konzept=None, **eingabe):
+    """Ein Werk; mit `steuerung` oder `konzept` traegt es ein Konzept."""
+    e = {"thema": "Thema", "beschreibung": "Text", **eingabe}
+    if steuerung is not None or konzept is not None:
+        e["konzept"] = {**(konzept or {"name": "Reihe 1"}),
+                        **({"steuerung": steuerung} if steuerung is not None else {})}
+    return werk(eingabe=e)
+
+
+def _gefragt(F, w, marke):
+    """(System-Prompt, Nachricht) der ersten Frage eines Durchlaufs."""
+    f = Mitschrift()
+    ein_durchlauf(FakeApi([w]), fragen=f, marken_profil=marke, **{**F, "brief": lambda: ALTER_SATZ})
+    return f.systeme[0], f.nachrichten[0]
+
+
+# --- ohne Wert: wie bisher ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("marke", [None, Marke(), Marke({"akzent": "#112233"}, "Praxen"),
+                                   Marke({"video_buendel": "bisher"}), Marke({"video_ton": "lustig"}), kaputt])
+def test_ohne_wert_bleibt_alles_wie_bisher(F, marke):
+    assert wa._vorgaben(_c(marke), _werk()) is None
+    assert wa._brief_mit_stil(_c(marke), _werk()) == ALTER_SATZ
+    system, nachricht = _gefragt(F, _werk(), marke)
+    assert (system, nachricht) == _gefragt(F, _werk(), None)
+    assert ALTER_SATZ in system and video_texte.AUFBAU_FEST in nachricht
+
+
+def test_konzept_ohne_steuerung_bleibt_wie_bisher(F):
+    w = {**_werk(konzept=_konzept()), "gliederung_wunsch": "Kürzer", "gliederung": GLIEDERUNG, "gliederung_fassung": 1}
+    assert wa._vorgaben(_c(Marke()), w) is None
+    assert video_texte.AUFBAU_FEST in _gefragt(F, w, Marke())[1]
+
+
+# --- Marke und Konzept ----------------------------------------------------------------------------------------------
+
+def test_ein_wert_der_marke_bringt_den_grundsatz_mit(F):
+    v = wa._vorgaben(_c(Marke({"video_ton": "locker"})), _werk())
+    assert v == Vorgaben(LOCKER, "")
+    system, _ = _gefragt(F, _werk(), Marke({"video_ton": "locker"}))
+    assert ALTER_SATZ not in system
+    for schluessel, wert in LOCKER.items():
+        assert BAUSTEINE[schluessel][wert] in system
+    assert BAUSTEINE["ton"][GRUNDSATZ["ton"]] not in system
+
+
+def test_alter_zielgruppen_satz_faellt_mit_steuerung_weg():
+    c = _c(Marke({"video_ton": "locker"}))
+    c.brief = wa._brief
+    alt = "(Entscheider, 34 und älter, keine Technikfans)"
+    assert alt in wa._brief() and alt not in wa._brief_mit_stil(c, _werk())
+
+
+def test_szenen_bekommen_dieselbe_vorgabe(F):
+    w = {**_werk(), "gliederung_stand": "text_ok", "gliederung": GLIEDERUNG, "szenen": [zeile(n) for n in range(1, 4)]}
+    system, nachricht = _gefragt(F, w, Marke({"video_ton": "locker"}, "Praxen"))
+    assert "Schreibe die folgenden Szenen" in nachricht
+    assert schreibvorgabe(LOCKER, "Praxen") in system and ALTER_SATZ not in system
+
+
+def test_konzept_schlaegt_marke():
+    v = wa._vorgaben(_c(Marke({"video_ton": "locker", "video_buendel": "jung_locker"})), _werk(dict(FORTBILDUNG)))
+    assert v.steuerung == FORTBILDUNG
+
+
+@pytest.mark.parametrize("roh", [None, {}, "locker", [], {**GRUNDSATZ, "ton": "lustig"},
+                                 {k: v for k, v in GRUNDSATZ.items() if k != "belege"}])
+def test_ungueltige_steuerung_zaehlt_als_nicht_vorhanden(caplog, roh):
+    """Festlegung 12: dann gilt die Marke; genau eine Logzeile, ohne den Inhalt."""
+    w = _werk(konzept={"name": "Reihe 1", "steuerung": roh})
+    with caplog.at_level(logging.WARNING, logger="werkbank_arbeiter"):
+        c = _c(Marke({"video_anrede": "du"}))
+        assert wa._vorgaben(c, w).steuerung == {**GRUNDSATZ, "anrede": "du"}
+        wa._vorgaben(c, w)
+        assert len(caplog.records) == 1 and "lustig" not in caplog.text and "Reihe 1" not in caplog.text
+        assert wa._vorgaben(_c(), w) is None
+
+
+def test_gueltige_oder_fehlende_steuerung_steht_nicht_im_log(caplog):
+    with caplog.at_level(logging.WARNING, logger="werkbank_arbeiter"):
+        for w in (_werk(), _werk(konzept={"name": "x"}), _werk(dict(GRUNDSATZ))):
+            wa._vorgaben(_c(Marke()), w)
+    assert not caplog.records
+
+
+def test_profil_leser_wirft_wie_ohne_marke(caplog):
+    with caplog.at_level(logging.WARNING, logger="werkbank_arbeiter"):
+        assert wa._vorgaben(_c(kaputt), _werk()) is None
+        assert wa._vorgaben(_c(kaputt), _werk(dict(FORTBILDUNG))) == Vorgaben(FORTBILDUNG, "")
+    assert "geheim" not in caplog.text
+
+
+@pytest.mark.parametrize("eingabe", [None, "Text", {}, {"konzept": "x"}, {"konzept": ["x"]}, {"zielgruppe": 5}])
+def test_kaputte_eingabe_wirft_nie(eingabe):
+    assert wa._vorgaben(_c(Marke()), {**werk(), "eingabe": eingabe}) is None
+    assert wa._vorgaben(_c(Marke({"video_ton": "locker"})), {**werk(), "eingabe": eingabe}) == Vorgaben(LOCKER, "")
+
+
+# --- Zielgruppe -----------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("konzept,eingabe,marke,soll", [
+    ("Aus dem Konzept", "Aus dem Auftrag", "Aus der Marke", "Aus dem Konzept"),
+    ("  ", "Aus dem Auftrag", "Aus der Marke", "Aus dem Auftrag"),
+    (None, "", "- Praxen\n- Kliniken im\tNorden", "- Praxen - Kliniken im Norden"),
+    (None, None, "", "")])
+def test_zielgruppe_nach_festlegung_8(konzept, eingabe, marke, soll):
+    w = _werk(dict(FORTBILDUNG), konzept={"zielgruppe": konzept}, zielgruppe=eingabe)
+    c = _c(Marke({}, marke))
+    assert wa._vorgaben(c, w).zielgruppe == soll
+    zeilen = [z for z in wa._brief_mit_stil(c, w).splitlines() if z.startswith("Zielgruppe:")]
+    assert zeilen == ([f"Zielgruppe: {soll}"] if soll else [])
+
+
+def test_lange_zielgruppe_wird_gekuerzt():
+    text = wa._brief_mit_stil(_c(Marke({"video_ton": "locker"}, "wort " * 200)), _werk())
+    zeile_ = next(z for z in text.splitlines() if z.startswith("Zielgruppe:"))
+    assert len(zeile_) <= len("Zielgruppe: ") + ZIELGRUPPE_MAX
+
+
+# --- wessen Profil --------------------------------------------------------------------------------------------------
+
+def test_eigene_marke_mit_ihrem_namen():
+    for name, soll in (("Muster GmbH", "Muster GmbH"), ("  ", "VibeMind"), (None, "VibeMind")):
+        marke = Marke()
+        wa._vorgaben(_c(marke), {**_werk(), "mandant_name": name})
+        assert marke.rufe == [("VibeMind", soll)]
+
+
+def test_fremde_erklaer_marke_zaehlt_statt_der_eigenen(monkeypatch):
+    """Gelesen wird das Profil von stil_mandant, unter seiner Kennung und nie unter dem Namen der eigenen Marke."""
+    monkeypatch.setenv("WERKBANK_ERKLAER", "1")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Reihe *=Firma-A|Muster GmbH||vibemind")
+    monkeypatch.setattr(stil_werkbank, "hat_profil", lambda m: m == "firma-a")
+    marke = Marke(je={"vibemind": ({"video_ton": "nuechtern"}, "Eigene"), "firma-a": ({"video_ton": "locker"}, "Fremde")})
+    w = {**_werk(konzept={"name": "Reihe 1"}), "mandant_name": "Eigener Name"}
+    assert wa._vorgaben(_c(marke), w) == Vorgaben(LOCKER, "Fremde")
+    assert marke.rufe == [("firma-a", "firma-a")]
+
+
+# --- Reel, Merken, Betrieb ------------------------------------------------------------------------------------------
+
+def test_reel_hat_keine_vorgaben_und_liest_nichts():
+    marke = Marke({"video_ton": "locker"})
+    assert wa._vorgaben(_c(marke), _werk(dict(FORTBILDUNG), kurzvideo={})) is None
+    assert marke.rufe == []
+
+
+def test_je_auftrag_einmal_je_durchlauf_gelesen():
+    marke = Marke({"video_ton": "locker"})
+    c, a, b = _c(marke), _werk(), {**_werk(), "auftrag": AID_B}
+    erste = wa._vorgaben(c, a)
+    marke.je = {}                                             # eine Aenderung mitten im Durchlauf wirkt noch nicht
+    assert wa._vorgaben(c, dict(a)) is erste and len(marke.rufe) == 1
+    assert wa._vorgaben(c, b) is None and wa._vorgaben(c, b) is None and len(marke.rufe) == 2
+    assert wa._vorgaben(_c(marke), a) is None                 # der naechste Durchlauf liest neu
+
+
+def test_betrieb_liest_marke_md_und_tests_nie_die_echte(tmp_path, monkeypatch):
+    ordner = tmp_path / "Muster GmbH"
+    ordner.mkdir()
+    (ordner / "Marke.md").write_text("---\nakzent: #112233\n---\n## Zielgruppe\nPraxen\n", encoding="utf-8")
+    monkeypatch.setenv("ROWBOAT_WISSEN_ORDNER", str(tmp_path))
+    betrieb = wa._Lauf(FakeApi(), None, None, wa.szene_sprechen, None, None, None, None, None, None,
+                       lambda: 0.0, None)
+    profil = betrieb.marken_profil("firma-a", "Muster GmbH")
+    assert profil.werte["akzent"] == "#112233" and profil.abschnitte["Zielgruppe"] == "Praxen"
+    assert _c().marken_profil is None
+
+
+# --- Aufbau der Gliederung ------------------------------------------------------------------------------------------
+
+def test_gliederung_ohne_konzept_bekommt_den_aufbau_der_steuerung(F):
+    _, nachricht = _gefragt(F, _werk(), Marke({"video_buendel": "jung_locker"}))
+    assert aufbau(BUENDEL["jung_locker"]) in nachricht
+    assert video_texte.AUFBAU_FEST not in nachricht and AUFBAU_KONZEPT not in nachricht
+
+
+@pytest.mark.parametrize("steuerung,marke", [(dict(FORTBILDUNG), Marke()), (None, Marke({"video_ton": "locker"}))])
+def test_gliederung_mit_konzept_und_wunsch_folgt_dem_konzept(F, steuerung, marke):
+    w = {**_werk(steuerung, konzept=_konzept()), "gliederung_wunsch": "Kürzer", "gliederung": GLIEDERUNG,
+         "gliederung_fassung": 1}
+    _, nachricht = _gefragt(F, w, marke)
+    assert AUFBAU_KONZEPT in nachricht and video_texte.AUFBAU_FEST not in nachricht
+    assert not any(z in nachricht for z in aufbau(FORTBILDUNG).splitlines())
+
+
+# --- Stilprofil -----------------------------------------------------------------------------------------------------
+
+def test_stilprofil_haengt_hinter_der_vorgabe_und_weicht_ihr(tmp_path, monkeypatch):
+    (tmp_path / "vibemind").mkdir()
+    (tmp_path / "vibemind" / stilprofil.DATEI).write_text(json.dumps({"fassung": 1, "teile": {"a.pdf": {
+        "ton": {"beschreibung": "Nahbar.", "saetze": ["Wir packen das an."]}, "hooks": ["Was wäre, wenn?"]}}}),
+        encoding="utf-8")
+    monkeypatch.setenv(stilprofil.ENV, str(tmp_path))
+    w = {**_werk(dict(FORTBILDUNG)), "mandant": "vibemind"}
+    text = wa._brief_mit_stil(_c(Marke()), w)
+    assert text == schreibvorgabe(FORTBILDUNG) + "\n\n" + stil_werkbank.schreibvorgabe("vibemind", FORTBILDUNG)
+    assert "Wir packen das an." in text and "Was wäre, wenn?" not in text
+    ohne = wa._brief_mit_stil(_c(Marke()), {**_werk(), "mandant": "vibemind"})
+    assert ohne == ALTER_SATZ + "\n\n" + stil_werkbank.schreibvorgabe("vibemind") and "Was wäre, wenn?" in ohne
