@@ -9,7 +9,7 @@ import logging
 
 import pytest
 
-from spaces.marketing.claw import stil_werkbank, stilprofil, video_anrede, video_texte
+from spaces.marketing.claw import stil_werkbank, stilprofil, video_anrede, video_kontext, video_texte
 from spaces.marketing.claw.markenprofil import Profil
 from spaces.marketing.claw.video_steuerung import BUENDEL, GRUNDSATZ
 from spaces.marketing.claw.video_vorgabe import AUFBAU_KONZEPT, BAUSTEINE, ZIELGRUPPE_MAX, aufbau, schreibvorgabe
@@ -231,6 +231,25 @@ def test_betrieb_liest_marke_md_und_tests_nie_die_echte(tmp_path, monkeypatch):
     profil = betrieb.marken_profil("firma-a", "Muster GmbH")
     assert profil.werte["akzent"] == "#112233" and profil.abschnitte["Zielgruppe"] == "Praxen"
     assert _c().marken_profil is None
+
+
+def test_von_der_echten_marke_md_bis_zum_prompt(F, tmp_path, monkeypatch):
+    """Der Leser des Betriebs liest die Datei, und als Material geht sie ohne die Video-Vorgaben ans Modell."""
+    ordner = tmp_path / "Muster GmbH"
+    ordner.mkdir()
+    (ordner / "Marke.md").write_text("---\nakzent: #112233\nvideo_ton: locker\n---\n## Zielgruppe\nPraxen im Norden\n"
+                                     "## Angebote\n" + SATZ, encoding="utf-8")     # zu kurz gilt sie als leer
+    monkeypatch.setenv("ROWBOAT_WISSEN_ORDNER", str(tmp_path))
+
+    def kontext(mandant, frage, konzept_pfad=None, stil_mandant=None):
+        return video_kontext.holen(mandant, frage, quellen=lambda: {"ok": False}, dokumente=lambda *a: {})
+
+    w = {**_werk(), "mandant": "Muster GmbH", "mandant_name": "Muster GmbH"}
+    for stand in ({}, {"gliederung_stand": "text_ok", "gliederung": GLIEDERUNG, "szenen": [zeile(1)]}):
+        system, nachricht = _gefragt({**F, "kontext": kontext}, {**w, **stand}, wa.marken_profil_lesen)
+        assert BAUSTEINE["ton"]["locker"] in system and "Zielgruppe: Praxen im Norden" in system
+        assert "akzent: #112233" in nachricht                       # die Marke.md steht als Material da
+        assert "video_" not in system and "video_" not in nachricht
 
 
 # --- Aufbau der Gliederung ------------------------------------------------------------------------------------------
