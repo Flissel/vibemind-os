@@ -14,7 +14,8 @@ jeder Anfrage der Zugangsdienst. Die eigene Anmeldung von Sales (Name und Passwo
   nichts, vibemind-os bringt nur Tests und Doku.
 
 Das Repo ist öffentlich: Hier stehen keine Namen, Marken oder Adressen. Platzhalter: `<zugang-url>` (Adresse des
-Zugangsdienstes), `<kurzname>` (Marke, für die dieser Laden läuft), `<laden-schema>`.
+Zugangsdienstes), `<kurzname>` (Marke, für die dieser Laden läuft), `<zweig>` (Zweig von Sales, den der Betrieb
+verfolgt), `<laden-schema>` und `<db-container>` wie im Handbuch.
 
 ## Die zwei Schalter
 
@@ -35,24 +36,50 @@ Im Browser und am Handy gilt in jeder Stufe nur die eigene Anmeldung.
 
 ## Vorsicht beim Ausrollen von Sales
 
-**`deploy/update.sh` und der Dienst `sales-update` nie nebenbei starten.** Beide spielen alles ein, was auf dem Zweig
-des Betriebs liegt, und ziehen am Ende auch **Marketing** nach, samt Neustart der Marketing-API. Vorher ansehen, was
-seit dem laufenden Stand dazugekommen ist, in Sales und in Marketing, und beides im Ja des Betreibers nennen. Soll nur
-Sales hinaus: `update.sh` von Hand mit `MARKETING_OS=<Ordner, den es nicht gibt>` aufrufen, dann überspringt es
-Marketing. Beim Start über `sales-update` geht das nicht.
+**`deploy/update.sh` und der Dienst `sales-update` nie nebenbei starten.** Der Lauf reicht weiter als dieser Zweig. Das
+alles gehört ins Ja des Betreibers:
+
+- **Fremde Arbeit geht mit.** Er spielt alles ein, was auf dem Zweig des Betriebs liegt. Vorher ansehen:
+  `git log --oneline HEAD..origin/<zweig>` im laufenden Ordner, nach `git fetch origin`.
+- **Alle Läden.** Dieser Zweig ändert `sales-mcp/` und `docker-compose.yml`. Darum baut und startet der Lauf in jedem
+  Laden jeden Dienst neu, der gerade läuft.
+- **WhatsApp und Agent.** Auch der WhatsApp-Dienst (`openwa`) wird neu gebaut, danach wartet der Lauf bis zu 4 Minuten
+  auf seine Sitzung. Der Agent-Gateway (`sales-claw`) startet neu.
+- **Rückbau von selbst.** Ist die Abnahme danach rot, setzt das Skript den Ordner mit `git reset --hard` auf den alten
+  Stand und baut die Sales-Dienste noch einmal. Die Abnahme prüft nur den Basis-Laden und entfällt, wenn dort nicht alle
+  Kerndienste liefen.
+- **Marketing.** Am Ende zieht er den Marketing-Stand nach und startet bei Änderungen die Marketing-API neu. Soll nur
+  Sales hinaus: `update.sh` von Hand mit `MARKETING_OS=<Ordner, den es nicht gibt>` aufrufen. Beim Start über
+  `sales-update` geht das nicht.
+
+Was herauskam, steht in `~/sales-betrieb/update-status.json` unter `ergebnis`:
+
+| `ergebnis` | Bedeutung |
+|---|---|
+| `eingespielt` | neuer Stand läuft; bei `hinweis` nachsehen, ob die Abnahme übersprungen wurde |
+| `rollback` | Abnahme war rot, der alte Stand läuft wieder. Nicht weitermachen. |
+| `notfall` | auch der Rückbau ist rot, ein Mensch muss ran |
+| `aktuell` | nichts gebaut, der Ordner stand schon auf dem neuen Stand |
+| `fehler` | abgebrochen, Grund in `hinweis`; die Sales-Dienste können da schon neu gebaut sein |
+
+Ist der `zeitpunkt` älter als der Lauf, brach das Skript mittendrin ab, etwa beim Bauen. Der Ordner steht dann womöglich
+schon auf dem neuen Stand, und ein zweiter Lauf meldet nur „Bereits aktuell“. Dann anhalten und nachfragen.
+
+**Nie `git pull` im laufenden Ordner**, aus demselben Grund: `update.sh` baut danach nichts mehr.
 
 Vor Schritt 2 im `WORKBOARD.md` und in der maschinenweiten Koordination claimen (Datenbank, Sales, App am PC).
 
 ## Vorher zu entscheiden, bevor außer dem Betreiber jemand hineinkommt
 
-- **Jedes zugelassene Mitglied sieht den ganzen Laden.** Die Rolle `lesen` zeigt alle Kontakte, Entwürfe und Chats,
-  nur keine fremden Postfächer. Ist das für alle recht, die in der Marke den Bereich `sales` haben? Wenn nicht, ihnen
-  den Bereich vorher nehmen.
+- **Jedes zugelassene Mitglied sieht fast den ganzen Laden.** Die Rolle `lesen` zeigt alle Kontakte, Entwürfe und
+  Chats, nur keine fremden Postfächer. Wer in der Marke keine eigene Auswahl an Bereichen hat, bekommt Sales von selbst,
+  sobald die Marke den Bereich hat. Wer das nicht sehen soll, bekommt den Bereich vorher entzogen.
 - **Wer ist Admin der Marke?** Jeder Admin darf in Sales freigeben, also auch Nachrichten nach außen.
 
 ## Schritte
 
-Die Reihenfolge ist Pflicht.
+Die Reihenfolge ist Pflicht. Befehle auf der VM laufen im Ordner `~/sales-claw`. Sie gelten für den Basis-Laden, die
+Namen für weitere Läden stehen im Handbuch unter „Einschalten“.
 
 **Abweichung vom Plan:** Dort steht das Verknüpfen vor dem Ausrollen. Das geht nicht, denn `benutzer_verbinden.py`
 liegt erst mit dem neuen Stand im Container. Darum wird erst mit Stufe `aus` ausgerollt, dann verknüpft, dann `melden`
@@ -65,11 +92,13 @@ eingeschaltet. In `aus` liest Sales die neue Spalte nicht, es kann also keine au
 - `<zugang-url>` ist ebenfalls https. `curl.exe -s -o NUL -w "%{http_code}" <zugang-url>/v1/organisationen` gibt `401`.
 - `<kurzname>` besteht nur aus Kleinbuchstaben und Ziffern, **ohne Bindestrich**. Sonst lehnt Sales jede Anfrage aus
   der App ab.
+- Sales fragt heute im Browser nach Name und Passwort. Tut es das nicht, ist `UI_SESSION_SECRET` leer. Dann steht Sales
+  auch in `melden` jedem offen, und die Probe in Schritt 7 beweist nichts. Erst mit dem Betreiber klären.
 - Die Marke hat in der Verwaltung den Bereich `sales`. Fehlt er der Organisation, kann ihn nur der Betreiber ergänzen,
   mit eigenem Ja und vor dem Einschalten.
 - Der Betreiber ist Mitglied der Marke, oder der übergeordneten Organisation, wenn diese in der Marke mitarbeiten darf.
-  Ihm selbst ist der Bereich `sales` nicht entzogen.
-  Betreiber zu sein genügt allein nicht: Ohne Mitgliedschaft antwortet der Zugangsdienst mit 403.
+  Ihm selbst ist der Bereich `sales` nicht entzogen. Betreiber zu sein genügt allein nicht: Ohne Mitgliedschaft
+  antwortet der Zugangsdienst mit 403.
 - **Rückweg:** keiner nötig.
 
 ### Schritt 2: Probe an einer Kopie des echten Schemas
@@ -77,45 +106,82 @@ eingeschaltet. In `aus` liest Sales die neue Spalte nicht, es kann also keine au
 Eigenes Ja des Betreibers, vor jeder Änderung an der echten Datenbank. Der Bau hat die echte Sales-Datenbank nie
 gesehen.
 
-- Nur die Struktur von `<laden-schema>` ausleiten (`pg_dump --schema-only`, ohne Daten) und in eine Wegwerf-Datenbank
-  einspielen, mit derselben Hauptversion von Postgres und denselben Erweiterungen. Nie in ein Schema der echten
-  Datenbank.
-- Dort `db/zugang-konto.sql` zweimal, dann `db/zugang-konto-zurueck.sql`, dann noch einmal `db/zugang-konto.sql`.
+1. Nur die Struktur von `<laden-schema>` ausleiten: `pg_dump --schema-only --schema=<laden-schema>`, ohne Daten.
+2. Eine Wegwerf-Datenbank mit derselben Hauptversion von Postgres anlegen. Nie ein Schema der echten Datenbank nehmen.
+3. Dort **zuerst** die Rollen und Erweiterungen anlegen. Sie stehen nicht im Auszug. Welche Rollen fehlen, sagt er
+   selbst: die Namen hinter `OWNER TO` und hinter `GRANT … TO`. `create role <name> nologin` genügt, ohne Passwort.
+4. Den Auszug mit `ON_ERROR_STOP=1` einspielen.
+5. `db/zugang-konto.sql` zweimal, dann `db/zugang-konto-zurueck.sql`, dann noch einmal `db/zugang-konto.sql`.
+
 - **Prüfen:** Alle vier Läufe enden ohne Fehler. `benutzer` hat die Spalte `zugang_konto` und den Index
   `benutzer_zugang_konto`. Die Rolle, mit der Sales arbeitet, hat `select`, `insert` und `update` auf `benutzer`.
 - **Rückweg:** Wegwerf-Datenbank löschen.
 
 ### Schritt 3: Zusammenführen, sichern, Spalte anlegen
 
-Drei Dinge, je ein eigenes Ja.
+Drei Dinge, **jedes mit eigenem Ja**. Das Handbuch hat Sicherung und Spalte in einem Befehl; hier sind sie getrennt.
 
-1. Die Zweige zusammenführen (`--no-ff`) und pushen: in Sales auf den Zweig, den der Betrieb verfolgt, dazu
-   vibemind-os und die App. Ab jetzt nimmt jedes Sales-Update den neuen Stand mit. Mit Stufe `aus` ist das unschädlich.
-2. Die Tabelle `benutzer` sichern, wie im Handbuch unter „Einschalten“ genannt. Die Datei enthält Passwort-Hashes: nur
-   für den eigenen Benutzer lesbar ablegen, nie in ein Repo.
-3. `db/zugang-konto.sql` auf `<laden-schema>` einspielen.
+**a) Zusammenführen.** Die Zweige mit `--no-ff` zusammenführen und pushen: in Sales auf `<zweig>`, dazu vibemind-os und
+die App. Ab jetzt nimmt jedes Sales-Update den neuen Stand mit. Mit Stufe `aus` ist das unschädlich.
 
-- **Prüfen:** Die Sicherung ist nicht leer und enthält `benutzer`. Spalte und Index sind da, die Zahl der Zeilen ist
-  gleich. Die eigene Anmeldung von Sales geht weiter.
-- **Rückweg:** Merge mit `git revert -m 1` zurücknehmen, nie Force-Push. Die Spalte darf stehen bleiben, der alte Stand
-  beachtet sie nicht. `db/zugang-konto-zurueck.sql` nur bei Bedarf.
+**b) Sichern.** Die Datei enthält Kundendaten und Passwort-Hashes. Nie in ein Repo legen.
+
+```bash
+mkdir -p ~/sicherung
+( umask 077; docker exec <db-container> pg_dump -U supabase_admin -d postgres --schema=<laden-schema> \
+  > ~/sicherung/<laden-schema>-vor-zugang-konto-$(date +%F).sql ) && echo gesichert
+grep -c -e '^COPY <laden-schema>\.benutzer ' -e 'PostgreSQL database dump complete' \
+  ~/sicherung/<laden-schema>-vor-zugang-konto-$(date +%F).sql
+```
+
+Erwartung: `gesichert`, dann `2`. Sonst **anhalten**.
+
+**c) Spalte anlegen.** Die SQL-Datei liegt vor Schritt 4 noch nicht im laufenden Ordner. Sie kommt darum direkt aus dem
+geholten Stand, der Ordner bleibt, wie er ist:
+
+```bash
+git fetch origin
+git show origin/<zweig>:db/zugang-konto.sql | docker exec -i <db-container> \
+  psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v schema=<laden-schema>
+docker exec <db-container> psql -U supabase_admin -d postgres -c '\d <laden-schema>.benutzer'
+```
+
+- **Prüfen:** Das Einspielen endet mit `COMMIT`. Steht dort `fatal:`, stimmt der Zweigname nicht, und es wurde nichts
+  geändert. Danach zeigt die Tabelle `zugang_konto` und `benutzer_zugang_konto`. Die eigene Anmeldung von Sales geht
+  weiter.
+- **Rückweg a):** Merge mit `git revert -m 1` zurücknehmen und pushen, nie Force-Push. **Achtung:** Danach bringt ein
+  neuer Merge desselben Zweigs nichts mehr. Für den nächsten Anlauf zuerst den Revert selbst zurücknehmen.
+- **Rückweg c):** meist keiner. Die Spalte darf stehen bleiben, der alte Stand beachtet sie nicht. Sonst
+  `db/zugang-konto-zurueck.sql` auf demselben Weg.
 
 ### Schritt 4: Sales mit Stufe `aus` ausrollen
 
-- „Vorsicht beim Ausrollen von Sales“ oben lesen. In der `.env` des Ladens `VIBEMIND_ZUGANG_URL=<zugang-url>`,
-  `VIBEMIND_ZUGANG_ORGANISATION=<kurzname>` und `VIBEMIND_ZUGANG_STUFE_SALES=aus` eintragen, dann ausrollen. Ein
-  Tippfehler in der Stufe gilt als `scharf`.
-- **Prüfen:** `docker exec sales-ui printenv VIBEMIND_ZUGANG_STUFE_SALES` zeigt `aus`. Anmelden, `/freigaben` ansehen
-  und Abmelden gehen wie vorher.
-- **Prüfen, ob der Container den Zugangsdienst erreicht** (fragt mit einem erfundenen Wert):
+Das Ja gilt für alles, was oben unter „Vorsicht beim Ausrollen von Sales“ steht, nicht nur für diese Anmeldung.
 
-  ```bash
-  docker exec sales-ui python -c "from spaces.zugang.einlass import http_holen; print(http_holen('<zugang-url>', '<kurzname>', 'probe')[0])"
-  ```
+- In der `.env` des Ladens eintragen: `VIBEMIND_ZUGANG_URL=<zugang-url>`, `VIBEMIND_ZUGANG_ORGANISATION=<kurzname>`,
+  `VIBEMIND_ZUGANG_STUFE_SALES=aus`. Ein Tippfehler in der Stufe gilt als `scharf`. Dann ausrollen.
+- **Prüfen:**
+  1. `~/sales-betrieb/update-status.json` nennt `eingespielt` und die Zeit dieses Laufs.
+  2. `sudo -n /usr/local/sbin/sperren-pruefen` meldet GRUEN.
+  3. Alle drei Werte sind im Container angekommen:
 
-  Erwartung: `401`. Ein Fehler heißt, dass Name, Weg oder Zertifikat aus dem Container heraus nicht passen. Dann
-  **anhalten**: In `scharf` käme niemand über die App hinein.
-- **Rückweg:** den Merge zurücknehmen (Schritt 3) und Sales noch einmal ausrollen, mit derselben Vorsicht.
+     ```bash
+     docker exec sales-ui sh -c 'env | grep ^VIBEMIND_ZUGANG_'
+     ```
+
+  4. Der Container erreicht den Zugangsdienst. Der Befehl nimmt die Werte aus dem Container und fragt mit einer
+     erfundenen Anmeldung:
+
+     ```bash
+     docker exec sales-ui python -c "import os; from spaces.zugang.einlass import einstellungen_lesen, http_holen; e = einstellungen_lesen(os.environ, 'sales'); print(e.stufe, e.vollstaendig, http_holen(e.adresse, e.organisation, 'probe')[0])"
+     ```
+
+     Erwartung: `aus True 401`. `unknown url type` heißt: Die Adresse fehlt oder ist ungültig. Jeder andere Fehler
+     heißt: Name, Weg oder Zertifikat passen aus dem Container heraus nicht. Dann **anhalten**, in `scharf` käme
+     niemand über die App hinein.
+  5. Anmelden, `/freigaben` ansehen und Abmelden gehen wie vorher.
+- **Rückweg:** Merge zurücknehmen (Schritt 3) und noch einmal ausrollen. **Das reicht genauso weit wie das Ausrollen:**
+  alle Läden, WhatsApp, Gateway, Marketing. Es braucht dasselbe Ja. Meist genügt es, die Stufe auf `aus` zu lassen.
 
 ### Schritt 5: Die Zeile des Betreibers verknüpfen
 
@@ -130,43 +196,97 @@ Drei Dinge, je ein eigenes Ja.
 ### Schritt 6: Stufe `melden`
 
 - In der `.env` auf `melden` stellen und `sales-ui` neu erzeugen (Handbuch, „Einschalten“; ein `restart` genügt nicht).
-- **Prüfen:** `printenv` wie in Schritt 4 zeigt `melden`. Die eigene Anmeldung geht wie vorher. Mehr ist noch nicht zu
-  sehen, weil die App noch nichts sendet.
-- **Rückweg:** Stufe `aus`, `sales-ui` neu erzeugen.
+- **Prüfen:** `sperren-pruefen` meldet GRUEN. Der Befehl mit `env` aus Schritt 4 zeigt `melden`. Die eigene Anmeldung
+  geht wie vorher. Mehr ist noch nicht zu sehen, weil die App noch nichts sendet.
+- **Rückweg:** Stufe `aus`, `sales-ui` neu erzeugen, `sperren-pruefen`.
 
-### Schritt 7: App mit `SALES_ANMELDUNG=an`, gemeinsam ansehen
+**Ab jetzt bis zum Ende von Schritt 9:** Jedes Neuerzeugen von `sales-ui` löscht sein Log, auch ein Sales-Update. Das
+Log ist der Nachweis des Probebetriebs. Darum vorher sichern (es enthält Benutzernamen):
 
-- Die App muss auf einem Stand laufen, der den Zweig der App enthält. Ein älterer kennt den Schalter nicht und sendet
-  nichts. Die Anmeldung der App selbst muss eingeschaltet sein.
-- `SALES_ANMELDUNG=an` dort eintragen, wo auch `SALES_UI_URL` steht, die App neu starten und die Marke `<kurzname>`
-  wählen.
-- **Prüfen, in dieser Reihenfolge:**
-  1. Im Reiter Sales „Abmelden“ drücken. Sonst gewinnt in `melden` die eigene Sitzung, und man prüft nur den alten Weg.
-  2. Den Reiter neu öffnen. **Erfolg:** Sales öffnet ohne Anmeldeseite und ohne den Knopf „Abmelden“, und der Betreiber
-     sieht sein eigenes Postfach. Fehlt das Postfach, ist die falsche Zeile verknüpft (Schritt 5).
-  3. Erst danach das Log lesen (Handbuch, „Einschalten“). Im Log der App steht „Sales: Anmeldung wird mitgegeben“.
-- **Ein leeres Sales-Log beweist nichts.** Eine gelungene Anmeldung über die App wird nicht vermerkt, und in `melden`
-  kommt eine eigene Sitzung vor der Datenbank dran. Es zählt nur, was in Punkt 2 zu sehen ist.
-- **Rückweg:** Schalter entfernen, App neu starten. Das wirkt allein, auch wenn Sales auf `melden` oder `scharf` steht.
+```bash
+( umask 077; docker logs sales-ui > ~/sicherung/sales-ui-log-$(date +%F-%H%M).txt 2>&1 )
+```
 
-### Schritt 8: Stufe `scharf`
+### Schritt 7: App umstellen und gemeinsam ansehen
 
-- Erst nach einigen Tagen ohne Auffälligkeit. Punkt 1 und 2 aus Schritt 7 am selben Tag noch einmal, und jede Zeile
-  `vibemind-anmeldung` im Log ist erklärt. Die Entscheidungen oben sind getroffen.
-- Auf `scharf` stellen und `sales-ui` neu erzeugen.
-- **Prüfen:** Der Reiter öffnet wie in Schritt 7. Mit einer anderen Marke kommt „Kein Sales für diese Marke“. Am Handy
-  geht die eigene Anmeldung weiter. Wenn der Betreiber ein Test-Mitglied nennt: in der Verwaltung sperren, eine Änderung
-  wird sofort abgelehnt, das Ansehen nach wenigen Sekunden. Danach entsperren.
-- **Rückweg:** Stufe `melden` oder `aus`, `sales-ui` neu erzeugen.
+Zwei Dinge, je ein eigenes Ja.
+
+**a) App-Stand.** Die App muss den Zweig der App enthalten. Ein älterer Stand kennt den Schalter nicht und sendet nichts.
+Mit ihm kommt alles andere, was seit dem laufenden Stand dazugekommen ist. Vorher ansehen und im Ja nennen:
+`git log --oneline <laufender-stand>..<neuer-stand>`. Den laufenden Stand notieren. **Rückweg:** App auf den notierten
+Stand, neu starten.
+
+**b) Schalter.** `SALES_ANMELDUNG=an` dort eintragen, wo auch `SALES_UI_URL` steht. Die App neu starten, anmelden und die
+Marke `<kurzname>` wählen. Die Anmeldung der App selbst muss eingeschaltet sein. **Rückweg:** Schalter entfernen, App neu
+starten. Das wirkt allein, auch wenn Sales auf `melden` oder `scharf` steht.
+
+**Prüfen, in dieser Reihenfolge:**
+
+1. Im Reiter Sales „Abmelden“ drücken. Sonst gewinnt in `melden` die eigene Sitzung, und man prüft nur den alten Weg.
+2. Jetzt steht dort die Anmeldeseite, auch wenn alles stimmt. Den Reiter zu wechseln lädt sie nicht neu. In der Leiste
+   darüber **„⌂ Start“** drücken. Fehlt die Leiste, die App neu starten.
+3. **Gelungen:** Sales öffnet ohne Anmeldeseite, im Menü fehlt „Abmelden“, und der Betreiber sieht unter „Mails“
+   sein eigenes Postfach. Fehlt das Postfach, ist seine Zeile nicht verknüpft (Schritt 5).
+4. Erst danach das Log lesen (Handbuch, „Einschalten“, mit der Bedeutung jeder Art).
+
+**Ein leeres Log beweist nichts.** Eine gelungene Anmeldung über die App steht nie darin, und solange eine eigene Sitzung
+gilt, fragt Sales nicht nach der Zeile der Person. Es zählt nur, was in Punkt 3 zu sehen ist.
+
+### Schritt 8: Alle anderen mit einem Sales-Benutzer
+
+Pflicht vor `scharf`, wenn außer dem Betreiber jemand die App mit `SALES_ANMELDUNG=an` benutzt. `melden` zeigt diese
+Probleme **nicht**, denn dort gewinnt die eigene Sitzung. In `scharf` zählt sie im Reiter nicht mehr. Dann gilt:
+
+- **Nicht verknüpft:** Die Person bekommt eine neue, leere Zeile ohne ihre Mails und ihren privaten Kalender, oder den
+  Hinweis „Benutzer nicht zugeordnet“.
+- **`freigeben` in der Tabelle, aber kein Admin der Marke:** Sie darf nur noch lesen.
+
+So geht es:
+
+1. Die Benutzer auflisten (liest nur) und mit dem Betreiber durchgehen, wer die App benutzt:
+
+   ```sql
+   select name, rolle, zugang_konto is not null as verknuepft, passwort_hash = 'kein-passwort' as automatisch
+   from <laden-schema>.benutzer where aktiv order by name;
+   ```
+
+2. Für jede dieser Personen prüfen: Mitglied der Marke oder der übergeordneten Organisation? Bereich `sales`? Soll sie
+   freigeben, muss sie Admin der Marke sein. Das entscheidet der Betreiber.
+3. Ihre Zeile verknüpfen, wie in Schritt 5. Jede Verknüpfung mit Ja des Betreibers.
+4. Die Prüfung aus Schritt 7 mit jeder Person an ihrer App wiederholen, auch „Abmelden“ und „⌂ Start“.
+
+- **Rückweg:** wie in Schritt 5. In `melden` ist nach dem Lösen wieder eine leere Zeile möglich.
+
+### Schritt 9: Stufe `scharf`
+
+- Erst nach einigen Tagen ohne Auffälligkeit. Die Prüfung aus Schritt 7 ist am selben Tag noch einmal gelungen, Schritt 8
+  ist fertig, und jede Zeile `vibemind-anmeldung` im Log ist erklärt.
+- Log sichern (Schritt 6), auf `scharf` stellen, `sales-ui` neu erzeugen.
+- **Prüfen:**
+  1. `sperren-pruefen` meldet GRUEN, der Befehl mit `env` zeigt `scharf`.
+  2. Mit „⌂ Start“ öffnet Sales wie in Schritt 7, auch bei den Personen aus Schritt 8.
+  3. Mit einer anderen Marke kommt „Kein Sales für diese Marke“. Am Handy geht die eigene Anmeldung weiter.
+- **Sperre prüfen**, nur wenn der Betreiber ein Test-Mitglied nennt. Es muss vorher an einer App mit
+  `SALES_ANMELDUNG=an` angemeldet sein und Sales offen haben.
+  1. In der Verwaltung sperren, in der Organisation, in deren Mitgliederliste die Person steht.
+  2. Nach etwa 10 Sekunden in Sales eine andere Seite öffnen. Erwartung: die Seite **„Zugang gesperrt“**. Zügig
+     ansehen, denn binnen etwa einer Minute bemerkt auch die App die Sperre und startet neu.
+  3. Entsperren.
+
+  Ändern taugt hier nicht als Probe: Ein Mitglied darf ohnehin nichts ändern und bekommt schon vorher „Nur Lesen“.
+- **Rückweg:** Log sichern, Stufe `melden` oder `aus`, `sales-ui` neu erzeugen, `sperren-pruefen`.
 
 ### Ganzer Rückweg
 
 App-Schalter weg **oder** Stufe `aus`: Jedes von beiden genügt allein, nach dem Neustart der App oder dem Neuerzeugen von
 `sales-ui`. Spalte und Verknüpfungen dürfen stehen bleiben. Soll die Spalte weg: erst Stufe `aus`, dann
-`db/zugang-konto-zurueck.sql`. Die Verknüpfungen sind danach verloren.
+`db/zugang-konto-zurueck.sql`. Die Verknüpfungen sind danach verloren. Den Code zurückzunehmen ist dafür nicht nötig und
+reicht so weit wie Schritt 4.
 
 ## Bekannte Grenzen
 
+- **Sperre und übergeordnete Organisation:** Eine Sperre dort wirkt nur in Marken, in die die Person allein über sie
+  kommt. Ist sie in der Marke auch direkt Mitglied, muss sie dort ebenfalls gesperrt werden.
 - **Sperre und Handy:** Eine Sitzung über die eigene Anmeldung bemerkt eine Sperre in VibeMind nicht. Betroffen ist nur,
   wer ein Sales-Passwort hat. Sofort sperren: Handbuch, „Jemanden sofort sperren“. Neue Personen aus der App haben kein
   Passwort und damit keinen Weg am Handy.
@@ -186,11 +306,11 @@ App-Schalter weg **oder** Stufe `aus`: Jedes von beiden genügt allein, nach dem
 
 <!-- ZAHLEN: voller Lauf -->
 
-- **Geprüft:** Welche Felder Sales vom Zugangsdienst liest, hält `spaces/zugang/tests/test_vertrag_sales.py` fest. Der
-  Weg über echtes HTTP mit Öffnen, Ändern und Sperren steht im Sales-Repo in
+- **Geprüft:** Welche Felder Sales vom Zugangsdienst liest, hält `spaces/zugang/tests/test_vertrag_sales.py` fest,
+  auch mit dem Leser, den Sales wirklich benutzt (`einlass.py`). Der Weg über echtes HTTP mit Öffnen, Ändern und Sperren steht im Sales-Repo in
   `sales-mcp/tests/test_vibemind_durchstich.py`, gegen einen nachgestellten Zugangsdienst.
 - **Datenbank-Tests** liefen auf einem Wegwerf-PostgreSQL 16 ohne Docker und ohne die Erweiterung `vector`. Der Test im
   Durchstich, der einen echten Entwurf freigibt, war beim Schreiben dieser Liste noch nicht gelaufen.
 - **Nicht geprüft:** der echte Stand der Sales-Datenbank (darum Schritt 2), das echte Fenster der App mit dem Reiter
-  Sales (darum Schritt 7), der Weg vom Container zum echten Zugangsdienst (darum Schritt 4) und ob die Adresse des
+  Sales (darum Schritt 7 und 8), der Weg vom Container zum echten Zugangsdienst (darum Schritt 4) und ob die Adresse des
   Reiters https ist (darum Schritt 1).
