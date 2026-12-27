@@ -500,14 +500,14 @@ def test_video_werte_werden_gelesen_und_ungueltige_verworfen(wurzel):
 def test_video_werte_schreiben_reihenfolge_erhalten_und_entfernen(wurzel):
     video = dict(z.split(": ") for z in reversed(VIDEO_ZEILEN))
     werte = dict(WERTE, webseite="https://muster.example/", **video)
-    mp.schreiben(wurzel, "m1", "VibeMind", werte, ABSCHNITTE, None, "Felix", JETZT)
+    mp.schreiben(wurzel, "m1", "VibeMind", werte, ABSCHNITTE, None, "Betreiber", JETZT)
     datei = os.path.join(wurzel, "VibeMind", "Marke.md")
     with open(datei, encoding="utf-8") as f:
         kopf = f.read().split("---")[1].strip().splitlines()
     assert kopf[-11:-1] == ["webseite: https://muster.example/", *VIDEO_ZEILEN] and kopf[-1].startswith("stand: ")
     gelesen = mp.lesen(wurzel, "m1", "VibeMind").werte
     assert {k: gelesen[k] for k in video} == video
-    mp.schreiben(wurzel, "m1", "VibeMind", dict(gelesen, video_ton=""), ABSCHNITTE, None, "Felix", JETZT)
+    mp.schreiben(wurzel, "m1", "VibeMind", dict(gelesen, video_ton=""), ABSCHNITTE, None, "Betreiber", JETZT)
     with open(datei, encoding="utf-8") as f:
         text = f.read()
     assert "video_ton" not in text and "video_anrede: du" in text
@@ -517,17 +517,17 @@ def test_video_werte_schreiben_reihenfolge_erhalten_und_entfernen(wurzel):
                                               ("video_anrede", 5)])
 def test_video_wert_ungueltig_wird_nicht_geschrieben(wurzel, schluessel, wert):
     with pytest.raises(mp.MarkenFehler, match=schluessel):
-        mp.schreiben(wurzel, "m1", "VibeMind", {**WERTE, schluessel: wert}, ABSCHNITTE, None, "Felix", JETZT)
+        mp.schreiben(wurzel, "m1", "VibeMind", {**WERTE, schluessel: wert}, ABSCHNITTE, None, "Betreiber", JETZT)
     assert not os.path.exists(os.path.join(wurzel, "VibeMind"))
 
 
 def test_marke_ohne_video_werte_wird_byte_gleich_geschrieben(wurzel):
-    mp.schreiben(wurzel, "m1", "VibeMind", dict(WERTE, webseite="https://muster.example/"), ABSCHNITTE, None, "Felix",
+    mp.schreiben(wurzel, "m1", "VibeMind", dict(WERTE, webseite="https://muster.example/"), ABSCHNITTE, None, "Betreiber",
                  JETZT)
     with open(os.path.join(wurzel, "VibeMind", "Marke.md"), "rb") as f:
         assert f.read().decode("utf-8") == (
             "---\nakzent: #C8102E\nzweitfarbe: #F4EFE6\ngrund: #FFFFFF\ntext: #222222\nschrift_anzeige: playfair\n"
-            "schrift_text: dm-sans\nwebseite: https://muster.example/\nstand: 2026-10-07 14:05 von Felix\n---\n\n"
+            "schrift_text: dm-sans\nwebseite: https://muster.example/\nstand: 2026-10-07 14:05 von Betreiber\n---\n\n"
             "## Wer wir sind\nWir bauen Werkzeuge.\n\n## Ton\nLocker, Du-Form.\n")
 
 
