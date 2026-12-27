@@ -348,7 +348,7 @@ def test_gruppe_formular_zeigt_nur_ihre_felder(c, d):
     assert 'name="gruppe" value="stimme"' in stimme and 'name="stimme" value="warm und ruhig"' in stimme
     eigene = {_ab(n) for n in ("Ton", "Wörter", "Do & Don'ts", "Stimme")}
     assert set(re.findall(r'name="(ab\d+)"', r.text)) == eigene
-    assert 'name="akzent"' not in r.text and "<select" not in r.text
+    assert 'name="akzent"' not in r.text and '<select name="schrift_' not in r.text
     for n in [n for s, _, liste in marke_ansicht.GRUPPEN if s == "inhalt" for n in liste]:
         assert f'name="{_ab(n)}"' not in r.text, n
     assert "Ruhig und klar.</textarea>" in stimme                             # vorbefuellt

@@ -24,6 +24,7 @@ from spaces.marketing.api.oberflaeche import marke_ansicht                      
 from spaces.marketing.api.oberflaeche import marken_liste                               # Alle Marken (09.12.)
 from spaces.marketing.api.oberflaeche import marke_unterlagen                           # Unterlagen (09.12.)
 from spaces.marketing.api.oberflaeche import marke_video                                # Video-Setup (117, 16.12.)
+from spaces.marketing.api.oberflaeche import marke_vorgaben                             # Video-Vorgaben (27.12.)
 from spaces.marketing.api.oberflaeche import werkbank_abgabe
 from spaces.marketing.api.oberflaeche import werkbank_karte                             # Karte "Vorgemerkt" (118)
 from spaces.marketing.api.oberflaeche import merkzettel                                 # Merkzettel (Stufe 2)
@@ -39,6 +40,7 @@ MODULE_MIT_TEXTEN = (huelle, assistent, bestellen, teilen, loeschen, kampagne, w
 MODULE_MIT_TEXTEN += (marke_ansicht, marken_liste, marke_unterlagen)                    # Marke (08./09.12.)
 MODULE_MIT_TEXTEN += (merkzettel,)                                                      # Merkzettel (Stufe 2)
 MODULE_MIT_TEXTEN += (marke_video,)                                                     # Video-Setup (117)
+MODULE_MIT_TEXTEN += (marke_vorgaben,)                                                  # Video-Vorgaben (27.12.)
 MODULE_MIT_TEXTEN += (werkbank_karte,)                                                  # Karte "Vorgemerkt" (118)
 
 router = APIRouter(prefix=huelle.PFAD, include_in_schema=False, dependencies=[Depends(huelle.zugang_vorab)])
@@ -103,6 +105,8 @@ router.add_api_route("/marke/unterlagen/lesen", marke_unterlagen.lesen, methods=
 router.add_api_route("/marke/unterlagen/zwecke", marke_unterlagen.zwecke, methods=["POST"])    # Kaestchen (10.12.)
 router.add_api_route("/marke/unterlagen/stil_aktiv", marke_unterlagen.stil_aktiv, methods=["POST"])
 router.add_api_route("/marke/unterlagen/stil_neu", marke_unterlagen.stil_neu, methods=["POST"])
+# Video-Vorgaben der Marke (27.12.): Buendel und acht Felder, als Auftrag wie "Von Hand aendern"
+router.add_api_route("/marke/vorgaben", marke_vorgaben.speichern, methods=["POST"])
 # Video-Setup je Marke (117, 16.12.): Foliensatz, Figur, Stimme; eigene Figuren; Hoerprobe ueber signierte Adresse
 router.add_api_route("/marke/video", marke_video.speichern, methods=["POST"])
 router.add_api_route("/marke/video/figur", marke_video.figur_hochladen, methods=["POST"])

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from spaces.marketing.api import server
-from spaces.marketing.claw import marken_prompt, markenprofil, schriften
+from spaces.marketing.claw import marken_prompt, markenprofil, schriften, video_steuerung
 from spaces.marketing.tests.test_marke_loeschen_waechter import _UNSICHTBAR, hoechste_loesch_migration
 from spaces.marketing.tests.test_medien_mandant import FalschePsql
 from spaces.marketing.tests.test_pult_api import FalscheDB
@@ -987,6 +987,78 @@ def test_bearbeiten_db_ablehnung_422(umg):
     f.fehler += [_db_fehler("Der Assistent arbeitet gerade")]
     r = c.post("/api/pult/marke/bearbeiten", headers=H, json={"mandant": "radhaus", "formular": FORM})
     assert r.status_code == 422 and r.json()["detail"] == "Der Assistent arbeitet gerade"
+
+
+# --- Video-Vorgaben (27.12.2026): eigenes Formular {"video": ...} --------------------------
+
+VIDEO_LEER = {s: "" for s in video_steuerung.MARKE_SCHLUESSEL}
+
+
+def test_bearbeiten_nimmt_das_video_formular(umg):
+    f, _, c = umg
+    video = {**VIDEO_LEER, "video_buendel": "fortbildung", "video_ton": "locker"}
+    for formular in (video, VIDEO_LEER, {**VIDEO_LEER, "video_buendel": "bisher"}):
+        f.antworten.append([{"id": AID}])
+        r = c.post("/api/pult/marke/bearbeiten", headers=H,
+                   json={"mandant": "radhaus", "formular": {"video": formular}})
+        assert r.status_code == 200 and r.json() == {"auftrag": AID}
+        # genau die neun Schluessel, sonst nichts (keine leeren Abschnitte: die hiessen "loeschen")
+        gesendet = re.search(r"pult_marke_bearbeitung_anlegen\('radhaus', '(.*)'::jsonb\)", f.sql[-1]).group(1)
+        assert json.loads(gesendet) == {"video": formular}
+
+
+@pytest.mark.parametrize("formular", [
+    {**FORM, "video": VIDEO_LEER}, {"video": VIDEO_LEER, "abschnitte": {}}, {"video": VIDEO_LEER, "x": 1},
+    {"video": {}}, {"video": None}, {"video": []}, {"video": {**VIDEO_LEER, "video_fremd": ""}},
+    {"video": {k: w for k, w in VIDEO_LEER.items() if k != "video_belege"}},
+    {"video": {**VIDEO_LEER, "video_ton": "lustig"}}, {"video": {**VIDEO_LEER, "video_ton": "du"}},
+    {"video": {**VIDEO_LEER, "video_ton": None}}, {"video": {**VIDEO_LEER, "video_ton": ["locker"]}},
+    {"video": {**VIDEO_LEER, "video_ton": " locker"}}, {"video": {**VIDEO_LEER, "video_buendel": "keins"}},
+    dict(VIDEO_LEER), {**FORM, "video_ton": "locker"}])
+def test_video_formular_422_vor_jedem_sql(umg, formular):
+    f, _, c = umg
+    r = c.post("/api/pult/marke/bearbeiten", headers=H, json={"mandant": "radhaus", "formular": formular})
+    assert r.status_code == 422 and isinstance(r.json()["detail"], str)
+    assert f.sql == []
+
+
+def test_profil_mit_video_werten(umg):
+    from spaces.marketing.api import marke
+    f, _, c = umg
+    profil = {"werte": {"akzent": "#123456", "video_buendel": "fortbildung", "video_ton": "locker"}, "abschnitte": {}}
+    f.antworten.append([{"ok": True}])
+    r = c.post("/api/marke/arbeiter/profil", headers=HB, json={"mandant": "radhaus", "profil": profil})
+    assert r.status_code == 200 and '"video_ton": "locker"' in f.sql[-1]
+    assert marke._profil_lesen(profil) == profil
+    n = len(f.sql)
+    for falsch in ({"video_ton": "lustig"}, {"video_ton": ""}, {"video_ton": 5}, {"video_fremd": "x"}):
+        r = c.post("/api/marke/arbeiter/profil", headers=HB,
+                   json={"mandant": "radhaus", "profil": {"werte": falsch, "abschnitte": {}}})
+        assert r.status_code == 422, falsch
+        # aus der Datenbank gelesen faellt nur der fremde Wert weg
+        gelesen = marke._profil_lesen({"werte": {"akzent": "#123456", **falsch}, "abschnitte": {}})
+        assert gelesen == {"werte": {"akzent": "#123456"}, "abschnitte": {}}, falsch
+    assert len(f.sql) == n
+
+
+def test_profil_werte_wie_der_arbeiter():
+    """Server und PC kennen dieselben Werte: meldete der PC einen mehr, lehnte der Server das ganze Profil ab."""
+    from spaces.marketing.api import marke
+    from spaces.marketing.workers import marken_arbeiter
+    assert set(marke.PROFIL_WERTE) == set(marken_arbeiter.PROFIL_WERTE)
+
+
+def test_video_werte_sind_kein_text():
+    """Kein Rueckgaengig und nie direkt: Video-Vorgaben zaehlen als Werte, auch neben einem Abschnitt."""
+    from spaces.marketing.api import marke
+    video = {"feld": "video_ton", "vorher": "", "nachher": "locker"}
+    text = {"feld": "Ton", "vorher": "", "nachher": "Ruhig"}
+    assert marke._nur_abschnitte([text]) is True
+    assert marke._nur_abschnitte([video]) is False and marke._nur_abschnitte([text, video]) is False
+    assert marke._nur_text({"video_ton": "locker", "aenderungen": [video]}) is False
+    assert marke._nur_text({"video_ton": "locker"}) is False
+    assert marke._nur_text({"video_ton": "locker", "abschnitte": {"Ton": "Ruhig"},
+                            "aenderungen": [text, video]}) is False
 
 
 def test_kein_direktes_speichern_des_profils():
