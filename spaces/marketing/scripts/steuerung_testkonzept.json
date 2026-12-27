@@ -1,0 +1,82 @@
+{
+  "hinweis": "Erfundenes Beispiel für scripts/steuerung_probe.py. Betrieb, Fall und Zahlen gibt es nicht.",
+  "art": "videokonzept",
+  "bezuege": [],
+  "video": {
+    "thema": "Schichtübergabe mit einer gemeinsamen Liste",
+    "firma": "firma-a",
+    "zielgruppe": "Teams in Betrieben mit Schichtarbeit",
+    "minuten": 4,
+    "hook": "Eine gute Übergabe passt in eine Liste.",
+    "kernaussage": "Eine gemeinsame Liste mit festen Feldern ersetzt Zettel und Zuruf beim Schichtwechsel. Danach gibt es weniger Rückfragen.",
+    "abschluss": "Der nächste Schritt: die Felder der Liste auf ein Blatt schreiben und beim nächsten Schichtwechsel ausprobieren.",
+    "auftrag": null,
+    "stufen": [
+      {
+        "name": "Einstieg",
+        "szenen": [
+          {
+            "kurz": "Der Zettel mit der Pumpe: eine Übergabe, bei der das Wichtigste fehlte",
+            "bildart": "avatar_gross",
+            "notiz": "Auf dem Zettel stand nur „Pumpe beobachten“. Die Halle hat 6 Pumpen. Die Spätschicht hat vorsichtshalber alle beobachtet. Die gemeinte Pumpe war da schon repariert."
+          },
+          {
+            "kurz": "Was sich mit der Übergabeliste geändert hat",
+            "bildart": "slide",
+            "notiz": "Rückfragen nach der Übergabe: vorher 14 je Woche, mit der Liste 5 je Woche. Das Gespräch dauert 10 Minuten statt 20 Minuten."
+          }
+        ]
+      },
+      {
+        "name": "Die Liste",
+        "szenen": [
+          {
+            "kurz": "Die Felder jeder Zeile: Anlage, Auffälligkeit, offene Aufgabe, zuständige Person",
+            "bildart": "avatar_slide",
+            "notiz": "Am Beispiel der Pumpe zeigen, was in jedem Feld steht. Eine Zeile ohne zuständige Person gilt als nicht ausgefüllt."
+          },
+          {
+            "kurz": "Wer die Liste ausfüllt und bis wann",
+            "bildart": "slide",
+            "notiz": "Die abgebende Schicht füllt sie bis 15 Minuten vor Schichtende aus. Das dauert etwa 5 Minuten."
+          }
+        ]
+      },
+      {
+        "name": "Das Gespräch",
+        "szenen": [
+          {
+            "kurz": "Besprochen werden nur die offenen Zeilen",
+            "bildart": "avatar_slide",
+            "notiz": "Beide Schichtleitungen gehen die offenen Zeilen an der Anlage durch, nicht im Büro."
+          },
+          {
+            "kurz": "Erst das Kürzel der übernehmenden Schicht schließt eine Zeile ab",
+            "bildart": "slide",
+            "notiz": "Ohne Kürzel bleibt die Aufgabe bei der abgebenden Schicht."
+          }
+        ]
+      },
+      {
+        "name": "Ehrliche Grenzen",
+        "szenen": [
+          {
+            "kurz": "Was die Liste nicht kann",
+            "bildart": "avatar_gross",
+            "notiz": "Eine akute Störung wird sofort gemeldet und wartet nicht auf die Liste. Das Gespräch ersetzt sie auch nicht."
+          },
+          {
+            "kurz": "Der Hook noch einmal und der nächste Schritt",
+            "bildart": "avatar_gross"
+          }
+        ]
+      }
+    ]
+  },
+  "unterlagen": [
+    {
+      "name": "Leitfaden Schichtübergabe",
+      "text": "Zweck: Die Übergabe zwischen Frühschicht und Spätschicht läuft über eine gemeinsame Übergabeliste. Sie ersetzt lose Zettel, Zuruf und das alte Übergabebuch.\n\nAufbau der Liste: Jede Zeile hat vier Felder: Anlage, Auffälligkeit, offene Aufgabe, zuständige Person. Eine Zeile ohne zuständige Person gilt als nicht ausgefüllt.\n\nAblauf: Die abgebende Schicht füllt die Liste bis 15 Minuten vor Schichtende aus. Das dauert etwa 5 Minuten. Danach gehen beide Schichtleitungen die offenen Zeilen an der Anlage durch. Erledigte Zeilen werden nicht besprochen. Eine Zeile ist erst übergeben, wenn die übernehmende Schicht ihr Kürzel einträgt. Ohne Kürzel bleibt die Aufgabe bei der abgebenden Schicht.\n\nEin Fall aus der Zeit davor: Auf einem Zettel stand nur „Pumpe beobachten“. Die Halle hat 6 Pumpen. Die Spätschicht hat vorsichtshalber alle beobachtet. Die gemeinte Pumpe war zu diesem Zeitpunkt schon repariert. Seitdem steht in jeder Zeile der Name der Anlage.\n\nErgebnis nach der Umstellung: Vorher gab es 14 Rückfragen je Woche nach der Übergabe, mit der Liste sind es 5 Rückfragen je Woche. Das Übergabegespräch dauert 10 Minuten statt 20 Minuten.\n\nHäufiger Einwand: „Noch eine Liste, die keiner liest.“ Antwort: Die Liste kommt nicht dazu, sie ersetzt Zettel und Übergabebuch, und jede offene Zeile wird gemeinsam gelesen.\n\nGrenzen: Eine akute Störung wird sofort gemeldet und wartet nicht auf die Liste. Die Liste ersetzt das Gespräch nicht. Wo nur eine Schicht arbeitet, bringt sie wenig."
+    }
+  ]
+}
