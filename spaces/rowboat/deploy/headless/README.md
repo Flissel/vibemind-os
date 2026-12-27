@@ -158,10 +158,11 @@ curl -s http://127.0.0.1:3240/gesund                                   # {"ok":t
 docker compose logs -f rowboat-wissen                                  # Runden: eingebettet / offen / PC erreichbar
 ```
 
-### Lokale Modelle und Werkzeug `erinnern` (gebaut, NICHT eingeschaltet)
+### Lokale Modelle und Werkzeug `erinnern` (eingeschaltet seit 27.12.2026)
 
-Stand 25.12.2026. Ohne die Einstellungen unten verhaelt sich der Dienst wie bisher (Vektoren vom PC,
-Werkzeuge `wissen_suchen` und `wissen_stand`). Einschalten ist ein Ausrollen und braucht das Ja des
+Gebaut am 25.12.2026, auf dem Mini-PC eingeschaltet am 27.12.2026 (siehe "Gedaechtnis ausrollen").
+Ohne die Einstellungen unten verhaelt sich der Dienst wie frueher (Vektoren vom PC, Werkzeuge
+`wissen_suchen` und `wissen_stand`). Ein- und Ausschalten ist ein Ausrollen und braucht das Ja des
 Betreibers.
 
 **Wozu:** Der Dienst kann selbst einbetten und nachsortieren, damit die Suche auch laeuft, wenn der PC
@@ -259,10 +260,11 @@ Hindsight; ganzer Bestand: 4253 Notizen, 7269 Abschnitte; 30 Aufgaben zu `Doku/`
   eingetragen: auch er bindet nur `127.0.0.1` und hat keine Anmeldung. Bevor ein Agent von einem
   anderen Rechner ihn erreicht, braucht er einen Dienstschluessel wie `rowboat-auftraege`.
 
-### Gedaechtnis: Fakten aus Hindsight und stuendliche Aufnahme (gebaut, NICHT eingeschaltet)
+### Gedaechtnis: Fakten aus Hindsight und stuendliche Aufnahme (Dienst laeuft seit 27.12.2026, Aufnahme noch aus)
 
-Stand 26.12.2026. Baut auf "Lokale Modelle und Werkzeug `erinnern`" auf. Ohne `HINDSIGHT_URL` aendert
-sich nichts. Einschalten ist ein Ausrollen und braucht das Ja des Betreibers.
+Gebaut am 26.12.2026. Baut auf "Lokale Modelle und Werkzeug `erinnern`" auf. Ohne `HINDSIGHT_URL` aendert
+sich nichts. Hindsight laeuft seit dem 27.12.2026 auf dem Mini-PC; die stuendliche Aufnahme ist dort
+noch ausgeschaltet, die Sammlung ist leer. Einschalten braucht das Ja des Betreibers.
 
 **Wozu:** `erinnern` liefert zusaetzlich kurze Fakten (Vorgabe 8), jeden mit der Notiz, aus der er
 stammt. Die Fakten zieht der Dienst Hindsight aus den freigegebenen Notizen; dafuer ruft Hindsight ein
@@ -425,10 +427,36 @@ dem Betrieb; aufgenommen wurde nur eine erfundene Testnotiz in eine eigene Test-
   bleiben. Eine Probe auf diesem Rechner laeuft nur mit einem solchen Waechter.
 - Nicht gemessen: Treffer mit Fakten auf dem Mini-PC (es wurde nichts aus dem Bestand aufgenommen).
 
-### Gedaechtnis ausrollen (vorbereitet, NICHT eingeschaltet)
+### Gedaechtnis ausrollen (eingeschaltet am 27.12.2026, Aufnahme noch aus)
 
-Stand 26.12.2026. Gebaut und mit Vertragstests abgesichert, aber kein Abbild ist gebaut und nichts
-laeuft. Jeder Schritt auf dem Mini-PC braucht das Ja des Betreibers.
+**Stand im Betrieb seit 27.12.2026:** `rowboat-gedaechtnis` und `rowboat-gedaechtnis-shim` laufen,
+`rowboat-wissen` laeuft mit der Zusatzdatei (eigene Modelle, Index `wissen-e5.sqlite`, Werkzeuge
+`erinnern`, `wissen_suchen`, `wissen_stand`). In `~/rowboat-headless/.env` steht
+`ROWBOAT_AUFNAHME_ABSTAND_S=0`: es geht kein Notiztext an das Sprachmodell, die Sammlung ist leer,
+`erinnern` liefert Abschnitte ohne Fakten. Die Aufnahme beginnt erst, wenn der Betreiber die
+Sperrliste durchgesehen hat. Jeder weitere Schritt auf dem Mini-PC braucht das Ja des Betreibers.
+
+- **`rowboat-wissen` im Betrieb immer mit beiden Dateien starten:**
+  `docker compose -f compose.yml -f compose.gedaechtnis.yml up -d rowboat-wissen`. Ein Aufruf ohne
+  die Zusatzdatei stellt den Dienst still auf den alten Stand zurueck (alter Index, Vektoren vom PC,
+  kein lokales Modell); das ist der Rueckweg, aber auch eine Falle.
+- Gemessen am Betriebsdienst (ein Rechenfaden, ein Kern, Sammlung leer): `erinnern` mit 3 Abschnitten
+  14 von 30 Doku-Aufgaben, Mitte 4,7 s, laengste 6,5 s; `wissen_suchen` rund 4 s. Speicher: Suche 0,9
+  bis 1,0 GB, Hindsight 1,3 GB. Der Neustart des Dienstes dauerte wenige Sekunden, der Index wurde
+  aus der Probe uebernommen.
+- Zum Zuruecksetzen liegt das Abbild von vorher als `rowboat-wissen:vor-gedaechtnis-20261227` und der
+  Dateistand unter `~/rowboat-headless/vor-gedaechtnis-20261227-131058/`.
+- **Budget-Datei:** `rowboat-server` darf 600 Aufrufe am Tag (Betreiber, 27.12.2026; im Betrieb seit dem
+  24.12.2026, im aeusseren Repo `config/agent_budget.yaml` seit dem 27.12.). Beim Ausrollen am 27.12. stand
+  das Repo noch auf 300; deshalb wurden die Dateien von Hand uebertragen und im Betrieb nur die Zeile
+  `rowboat-gedaechtnis` ergaenzt. `shim/agent_budget.yaml` und `claude_budget.py` im Betrieb sind dadurch
+  aelter als am PC; der naechste Lauf von `bauen.ps1` bringt beide auf den Stand vom PC, die Grenze bleibt
+  dabei 600. Vor einem Lauf trotzdem beide Dateien vergleichen: wer im Betrieb von Hand eine Grenze
+  aendert, muss sie auch im Repo aendern, sonst geht sie beim naechsten Bau verloren.
+- Noch offen: ob Rowboat das Werkzeug `erinnern` ohne Neustart sieht (seit der Umstellung gab es
+  noch keinen Lauf), und ein kurzer Faehigkeiten-Text "vor einer Arbeit erst `erinnern` fragen".
+
+Die Schritte unten beschreiben, wie es eingerichtet wurde.
 
 **Was dazukommt:**
 
