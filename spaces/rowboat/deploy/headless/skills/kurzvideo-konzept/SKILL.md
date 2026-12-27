@@ -536,7 +536,7 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
 
 - Jede Änderung mit `file-editText`, gezielt und nur im Datenblock, nie die ganze Datei neu. Ändert sich
   das Thema, passe auch Titel (beide Stellen) und Zusammenfassung an.
-- Ändert sich die Steuerung, passe die betroffenen Texte an. Einzige Ausnahme: Fehlt im
+- Ändert sich die Steuerung, passe die betroffenen Texte an. Ausnahme: Fehlt im
   Skript der Seite `STEUERUNG` (ältere Seite), schreib sie mit `file-writeText` am selben Ort neu aus der
   Vorlage; Titel, Zusammenfassung und der übrige Datenblock bleiben.
 - Lies die Datei vorher mit `file-readText` neu, außer du hast sie eben selbst geschrieben.

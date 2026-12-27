@@ -637,7 +637,7 @@ def test_steuerung_auf_aelteren_seiten():
     teil = " ".join(_abschnitt("## Ändern").split())
     # Sonst gilt "nie die ganze Datei neu"; das alte Skript zeigt den Block aber nicht.
     assert "nie die ganze Datei neu" in teil
-    assert ("Einzige Ausnahme: Fehlt im Skript der Seite `STEUERUNG` (ältere Seite), schreib sie mit "
+    assert ("passe die betroffenen Texte an. Ausnahme: Fehlt im Skript der Seite `STEUERUNG` (ältere Seite), schreib sie mit "
             "`file-writeText` am selben Ort neu aus der Vorlage; Titel, Zusammenfassung und der übrige Datenblock "
             "bleiben.") in teil
 
