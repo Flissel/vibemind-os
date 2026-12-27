@@ -397,13 +397,15 @@ nicht nötig und reicht so weit wie Schritt 4. Wenn doch, dann erst nach der Spa
 
 ## Was geprüft ist und was nicht
 
-<!-- ZAHLEN: voller Lauf -->
-
+- **Voller Testlauf von Sales** (27.12.2026, Windows, Wegwerf-Datenbank): Stand `2ae41e3` 9567 bestanden, 148
+  fehlgeschlagen, 10 abgebrochen. Der Stand davor (`01de32b`) hat dieselben Fehlschläge und einen Abbruch mehr. Neu ist
+  keiner. Rund 100 davon kommen von der fehlenden Erweiterung `vector`. Spätere Änderungen an Sales betreffen nur
+  Einstellungen, Handbuch und Tests, die einzeln liefen.
 - **Geprüft:** Welche Felder Sales vom Zugangsdienst liest, hält `spaces/zugang/tests/test_vertrag_sales.py` fest,
   auch mit dem Leser, den Sales wirklich benutzt (`einlass.py`). Der Weg über echtes HTTP mit Öffnen, Ändern und Sperren
   steht im Sales-Repo in `sales-mcp/tests/test_vibemind_durchstich.py`, gegen einen nachgestellten Zugangsdienst.
 - **Datenbank-Tests** liefen auf einem Wegwerf-PostgreSQL 16 ohne Docker und ohne die Erweiterung `vector`. Der Test im
-  Durchstich, der einen echten Entwurf freigibt, war beim Schreiben dieser Liste noch nicht gelaufen.
+  Durchstich, der einen echten Entwurf freigibt und danach sperrt, ist dort gelaufen und bestanden.
 - **Nicht geprüft:** der echte Stand der Sales-Datenbank (darum Schritt 2), das echte Fenster der App mit dem Reiter
   Sales (darum Schritt 7 und 8), der Weg vom Container zum echten Zugangsdienst (darum Schritt 4) und ob die Adresse des
   Reiters https ist (darum Schritt 1).
