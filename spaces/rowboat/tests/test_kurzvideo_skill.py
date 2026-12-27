@@ -635,8 +635,11 @@ def test_steuerung_liest_den_kopfteil_der_marke():
 
 def test_steuerung_auf_aelteren_seiten():
     teil = " ".join(_abschnitt("## Ändern").split())
-    assert "Fehlt im Skript der Seite `STEUERUNG` (ältere Seite), zeigt sie den Block nicht" in teil
-    assert "schreib sie dann neu aus der Vorlage" in teil
+    # Sonst gilt "nie die ganze Datei neu"; das alte Skript zeigt den Block aber nicht.
+    assert "nie die ganze Datei neu" in teil
+    assert ("Einzige Ausnahme: Fehlt im Skript der Seite `STEUERUNG` (ältere Seite), schreib sie mit "
+            "`file-writeText` am selben Ort neu aus der Vorlage; Titel, Zusammenfassung und der übrige Datenblock "
+            "bleiben.") in teil
 
 
 def test_steuerung_loest_widersprueche_auf():
