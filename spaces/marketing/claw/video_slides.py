@@ -23,6 +23,7 @@ nur ueber `format_von`. Hochkant gilt immer Layout 0, nur die HOCH_VORLAGEN, und
 from __future__ import annotations
 
 import html
+import logging
 import math
 import os
 import re
@@ -38,6 +39,7 @@ from spaces.marketing.claw.video_bild import DATEI_MAX as BILD_DATEI_MAX
 if TYPE_CHECKING:  # nur fuer Typen; zur Laufzeit kein Import des Sprech-Moduls
     from spaces.marketing.workers.video_stimme import Satz
 
+LOG = logging.getLogger("video_slides")
 VORLAGEN = ("titel", "stichpunkte", "zahl", "zitat", "vergleich", "agenda", "code", "ausgaenge", "bildschirm",
             "bildszene", "avatar", "clipszene")
 FELDER: dict[str, tuple[str, ...]] = {
@@ -1541,7 +1543,13 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     # Quellenzeile (vom Arbeiter gesetzt): nach allen Schritten und nach dem Kennzeichen, mit eigener CSS-Datei
     quelle = szene.get("quellenzeile")
     quelle = quelle.strip() if isinstance(quelle, str) and not hoch else ""
+    quellen_css = ""
     if quelle:
+        try:
+            quellen_css = "\n" + _baustein("quellen.css")
+        except (OSError, ValueError) as e:       # die Zeile ist eine Zugabe: ohne ihre Datei entsteht die Szene ohne sie
+            LOG.warning("Quellenzeile entfaellt, quellen.css nicht lesbar: %s", type(e).__name__)
+    if quellen_css:
         teile.append(f'<div class="quellenzeile">{_e(quelle)}</div>')
     # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
     bewegung = figur_bewegung_css(figur_momente(plan), dauer_s) if mit_figur else ""
@@ -1558,7 +1566,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
                 + (_person_stil("erklaer.css") if person else "")
                 + ("\n" + _baustein("vollbild.css") if vollbild else "") + ("\n" + _baustein("hoch.css") if hoch else "")
                 + (_person_stil("hoch.css") if hoch and person else "")
-                + takt_css + ("\n" + _baustein("quellen.css") if quelle else "")
+                + takt_css + quellen_css
                 + ("\n" + mund_css if erklaer is not None and mund_css else "")
                 + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),

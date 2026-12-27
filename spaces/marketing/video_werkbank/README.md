@@ -96,8 +96,11 @@ nicht (`bild_pruefen` meldet sie).
 Gilt fuer ein Video die Vorgabe `belege` = `quelle_nennen` (Konzept oder `video_belege` der Marke), gibt der Arbeiter der
 Szene beim Rendern das Feld `quellenzeile` mit, einen fertigen Text wie `Quellen: Leitlinie 2024 · Handbuch`
 (`claw/video_quellen.py`, aus den gespeicherten `belege` der Szene: letzter Teil des Dokumentnamens ohne Endung,
-hoechstens drei Quellen und 110 Zeichen). Auftrag, Konzept und `Marke.md` werden nie genannt; bleibt nichts uebrig,
-fehlt das Feld. Es steht nie im gespeicherten Bildplan. `komposition` setzt dafuer quer genau ein Element
+hoechstens drei Quellen und 110 Zeichen; eine Webadresse ohne Abfrage und Sprungmarke). Nie genannt werden Auftrag,
+Konzept, `Marke.md` samt `Marke-Verlauf/`, der Auszug aus den Unterlagen der Firma (`stil_werkbank.FAKTEN_NAME`), jeweils
+in jedem Ordner, mit und ohne Endung, und alles unter `bezug/` (Notizen aus Rowboat). Bleibt nichts uebrig, fehlt das
+Feld. Laesst sich die Zeile nicht bilden oder `quellen.css` nicht lesen, entsteht die Szene ohne sie. Das Feld steht
+nie im gespeicherten Bildplan. `komposition` setzt dafuer quer genau ein Element
 `<div class="quellenzeile">` ueber alle Schritte und haengt `vorlagen/quellen.css` an: 22 px, unten links im Streifen
 zwischen Leuchtlinie und Fortschrittsbalken, auf einer Platte in der Grundfarbe, damit sie auch auf Bild und Clip
 lesbar ist. Hochkant und ohne das Feld bleibt das HTML byte-gleich. Schon gerenderte Szenen aendern sich nicht, wenn

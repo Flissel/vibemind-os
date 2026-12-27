@@ -3,10 +3,11 @@ Rendern aus den gespeicherten Belegen; an der Szene, am Bildplan und an den Aufr
 from __future__ import annotations
 
 import copy
+import logging
 
 import pytest
 
-from spaces.marketing.claw import stilprofil
+from spaces.marketing.claw import stilprofil, video_quellen
 from spaces.marketing.claw.markenprofil import Profil
 from spaces.marketing.claw.video_steuerung import BUENDEL, GRUNDSATZ
 from spaces.marketing.workers import werkbank_arbeiter as wa
@@ -70,6 +71,16 @@ def test_die_zeile_steht_nur_an_der_gerenderten_szene(F):
     ohne = {k: w for k, w in szene.items() if k != "quellenzeile"}
     assert ohne == {**z, "variante": szene["variante"]}               # Bildplan, Text und Belege wie gespeichert
     assert z["bild"] == BILD and "quellenzeile" not in z and "Quelle: " not in repr(api.log)
+
+
+def test_ein_fehler_kostet_nur_die_zeile(F, monkeypatch, caplog):
+    def kaputt(belege):
+        raise RuntimeError("Leitlinie 2024")
+    monkeypatch.setattr(video_quellen, "quellenzeile", kaputt)
+    with caplog.at_level(logging.WARNING, logger="werkbank_arbeiter"):
+        szene, _, api = _rendern(F, NENNEN)
+    assert "quellenzeile" not in szene and api.zaehlt("szene_clip") == 1
+    assert "RuntimeError" in caplog.text and "Leitlinie" not in caplog.text
 
 
 def test_reel_bekommt_keine_zeile():

@@ -2,8 +2,10 @@
 video_slides.komposition auf die Folie setzt. Nur Standardbibliothek, kein Import aus `spaces`; wirft nie, gleich welche
 Form die Belege haben (der Ton der Szene ist an der Stelle schon bezahlt).
 
-Genannt wird der letzte Teil des Dokumentnamens ohne Dateiendung, Unterstriche als Leerzeichen. Nie genannt werden der
-Auftrag, das Konzept, die Marke.md der Firma und deren fruehere Fassungen: das sind keine Quellen fuer Zuschauer.
+Genannt wird der letzte Teil des Dokumentnamens ohne Dateiendung, Unterstriche als Leerzeichen, eine Webadresse ohne
+Abfrage und Sprungmarke. Nie genannt werden interne Namen (_INTERN: Auftrag, Konzept, Marke.md und der Auszug aus den
+Unterlagen; in jedem Ordner, mit und ohne Endung), fruehere Fassungen der Marke.md und alles unter "bezug/": das sind
+Notizen aus Rowboat (Konzepte, Firmen), sie koennen den Namen eines Kunden tragen.
 """
 from __future__ import annotations
 
@@ -13,32 +15,39 @@ import unicodedata
 QUELLEN_MAX = 3
 ZEILE_MAX = 110
 TRENNER = " · "
-_INTERN = ("auftrag", "konzept", "konzept-datei")       # Quellennamen aus video_texte und video_kontext
-_MARKE = "marke"                                        # Marke.md, auch in einem Firmenordner und ohne Endung
-_MARKE_VERLAUF = "marke-verlauf"                        # = markenprofil.VERLAUF (ein Test haelt beide gleich)
+# Namen aus anderen Modulen, casefold (ein Test haelt sie gleich): video_texte.AUFTRAG und KONZEPT,
+# video_kontext.KONZEPT_DATEI und BEZUG_PRAEFIX, stil_werkbank.FAKTEN_NAME, markenprofil.VERLAUF
+_INTERN = ("auftrag", "konzept", "konzept-datei", "marke", "unterlagen der firma (auszug)")
+_BEZUG = "bezug"
+_MARKE_VERLAUF = "marke-verlauf"
+_ADRESSE = re.compile(r"(?:^|/)\s*(?:https?://|www\.)[^?#]*", re.I)
 _ENDUNG = re.compile(r"(.+?)(?:\.(?:pdf|docx|doc|md|txt|html|pptx|xlsx))+", re.I)
 
 
 def _anzeigename(quelle: object) -> str:
     """Der lesbare Name eines Dokuments; "" fuer alles, was nicht genannt wird."""
-    if not isinstance(quelle, str) or quelle.strip().casefold() in _INTERN:
-        return ""
-    teile = [t.strip() for t in quelle.replace("\\", "/").split("/") if t.strip()]
-    if not teile or _MARKE_VERLAUF in (t.casefold() for t in teile[:-1]):
+    if not isinstance(quelle, str):
         return ""
     # unsichtbare und nicht schreibbare Zeichen fallen weg, Umlaute aus zwei Zeichen (Mac) werden eines
-    name = "".join(z for z in unicodedata.normalize("NFC", teile[-1])
-                   if z.isspace() or not unicodedata.category(z).startswith("C"))
-    name = " ".join(name.replace("_", " ").split())
+    pfad = "".join(z for z in unicodedata.normalize("NFC", quelle)
+                   if z.isspace() or not unicodedata.category(z).startswith("C")).replace("\\", "/")
+    adresse = _ADRESSE.search(pfad)
+    if adresse:
+        pfad = pfad[:adresse.end()]
+    teile = [t.strip() for t in pfad.split("/") if t.strip()]
+    ordner = [t.casefold() for t in teile[:-1]]
+    if not teile or ordner[:1] == [_BEZUG] or _MARKE_VERLAUF in ordner:
+        return ""
+    name = " ".join(teile[-1].replace("_", " ").split())
     ohne_endung = _ENDUNG.fullmatch(name)
     name = ohne_endung.group(1).strip() if ohne_endung else name
-    return "" if name.casefold() == _MARKE else name
+    return "" if name.casefold() in _INTERN else name
 
 
 def quellenzeile(belege: object) -> str:
     """"Quelle: A" oder "Quellen: A · B · C" aus [{"aussage", "quelle"}]: jede Quelle einmal, in der Reihenfolge der
-    Belege, hoechstens QUELLEN_MAX und zusammen hoechstens ZEILE_MAX Zeichen (Schnitt an der Wortgrenze mit "…").
-    Ohne nennbare Quelle ""."""
+    Belege, hoechstens QUELLEN_MAX und zusammen hoechstens ZEILE_MAX Zeichen (Schnitt an der Wortgrenze mit "…";
+    bleibt danach nur ein Name sichtbar, steht "Quelle:"). Ohne nennbare Quelle ""."""
     namen: dict[str, str] = {}
     for b in belege if isinstance(belege, list) else []:
         name = _anzeigename(b.get("quelle")) if isinstance(b, dict) else ""
@@ -53,5 +62,8 @@ def quellenzeile(belege: object) -> str:
         kurz = text[:platz - 1]
         if not text[platz - 1].isspace() and " " in kurz:      # mitten im Wort: bis zum letzten ganzen Wort
             kurz = kurz.rsplit(" ", 1)[0]
-        text = kurz.rstrip(" ·,;:-") + "…"
+        kurz = kurz.rstrip(" ·,;:-")
+        if len(kurz) <= len(gezeigt[0]):
+            kopf = "Quelle: "
+        text = kurz + "…"
     return kopf + text

@@ -1,10 +1,11 @@
 """Quellenzeile auf den Folien (27.12.2026): der Text aus den Belegen einer Szene und sein Platz im HTML."""
 import copy
+import logging
 import unicodedata
 
 import pytest
 
-from spaces.marketing.claw import markenprofil, video_slides
+from spaces.marketing.claw import markenprofil, stil_werkbank, video_kontext, video_slides, video_texte
 from spaces.marketing.claw.tests.slide_hilfen import SAETZE_1_2_3, S, szene
 from spaces.marketing.claw.video_quellen import QUELLEN_MAX, ZEILE_MAX, quellenzeile
 from spaces.marketing.claw.video_slides import komposition, zeitplan
@@ -26,14 +27,20 @@ def B(*quellen):
 @pytest.mark.parametrize("quelle", [
     "auftrag", "konzept", "konzept-datei", " Auftrag ", "Marke.md", "marke.MD", "firma-a/Marke.md", "firma-a\\Marke.md",
     "bezug/companys/firma-a/Marke.md", "companys/Marke", "Marke-Verlauf/2026-12-01-1200.md",
-    "bezug/companys/firma-a/Marke-Verlauf/2026-12-01-1200.md", "firma-a\\marke-verlauf\\2026-12-01-1200.md"])
+    "bezug/companys/firma-a/Marke-Verlauf/2026-12-01-1200.md", "firma-a\\marke-verlauf\\2026-12-01-1200.md",
+    "a/auftrag", "konzept.md", "Schulungen/Konzept.pdf", "x\\KONZEPT-DATEI.html", "Auf\u200btrag",
+    "bezug/Konzepte/Reihe-1.html", "Bezug\\companys\\Muster GmbH.md", "/BEZUG/Companys/Muster GmbH/Notiz.md",
+    "Unterlagen der Firma (Auszug)", "x/unterlagen der firma (auszug).md"])
 def test_nicht_nennbare_quellen(quelle):
     assert quellenzeile(B(quelle)) == ""
     assert quellenzeile(B(quelle, "Schulungen/Leitlinie 2024.pdf")) == ZEILE
 
 
-def test_verlaufsordner_heisst_wie_im_markenprofil():
-    assert quellenzeile(B(f"{markenprofil.VERLAUF}/2026-12-01-1200.md")) == ""
+def test_interne_namen_heissen_wie_in_ihren_modulen():
+    for name in (video_texte.AUFTRAG, video_texte.KONZEPT, video_kontext.RESERVIERT, video_kontext.KONZEPT_DATEI,
+                 stil_werkbank.FAKTEN_NAME, f"{markenprofil.VERLAUF}/2026-12-01-1200.md",
+                 f"{video_kontext.BEZUG_PRAEFIX}Konzepte/Reihe-1.html"):
+        assert quellenzeile(B(name)) == "", name
 
 
 @pytest.mark.parametrize("quelle,soll", [
@@ -42,7 +49,12 @@ def test_verlaufsordner_heisst_wie_im_markenprofil():
     ("Fassung 2.1", "Fassung 2.1"),
     ("Fassung 2.1.docx", "Fassung 2.1"),
     ("Tabelle.csv", "Tabelle.csv"),
-    ("Schulungen/Konzept.pdf", "Konzept"),                       # ein echtes Dokument, nicht das Konzept des Auftrags
+    ("Schulungen/Konzept Rücken.pdf", "Konzept Rücken"),
+    ("Schulungen/bezug/Plan.md", "Plan"),                        # nur der oberste Ordner zählt
+    ("https://example.com/hilfe/Leitlinie.html?id=5&ziel=/a/b#teil", "Leitlinie"),
+    ("Webseiten/https://example.com/hilfe#teil/2", "hilfe"),     # Rowboat: "<Quelle>/<Name>"
+    ("https://example.com/?q=1", "example.com"),
+    ("Fragen/Was heißt C#? Teil 2.md", "Was heißt C#? Teil 2"),  # keine Adresse
     ("Schulungen/Markenhandbuch.md", "Markenhandbuch"),
     ("Schulungen/Leitlinie_Rücken_2024-03-01 (1).pdf", "Leitlinie Rücken 2024-03-01 (1)"),
     ("Angebot.pdf.md", "Angebot"),
@@ -65,6 +77,10 @@ def test_mehrere_quellen_in_reihenfolge_und_einmal():
     assert quellenzeile(B("A", "B", "C", "D")) == "Quellen: A · B · C" and QUELLEN_MAX == 3
 
 
+def test_gleicher_name_in_zwei_ordnern_wird_einmal_genannt():
+    assert quellenzeile(B("Rücken/Leitlinie 2024.pdf", "Knie/Leitlinie 2024.pdf")) == ZEILE
+
+
 def test_lange_zeile_endet_an_der_wortgrenze():
     namen = ["Leitfaden für die tägliche Arbeit im Büro", "Handbuch für neue Kolleginnen und Kollegen",
              "Ablauf der Einarbeitung in drei Wochen"]
@@ -76,9 +92,12 @@ def test_lange_zeile_endet_an_der_wortgrenze():
     assert zeile[-2] not in " ·"
 
 
-def test_schnitt_am_trenner_laesst_keinen_punkt_stehen():
-    zeile = quellenzeile(B("a" * 96, "zweite Quelle mit langem Namen"))
-    assert zeile == "Quellen: " + "a" * 96 + "…"
+@pytest.mark.parametrize("erste,soll", [
+    ("a" * 96, "Quelle: " + "a" * 96 + "…"),                     # nur der erste Name bleibt sichtbar
+    ("a · " + "b" * 92, "Quelle: a · " + "b" * 92 + "…"),        # ein Trenner im Namen zählt nicht als zweite Quelle
+    ("a" * 80, "Quellen: " + "a" * 80 + " · zweite Quelle mit…")])
+def test_nach_dem_schnitt_zaehlen_die_sichtbaren_namen(erste, soll):
+    assert quellenzeile(B(erste, "zweite Quelle mit langem Namen")) == soll
 
 
 def test_genau_volle_zeile_bleibt_und_ein_langes_wort_wird_hart_geschnitten():
@@ -155,6 +174,20 @@ def test_steht_nach_dem_kennzeichen_einer_person():
     html = _html("person", quellenzeile=ZEILE)
     assert html.index('<div class="kennzeichen">') < html.index(ELEMENT)
     assert ".kennzeichen ~ .quellenzeile" in video_slides._baustein("quellen.css")
+
+
+def test_ohne_lesbare_css_datei_ohne_zeile(monkeypatch, caplog):
+    ohne, echt = _html("quer"), video_slides._baustein
+
+    def baustein(name):
+        if name == "quellen.css":
+            raise FileNotFoundError("geheimer Pfad")
+        return echt(name)
+
+    monkeypatch.setattr(video_slides, "_baustein", baustein)
+    with caplog.at_level(logging.WARNING, logger="video_slides"):
+        assert _html("quer", quellenzeile=ZEILE) == ohne
+    assert "FileNotFoundError" in caplog.text and "geheim" not in caplog.text
 
 
 def test_name_wird_maskiert():

@@ -2730,10 +2730,14 @@ def _ton_behalten(aid: str, nr: int, ordner: Path, gesprochen, meta: dict) -> No
 def _quellenzeile(c: _Lauf, werk: dict, zeile: dict) -> str:
     """Text der Quellenzeile auf der Folie, nur bei belege = quelle_nennen; "" sonst und ohne nennbare Quelle. Sie
     entsteht beim Rendern aus den gespeicherten Belegen und wird nirgends gespeichert. Wirft nie."""
-    v = _vorgaben(c, werk)
-    if v is None or v.steuerung["belege"] != "quelle_nennen":
+    try:
+        v = _vorgaben(c, werk)
+        if v is None or v.steuerung["belege"] != "quelle_nennen":
+            return ""
+        return video_quellen.quellenzeile(zeile.get("belege"))
+    except Exception as e:  # noqa: BLE001 - eine Zugabe: der Ton ist schon bezahlt, die Szene entsteht ohne sie
+        LOG.warning("Quellenzeile nicht feststellbar: %s", type(e).__name__)
         return ""
-    return video_quellen.quellenzeile(zeile.get("belege"))
 
 
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
