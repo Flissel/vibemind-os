@@ -446,12 +446,13 @@ Sperrliste durchgesehen hat. Jeder weitere Schritt auf dem Mini-PC braucht das J
   aus der Probe uebernommen.
 - Zum Zuruecksetzen liegt das Abbild von vorher als `rowboat-wissen:vor-gedaechtnis-20261227` und der
   Dateistand unter `~/rowboat-headless/vor-gedaechtnis-20261227-131058/`.
-- **Budget-Datei: Betrieb und Repo weichen ab.** Im Betrieb steht `rowboat-server` in
-  `shim/agent_budget.yaml` auf 600 Aufrufe am Tag, im Repo auf 300. Beim Ausrollen am 27.12. wurden die
-  Dateien deshalb von Hand uebertragen und im Betrieb nur die Zeile `rowboat-gedaechtnis` ergaenzt;
-  `claude_budget.py` blieb auf dem Stand des Betriebs. `bauen.ps1` (auch mit `-NurGedaechtnis`)
-  ueberschreibt beide Dateien mit dem Stand vom PC: vor dem naechsten Lauf erst die Grenze im Repo
-  klaeren, sonst faellt `rowboat-server` beim naechsten Bau von `rowboat-shim` auf 300 zurueck.
+- **Budget-Datei:** `rowboat-server` darf 600 Aufrufe am Tag (Betreiber, 27.12.2026; im Betrieb seit dem
+  24.12.2026, im aeusseren Repo `config/agent_budget.yaml` seit dem 27.12.). Beim Ausrollen am 27.12. stand
+  das Repo noch auf 300; deshalb wurden die Dateien von Hand uebertragen und im Betrieb nur die Zeile
+  `rowboat-gedaechtnis` ergaenzt. `shim/agent_budget.yaml` und `claude_budget.py` im Betrieb sind dadurch
+  aelter als am PC; der naechste Lauf von `bauen.ps1` bringt beide auf den Stand vom PC, die Grenze bleibt
+  dabei 600. Vor einem Lauf trotzdem beide Dateien vergleichen: wer im Betrieb von Hand eine Grenze
+  aendert, muss sie auch im Repo aendern, sonst geht sie beim naechsten Bau verloren.
 - Noch offen: ob Rowboat das Werkzeug `erinnern` ohne Neustart sieht (seit der Umstellung gab es
   noch keinen Lauf), und ein kurzer Faehigkeiten-Text "vor einer Arbeit erst `erinnern` fragen".
 
