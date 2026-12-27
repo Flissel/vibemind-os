@@ -16,6 +16,7 @@ Seite.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
@@ -154,8 +155,9 @@ def test_abschnitt_ueber_video_mit_neun_listen(c, v):
     assert text.index('id="unterlagen"') < text.index('id="vorgaben"') < text.index('id="video"')
     a = _abschnitt(text)
     assert "<h2>Video-Vorgaben</h2>" in a
-    assert ("Wer zuschaut, wie der Text klingt und wie er erzählt. Gilt für neue Videos dieser Marke, solange das "
-            "Konzept nichts anderes sagt.") in a
+    assert ("Wer zuschaut, wie der Text klingt und wie er erzählt. Gilt, solange das Konzept nichts anderes sagt: für "
+            "neue Videos dieser Marke, für laufende und für Szenen älterer Videos, die neu gemacht werden.") in a
+    assert "Mit „Quelle nennen“ sind die Dateinamen der Unterlagen im Film zu sehen." in a
     assert re.findall(r'<select name="([^"]*)">', a) == list(vs.MARKE_SCHLUESSEL)
     assert a.count("<form") == 1 and f'<form method="post" action="{WEG}"' in a
     assert a.count('name="csrf"') == 1 and '<input type="hidden" name="firma" value="vibemind">' in a
@@ -233,8 +235,8 @@ def test_jedes_buendel_sagt_was_drin_ist(c, v):
     assert len(zeilen) == 3
     for zeile, name in zip(zeilen, ("Fortbildung", "Entscheider", "Jung und locker"), strict=True):
         assert name in zeile
-    assert ("Vorwissen: Fachperson · Ziel: etwas beibringen · Ton: freundlich und sachlich · Anrede: Sie · "
-            "Humor: keiner · Spannung: ruhig · Erzählform: Erklärung · Belege: Quellen nennen") in zeilen[0]
+    assert ("Vorwissen: Fachperson · Ziel: Lernen · Ton: freundlich-sachlich · Anrede: Sie · "
+            "Humor: keiner · Spannung: ruhig · Erzählform: Erklärung · Belege: Quelle nennen") in zeilen[0]
     # die Zeilen kommen aus dem Code, nicht aus einem zweiten Text: je Feld der Name des Wertes im Buendel
     for zeile, b in zip(zeilen, ("fortbildung", "entscheider", "jung_locker"), strict=True):
         for s in vs.SCHLUESSEL:
@@ -245,8 +247,23 @@ def test_ohne_buendel_nennt_die_seite_den_grundsatz(c, v):
     text = _sichtbar(_seite(c))
     assert "Ist gar nichts gewählt, bleibt alles wie bisher." in text
     satz = text.split("Ohne Bündel", 1)[1]
-    assert ("Vorwissen: Laie · Ziel: bei der Entscheidung helfen · Ton: freundlich und sachlich · Anrede: Sie · "
-            "Humor: leicht · Spannung: mittel · Erzählform: Erklärung · Belege: Quellen nur, wo es hilft") in satz
+    assert ("Vorwissen: Laie · Ziel: Entscheiden · Ton: freundlich-sachlich · Anrede: Sie · "
+            "Humor: leicht · Spannung: mittel · Erzählform: Erklärung · Belege: aus den Unterlagen") in satz
+
+
+def test_werte_heissen_wie_auf_der_konzeptseite():
+    """Die Vorlage des Kurzvideo-Konzepts traegt dieselben Namen wie die Konzeptseite in Rowboat; dort fehlt nur
+    `quelle_nennen`."""
+    skill = Path(__file__).parents[2] / "rowboat/deploy/headless/skills/kurzvideo-konzept/SKILL.md"
+    block = skill.read_text(encoding="utf-8").split("var STEUERUNG = {", 1)[1].split("};", 1)[0]
+    texte = marke_vorgaben.TEXTE["de"]
+    for s, werte in vs.WERTE.items():
+        zeile = next(z for z in block.splitlines() if z.strip().startswith(f"{s}: "))
+        name, paare = re.search(r"\['([^']+)', \{ (.+) \}\]", zeile).groups()
+        soll = {w: t for w, t in re.findall(r"(\w+): '([^']+)'", paare)}
+        if s == "belege":
+            soll["quelle_nennen"] = "Quelle nennen"
+        assert texte[f"f_{s}"] == name and {w: texte[f"w_{s}_{w}"] for w in werte} == soll, s
 
 
 def test_nicht_in_einrichtung_und_nicht_in_alle_marken(c, v, monkeypatch):
@@ -271,6 +288,8 @@ def test_englisch(c, v):
     text = _sichtbar(a) + _sichtbar(_seite(c))
     v["marke"]["laeuft"] = True
     text += _sichtbar(_seite(c))
+    assert "to scenes of older videos that are made again" in text
+    assert "With “name the sources” the file names of the documents are visible in the film." in text
     assert "not accepted yet" in text and "The assistant is working" in text
     for deutsch in (*ROH, "Bündel", "bisher", "Vorwissen", "Fachperson", "Erklärung", "Quellen", "Anrede", "keiner"):
         assert deutsch not in text, deutsch

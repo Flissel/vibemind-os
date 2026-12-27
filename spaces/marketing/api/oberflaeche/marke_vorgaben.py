@@ -35,12 +35,14 @@ FELDER = video_steuerung.MARKE_SCHLUESSEL
 BUENDEL_FELD = video_steuerung.MARKE_BUENDEL
 OHNE_BUENDEL = "bisher"
 
-# f_<feld>: Name eines Feldes, w_<feld>_<wert>: Name eines Wertes (Feld ohne "video_")
+# f_<feld>: Name eines Feldes, w_<feld>_<wert>: Name eines Wertes (Feld ohne "video_"); die deutschen Namen sind die der
+# Konzeptseite (STEUERUNG in den Vorlagen der Konzept-Skills)
 TEXTE = {
     "de": {
         "titel": "Video-Vorgaben",
-        "wozu": "Wer zuschaut, wie der Text klingt und wie er erzählt. Gilt für neue Videos dieser Marke, solange das "
-                "Konzept nichts anderes sagt.",
+        "wozu": "Wer zuschaut, wie der Text klingt und wie er erzählt. Gilt, solange das Konzept nichts anderes sagt: "
+                "für neue Videos dieser Marke, für laufende und für Szenen älterer Videos, die neu gemacht werden.",
+        "quellen": "Mit „Quelle nennen“ sind die Dateinamen der Unterlagen im Film zu sehen.",
         "regel": "Ein Bündel legt alle acht Felder auf einmal fest. Wählst du dazu ein einzelnes Feld, geht es vor. "
                  "Ist gar nichts gewählt, bleibt alles wie bisher.",
         "ohne": "Ohne Bündel, aber mit mindestens einem gewählten Feld, gilt für die offenen Felder: {werte}.",
@@ -62,11 +64,11 @@ TEXTE = {
         "f_vorwissen": "Vorwissen",
         "w_vorwissen_laie": "Laie", "w_vorwissen_praktiker": "Praktiker", "w_vorwissen_fachperson": "Fachperson",
         "f_ziel": "Ziel",
-        "w_ziel_neugier": "neugierig machen", "w_ziel_entscheiden": "bei der Entscheidung helfen",
-        "w_ziel_lernen": "etwas beibringen", "w_ziel_handeln": "zum nächsten Schritt führen",
+        "w_ziel_neugier": "Neugier", "w_ziel_entscheiden": "Entscheiden",
+        "w_ziel_lernen": "Lernen", "w_ziel_handeln": "Handeln",
         "f_ton": "Ton",
-        "w_ton_locker": "locker", "w_ton_freundlich_sachlich": "freundlich und sachlich", "w_ton_nuechtern": "nüchtern",
-        "f_anrede": "Anrede", "w_anrede_du": "Du", "w_anrede_sie": "Sie",
+        "w_ton_locker": "locker", "w_ton_freundlich_sachlich": "freundlich-sachlich", "w_ton_nuechtern": "nüchtern",
+        "f_anrede": "Anrede", "w_anrede_du": "du", "w_anrede_sie": "Sie",
         "f_humor": "Humor",
         "w_humor_keiner": "keiner", "w_humor_leicht": "leicht", "w_humor_deutlich": "deutlich",
         "f_spannung": "Spannung",
@@ -76,7 +78,7 @@ TEXTE = {
         "w_erzaehlform_frage_antwort": "Frage und Antwort",
         "w_erzaehlform_schritt_fuer_schritt": "Schritt für Schritt",
         "f_belege": "Belege",
-        "w_belege_unterlagen": "Quellen nur, wo es hilft", "w_belege_quelle_nennen": "Quellen nennen",
+        "w_belege_unterlagen": "aus den Unterlagen", "w_belege_quelle_nennen": "Quelle nennen",
         "zurueck": "Zurück zu den Video-Vorgaben",
         "f_firma": "Die Marke wurde inzwischen gewechselt. Bitte die Seite neu laden und noch einmal versuchen. "
                    "Geändert wurde nichts.",
@@ -89,8 +91,10 @@ TEXTE = {
     },
     "en": {
         "titel": "Video settings",
-        "wozu": "Who is watching, how the text sounds and how it tells its story. Applies to new videos of this brand "
-                "unless the concept says otherwise.",
+        "wozu": "Who is watching, how the text sounds and how it tells its story. Unless the concept says otherwise, "
+                "this applies to new videos of this brand, to videos in progress and "
+                "to scenes of older videos that are made again.",
+        "quellen": "With “name the sources” the file names of the documents are visible in the film.",
         "regel": "A preset sets all eight fields at once. If you also choose a single field, that field wins. If "
                  "nothing is chosen at all, everything stays as it was.",
         "ohne": "Without a preset, but with at least one field chosen, the open fields use: {werte}.",
@@ -265,7 +269,8 @@ def abschnitt_html(k: Kontext, d: dict) -> str:
             f'<form method="post" action="{WEG}" class="editor" autocomplete="off">{kopf}'
             f'{_wahl(k, BUENDEL_FELD, buendel, "leer_buendel", aktuell[BUENDEL_FELD], gesperrt)}'
             f'<p class="meta">{e(k.t(TEXTE, "regel"))}</p><ul class="meta">{inhalt}</ul>'
-            f'<div class="zeile">{felder}</div><p class="meta">{e(ohne)}</p>{ende}</form></section>')
+            f'<div class="zeile">{felder}</div><p class="meta">{e(k.t(TEXTE, "quellen"))}</p>'
+            f'<p class="meta">{e(ohne)}</p>{ende}</form></section>')
 
 
 # --- Absenden ---------------------------------------------------------------------------------------------------
