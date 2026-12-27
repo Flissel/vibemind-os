@@ -192,15 +192,40 @@ def test_eigene_marke_mit_ihrem_namen():
         assert marke.rufe == [("VibeMind", soll)]
 
 
-def test_fremde_erklaer_marke_zaehlt_statt_der_eigenen(monkeypatch):
-    """Gelesen wird das Profil von stil_mandant, unter seiner Kennung und nie unter dem Namen der eigenen Marke."""
+def _erklaer(monkeypatch, zusatz=""):
+    """Der Mandant vibemind laeuft im Aussehen von firma-a, mit `zusatz` "+fakten" auch mit deren Fakten."""
     monkeypatch.setenv("WERKBANK_ERKLAER", "1")
-    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", "Reihe *=Firma-A|Muster GmbH||vibemind")
+    monkeypatch.setenv("WERKBANK_ERKLAER_MARKEN", f"Reihe *=Firma-A|Muster GmbH||vibemind{zusatz}")
     monkeypatch.setattr(stil_werkbank, "hat_profil", lambda m: m == "firma-a")
-    marke = Marke(je={"vibemind": ({"video_ton": "nuechtern"}, "Eigene"), "firma-a": ({"video_ton": "locker"}, "Fremde")})
+
+
+def _zwei_marken(eigene="Eigene", werte=None):
+    return Marke(je={"vibemind": ({"video_ton": "nuechtern"}, eigene),
+                     "firma-a": ({"video_ton": "locker"} if werte is None else werte, "Fremde")})
+
+
+FREMD, EIGEN = ("firma-a", "firma-a"), ("VibeMind", "Eigener Name")
+
+
+@pytest.mark.parametrize("zusatz,eigene,soll,rufe", [
+    ("", "Eigene", "Eigene", [FREMD, EIGEN]), ("", "", "", [FREMD, EIGEN]), ("+fakten", "Eigene", "Fremde", [FREMD])])
+def test_fremde_erklaer_marke_gibt_werte_aber_zielgruppe_nur_mit_fakten(monkeypatch, zusatz, eigene, soll, rufe):
+    """Freier Text einer fremden Marke kommt nur mit "+fakten" in den Prompt (fakten_mandant), ihre Werte immer."""
+    _erklaer(monkeypatch, zusatz)
+    c = _c(_zwei_marken(eigene))
     w = {**_werk(konzept={"name": "Reihe 1"}), "mandant_name": "Eigener Name"}
-    assert wa._vorgaben(_c(marke), w) == Vorgaben(LOCKER, "Fremde")
-    assert marke.rufe == [("firma-a", "firma-a")]
+    assert wa._vorgaben(c, w) == Vorgaben(LOCKER, soll) and c.marken_profil.rufe == rufe
+    text = wa._brief_mit_stil(c, w)
+    assert ("Zielgruppe: " in text) is bool(soll) and ("Fremde" in text) is (soll == "Fremde")
+
+
+def test_zweites_profil_nur_wenn_noetig(monkeypatch):
+    _erklaer(monkeypatch)
+    for marke, w in ((_zwei_marken(), _werk(konzept={"name": "Reihe 1", "zielgruppe": "Konzept"})),
+                     (_zwei_marken(), _werk(konzept={"name": "Reihe 1"}, zielgruppe="Auftrag")),
+                     (_zwei_marken(werte={}), _werk(konzept={"name": "Reihe 1"}))):      # kein Wert gesetzt
+        wa._vorgaben(_c(marke), w)
+        assert marke.rufe == [FREMD]
 
 
 # --- Reel, Merken, Betrieb ------------------------------------------------------------------------------------------
@@ -219,6 +244,26 @@ def test_je_auftrag_einmal_je_durchlauf_gelesen():
     assert wa._vorgaben(c, dict(a)) is erste and len(marke.rufe) == 1
     assert wa._vorgaben(c, b) is None and wa._vorgaben(c, b) is None and len(marke.rufe) == 2
     assert wa._vorgaben(_c(marke), a) is None                 # der naechste Durchlauf liest neu
+
+
+def test_ein_fehler_wird_auch_gemerkt(monkeypatch):
+    rufe = []
+
+    def feststellen(c, w):
+        rufe.append(w["auftrag"])
+        raise RuntimeError("kaputt")
+    monkeypatch.setattr(wa, "_vorgaben_feststellen", feststellen)
+    c, w = _c(Marke({"video_ton": "locker"})), _werk()
+    assert wa._vorgaben(c, w) is None and wa._vorgaben(c, w) is None and len(rufe) == 1
+
+
+def test_steuerung_ist_nicht_aenderbar():
+    quelle = dict(LOCKER)
+    v = Vorgaben(quelle, "")
+    with pytest.raises(TypeError):
+        v.steuerung["ton"] = "nuechtern"
+    quelle["ton"] = "nuechtern"
+    assert v.steuerung == LOCKER and list(v.steuerung) == list(LOCKER)
 
 
 def test_betrieb_liest_marke_md_und_tests_nie_die_echte(tmp_path, monkeypatch):
@@ -359,3 +404,12 @@ def test_art_des_problems_ist_die_anrede():
     fehler = [video_anrede.ANFANG + " Im Sprechtext steht „dir“."]
     assert wa._problem(fehler)[0] == "anrede"
     assert wa._problem([video_texte.GRENZE_VIELE + " 30", *fehler])[0] == "viele"
+
+
+@pytest.mark.parametrize("anderer,art", [
+    ("Die Quelle „Preise“ wurde nicht geholt.", "quelle"), ("Der Sprechtext hat zu viele Wörter.", "laenge"),
+    ("Der Bildplan fehlt.", "bild"), (wa.ABGELEHNT + " Grund", "text"), ("Etwas Unbekanntes.", "anrede")])
+def test_anrede_ist_das_letzte_problem(anderer, art):
+    """Mehrere Funde: der wichtigere wird gezeigt. Nur vor einem unbekannten Fund steht die Anrede."""
+    anrede = video_anrede.anrede_fehler("Damit hilfst du dir selbst.", "sie")
+    assert anrede and wa._problem([*anrede, anderer])[0] == wa._problem([anderer, *anrede])[0] == art

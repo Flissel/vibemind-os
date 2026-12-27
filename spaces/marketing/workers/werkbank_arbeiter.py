@@ -27,11 +27,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import MappingProxyType
 
 from spaces.marketing.claw import (markenprofil, markenwissen, stil_werkbank, ton_dienst, video_anrede, video_bild,
                                    video_code, video_figuren, video_kontext, video_setup, video_slides,
@@ -253,9 +254,13 @@ def fakten_mandant(werk: dict) -> str:
 
 @dataclass(frozen=True)
 class Vorgaben:
-    """Video-Steuerung eines Werks: die acht Werte (video_steuerung) und wer zuschaut (eine Zeile, "" = unbekannt)."""
-    steuerung: dict[str, str]
+    """Video-Steuerung eines Werks: die acht Werte (video_steuerung) und wer zuschaut (eine Zeile, "" = unbekannt).
+    Alle Schritte eines Durchlaufs teilen sie sich, darum sind auch die Werte nicht aenderbar."""
+    steuerung: Mapping[str, str]
     zielgruppe: str
+
+    def __post_init__(self):
+        object.__setattr__(self, "steuerung", MappingProxyType(dict(self.steuerung)))
 
 
 def marken_profil_lesen(mandant: str, name: str) -> markenprofil.Profil:
@@ -263,14 +268,16 @@ def marken_profil_lesen(mandant: str, name: str) -> markenprofil.Profil:
     return markenprofil.lesen(markenwissen.wurzel(), mandant, name)
 
 
-def _marken_profil(c: _Lauf, werk: dict) -> markenprofil.Profil:
-    """Profil der Marke, in deren Stil das Video entsteht (`stil_mandant`); leer ohne Leser (Tests) und wenn er
-    scheitert. Der Name der Marke aus /arbeit gehoert zum Mandanten des Werks, nie zu einer fremden Erklaer-Marke."""
+def _gleicher_mandant(a: str, b: str) -> bool:
+    return a.strip().casefold() == b.strip().casefold()
+
+
+def _marken_profil(c: _Lauf, werk: dict, mandant: str) -> markenprofil.Profil:
+    """Profil der Marke `mandant`; leer ohne Leser (Tests) und wenn er scheitert. Der Name der Marke aus /arbeit
+    gehoert zum Mandanten des Werks, nie zu einer fremden Erklaer-Marke."""
     if c.marken_profil is None:
         return markenprofil.Profil()
-    mandant = stil_mandant(werk)
-    eigene = mandant.strip().casefold() == _werk_mandant(werk).strip().casefold()
-    name = str(werk.get("mandant_name") or "").strip() if eigene else ""
+    name = str(werk.get("mandant_name") or "").strip() if _gleicher_mandant(mandant, _werk_mandant(werk)) else ""
     try:
         return c.marken_profil(mandant, name or mandant)
     except Exception as e:  # noqa: BLE001 - ohne Marke geht es weiter; nie der Text: er koennte einen Pfad tragen
@@ -281,31 +288,43 @@ def _marken_profil(c: _Lauf, werk: dict) -> markenprofil.Profil:
 def _vorgaben(c: _Lauf, werk: dict) -> Vorgaben | None:
     """Was fuer dieses Werk gilt: die Steuerung aus dem Konzept, sonst aus der Marke, und die Zielgruppe (Konzept,
     Auftrag, Abschnitt der Marke). None = nichts gesetzt (alles wie bisher) oder ein Reel (sein Text kommt woertlich aus
-    dem Konzept). Je Auftrag und Durchlauf einmal festgestellt, damit alle Schritte dasselbe sehen. Wirft nie."""
+    dem Konzept). Je Auftrag und Durchlauf einmal festgestellt (auch ein Fehler), damit alle Schritte dasselbe sehen.
+    Wirft nie."""
     if _ist_reel(werk):
         return None
-    try:
-        aid = str(werk.get("auftrag"))
-        if aid not in c.vorgaben:
-            c.vorgaben[aid] = _vorgaben_feststellen(c, werk)
-        return c.vorgaben[aid]
-    except Exception as e:  # noqa: BLE001 - dann schreibt die Werkbank wie bisher
-        LOG.warning("Video-Vorgaben nicht feststellbar: %s", type(e).__name__)
-        return None
+    aid, gemerkt = str(werk.get("auftrag")), getattr(c, "vorgaben", {})
+    if aid not in gemerkt:
+        try:
+            gemerkt[aid] = _vorgaben_feststellen(c, werk)
+        except Exception as e:  # noqa: BLE001 - dann schreibt die Werkbank wie bisher
+            LOG.warning("Video-Vorgaben nicht feststellbar: %s", type(e).__name__)
+            gemerkt[aid] = None
+    return gemerkt[aid]
 
 
 def _vorgaben_feststellen(c: _Lauf, werk: dict) -> Vorgaben | None:
+    """Die Werte kommen aus der Marke, in deren Stil das Video entsteht (`stil_mandant`). Ihr Abschnitt Zielgruppe ist
+    freier Text: er gilt nur, wenn auch ihre Fakten erlaubt sind (`fakten_mandant`), sonst der der eigenen Marke."""
     eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
     konzept = eingabe.get("konzept") if isinstance(eingabe.get("konzept"), dict) else {}
     if "steuerung" in konzept and not video_steuerung.gueltig(konzept["steuerung"]):
         LOG.warning("Steuerung im Konzept ungueltig, sie zaehlt als nicht vorhanden")
-    profil = _marken_profil(c, werk)
+    stil = stil_mandant(werk)
+    profil = _marken_profil(c, werk, stil)
     steuerung = video_steuerung.aufloesen(konzept.get("steuerung"), profil.werte)
     if steuerung is None:
         return None
-    angaben = (konzept.get("zielgruppe"), eingabe.get("zielgruppe"), profil.abschnitte.get("Zielgruppe"))
-    zeilen = (" ".join(a.split()) for a in angaben if isinstance(a, str))
-    return Vorgaben(steuerung, next((z for z in zeilen if z), ""))
+    zielgruppe = _eine_zeile(konzept.get("zielgruppe")) or _eine_zeile(eingabe.get("zielgruppe"))
+    if not zielgruppe:
+        fakten = fakten_mandant(werk)
+        if not _gleicher_mandant(fakten, stil):
+            profil = _marken_profil(c, werk, fakten)
+        zielgruppe = _eine_zeile(profil.abschnitte.get("Zielgruppe"))
+    return Vorgaben(steuerung, zielgruppe)
+
+
+def _eine_zeile(wert: object) -> str:
+    return " ".join(wert.split()) if isinstance(wert, str) else ""
 
 
 def _brief_mit_stil(c, werk: dict) -> str:
@@ -1288,20 +1307,22 @@ SAETZE_PROBLEM = {
 # Vorne die Saetze mit festem Anfang (Grenzen der API, 422): sie nennen "Beleg"/"Quelle" und gingen sonst als
 # "Quelle fehlt" durch. Ein 422 ist neutral ("text"), sein API-Text geht nur an die Nachfrage.
 _ANFAENGE = (("viele", video_texte.GRENZE_VIELE), ("aussage", video_texte.GRENZE_AUSSAGE),
-             ("quellname", video_texte.GRENZE_QUELLE), ("text", ABGELEHNT),
-             ("anrede", video_anrede.ANFANG))
+             ("quellname", video_texte.GRENZE_QUELLE), ("text", ABGELEHNT))
 
 
 def _problem(fehler: list[str]) -> tuple[str, str]:
-    """(Art, Satz mit {nr}) nach der ersten Regel, die gescheitert ist: Grenzen und 422 vor Anrede vor Quelle vor
-    Laenge vor Bild."""
+    """(Art, Satz mit {nr}) nach der ersten Regel, die gescheitert ist: Grenzen und 422 vor Quelle vor Laenge vor
+    Bild vor Anrede. Die Saetze zur Anrede zitieren den Sprechtext, darum zaehlen sie bei den anderen Regeln nicht."""
+    zur_anrede = [f for f in fehler if f.startswith(video_anrede.ANFANG)]
+    fehler = [f for f in fehler if f not in zur_anrede]
     for art, anfang in _ANFAENGE:
         if any(f.startswith(anfang) for f in fehler):
             return art, SAETZE_PROBLEM[art]
     for art, muster in (("quelle", _QUELLE), ("laenge", _LAENGE), ("bild", _BILD)):
         if any(muster.search(f) for f in fehler):
             return art, SAETZE_PROBLEM[art]
-    return "text", SAETZE_PROBLEM["text"]
+    art = "anrede" if zur_anrede else "text"
+    return art, SAETZE_PROBLEM[art]
 
 
 def _fertige_folgen(werk: dict) -> dict[int, list[str]]:
