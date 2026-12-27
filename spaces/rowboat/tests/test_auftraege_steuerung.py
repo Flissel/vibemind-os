@@ -39,13 +39,12 @@ BASIS = DATEI["basis"]
 FAELLE = DATEI["faelle"]
 PFAD = "knowledge/Konzepte/x.html"
 
-# Die Kopie im Fork: die mitgelieferte Kopie des Forks in diesem Repo (sobald der Pin sie enthaelt), die Datei neben
-# der per Umgebung genannten konzept_vektoren.json und der Arbeitsbaum des Forks auf dem Entwickler-PC.
+# Die Kopie im Fork: die mitgelieferte Kopie des Forks in diesem Repo (sobald der Pin sie enthaelt) und die Datei
+# neben der per Umgebung genannten konzept_vektoren.json.
 _FORK_REL = Path("apps/x/packages/shared/src/__fixtures__/steuerung_vektoren.json")
 _UMGEBUNG = os.environ.get("KONZEPT_VEKTOREN_FORK")
 FORK_ORTE = [p for p in (TESTS.parent / "rowboat" / _FORK_REL,
-                         Path(_UMGEBUNG).with_name(_FORK_REL.name) if _UMGEBUNG else None,
-                         Path("C:/Users/User/ClaudeWork/wt-konzept-steuerung-fork") / _FORK_REL) if p is not None]
+                         Path(_UMGEBUNG).with_name(_FORK_REL.name) if _UMGEBUNG else None) if p is not None]
 
 
 def _video(fall: dict) -> dict:
