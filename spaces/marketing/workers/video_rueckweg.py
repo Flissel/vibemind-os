@@ -10,8 +10,10 @@ nur Texte, ohne Netz, Datenbank oder Dateien:
 - ``notiz_pfad(name)``: Pfad der Notiz neben dem Konzept.
 - ``notiz_text(fertig, name, anzeige_url)``: Inhalt der Notiz. Der Name ist geprueft (darf ``( )`` enthalten, nie
   ``[ ]``) und steht unveraendert im Konzept-Link, in der Ueberschrift mit ``&``/``<`` maskiert. Jeder uebrige Wert
-  einzeilig, ohne ``[ ] ( )``, ohne Steuerzeichen, gekappt auf 160 Zeichen (kein eingeschleuster Link); der Link
-  ``Ansehen`` ungekappt, hoechstens 500.
+  einzeilig, ohne ``[ ] ( )``, ohne Steuerzeichen, gekappt auf 160 Zeichen (kein eingeschleuster Link); die letzte
+  Zeile ist der Link ``[Video ansehen](...)``, ungekappt, hoechstens 500. Die VibeMind-App oeffnet ihn im
+  Marketing-Bereich und liest ihn fuer ihren Knopf im Konzept (voice, konzept-ansicht.js, videoAusNotiz): Form nicht
+  einseitig aendern.
 - ``konzept_ergaenzen(html, name, fertig)``: Konzeptseite mit Verweis (``bezuege`` im Datenblock und Kasten vor
   ``</body>``) oder None, wenn das Konzept unberuehrt bleiben muss.
 - ``fertige_lesen(db, mandant)`` und ``rueckweg_durchgang(db, rpc, merker_pfad, anzeige_url, mandant)``: der
@@ -48,6 +50,7 @@ NAME_MAX = 160                  # Zeichen des Namens allein
 WERT_MAX = 160
 URL_MAX = 500                   # Ansehen-Link wird nie gekappt, laengere Links entfallen
 GEDANKENSTRICH = "\u2013"
+ANSEHEN_TEXT = "Video ansehen"  # Linktext der Notiz, statt der nackten Adresse (Betreiber, 27.12.2026)
 
 _KASTEN_ANFANG = f'<aside id="{KASTEN_ID}">'
 _KASTEN_ENDE = "</aside>"
@@ -161,7 +164,7 @@ def notiz_text(f: Fertig, name: str, anzeige_url: str) -> str:
 
     ``name`` muss ein gueltiger Konzeptname sein (wie ``konzept_name``), sonst ValueError; er steht unveraendert im
     Konzept-Link und in der Ueberschrift mit ``&`` -> ``&amp;`` und ``<`` -> ``&lt;``. Ohne http/https-URL oder bei
-    einem Link ueber 500 Zeichen entfaellt ``Ansehen``.
+    einem Link ueber 500 Zeichen entfaellt ``Video ansehen``.
     """
     if not _gueltiger_name(name):
         raise ValueError("ungueltiger Konzeptname")
@@ -179,7 +182,7 @@ def notiz_text(f: Fertig, name: str, anzeige_url: str) -> str:
     ]
     link = _ansehen(anzeige_url, f.auftrag_id)
     if link:
-        zeilen.append(f"Ansehen: {link}")
+        zeilen.append(f"[{ANSEHEN_TEXT}]({link})")
     return "\n".join(zeilen) + "\n"
 
 

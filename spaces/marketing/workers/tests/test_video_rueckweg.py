@@ -150,19 +150,19 @@ def test_notiz_text_inhalt():
     assert "Länge: 3:07" in zeilen
     assert "Fertig: 15.12.2026 17:05 (Ortszeit)" in zeilen
     assert any(z.startswith("Datei: media-erzeugt/wb-50bbaab3-video-f1.mp4") for z in zeilen)
-    assert f"Ansehen: https://x.test/oberflaeche/werkbank/{AID}" in zeilen
+    assert f"[Video ansehen](https://x.test/oberflaeche/werkbank/{AID})" in zeilen
     assert t.endswith("\n")
 
 
 def test_notiz_text_url_mit_schraegstrich_am_ende():
     t = notiz_text(fertig(), NAME, "https://x.test/")
-    assert f"Ansehen: https://x.test/oberflaeche/werkbank/{AID}" in t.splitlines()
+    assert f"[Video ansehen](https://x.test/oberflaeche/werkbank/{AID})" in t.splitlines()
 
 
 @pytest.mark.parametrize("url", ["", None, "   ", "javascript:alert(1)", "ftp://x.test"])
 def test_notiz_text_ohne_url_keine_ansehen_zeile(url):
     t = notiz_text(fertig(), NAME, url)
-    assert "Ansehen" not in t
+    assert "ansehen" not in t.lower()
     assert "Auftrag: 50bbaab3" in t
 
 
@@ -223,16 +223,16 @@ def test_notiz_text_auftrag_einzeilig_ohne_klammern():
 def test_notiz_text_ansehen_nicht_gekappt():
     basis = "https://x.test/" + "p" * 200
     t = notiz_text(fertig(), NAME, basis)
-    assert f"Ansehen: {basis}/oberflaeche/werkbank/{AID}" in t.splitlines()
+    assert f"[Video ansehen]({basis}/oberflaeche/werkbank/{AID})" in t.splitlines()
 
 
 def test_notiz_text_ansehen_hoechstens_500():
     rest = f"/oberflaeche/werkbank/{AID}"
     basis500 = "https://x.test/" + "p" * (500 - len("https://x.test/") - len(rest))
     assert len(basis500 + rest) == 500
-    assert f"Ansehen: {basis500}{rest}" in notiz_text(fertig(), NAME, basis500).splitlines()
+    assert f"[Video ansehen]({basis500}{rest})" in notiz_text(fertig(), NAME, basis500).splitlines()
     t = notiz_text(fertig(), NAME, basis500 + "p")
-    assert "Ansehen" not in t
+    assert "ansehen" not in t.lower()
     assert len(t.splitlines()) == 8
 
 
