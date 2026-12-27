@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from spaces.marketing.claw import video_slides, video_texte
-from spaces.marketing.claw.video_kontext import Dokument, Kontext
+from spaces.marketing.claw import stil_werkbank, video_slides, video_texte
+from spaces.marketing.claw.video_kontext import BEZUG_PRAEFIX, Dokument, Kontext
 from spaces.marketing.claw.video_steuerung import BUENDEL, GRUNDSATZ, SCHLUESSEL, WERTE
 from spaces.marketing.claw.video_texte import gliederung_prompt
 from spaces.marketing.claw.video_vorgabe import (AUFBAU_FORM, AUFBAU_KONZEPT, AUFBAU_ZIEL, BAUSTEINE, aufbau,
@@ -186,3 +186,10 @@ def test_gliederung_mit_aufbau_ersetzt_nur_die_feste_zeile_und_den_beispielnamen
 
 def test_gliederung_mit_leerem_aufbau_bleibt_zeichengleich():
     assert gliederung_prompt(EINGABE, KONTEXT, "BRIEF", aufbau="") == gliederung_prompt(EINGABE, KONTEXT, "BRIEF")
+
+
+def test_quelle_nennen_verbietet_alles_was_die_folie_nicht_nennt():
+    """Was die Quellenzeile verschweigt (video_quellen), soll auch der Sprechtext nicht nennen."""
+    satz = next(z for z in BAUSTEINE["belege"]["quelle_nennen"].split("\n") if "nie als Quelle" in z)
+    for name in ("Auftrag", "Konzept", "`Marke.md`", f"„{stil_werkbank.FAKTEN_NAME}“", f"`{BEZUG_PRAEFIX}`"):
+        assert name in satz, name

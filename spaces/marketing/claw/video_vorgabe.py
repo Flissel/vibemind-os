@@ -194,7 +194,8 @@ BAUSTEINE: dict[str, dict[str, str]] = {
             "Prüfung am Anfang.“ Einmal je Gedanke genügt.\n"
             "- Nenne die Quelle so, wie man sie im Gespräch nennt, nicht mit ihrem Dateinamen, und sag über sie nur, "
             "was im Material steht.\n"
-            "- Auftrag, Konzept und `Marke.md` nennst du nie als Quelle. Aussagen daraus stehen ohne Einordnung.\n"
+            "- Auftrag, Konzept, `Marke.md`, „Unterlagen der Firma (Auszug)“ und Dokumente, deren Name mit `bezug/` "
+            "beginnt, nennst du nie als Quelle. Aussagen daraus stehen ohne Einordnung.\n"
             "- Die Quellenzeile auf der Folie setzt die Werkbank selbst. Schreib sie nicht in die Folientexte; das "
             "Feld `von` der Vorlage `zitat` füllst du trotzdem aus."),
     },
