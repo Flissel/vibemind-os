@@ -4,8 +4,9 @@ Form die Belege haben (der Ton der Szene ist an der Stelle schon bezahlt).
 
 Genannt wird der letzte Teil des Dokumentnamens ohne Dateiendung, Unterstriche als Leerzeichen, eine Webadresse ohne
 Abfrage und Sprungmarke. Nie genannt werden interne Namen (_INTERN: Auftrag, Konzept, Marke.md und der Auszug aus den
-Unterlagen; in jedem Ordner, mit und ohne Endung), fruehere Fassungen der Marke.md und alles unter "bezug/": das sind
-Notizen aus Rowboat (Konzepte, Firmen), sie koennen den Namen eines Kunden tragen.
+Unterlagen; in jedem Ordner, mit und ohne Endung), fruehere Fassungen der Marke.md und alles unter "bezug/" (auch
+als "./bezug/" oder "../bezug/"): das sind Notizen aus Rowboat (Konzepte, Firmen), sie koennen den Namen eines Kunden
+tragen.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ def _anzeigename(quelle: object) -> str:
     adresse = _ADRESSE.search(pfad)
     if adresse:
         pfad = pfad[:adresse.end()]
-    teile = [t.strip() for t in pfad.split("/") if t.strip()]
+    teile = [t.strip() for t in pfad.split("/") if t.strip() not in ("", ".", "..")]
     ordner = [t.casefold() for t in teile[:-1]]
     if not teile or ordner[:1] == [_BEZUG] or _MARKE_VERLAUF in ordner:
         return ""

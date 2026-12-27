@@ -30,6 +30,7 @@ def B(*quellen):
     "bezug/companys/firma-a/Marke-Verlauf/2026-12-01-1200.md", "firma-a\\marke-verlauf\\2026-12-01-1200.md",
     "a/auftrag", "konzept.md", "Schulungen/Konzept.pdf", "x\\KONZEPT-DATEI.html", "Auf\u200btrag",
     "bezug/Konzepte/Reihe-1.html", "Bezug\\companys\\Muster GmbH.md", "/BEZUG/Companys/Muster GmbH/Notiz.md",
+    "./bezug/Konzepte/Kunde.md", ".\\BEZUG\\companys\\X.md", "../bezug/Kunde.md", ".././ bezug /Kunde.md",
     "Unterlagen der Firma (Auszug)", "x/unterlagen der firma (auszug).md"])
 def test_nicht_nennbare_quellen(quelle):
     assert quellenzeile(B(quelle)) == ""
@@ -59,6 +60,7 @@ def test_interne_namen_heissen_wie_in_ihren_modulen():
     ("Schulungen/Leitlinie_Rücken_2024-03-01 (1).pdf", "Leitlinie Rücken 2024-03-01 (1)"),
     ("Angebot.pdf.md", "Angebot"),
     ("Ordner/Angebot.md/", "Angebot"),
+    ("./Ordner/../Angebot.md", "Angebot"),
     (unicodedata.normalize("NFD", "Übungen.md"), "Übungen"),     # Dateinamen vom Mac
     ("Ein\u202eName\u200b\n  mit\tLeerraum.md", "EinName mit Leerraum"),
     ("Kaputt\ud800.md", "Kaputt"),                               # liesse sich nicht als UTF-8 schreiben
