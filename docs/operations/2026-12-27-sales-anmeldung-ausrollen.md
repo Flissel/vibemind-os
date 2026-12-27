@@ -101,7 +101,9 @@ eingeschaltet. In `aus` liest Sales die neue Spalte nicht, es kann also keine au
 - Sales fragt heute im Browser nach Name und Passwort. Tut es das nicht, ist `UI_SESSION_SECRET` leer. Dann steht Sales
   auch in `melden` jedem offen, und die Probe in Schritt 7 beweist nichts. Erst mit dem Betreiber klären.
 - In der Verwaltung nachsehen und notieren: Haben die Marke und die übergeordnete Organisation den Bereich `sales`? Ist
-  die Mitarbeit in der Marke an? Geändert wird hier nichts, das kommt in Schritt 6 a.
+  die Mitarbeit in der Marke an? Aus **beiden** Mitgliederlisten auch notieren, wer eine eigene Auswahl an Bereichen hat
+  und welche. Die Notiz enthält Mail-Adressen: nicht in ein Repo oder in einen Chat. Geändert wird hier nichts, das
+  kommt in Schritt 6 a.
 - Der Betreiber ist Mitglied der Marke, oder der übergeordneten Organisation, wenn diese in der Marke mitarbeiten darf.
   Ihm selbst ist der Bereich `sales` nicht entzogen. Betreiber zu sein genügt allein nicht: Ohne Mitgliedschaft
   antwortet der Zugangsdienst mit 403.
@@ -116,6 +118,15 @@ gesehen.
 2. Eine Wegwerf-Datenbank mit derselben Hauptversion von Postgres anlegen. Nie ein Schema der echten Datenbank nehmen.
 3. Dort **zuerst** die Rollen und Erweiterungen anlegen. Sie stehen nicht im Auszug. Welche Rollen fehlen, sagt er
    selbst: die Namen hinter `OWNER TO` und hinter `GRANT … TO`. `create role <name> nologin` genügt, ohne Passwort.
+   Drei Erweiterungen, jede in ihrem Schema, sonst scheitert der Auszug:
+
+   ```sql
+   create schema if not exists extensions;
+   create extension if not exists vector with schema public;
+   create extension if not exists pg_trgm with schema extensions;
+   create extension if not exists pgcrypto with schema extensions;
+   ```
+
 4. Den Auszug mit `ON_ERROR_STOP=1` einspielen.
 5. `db/zugang-konto.sql` zweimal, dann `db/zugang-konto-zurueck.sql`, dann noch einmal `db/zugang-konto.sql`.
 
@@ -134,13 +145,14 @@ die App. Ab jetzt nimmt jedes Sales-Update den neuen Stand mit. Mit Stufe `aus` 
 
 ```bash
 mkdir -p ~/sicherung
+SICHERUNG=~/sicherung/<laden-schema>-vor-zugang-konto-$(date +%F-%H%M%S).sql
 ( umask 077; docker exec <db-container> pg_dump -U supabase_admin -d postgres --schema=<laden-schema> \
-  > ~/sicherung/<laden-schema>-vor-zugang-konto-$(date +%F).sql ) && echo gesichert
-grep -c -e '^COPY <laden-schema>\.benutzer ' -e 'PostgreSQL database dump complete' \
-  ~/sicherung/<laden-schema>-vor-zugang-konto-$(date +%F).sql
+  > "$SICHERUNG" ) && echo gesichert
+grep -c -e '^COPY <laden-schema>\.benutzer ' -e 'PostgreSQL database dump complete' "$SICHERUNG"
 ```
 
-Erwartung: `gesichert`, dann `2`. Sonst **anhalten**.
+Erwartung: `gesichert`, dann `2`. Sonst **anhalten**. Durch die Uhrzeit im Namen überschreibt ein zweiter Lauf die erste
+Sicherung nicht. Alle Zeilen in derselben Shell ausführen, sonst ist `SICHERUNG` leer.
 
 **c) Spalte anlegen.** Die SQL-Datei liegt vor Schritt 4 noch nicht im laufenden Ordner. Sie kommt darum direkt aus dem
 geholten Stand, der Ordner bleibt, wie er ist:
@@ -155,19 +167,45 @@ docker exec <db-container> psql -U supabase_admin -d postgres -c '\d <laden-sche
 - **Prüfen:** Das Einspielen endet mit `COMMIT`. Steht dort `fatal:`, stimmt der Zweigname nicht, und es wurde nichts
   geändert. Danach zeigt die Tabelle `zugang_konto` und `benutzer_zugang_konto`. Die eigene Anmeldung von Sales geht
   weiter.
+- **Rückweg c), immer vor a):** meist keiner. Die Spalte darf stehen bleiben, der alte Stand beachtet sie nicht. Soll
+  sie weg, zuerst die Stufe auf `aus`. Die Datei kommt aus dem Merge-Commit von Sales, nicht vom Zweig: Nach dem
+  Rückweg a) gibt es sie dort nicht mehr. `<merge-commit>` gleich bei a) notieren.
+
+  ```bash
+  git show <merge-commit>:db/zugang-konto-zurueck.sql | docker exec -i <db-container> \
+    psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 -v schema=<laden-schema>
+  ```
+
+  Erwartung: Die Ausgabe endet mit `COMMIT`. Steht dort `fatal:` oder fehlt `COMMIT`, wurde nichts geändert. Die
+  Verknüpfungen sind danach verloren.
 - **Rückweg a):** Merge mit `git revert -m 1` zurücknehmen und pushen, nie Force-Push. **Achtung:** Danach bringt ein
   neuer Merge desselben Zweigs nichts mehr. Für den nächsten Anlauf zuerst den Revert selbst zurücknehmen.
-- **Rückweg c):** meist keiner. Die Spalte darf stehen bleiben, der alte Stand beachtet sie nicht. Sonst
-  `db/zugang-konto-zurueck.sql` auf demselben Weg.
 
 ### Schritt 4: Sales mit Stufe `aus` ausrollen
 
 Das Ja gilt für alles, was oben unter „Vorsicht beim Ausrollen von Sales“ steht, nicht nur für diese Anmeldung.
 
 - In der `.env` des Ladens eintragen: `VIBEMIND_ZUGANG_URL=<zugang-url>`, `VIBEMIND_ZUGANG_ORGANISATION=<kurzname>`,
-  `VIBEMIND_ZUGANG_STUFE_SALES=aus`. Ein Tippfehler in der Stufe gilt als `scharf`. Dann ausrollen.
+  `VIBEMIND_ZUGANG_STUFE_SALES=aus`. Ein Tippfehler in der Stufe gilt als `scharf`.
+- Dann ausrollen, **einer** der beiden Befehle:
+
+  ```bash
+  bash deploy/update.sh                                            # Sales und Marketing
+  MARKETING_OS=<Ordner, den es nicht gibt> bash deploy/update.sh   # nur Sales
+  ```
+
 - **Prüfen:**
-  1. `~/sales-betrieb/update-status.json` nennt `eingespielt` und die Zeit dieses Laufs.
+  1. `~/sales-betrieb/update-status.json` nennt `eingespielt` und die Zeit dieses Laufs. Nennt sie `aktuell`, stand der
+     Ordner schon auf dem neuen Stand, etwa durch ein Update nach Schritt 3. Gebaut wurde jetzt nichts, und die neuen
+     Werte sind noch nicht im Container. Erst nachsehen, ob der neue Stand damals wirklich gebaut wurde:
+
+     ```bash
+     docker exec sales-mcp ls benutzer_verbinden.py
+     docker exec sales-ui ls vibemind_anmeldung.py
+     ```
+
+     Fehlt eine der beiden Dateien, **anhalten** und nachfragen. Sind beide da: `bash deploy/sales-ui-neu.sh`, danach
+     weiter mit Punkt 2.
   2. `sudo -n /usr/local/sbin/sperren-pruefen` meldet GRUEN.
   3. Alle drei Werte sind im Container angekommen:
 
@@ -186,8 +224,9 @@ Das Ja gilt für alles, was oben unter „Vorsicht beim Ausrollen von Sales“ s
      heißt: Name, Weg oder Zertifikat passen aus dem Container heraus nicht. Dann **anhalten**, in `scharf` käme
      niemand über die App hinein.
   5. Anmelden, `/freigaben` ansehen und Abmelden gehen wie vorher.
-- **Rückweg:** Merge zurücknehmen (Schritt 3) und noch einmal ausrollen. **Das reicht genauso weit wie das Ausrollen:**
-  alle Läden, WhatsApp, Gateway, Marketing. Es braucht dasselbe Ja. Meist genügt es, die Stufe auf `aus` zu lassen.
+- **Rückweg:** Merge zurücknehmen (Schritt 3, Rückweg a) und noch einmal ausrollen. **Das reicht genauso weit wie das
+  Ausrollen:** alle Läden, WhatsApp, Gateway, Marketing. Es braucht dasselbe Ja. Meist genügt es, die Stufe auf `aus` zu
+  lassen. Soll auch die Spalte weg, **vorher** Schritt 3, Rückweg c; auch er endet mit `COMMIT`.
 
 ### Schritt 5: Die Zeile des Betreibers verknüpfen
 
@@ -206,18 +245,27 @@ Zwei Dinge, je ein eigenes Ja.
 **a) Bereich `sales`.** In der Verwaltung des Zugangsdienstes. Die Bereiche einer Organisation ändert nur der Betreiber.
 Ist die Mitarbeit in der Marke aus, entfallen die Punkte 1 und 2.
 
+**Im Ja nennen, denn es wirkt über diesen Laden hinaus:** Hat die übergeordnete Organisation den Bereich `sales`,
+
+- erben ihn alle Marken, die danach in der App neu angelegt werden,
+- verlieren ihn ihre Mitglieder, deren eigene Auswahl `sales` nicht enthält, in jeder anderen Marke, die ihn schon hat
+  und in die sie nur über die übergeordnete Organisation kommen. Wer ihn dort behalten soll, bekommt `sales` in seiner
+  Auswahl dazu. Er hat ihn dann in allen Marken mit Mitarbeit, die den Bereich haben, auch in dieser.
+
 1. **Zuerst die übergeordnete Organisation:** Sie bekommt den Bereich `sales`. Hat ihn nur die Marke, kommt jedes Mitglied
    der übergeordneten in Sales hinein, und einzeln ausnehmen lässt sich dort niemand.
 2. **Ihre Mitgliederliste durchgehen.** Wer Sales nicht sehen soll, bekommt eine Auswahl ohne `sales`. Sie gilt für alle
    Marken, in die die Person nur über die übergeordnete Organisation kommt.
-3. **Dann die Marke:** Bereich `sales` geben und ihre Mitgliederliste sofort genauso durchgehen. Hat sie den Bereich
-   schon, nur die Liste durchgehen.
-4. In beiden Listen ansehen, wer Admin ist. Diese Personen dürfen freigeben.
+3. **Dann die Mitgliederliste der Marke**, genauso. Wer in der Marke direkt Mitglied ist, für den zählt nur die Auswahl
+   dort.
+4. **Erst danach die Marke selbst:** Sie bekommt den Bereich `sales`, wenn sie ihn noch nicht hat. Wer dort schon eine
+   eigene Auswahl hatte und Sales benutzen soll, bekommt `sales` jetzt dazu; vorher lehnt der Dienst das ab.
+5. In beiden Listen ansehen, wer Admin ist. Diese Personen dürfen freigeben.
 
 - **Prüfen:** Wer in beiden Listen übrig bleibt, ist genau der Kreis, den der Betreiber entschieden hat. Er selbst ist
   dabei.
-- **Rückweg:** Den in Schritt 1 notierten Stand wieder einstellen. Hatte die Marke den Bereich vorher nicht, ihn **zuerst
-  dort** wegnehmen, dann bei der übergeordneten Organisation.
+- **Rückweg:** Den in Schritt 1 notierten Stand wieder einstellen, auch die eigene Auswahl der Mitglieder. Hatte die
+  Marke den Bereich vorher nicht, ihn **zuerst dort** wegnehmen, dann bei der übergeordneten Organisation.
 
 **b) Stufe `melden`.**
 
@@ -253,7 +301,8 @@ Marke `<kurzname>` wählen. Die Anmeldung der App selbst muss eingeschaltet sein
    darüber **„⌂ Start“** drücken. Fehlt die Leiste, die App neu starten. Fehlt der Reiter Sales ganz, hat die Person in
    dieser Marke den Bereich `sales` nicht (Schritt 6 a).
 3. **Gelungen:** Sales öffnet ohne Anmeldeseite, im Menü fehlt „Abmelden“, und der Betreiber sieht unter „Mails“
-   sein eigenes Postfach. Fehlt das Postfach, ist seine Zeile nicht verknüpft (Schritt 5).
+   sein eigenes Postfach. Fehlt das Postfach, ist seine Zeile nicht verknüpft (Schritt 5). Hat er in diesem Laden gar
+   kein Postfach, sagt das nichts. Dann das Verknüpfen aus Schritt 5 wiederholen: `OK` heißt verknüpft.
 4. Erst danach das Log lesen (Handbuch, „Einschalten“, mit der Bedeutung jeder Art).
 
 **Anmeldeseite kommt wieder und das Log ist leer:** Dann sendet die App diesem Laden nichts. Mögliche Gründe:
@@ -264,8 +313,12 @@ Marke `<kurzname>` wählen. Die Anmeldung der App selbst muss eingeschaltet sein
   verschluesselt oder an diesen Rechner“.
 - `SALES_UI_URL` zeigt auf einen anderen Laden. Dann steht die Meldung in dessen Log, oder nirgends, wenn dort `aus` gilt.
 
-**Ein leeres Log beweist nichts.** Eine gelungene Anmeldung über die App steht nie darin, und solange eine eigene Sitzung
-gilt, fragt Sales nicht nach der Zeile der Person. Es zählt nur, was in Punkt 3 zu sehen ist.
+**Ein leeres Log beweist nichts.** Eine gelungene Anmeldung über die App steht nie darin. Es zählt nur, was in Punkt 3 zu
+sehen ist.
+
+**Auch mit eigener Sitzung entsteht eine automatische Zeile.** Bevor die App den Reiter lädt, schickt sie eine
+Prüfanfrage ohne Cookie. Sales legt dabei für jede nicht verknüpfte Person eine leere Zeile an. Das Verknüpfen löst sie
+später ab.
 
 ### Schritt 8: Alle anderen mit einem Sales-Benutzer
 
@@ -301,7 +354,9 @@ So geht es:
 - **Prüfen:**
   1. `sperren-pruefen` meldet GRUEN, der Befehl mit `env` zeigt `scharf`.
   2. Mit „⌂ Start“ öffnet Sales wie in Schritt 7, auch bei den Personen aus Schritt 8.
-  3. Mit einer anderen Marke kommt „Kein Sales für diese Marke“. Am Handy geht die eigene Anmeldung weiter.
+  3. Mit einer anderen Marke kommt „Kein Sales für diese Marke“, **oder** der Reiter Sales fehlt ganz, wenn die Person in
+     jener Marke den Bereich `sales` nicht hat. Beides ist richtig.
+  4. Am Handy geht die eigene Anmeldung weiter.
 - **Sperre prüfen**, nur wenn der Betreiber ein Test-Mitglied nennt. Es muss vorher an einer App mit
   `SALES_ANMELDUNG=an` angemeldet sein und Sales offen haben.
   1. In der Verwaltung sperren, in der Organisation, in deren Mitgliederliste die Person steht.
@@ -315,9 +370,9 @@ So geht es:
 ### Ganzer Rückweg
 
 App-Schalter weg **oder** Stufe `aus`: Jedes von beiden genügt allein, nach dem Neustart der App oder dem Neuerzeugen von
-`sales-ui`. Spalte und Verknüpfungen dürfen stehen bleiben. Soll die Spalte weg: erst Stufe `aus`, dann
-`db/zugang-konto-zurueck.sql`. Die Verknüpfungen sind danach verloren. Den Code zurückzunehmen ist dafür nicht nötig und
-reicht so weit wie Schritt 4.
+`sales-ui`. Spalte und Verknüpfungen dürfen stehen bleiben. Soll die Spalte weg: erst Stufe `aus`, dann der Befehl aus
+Schritt 3, Rückweg c. Er endet mit `COMMIT`, die Verknüpfungen sind danach verloren. Den Code zurückzunehmen ist dafür
+nicht nötig und reicht so weit wie Schritt 4. Wenn doch, dann erst nach der Spalte.
 
 ## Bekannte Grenzen
 
@@ -333,6 +388,8 @@ reicht so weit wie Schritt 4.
 - **Log:** Je Art höchstens eine Zeile in der Minute. Ein Datenbankfehler wie die fehlende Spalte (`42703`) kann bis zu
   60 Sekunden hinter einem anderen verborgen bleiben. Die eigene Anmeldung schreibt weiter den Benutzernamen ins Log.
   Bekommt eine automatisch angelegte Zeile ein Passwort, ist das eine Mail-Adresse.
+- **Neue Fenster:** Dokumente und Bilder öffnen im Reiter selbst. Andere Seiten von Sales, die ein neues Fenster öffnen,
+  gehen in den Browser und verlangen dort die eigene Anmeldung.
 - **Google-Kalender verbinden:** Google öffnet sich im Browser statt im Reiter. Die Rückkehr verlangt dort die eigene
   Sales-Anmeldung.
 - **Zweiter Laden:** braucht eine eigene Adresse, der Reiter zeigt nur den einen eingestellten.
