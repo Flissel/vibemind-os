@@ -117,12 +117,12 @@ _NACH_VERHAELTNISWORT = (                             # "per Sie", "bei Du bleib
     r"\bmit\s+(?:euch|ihr|ihnen|dir)\s+an(?:zu)?(?:sprechen|reden)\b",
     rf"\b(?:sprich|sprecht|rede|redet)\b[^.!?\n]*\bmit\s+{_Z}(?:euch|ihr|ihnen|dir)\b{_Z}\s+an\b{_ENDE}",
 )
-_GEGENUEBER = (                                       # "du und nicht Sie", "Sie durch du ersetzen", "statt Du bitte Sie"
+_GEGENUEBER = (                                     # "du und nicht Sie", "Sie durch du ersetzen", "statt Du bitte Sie"
     *_beide("", r"[\s,]+(?:bitte\s+)?(?:(?:und|aber)\s+)?"
                 r"(?:nicht|kein|statt|anstatt|anstelle\s+von|als|oder|sondern|durch|gegen)\s+"),
     *_beide(r"\bstatt\s+", r"\W+(?:\w+\W+)?"),
 )
-_MIT_VERB = (                                         # "Sag bitte Sie", "Wir wollen Du", "Du ist okay", "Bitte Sie sagen"
+_MIT_VERB = (                                         # "Sag bitte Sie", "Wir wollen Du", "Du ist okay"
     rf"\b(?:sage?|sagt|schreibe?|schreibt|benutze?|nutze?|verwende|nimm|nehmt|wähle?)\s+{_FUELL}{_DU_SIE}"
     rf"(?:{_ENDE}|(?=\s+(?:statt|anstatt|und\s+nicht|überall|durchgehend|zum|zu\s+den)\b))",
     rf"\b(?:wir|ich)\s+(?:wollen|will|möchten?|hätten?|nehmen?|bevorzugen?)\s+{_FUELL}{_DU_SIE}{_ENDE}",

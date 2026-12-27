@@ -385,7 +385,7 @@ def test_nur_das_bild_neu_prueft_den_alten_text_nicht(F):
 
 
 def test_neuer_text_einer_zurueckgegebenen_szene_wird_geprueft(F):
-    alt = dict(wunsch="anderes Bild", sprechtext=MIT_DU, bild=BILD)
+    alt = dict(wunsch="anderes Bild", sprechtext=MIT_SIE, bild=BILD)
     api, f = _szene(F, MIT_DU, SIE, rueckgabe_von="clip", **alt)
     assert len(f.nachrichten) == 2 and api.rufe("hinweis")
     api, f = _szene(F, MIT_DU, SIE, aendert_text=False, rueckgabe_von="text", **alt)
@@ -398,6 +398,66 @@ def test_wunsch_zur_anrede_geht_vor(F):
     assert len(f.nachrichten) == 1 and len(api.rufe("szene_text")) == 1
     api, f = _szene(F, MIT_DU, SIE, wunsch="mach du das kürzer", **zurueck)
     assert len(f.nachrichten) == 2 and not api.rufe("szene_text")
+
+
+def _ohne_nachfrage(F, text, marke, **kw):
+    """Der erste Text geht hinaus: eine Frage an das Modell, kein Hinweis, die Szene ist angenommen."""
+    api, f = _szene(F, text, marke, **kw)
+    return (len(f.nachrichten) == 1 and not api.rufe("hinweis")
+            and [t["sprechtext"] for t in api.rufe("szene_text")] == [text])
+
+
+def _beanstandet(F, text, marke, **kw):
+    """Nachfrage, dann Hinweis und keine angenommene Szene."""
+    api, f = _szene(F, text, marke, **kw)
+    return (len(f.nachrichten) == 2 and [h["key"] for h in api.rufe("hinweis")] == ["anrede_s3_f0"]
+            and not api.rufe("szene_text"))
+
+
+@pytest.mark.parametrize("text,marke", [(MIT_DU, SIE), (MIT_SIE, DU)])
+@pytest.mark.parametrize("tor", ["text", "clip"])
+def test_anrede_der_vorigen_fassung_geht_vor(F, text, marke, tor):
+    """Ein frueherer Wunsch hat die Anrede geaendert, der neue sagt nichts dazu ("kürzer")."""
+    assert _ohne_nachfrage(F, text, marke, wunsch="kürzer", rueckgabe_von=tor, sprechtext=text, bild=BILD)
+    neutral = dict(wunsch="kürzer", rueckgabe_von=tor, sprechtext=SATZ, bild=BILD)
+    assert _beanstandet(F, text, marke, **neutral)
+
+
+@pytest.mark.parametrize("zusatz", [
+    {"gliederung_wuensche": [{"text": "Bitte duzen", "zeit": "z", "tor": "gliederung"}, {"text": "Kürzer"}]},
+    {"gliederung_wunsch": "Sag Du"}])
+def test_anrede_aus_auftrag_oder_gliederungswunsch_geht_vor(F, zusatz):
+    assert _ohne_nachfrage(F, MIT_DU, SIE, werk_={**_werk(), **zusatz})
+    assert _ohne_nachfrage(F, MIT_DU, SIE, werk_=_werk(beschreibung="Ein Video zur Liste. Bitte duzen."))
+
+
+def test_auftrag_nur_in_du_form_hebt_die_pruefung_nicht_auf(F):
+    text = "Zeig, wie du die Liste füllst. Sag dabei, was sie dir bringt."
+    assert _beanstandet(F, MIT_DU, SIE, werk_=_werk(beschreibung=text))
+
+
+def test_mit_konzept_zaehlt_die_beschreibung_nicht(F):
+    """Dann ist die Beschreibung nur Kernaussage und Abschluss des Konzepts, kein Wunsch."""
+    w = _werk(dict(FORTBILDUNG), beschreibung="Bitte duzen.")
+    assert _beanstandet(F, MIT_DU, SIE, werk_=w)
+
+
+@pytest.mark.parametrize("feld", ["hook", "abschluss"])
+def test_konzept_ohne_steuerung_mit_eigener_anrede_geht_vor(F, feld):
+    konzept = {"name": "Reihe 1", feld: "So findest du alles wieder."}
+    assert _ohne_nachfrage(F, MIT_DU, SIE, werk_=_werk(konzept=konzept))
+    assert _ohne_nachfrage(F, MIT_DU, SIE, werk_=_werk({"anrede": "sie"}, konzept=konzept))    # ungueltig: wie keine
+    assert _beanstandet(F, MIT_DU, SIE, werk_=_werk(dict(FORTBILDUNG), konzept=konzept))       # eigene Vorgabe gilt
+    assert _beanstandet(F, MIT_DU, SIE, werk_=_werk(konzept={**konzept, feld: "Alles ist wieder da."}))
+
+
+@pytest.mark.parametrize("w", [None, {}, {"eingabe": 5}, {"eingabe": {"beschreibung": 5}, "gliederung_wuensche": 7},
+                               {"gliederung_wuensche": [None, 3, {"text": None}]},
+                               {"eingabe": {"konzept": {"hook": 1, "abschluss": [], "steuerung": "x"}}}])
+def test_anrede_der_szene_wirft_nie(w):
+    v = Vorgaben(FORTBILDUNG, "")
+    assert wa._anrede_der_szene(v, w, {"rueckgabe_von": "text", "sprechtext": 5, "wunsch": 7}) == "sie"
+    assert wa._anrede_der_szene(None, w, {}) is None
 
 
 def test_art_des_problems_ist_die_anrede():

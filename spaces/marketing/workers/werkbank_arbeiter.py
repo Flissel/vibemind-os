@@ -1224,16 +1224,39 @@ def _szenen_fragen(c: _Lauf, werk: dict, ktx, zeilen: list[dict], fehler_je_nr: 
     return {s["nr"]: s for s in gelesen}
 
 
+def _anrede_der_szene(v: Vorgaben | None, werk: dict, zeile: dict) -> str | None:
+    """Die Anrede, auf die der neue Text der Szene geprueft wird; None = nicht pruefen. Was der Betreiber selbst gesagt
+    oder schon bekommen hat, geht der Vorgabe vor: sein Wunsch zur Szene, die vorige Fassung (ein frueherer Wunsch hat
+    ihre Anrede geaendert), ohne Konzept der Auftrag und die Wuensche zur Gliederung, und ein Konzept ohne eigene
+    Steuerung, dessen Hook oder Schluss anders anredet. Wirft nie."""
+    if v is None:
+        return None
+    anrede, nennt = v.steuerung["anrede"], video_anrede.wunsch_nennt_anrede
+    if nennt(zeile.get("wunsch")):
+        return None
+    if zeile.get("rueckgabe_von") and video_anrede.anrede_fehler(zeile.get("sprechtext"), anrede):
+        return None
+    werk = werk if isinstance(werk, dict) else {}
+    eingabe = werk.get("eingabe") if isinstance(werk.get("eingabe"), dict) else {}
+    konzept = eingabe.get("konzept")
+    if konzept and isinstance(konzept, dict):
+        anders = not video_steuerung.gueltig(konzept.get("steuerung")) and any(
+            video_anrede.anrede_fehler(konzept.get(feld), anrede) for feld in ("hook", "abschluss"))
+    else:
+        wuensche = werk.get("gliederung_wuensche")
+        texte = [w.get("text") for w in (wuensche if isinstance(wuensche, list) else []) if isinstance(w, dict)]
+        anders = any(nennt(t) for t in (eingabe.get("beschreibung"), werk.get("gliederung_wunsch"), *texte))
+    return None if anders else anrede
+
+
 def _bewerten(zeile: dict, szene: dict | None, auftrag: str, ktx, konzept: str = "",
               werk: dict | None = None, figur: dict | None = None, anrede: str | None = None) -> list[str]:
-    """Fehlersaetze einer Szene. `anrede` ist die der Video-Vorgaben (None = nicht pruefen); sie gilt nicht fuer einen
-    alten Text, zu dem nur das Bild neu ist, und nicht, wenn der Wunsch des Betreibers selbst die Anrede nennt."""
+    """Fehlersaetze einer Szene. `anrede` kommt aus _anrede_der_szene (None = nicht pruefen); sie gilt nicht fuer einen
+    alten Text, zu dem nur das Bild neu ist."""
     if szene is None:
         return ["Die Szene fehlt in der Antwort oder ist nicht lesbar."]
     if zeile.get("rueckgabe_von") == "clip" and szene.get("aendert_text") is False:
         szene["sprechtext"] = str(zeile.get("sprechtext") or "")     # nur das Bild ist neu: der Text bleibt, wie er war
-        anrede = None
-    elif video_anrede.wunsch_nennt_anrede(zeile.get("wunsch")):
         anrede = None
     # Code-Folien: die Zeilen kommen aus der Datei, nicht vom Modell (vor der Pruefung, damit die Form stimmt);
     # Bildschirm-Folien: das genannte Bild muss es in einem freigegebenen Bildordner geben (mit Schalter nur in den
@@ -1376,10 +1399,10 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
         folgen = _fertige_folgen(werk)                     # nr -> Vorlagen-Folge der Szenen mit Text am Tor
         figur = _figur(c, werk)                            # dieselbe Figur wie spaeter der Render
         v = _vorgaben(c, werk)
-        anrede = v.steuerung["anrede"] if v is not None else None
         for gruppe in gruppen:
             antworten = _szenen_fragen(c, werk, ktx, gruppe, None, ziel)
-            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk, figur, anrede)
+            fehler_je = {z["nr"]: _bewerten(z, antworten.get(z["nr"]), auftrag, ktx, konzept, werk, figur,
+                                            _anrede_der_szene(v, werk, z))
                          for z in gruppe}
             bestanden = {nr: antworten[nr] for nr, f in fehler_je.items() if not f}
             if bestanden:                                  # nur in der ersten Runde: Abwechslung und Laenge
@@ -1402,7 +1425,8 @@ def _texte(c: _Lauf, werk: dict) -> str | None:
             antworten = _szenen_fragen(c, werk, ktx, [z for z, _ in stapel], {z["nr"]: f for z, f in stapel}, ziel)
             for zeile, _alt in stapel:
                 szene = antworten.get(zeile["nr"])
-                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk, figur, anrede)
+                fehler = _bewerten(zeile, szene, auftrag, ktx, konzept, werk, figur,
+                                   _anrede_der_szene(v, werk, zeile))
                 versuch: list[tuple[dict, list[str]]] = []
                 if not fehler:
                     abgegeben += _abgeben_oder_durchfallen(c, aid, zeile, szene, versuch)
