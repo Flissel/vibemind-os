@@ -993,7 +993,9 @@ def test_zusatzdatei_stellt_nur_rowboat_wissen_um():
     assert env["HINDSIGHT_URL"] == "http://127.0.0.1:8190"
     assert env["SPERRLISTE_DATEI"] == "/geheim/sperrliste.txt"
     # Langsam fuellen: vier Notizen je Stunde, eine nach der anderen.
-    assert (env["AUFNAHME_ABSTAND_S"], env["AUFNAHME_HOECHSTENS"], env["AUFNAHME_PARALLEL"]) == ("3600", "4", "1")
+    # Abstand ist von aussen stellbar: 0 in der Datei .env haelt die Aufnahme an, ohne die Zusatzdatei zu aendern.
+    assert (env["AUFNAHME_ABSTAND_S"], env["AUFNAHME_HOECHSTENS"], env["AUFNAHME_PARALLEL"]) == (
+        "${ROWBOAT_AUFNAHME_ABSTAND_S:-3600}", "4", "1")
     assert "ERINNERN_PORT" not in env                     # zweiter Anschluss: gebaut, nicht verdrahtet
     for name in ("ONNX_EMBED_MODELL", "ONNX_EMBED_TOKENIZER", "SORTIER_MODELL", "SORTIER_TOKENIZER"):
         assert env[name].startswith("/modelle/"), name

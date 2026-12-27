@@ -405,16 +405,25 @@ dem Betrieb; aufgenommen wurde nur eine erfundene Testnotiz in eine eigene Test-
   mitgezaehlt). `MALLOC_ARENA_MAX=2` und die Rueckgabe-Schwellen der C-Bibliothek aendern daran
   nichts; der Speicher ist wirklich belegt. Der Abo-Zugang braucht in Ruhe 20 MB, waehrend eines
   Aufrufs bis 285 MB.
-- **Der Mini-PC hat dafuer derzeit zu wenig freien Arbeitsspeicher.** Ohne die Probe waren 3,2 bis
+- **Am 26.12. hatte der Mini-PC dafuer zu wenig freien Arbeitsspeicher.** Ohne die Probe waren 3,2 bis
   4,3 GB verfuegbar, mit allen drei Diensten (Suche mit lokalen Modellen, Hindsight, Abo-Zugang;
   zusammen 2,3 bis 2,6 GB) noch 1,7 GB. Als gegen 10 Uhr andere Dienste des Rechners mehr brauchten,
   fiel der Wert binnen Minuten auf 0,4 GB; der Auslagerungsspeicher (4 GB) war schon vorher voll. Die
   Last stieg fuer einige Minuten auf rund 90, Anfragen an `erinnern` liefen in die Frist (60 s). Die
-  Probe wurde angehalten; kein Dienst des Betriebs wurde ungesund oder neu gestartet. Vor dem
-  Einschalten muss deshalb Speicher frei werden (Richtwert: 3 GB mehr als heute), oder Hindsight
-  laeuft auf einem anderen Rechner.
-- Nicht gemessen: Treffer und Antwortzeit mit Fakten auf dem Mini-PC (es wurde nichts aus dem Bestand
-  aufgenommen).
+  Probe wurde angehalten. Kein Dienst wurde ungesund oder neu gestartet, aber ein anderer Dienst des
+  Rechners verlor fuer knapp zwei Minuten seine Sitzung, weil dessen Lebenspruefung in der Ueberlast
+  ausfiel.
+- **Wiederholung am 27.12.2026**, nachdem der Betreiber ungenutzte Dienste angehalten hatte (rund
+  6,0 GB verfuegbar statt 3,8 GB). Daneben lief ein Waechter-Skript, das die Probe unter 2,5 GB
+  verfuegbar oder ab Last 25 selbst anhaelt; es musste nicht eingreifen. Hindsight meldet nach 15 s
+  gesund und belegt 1,2 bis 1,3 GB, die Suche 1,1 GB. Die 30 Doku-Aufgaben liefen zweimal mit
+  angehaengtem Hindsight (Sammlung leer, zwei Rechenfaeden): `erinnern` mit 3 Abschnitten 14 von 30,
+  Mitte 2,7 bis 2,8 s, laengste 4,0 s; mit 5 Abschnitten 15 von 30, Mitte 2,6 bis 2,7 s. Verfuegbar im
+  Leerlauf 3,8 bis 4,0 GB, kleinster Wert in der Messung 2,85 GB, hoechste Last 7 bei 12 Kernen; kein
+  Dienst ungesund, keine Sitzung getrennt.
+- **Richtwert:** Vor dem Einschalten sollen rund 6 GB verfuegbar sein, damit nach dem Start 3 GB
+  bleiben. Eine Probe auf diesem Rechner laeuft nur mit einem solchen Waechter.
+- Nicht gemessen: Treffer mit Fakten auf dem Mini-PC (es wurde nichts aus dem Bestand aufgenommen).
 
 ### Gedaechtnis ausrollen (vorbereitet, NICHT eingeschaltet)
 
@@ -471,11 +480,17 @@ liest den ganzen Ordner. Pruefsummen der vier grossen Dateien stehen oben unter 
 alten Index wieder her. `docker compose --profile gedaechtnis stop rowboat-gedaechtnis
 rowboat-gedaechtnis-shim` haelt das Gedaechtnis an. Geloescht wird dabei nichts.
 
-**Stand nach der Probe auf dem Mini-PC (26.12.2026):** Hindsight und seine Datenbank starten im
-Container auf Linux, die Modell-Fassung `qint8_avx512_vnni` rechnet auch ohne AVX512-VNNI, die Suche
-allein passt in ihren Rahmen. **Nicht einschalten, solange der Mini-PC nicht deutlich mehr freien
-Arbeitsspeicher hat** (Zahlen im Abschnitt "Hindsight auf Linux" oben). Weiter nicht gemessen: Treffer
-und Antwortzeit mit Fakten auf dem Mini-PC; ob Rowboat das Werkzeug `erinnern` ohne Neustart sieht.
+**Aufnahme anhalten, ohne etwas umzubauen:** Die Zeile `ROWBOAT_AUFNAHME_ABSTAND_S=0` in
+`~/rowboat-headless/.env` schaltet die stuendliche Aufnahme aus; `erinnern` und die Suche laufen
+weiter, es geht nur kein Notiztext mehr an das Sprachmodell. So startet der Dienst auch, solange der
+Betreiber die Sperrliste noch nicht durchgesehen hat. Zeile entfernen und `rowboat-wissen` mit beiden
+Compose-Dateien neu starten schaltet die Aufnahme ein.
+
+**Stand nach den Proben auf dem Mini-PC (26. und 27.12.2026):** Hindsight und seine Datenbank starten
+im Container auf Linux, die Modell-Fassung `qint8_avx512_vnni` rechnet auch ohne AVX512-VNNI, und mit
+rund 6 GB verfuegbarem Arbeitsspeicher laufen alle drei Dienste stabil (Zahlen im Abschnitt
+"Hindsight auf Linux" oben). Bei weniger Speicher nicht einschalten. Weiter nicht gemessen: Treffer
+mit Fakten auf dem Mini-PC; ob Rowboat das Werkzeug `erinnern` ohne Neustart sieht.
 
 ### Diagnose im Container
 

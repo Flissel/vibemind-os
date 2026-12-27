@@ -25,7 +25,9 @@ services:
       HINDSIGHT_BANK: vibemind
       SPERRLISTE_DATEI: /geheim/sperrliste.txt
       # Langsam fuellen: vier Notizen je Stunde, eine nach der anderen (jede kostet 2 bis 3 Aufrufe von Haiku).
-      AUFNAHME_ABSTAND_S: "3600"
+      # Von aussen stellbar: ROWBOAT_AUFNAHME_ABSTAND_S=0 in ~/rowboat-headless/.env haelt die Aufnahme an
+      # (kein Notiztext geht dann an das Sprachmodell), ohne dass diese Datei geaendert wird.
+      AUFNAHME_ABSTAND_S: "${ROWBOAT_AUFNAHME_ABSTAND_S:-3600}"
       AUFNAHME_HOECHSTENS: "4"
       AUFNAHME_PARALLEL: "1"
     volumes:
