@@ -91,6 +91,18 @@ Marke ein Logo, steht es als `ecklogo` oben rechts im Schritt (quer an der Stell
 bis x 940 in der sicheren Zone). Die Karte `mehr` rueckt quer unter das Logo; hochkant gibt es `mehr` und `bilder`
 nicht (`bild_pruefen` meldet sie).
 
+## Quellenzeile (Stand 27.12.2026)
+
+Gilt fuer ein Video die Vorgabe `belege` = `quelle_nennen` (Konzept oder `video_belege` der Marke), gibt der Arbeiter der
+Szene beim Rendern das Feld `quellenzeile` mit, einen fertigen Text wie `Quellen: Leitlinie 2024 · Handbuch`
+(`claw/video_quellen.py`, aus den gespeicherten `belege` der Szene: letzter Teil des Dokumentnamens ohne Endung,
+hoechstens drei Quellen und 110 Zeichen). Auftrag, Konzept und `Marke.md` werden nie genannt; bleibt nichts uebrig,
+fehlt das Feld. Es steht nie im gespeicherten Bildplan. `komposition` setzt dafuer quer genau ein Element
+`<div class="quellenzeile">` ueber alle Schritte und haengt `vorlagen/quellen.css` an: 22 px, unten links im Streifen
+zwischen Leuchtlinie und Fortschrittsbalken, auf einer Platte in der Grundfarbe, damit sie auch auf Bild und Clip
+lesbar ist. Hochkant und ohne das Feld bleibt das HTML byte-gleich. Schon gerenderte Szenen aendern sich nicht, wenn
+die Vorgabe spaeter wechselt; erst ein neuer Render ("nochmal", "Bild neu", "Ton neu") nimmt sie auf.
+
 ## Avatar-Szene (Stand 22.12.2026)
 
 Vorlage `avatar` mit den Feldern `schlagwort` (hoechstens `SCHLAGWORT_MAX`) und `unterzeile` (hoechstens

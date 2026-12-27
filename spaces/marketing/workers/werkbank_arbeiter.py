@@ -35,8 +35,8 @@ from pathlib import Path
 from types import MappingProxyType
 
 from spaces.marketing.claw import (markenprofil, markenwissen, stil_werkbank, ton_dienst, video_anrede, video_bild,
-                                   video_code, video_figuren, video_kontext, video_setup, video_slides,
-                                   video_steuerung, video_texte, video_vorgabe)
+                                   video_code, video_figuren, video_kontext, video_quellen, video_setup,
+                                   video_slides, video_steuerung, video_texte, video_vorgabe)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import konto_stimmen as konto_liste
 from spaces.marketing.workers import (kurzform_probe, lippen, video_rendern, video_stimme, video_takt,
@@ -2727,6 +2727,15 @@ def _ton_behalten(aid: str, nr: int, ordner: Path, gesprochen, meta: dict) -> No
         LOG.warning("Ton der Szene %d nicht behalten: %s", nr, type(e).__name__)
 
 
+def _quellenzeile(c: _Lauf, werk: dict, zeile: dict) -> str:
+    """Text der Quellenzeile auf der Folie, nur bei belege = quelle_nennen; "" sonst und ohne nennbare Quelle. Sie
+    entsteht beim Rendern aus den gespeicherten Belegen und wird nirgends gespeichert. Wirft nie."""
+    v = _vorgaben(c, werk)
+    if v is None or v.steuerung["belege"] != "quelle_nennen":
+        return ""
+    return video_quellen.quellenzeile(zeile.get("belege"))
+
+
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     _fehler_nachmelden(c, werk)
@@ -2826,6 +2835,9 @@ def _erzeugen(c: _Lauf, werk: dict) -> str | None:
             szene = {**(geprueft or zeile), "variante": _layout_variante(zeile, variante)}     # nur fuers Layout (115)
             if rahmen is not None:
                 szene["erklaer"] = rahmen
+            quelle = _quellenzeile(c, werk, zeile)
+            if quelle:                    # nur an der gerenderten Szene, nie im gespeicherten Bildplan
+                szene["quellenzeile"] = quelle
             bild_ordner = _ordner_der_marke(werk)[0]
             if bild_ordner is not None:   # nur mit Schalter: die Ordner der Marke (video_rendern._bild_ordner)
                 szene["bild_ordner"] = sorted(bild_ordner)

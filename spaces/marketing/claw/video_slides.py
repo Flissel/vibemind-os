@@ -1422,7 +1422,10 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
     Zone, auch ohne Clip; mit figur_art "person" ohne gueltigen Wert der feste Text KENNZEICHEN) und
     Lippen-Clips mit (LIPPEN_NAME, neben der HTML-Datei): erklaer["figur_clip"] laeuft ueber die ganze Szene in der
     grossen Figur des Rahmens, Schritt.felder["figur_clip"] mit den Zeiten des Schritts in der Figur eines
-    avatar-Schritts; figur_fenster nennt genau diese Strecken. Ohne beide Felder ist das HTML byte-gleich zu vorher."""
+    avatar-Schritts; figur_fenster nennt genau diese Strecken. Ohne beide Felder ist das HTML byte-gleich zu vorher.
+
+    `szene["quellenzeile"]` (fertiger Text aus video_quellen.quellenzeile) steht quer als eine kleine Zeile unten links
+    ueber allen Schritten, samt quellen.css. Hochkant, leer oder ohne das Feld ist das HTML byte-gleich zu vorher."""
     marke = marke if isinstance(marke, dict) else {}
     plan = _plan_der_szene(szene, plan)
     hoch = format_von(szene) == "hoch"
@@ -1535,6 +1538,11 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
         balken = f".hoch.wurzel > .fortschritt {{ z-index: {TAKT_Z_SCHRITT + len(plan)}; }}"
         teile.append(f'<div class="untertitel" style="z-index:{TAKT_Z_SCHRITT + len(plan) + 1}">{ebene_html}</div>')
         takt_css = "\n".join(["", _baustein("takt.css"), balken, *blenden] + ([ebene_css] if ebene_css else []))
+    # Quellenzeile (vom Arbeiter gesetzt): nach allen Schritten und nach dem Kennzeichen, mit eigener CSS-Datei
+    quelle = szene.get("quellenzeile")
+    quelle = quelle.strip() if isinstance(quelle, str) and not hoch else ""
+    if quelle:
+        teile.append(f'<div class="quellenzeile">{_e(quelle)}</div>')
     # die Figur huepft und zeigt (Variante A), nur mit Erklaer-Rahmen und vorhandener Figur
     bewegung = figur_bewegung_css(figur_momente(plan), dauer_s) if mit_figur else ""
     blende = ""
@@ -1550,7 +1558,7 @@ def komposition(szene: dict, plan: list[Schritt], marke: dict, ton_datei: str, d
                 + (_person_stil("erklaer.css") if person else "")
                 + ("\n" + _baustein("vollbild.css") if vollbild else "") + ("\n" + _baustein("hoch.css") if hoch else "")
                 + (_person_stil("hoch.css") if hoch and person else "")
-                + takt_css
+                + takt_css + ("\n" + _baustein("quellen.css") if quelle else "")
                 + ("\n" + mund_css if erklaer is not None and mund_css else "")
                 + ("\n" + bewegung if bewegung else "") + ("\n" + HELL_CSS if hell else ""),
         "dauer": f"{dauer_s:.3f}", "schritte": "\n".join(teile),
