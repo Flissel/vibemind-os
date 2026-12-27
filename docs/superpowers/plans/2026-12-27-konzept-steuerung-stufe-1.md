@@ -52,6 +52,9 @@
 13. **Reels** (Eingabe mit `kurzvideo`) bleiben in der Werkbank unberührt: ihr Text kommt wörtlich aus dem Konzept.
 14. **Unbekannte Schlüssel in `steuerung`:** im Videokonzept geduldet (wie überall dort), aber nie weitergereicht; im Kurzvideo ein Fehler (wie überall dort). `null` ist ungültig.
 15. **Die Video-Zeilen der `Marke.md` gehen nie als Material an ein Modell** (Werkbank, Markenwissen, Marken-Chat), auch nicht als Hinweis auf einen ungültigen Wert.
+16. **Nie als Quelle genannt**, weder auf der Folie noch im Sprechtext: Auftrag, Konzept, `Marke.md` samt früheren Fassungen, alle Notizen unter `bezug/` und das Sammeldokument „Unterlagen der Firma (Auszug)“. Das sind interne Notizen, sie können Kundennamen tragen.
+17. **Die Anrede-Prüfung ruht**, wenn der Betreiber es anders gesagt hat: im Wunsch zur Szene, in einer früheren Fassung der Szene, ohne Konzept auch im Auftrag oder in einem Wunsch zur Gliederung, und bei einem Konzept ohne eigene `steuerung`, dessen Hook oder Schluss die andere Form nutzt.
+18. **Das Formular der Markenseite** geht vom Profil samt offenem Vorschlag aus, lehnt eine veraltete Seite ab und ist gesperrt, solange der Assistent arbeitet.
 
 ## Review Focus
 
@@ -292,11 +295,13 @@ def test_kein_fehlalarm(text, anrede): assert anrede_fehler(text, anrede) == []
 2. Sales (Übergabe).
 3. PC: Marken-Arbeiter und Werkbank-Arbeiter zusammen (ein Betriebsstand). Sie verstehen jetzt Video-Werte, es gibt aber noch keine.
 4. VM: Marketing-API und Markenseite. Erst jetzt kann jemand etwas einstellen. Nie vor Schritt 3: ein alter Marken-Arbeiter schickte das Formular ans Modell und löschte `video_*` beim nächsten Schreiben der `Marke.md`.
-5. PC-Oberfläche von Rowboat (Lesefassung, Prüfung in TypeScript).
-6. Zuletzt die Skills: `rowboat-server.cjs` mit dem Videokonzept-Skill und der Ordner `kurzvideo-konzept` auf der Zentrale. Vorher prüfen, dass `SHIM_RESULT_LIMIT` überall, wo ein Skill über den Shim geladen wird, mindestens 60000 ist: Der Videokonzept-Skill ist jetzt rund 37.000 Zeichen lang, die Vorgabe des Shims sind 20000. In `compose.yml` steht 60000, der Startbefehl des Shims am PC setzt nichts.
+5. PC-Oberfläche von Rowboat (Lesefassung, Prüfung in TypeScript). Vorher `SHIM_RESULT_LIMIT` prüfen: Es muss überall, wo ein Skill über den Shim geladen wird, mindestens 60000 sein. Der Videokonzept-Skill steckt schon in diesem Bau und ist jetzt rund 37.000 Zeichen lang; die Vorgabe des Shims sind 20000, dann fehlt ein Teil der Seitenvorlage. In `compose.yml` steht 60000, der Startbefehl des Shims am PC setzt nichts.
+6. Zuletzt die Skills: `rowboat-server.cjs` mit dem Videokonzept-Skill und der Ordner `kurzvideo-konzept` auf der Zentrale.
 
 Bekannt und nicht gebaut: Die Sales-Oberfläche zeigt einen Marken-Vorschlag, der nur Video-Vorgaben enthält, als leere Karte. Bis das ergänzt ist, Video-Vorgaben auf der Markenseite im Marketing übernehmen.
 
+Gut zu wissen: Die Werkbank liest `Marke.md` bei jedem Durchlauf neu. Eine geänderte Vorgabe wirkt darum auch auf laufende Videos und auf einzelne Szenen, die in einem älteren Video neu entstehen; schon fertige Szenen bleiben, wie sie sind. Bei „Quellen nennen“ stehen die Dateinamen der Unterlagen im Film.
+
 Vor Schritt 4 die Probe je Bündel zeigen: `steuerung_probe --echt`, nur auf das Wort des Betreibers (vier Modellanfragen).
 
-**Zurück.** Ohne Rückbau: Auswahl auf der Markenseite auf „wie bisher“ stellen, dann gilt sofort der alte Weg. Mit Rückbau in umgekehrter Reihenfolge: Skills, Seite, PC, Sales, Dienst. Vor dem Zurücknehmen von Schritt 3 die `video_*`-Zeilen der Marken notieren, weil ein alter Arbeiter sie beim nächsten Schreiben entfernt. Konzepte mit `steuerung` bleiben für das Videokonzept auch auf altem Stand gültig (das Feld wird übergangen); Kurzvideo-Konzepte mit `steuerung` lehnt die alte Prüfung ab.
+**Zurück.** Ohne Rückbau: auf der Markenseite das Bündel auf „wie bisher“ stellen, alle Einzelfelder leeren und den Vorschlag übernehmen; dann gilt für diese Marke wieder der alte Weg. Ein Konzept mit eigener `steuerung` behält sie. Mit Rückbau zuerst die Vorgaben aller Marken so leeren (sonst weist die alte API jedes Profil mit `video_*` ab), dann in umgekehrter Reihenfolge: Skills, PC-Oberfläche, Markenseite, Arbeiter am PC, Sales, Dienst. Vor dem Zurücknehmen von Schritt 3 die `video_*`-Zeilen der Marken notieren, weil ein alter Arbeiter sie beim nächsten Schreiben entfernt. Konzepte mit `steuerung` bleiben für das Videokonzept auch auf altem Stand gültig (das Feld wird übergangen); Kurzvideo-Konzepte mit `steuerung` lehnt die alte Prüfung ab.
