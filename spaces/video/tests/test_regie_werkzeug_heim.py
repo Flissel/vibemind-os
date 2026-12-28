@@ -21,9 +21,10 @@ from spaces.video.regie.werkzeuge import heim, server, texte
 from spaces.video.regie.werkzeuge.befund import NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL
 from spaces.video.regie.werkzeuge.heim import MAX_TURNS_VORLAGE, UMGEBUNG_NAMEN, heim_bauen
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Lauf
-from spaces.video.regie.werkzeuge.server import LAUF_VAR, ROLLE_VAR, ROLLEN, werkzeuge
-from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE
-from spaces.video.tests.regie_werkzeug_hilfe import lauf_anlegen, lauf_vorbereiten, umgebung_leeren
+from spaces.video.regie.werkzeuge.server import LAUF_VAR, NUR_AUSSAGEN, ROLLE_VAR, ROLLEN, werkzeuge
+from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, aussagen_abgeben
+from spaces.video.tests.regie_werkzeug_hilfe import (fachlauf, lauf_anlegen, lauf_vorbereiten, liste_text,
+                                                     umgebung_leeren)
 
 WURZEL = Path(__file__).resolve().parents[3]
 PROFILE = Path(__file__).resolve().parents[1] / "regie" / "profile"
@@ -151,6 +152,22 @@ def test_heim_ist_die_vorlage_mit_den_werten_des_laufs(tmp_path: Path, monkeypat
     assert (ziel / "SOUL.md").read_text(encoding="utf-8") == soul(rolle)
 
 
+def test_heim_im_schritt_der_aussagen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Anders ist nur ``include``; der Pruefer und die naechste Sitzung der Regie haben ihre ueblichen Werkzeuge."""
+    umgebung_leeren(tmp_path, monkeypatch)
+    lauf = fachlauf(tmp_path, monkeypatch)
+
+    def werkzeuge_im_heim(name: str, rolle: str = "regie") -> tuple[list[str], dict[str, Any]]:
+        config = bauen(lauf, lauf.ordner / "heim" / name, rolle=rolle)
+        return config["mcp_servers"]["regie"]["tools"].pop("include"), config
+
+    erste, config = werkzeuge_im_heim("regie-1")
+    assert erste == list(NUR_AUSSAGEN)
+    assert werkzeuge_im_heim("pruefer-1", "pruefer")[0] == namen("pruefer", "kein")
+    aussagen_abgeben(lauf, liste_text())
+    assert werkzeuge_im_heim("regie-2") == (namen("regie", "kein"), config)
+
+
 def test_umgebung_nur_bekannte_gesetzte_namen(lauf: Lauf) -> None:
     pfad = "D:\\Eigene Dateien\\a: b # c"
     umgebung = {name: f"{pfad}\\{name}" for name in UMGEBUNG_NAMEN} | {
@@ -207,9 +224,9 @@ def test_ziel_muss_neu_oder_leer_sein(lauf: Lauf) -> None:
 def test_ziel_das_inzwischen_entsteht_bleibt_unberuehrt(lauf: Lauf, monkeypatch: pytest.MonkeyPatch) -> None:
     ziel = lauf.ordner / "heim" / "regie-1"
 
-    def schneller(rolle: str, bildweg: str) -> list[dict]:
+    def schneller(rolle: str, bildweg: str, **angaben: Any) -> list[dict]:
         ziel.mkdir(parents=True)
-        return werkzeuge(rolle, bildweg)
+        return werkzeuge(rolle, bildweg, **angaben)
 
     monkeypatch.setattr(heim, "werkzeuge", schneller)
     with pytest.raises(FileExistsError):

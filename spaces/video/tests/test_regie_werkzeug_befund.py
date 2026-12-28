@@ -16,12 +16,12 @@ from spaces.video.regie.werkzeuge import befund as befund_modul
 from spaces.video.regie.werkzeuge import werkbuch
 from spaces.video.regie.werkzeuge.befund import befund_abgeben, pruefstoff_lesen
 from spaces.video.regie.werkzeuge.lauf import PROTOKOLL_DATEI, Abgelehnt, Lauf, LaufFehler
-from spaces.video.regie.werkzeuge.texte import auftrag_lesen, szenen_abgeben
+from spaces.video.regie.werkzeuge.texte import auftrag_lesen, aussagen_abgeben, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, befund_text, bis_bauen, bis_pruefung, clips_setzen,
-                                                     einschub, lauf_anlegen, lauf_vorbereiten, szene_text,
-                                                     umgebung_leeren)
+                                                     einschub, fachlauf, lauf_anlegen, lauf_vorbereiten, liste_text,
+                                                     szene_text, umgebung_leeren)
 
 FELDER = ["art", "zeit", "lauf", "skill", "probe", "konzept", "skill_urteil", "aussehen", "offen", "lehren", "urteil"]
 
@@ -436,6 +436,18 @@ def test_pruefstoff_ohne_skill(lauf: Lauf) -> None:
 def test_pruefer_kennt_die_belegregel(lauf: Lauf) -> None:
     regel = pruefstoff_lesen(lauf)["regeln"]["zahlen"]
     assert "Quelle" in regel and "Verlange" in regel
+
+
+def test_nur_mit_fachquellen_verlangt_der_pruefer_keine_neue_tatsache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                      lauf: Lauf) -> None:
+    fach = fachlauf(tmp_path, monkeypatch)
+    aussagen_abgeben(fach, liste_text())
+    regeln = pruefstoff_lesen(bis_pruefung(fach))["regeln"]
+    regel = regeln.pop("fachquellen")
+    for wort in ("nie eine Tatsache, die noch nicht im Video steht", "einfachere Worte", "wegfällt"):
+        assert wort in regel, wort
+    assert "geprüfte Aussagenliste" not in regel and "geprüften Aussagen" in regel      # Lernziele und Luecken nicht
+    assert regeln == pruefstoff_lesen(lauf)["regeln"]
 
 
 def test_pruefstoff_sagt_ob_es_bilder_gibt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:

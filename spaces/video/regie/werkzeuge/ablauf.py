@@ -36,14 +36,16 @@ from spaces.video.regie.katalog.messen import _sauber
 from spaces.video.regie.probe.hermes_heim import zugang_pruefen
 from spaces.video.regie.probe.lauf import Abrufen, Starten, _budget_laden
 from spaces.video.regie.skills.ablage import ABLAGE_VAR, ablage
+from spaces.video.regie.skills.freigabe import anzeige
 from spaces.video.regie.skills.grenzen import SZENEN_MAX, SZENEN_MIN
 
-from . import bericht, medien, sichtpruefung, trocken, vertonen, werkbuch
+from . import bericht, medien, quellenblatt, sichtpruefung, trocken, vertonen, werkbuch
 from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, medien_holen,
                     video_zusammenfuegen, warten, werkbank_frei)
 from .bauteile import Bauteile
-from .lauf import (ARBEIT_VAR, BAUEN, BILDWEGE, CREDITS_MAX, FERTIG, GLIEDERUNG, HALT_KONZEPT, PRUEFUNG, STIMMEN,
-                   ZUSAMMENFUEGEN, Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel, deckel, sperre)
+from .lauf import (ARBEIT_VAR, AUSSAGEN, BAUEN, BILDWEGE, CREDITS_MAX, DECKEL_AUSSAGEN, FERTIG, GLIEDERUNG,
+                   HALT_KONZEPT, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN, Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel,
+                   deckel, sperre)
 from .sitzung import SATZ_LAEUFT_NOCH, HermesSitzung, Sitzung, laufende, verbrauch
 from .texte import KONZEPT_SEITE, _seite_lesen, gliederung_ableiten, konzept_freigeben
 from .vorgaben import Bausteine, material_erneuern, vorbereiten, vorgaben
@@ -52,7 +54,7 @@ HALT = "halt"                       # Rueckgabe von ``fahren``: Der Lauf haelt, 
 SITZUNGEN_MAX = 6                   # je Start
 PLUS_MAX = 50                       # so viele Aufrufe mehr gibt ``--deckel-plus`` hoechstens
 
-SATZ_DECKEL = ("Der Deckel dieses Laufs ist erreicht. Mehr Aufrufe gibt es nur mit: fortsetzen {kennung} --deckel-plus "
+SATZ_DECKEL = ("Der Deckel {wofuer} ist erreicht. Mehr Aufrufe gibt es nur mit: fortsetzen {kennung} --deckel-plus "
                f"<1 bis {PLUS_MAX}>")
 SATZ_OHNE_FORTSCHRITT = "Die Sitzung endete ohne Fortschritt."
 SATZ_NUR_BAUEN = "Für diesen Schritt müsste ein Modell antworten, mit --nur-bauen gibt es keins."
@@ -110,11 +112,13 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
             if not (lauf.stand().get("trocken") or lauf.stand().get(vertonen.VERTONT_VON)):
                 werkbuch.eintragen(lauf)
             bericht.schreiben(lauf)
+            quellenblatt.schreiben(lauf)
             return FERTIG
         if schritt == GLIEDERUNG and gliederung_ableiten(lauf):
             continue
         beginn = time.monotonic()
         if schritt == BAUEN:
+            quellenblatt.schreiben(lauf)        # lesbar, bevor etwas bestellt oder gerendert ist
             with contextlib.suppress(Angehalten):
                 medien_holen(lauf, bauteile, mit_kosten=mit_kosten and not trockenlauf)
                 alle_bauen(lauf, bauteile)
@@ -128,7 +132,19 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
             sitzungen += 1
             _sitzung(lauf, "pruefer" if schritt == PRUEFUNG else "regie", sitzung, trockenlauf)
         lauf.protokoll("schritt", schritt=schritt, dauer_s=round(time.monotonic() - beginn, 1))
+    _blatt_beim_halt(lauf, melden)
     return HALT
+
+
+def _blatt_beim_halt(lauf: Lauf, melden: Melden) -> None:
+    """Das Quellenblatt zum Stand, an dem der Lauf haelt. Geht das nicht, bleibt es bei einem Satz und dem Typ der
+    Ausnahme im Protokoll: Gemeldet wird danach der Grund des Halts, und den darf kein Fehler hier verdecken."""
+    try:
+        quellenblatt.schreiben(lauf)
+    except Exception as fehler:  # noqa: BLE001
+        melden(quellenblatt.NICHT_GESCHRIEBEN)
+        with contextlib.suppress(Exception):
+            lauf.protokoll("quellenblattfehler", ausnahme=type(fehler.__cause__ or fehler).__name__)
 
 
 def _probe_im_bauplatz(lauf: Lauf, probe: Callable[..., str | None], t: Bauteile) -> Callable[..., str | None]:
@@ -161,16 +177,26 @@ def _szenenzahl(lauf: Lauf, stand: dict[str, Any]) -> int:
     return len(stand["szenen"]) or (SZENEN_MAX if bauplan is None else len(bauplan["szenen"]))
 
 
-def _grenze(lauf: Lauf, stand: dict[str, Any], rolle: str) -> int:
-    """Der Deckel der Rolle in diesem Lauf, mit dem, was der Betreiber dazugegeben hat."""
-    return max(deckel(rolle, _szenenzahl(lauf, stand)), stand.get("deckel_bis", {}).get(rolle, 0))
+def _konto(lauf: Lauf, rolle: str) -> str:
+    """Worauf eine Sitzung bucht, die jetzt beginnt: Die Aussagenliste hat ein eigenes Konto, sonst ist es die Rolle."""
+    return AUSSAGEN if lauf.schritt() == AUSSAGEN else rolle
 
 
-def _buchen(lauf: Lauf, stand: dict[str, Any], rolle: str, aufrufe: int, geschaetzt: bool) -> int:
+def _verbraucht(stand: dict[str, Any], konto: str) -> int:
+    return stand["aufrufe"].get(konto, 0)       # das Konto der Aussagenliste entsteht mit der ersten Buchung
+
+
+def _grenze(lauf: Lauf, stand: dict[str, Any], konto: str) -> int:
+    """Der Deckel des Kontos in diesem Lauf, mit dem, was der Betreiber dazugegeben hat."""
+    fest = DECKEL_AUSSAGEN if konto == AUSSAGEN else deckel(konto, _szenenzahl(lauf, stand))
+    return max(fest, stand.get("deckel_bis", {}).get(konto, 0))
+
+
+def _buchen(lauf: Lauf, stand: dict[str, Any], konto: str, aufrufe: int, geschaetzt: bool) -> int:
     """Zaehlt eine Sitzung und loescht ihren Vermerk im selben Zug. Eine Schaetzung fuellt hoechstens bis zum Deckel."""
     if geschaetzt:
-        aufrufe = min(aufrufe, max(0, _grenze(lauf, stand, rolle) - stand["aufrufe"][rolle]))
-    stand["aufrufe"][rolle] += aufrufe
+        aufrufe = min(aufrufe, max(0, _grenze(lauf, stand, konto) - _verbraucht(stand, konto)))
+    stand["aufrufe"][konto] = _verbraucht(stand, konto) + aufrufe
     stand.pop("sitzung_offen", None)
     return aufrufe
 
@@ -183,15 +209,19 @@ def _fortschritt(stand: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sitzung(lauf: Lauf, rolle: str, sitzung: SitzungStarten, trockenlauf: bool) -> None:
-    """Eine Sitzung der Rolle: Deckel, Zaehlung, und ein Halt, wenn sie abbrach oder nichts bewegt hat."""
-    stand = lauf.stand()
-    rest = _grenze(lauf, stand, rolle) - stand["aufrufe"][rolle]
+    """Eine Sitzung der Rolle: Deckel, Zaehlung, und ein Halt, wenn sie abbrach oder nichts bewegt hat. Ihr Konto steht
+    vor dem Start fest; nach der Annahme der Aussagenliste waere der Schritt schon ein anderer."""
+    stand, konto = lauf.stand(), _konto(lauf, rolle)
+    rest = _grenze(lauf, stand, konto) - _verbraucht(stand, konto)
     if rest <= 0:
-        lauf.halten("deckel", SATZ_DECKEL.format(kennung=lauf.kennung))
+        wofuer = "für die Aussagenliste" if konto == AUSSAGEN else "dieses Laufs"
+        lauf.halten("deckel", SATZ_DECKEL.format(wofuer=wofuer, kennung=lauf.kennung))
         return
 
     def beginnen(stand: dict[str, Any]) -> None:
         stand["trocken"] = trockenlauf
+        if lauf.daten.fachquellen:
+            stand["sitzung_konto"] = konto
         if rolle == "pruefer":                  # ein neues Gespraech hat noch kein Bild gesehen
             stand["bilder_pruefer"] = []
             for szene in stand["szenen"]:
@@ -202,7 +232,7 @@ def _sitzung(lauf: Lauf, rolle: str, sitzung: SitzungStarten, trockenlauf: bool)
     ergebnis = sitzung(lauf, rolle, rest)
 
     if not ergebnis.offen:
-        lauf.aendern(lambda stand: _buchen(lauf, stand, rolle, ergebnis.aufrufe, ergebnis.geschaetzt))
+        lauf.aendern(lambda stand: _buchen(lauf, stand, konto, ergebnis.aufrufe, ergebnis.geschaetzt))
     if ergebnis.abbruch is not None:
         lauf.halten("sitzung", ergebnis.abbruch)
     elif _fortschritt(lauf.stand()) == vorher:
@@ -211,22 +241,26 @@ def _sitzung(lauf: Lauf, rolle: str, sitzung: SitzungStarten, trockenlauf: bool)
 
 def _nachzaehlen(lauf: Lauf, sitzung: HermesSitzung) -> None:
     """Eine Sitzung, deren Programm starb, ist noch nicht gezaehlt. Dass sie nicht mehr laeuft, ist vorher geprueft."""
-    offen = lauf.stand().get("sitzung_offen")
+    stand = lauf.stand()
+    offen = stand.get("sitzung_offen")
     if offen is not None:
-        gezaehlt = verbrauch(sitzung.tagesstand, offen)
-        aufrufe = lauf.aendern(lambda stand: _buchen(lauf, stand, offen["rolle"], *gezaehlt))
-        lauf.protokoll("sitzung_nachgezaehlt", rolle=offen["rolle"], aufrufe=aufrufe, geschaetzt=gezaehlt[1])
+        gezaehlt, konto = verbrauch(sitzung.tagesstand, offen), stand.get("sitzung_konto", offen["rolle"])
+        aufrufe = lauf.aendern(lambda stand: _buchen(lauf, stand, konto, *gezaehlt))
+        lauf.protokoll("sitzung_nachgezaehlt", rolle=konto, aufrufe=aufrufe, geschaetzt=gezaehlt[1])
 
 
 def _weiter(lauf: Lauf, plus: int | None = None) -> None:
     """Hebt den Halt auf. Waren Versuche verbraucht, bekommt genau diese Stelle neue. Der Deckel der Aufrufe bleibt,
-    ausser mit ``plus``: So viele Aufrufe bekommt die Rolle, die ihn erreicht hat, noch dazu."""
-    rolle = "pruefer" if lauf.schritt() == PRUEFUNG else "regie"
+    ausser mit ``plus``: So viele Aufrufe bekommt das Konto, das ihn erreicht hat, noch dazu."""
+    schritt = lauf.schritt()
+    konto = _konto(lauf, "pruefer" if schritt == PRUEFUNG else "regie")
 
     def aufheben(stand: dict[str, Any]) -> None:
         grund = stand["halt"]["grund"] if stand["halt"] is not None else None
         if grund == "befund":
             stand["befund_versuche"] = 0
+        elif grund == "versuche" and schritt == AUSSAGEN:
+            stand["aussagen_versuche"] = 0
         elif grund == "versuche" and stand["konzept"] is None:
             stand["konzept_versuche"] = 0
         elif grund == "versuche" and stand["gliederung"] is None:
@@ -236,13 +270,13 @@ def _weiter(lauf: Lauf, plus: int | None = None) -> None:
                 if szene["text"] is None:
                     szene["versuche"] = 0
         if plus is not None:
-            bis = max(_grenze(lauf, stand, rolle), stand["aufrufe"][rolle]) + plus
-            stand["deckel_bis"] = stand.get("deckel_bis", {}) | {rolle: bis}
+            bis = max(_grenze(lauf, stand, konto), _verbraucht(stand, konto)) + plus
+            stand["deckel_bis"] = stand.get("deckel_bis", {}) | {konto: bis}
         stand["halt"] = None
 
     lauf.aendern(aufheben)
     if plus is not None:
-        lauf.protokoll("deckel_plus", rolle=rolle, plus=plus)
+        lauf.protokoll("deckel_plus", rolle=konto, plus=plus)
 
 
 # --- Befehle -------------------------------------------------------------------------------------------------------
@@ -261,6 +295,8 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
     melden(f"Ordner: {lauf.ordner}")
     melden(f"Kosten: höchstens {deckel('regie', SZENEN_MAX)} Aufrufe der Regie und {deckel('pruefer', SZENEN_MAX)} des "
            "Prüfers.")
+    if lauf.daten.fachquellen:
+        melden(f"Dazu höchstens {DECKEL_AUSSAGEN} Aufrufe für die Aussagenliste.")
     if lauf.daten.mischung:
         melden(f"Bilder und Clips: Obergrenze {lauf.daten.credits} Credits für dieses Video. "
                + ("Der Lauf geht dann nur mit --mit-kosten." if lauf.daten.credits
@@ -524,11 +560,14 @@ def _stand(args: argparse.Namespace, melden: Melden) -> int:
         melden("Trockenlauf")
     if stand["halt"] is not None:
         melden(f"Angehalten: {stand['halt']['satz']}")
+        if stand["halt"]["grund"] == "quellen":         # die abgegebene Liste hat nur Luecken
+            for luecke in stand["aussagen_nur_luecken"]["aussagen"]:
+                melden(f"Lücke: {anzeige(luecke['aussage'])}")
     if stand["gliederung"] is not None:
         melden(f"Titel: {_sauber(stand['gliederung']['titel'])}")
     for szene in stand["szenen"]:
         melden(f"Szene {szene['nr']}: Text {_ja(szene['text'])}, gebaut {_ja(szene['clip'])}")
-    melden(f"Aufrufe: Regie {stand['aufrufe']['regie']}, Prüfer {stand['aufrufe']['pruefer']}")
+    melden(bericht.aufrufe_satz(stand["aufrufe"]))
     return 0
 
 
@@ -562,6 +601,9 @@ def _parser() -> argparse.ArgumentParser:
         neu.add_argument(f"--{name}", default="")
     neu.add_argument("--minuten", type=int)
     neu.add_argument("--konzept-pfad", help="fertiges Konzept, statt Thema, Zielgruppe und Minuten")
+    neu.add_argument("--fachquelle", action="append", dest="fachquellen", default=[],
+                     metavar="Fachquellen/<datei>.md", help="geprüfte Datei der Marke, mehrfach erlaubt; das Video "
+                     "entsteht dann nur aus diesen Quellen")
     for name in ("skill", "art", "foliensatz"):
         neu.add_argument(f"--{name}")
     neu.add_argument("--auch-entwurf", action="store_true", help="auch nicht freigegebene Skills; ergibt eine Probe")
@@ -588,7 +630,8 @@ def _parser() -> argparse.ArgumentParser:
                            help="nötig für einen Lauf mit Stimme oder mit Credits für Bilder und Clips")
         if name == "fortsetzen":
             fahrt.add_argument("--deckel-plus", type=int, choices=range(1, PLUS_MAX + 1), metavar=f"1..{PLUS_MAX}",
-                               help="so viele Aufrufe mehr für die Rolle, die den Deckel erreicht hat")
+                               help="so viele Aufrufe mehr für die Rolle oder die Aussagenliste, je nachdem, "
+                                    "wessen Deckel erreicht ist")
 
     ton = befehle.add_parser("vertonen", help="einen fertigen stummen Lauf als neuen Lauf mit Stimme anlegen")
     ton.add_argument("kennung")

@@ -17,7 +17,7 @@ import pytest
 from spaces.video.regie.werkzeuge import lauf as modul
 from spaces.video.regie.werkzeuge.lauf import (ARBEIT_VAR, Abgelehnt, Auftragsdaten, Lauf, LaufFehler,
                                                arbeit_wurzel, sperre)
-from spaces.video.tests.regie_werkzeug_hilfe import AUFTRAG, lauf_anlegen
+from spaces.video.tests.regie_werkzeug_hilfe import AUFTRAG, QUELLE_1, QUELLE_2, lauf_anlegen
 
 REPO = Path(__file__).resolve().parents[3]
 LEERER_STAND = {"version": 1, "halt": None, "konzept": None, "konzept_versuche": 0, "konzept_frei": False,
@@ -86,6 +86,49 @@ def test_alter_lauf_ohne_die_felder_der_mischung(lauf: Lauf) -> None:
     datei.write_text(json.dumps(alt), encoding="utf-8")
     geladen = Lauf.laden(lauf.ordner)
     assert geladen.daten == lauf.daten and (geladen.daten.mischung, geladen.daten.credits) == (False, 0)
+
+
+def test_alter_lauf_ohne_das_feld_der_fachquellen(lauf: Lauf) -> None:
+    datei = lauf.ordner / "lauf.json"
+    roh = json.loads(datei.read_bytes())
+    assert roh.pop("fachquellen") == []                 # ein neuer Lauf ohne Kennzeichen traegt es leer
+    datei.write_text(json.dumps(roh), encoding="utf-8")
+    assert Lauf.laden(lauf.ordner).daten == lauf.daten and lauf.daten.fachquellen == ()
+
+
+def test_fachquellen_laden_als_tupel_in_ihrer_reihenfolge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, fachquellen=(QUELLE_2, QUELLE_1))
+    assert json.loads((lauf.ordner / "lauf.json").read_bytes())["fachquellen"] == [QUELLE_2, QUELLE_1]
+    geladen = Lauf.laden(lauf.ordner)
+    assert geladen.daten.fachquellen == (QUELLE_2, QUELLE_1) and geladen.daten == lauf.daten
+    assert geladen.stand() == LEERER_STAND
+
+
+ZEHN = tuple(f"Fachquellen/teil-{nr}.md" for nr in range(10))
+
+
+@pytest.mark.parametrize(("felder", "satz"), [
+    ({"fachquellen": (QUELLE_1, QUELLE_2, QUELLE_1)}, "Die Fachquelle Fachquellen/leitfaden-1.md steht doppelt im "
+                                                      "Auftrag."),
+    ({"fachquellen": (*ZEHN, QUELLE_1)}, "Der Auftrag nennt 11 Fachquellen, erlaubt sind höchstens 10."),
+    *(({"fachquellen": (QUELLE_1, name)}, "Die Fachquelle Nr. 2 im Auftrag hat keinen gültigen Namen, erwartet wird "
+                                          "Fachquellen/<datei>.md oder .txt.")
+      for name in ("Marke.md", "Fachquellen/../Marke.md", "Fachquellen/a/b.md", "Fachquellen/a.pdf", "", None, ["a"])),
+    ({"fachquellen": QUELLE_1}, "Die Fachquellen müssen eine Liste sein."),
+    ({"fachquellen": None}, "Die Fachquellen müssen eine Liste sein."),
+    ({"fachquellen": (QUELLE_1,), "mandant": "allgemein"}, "Fachquellen gehören zu einer Marke, mit allgemein gibt es "
+                                                           "keine."),
+    ({"fachquellen": (QUELLE_1,), "konzept_pfad": "konzept.html", "thema": "", "zielgruppe": "", "minuten": None},
+     "Fachquellen gehen nicht mit einem fertigen Konzept, es wäre eine zweite, ungeprüfte Quelle."),
+])
+def test_unpassende_fachquellen_haben_je_einen_satz(felder: dict, satz: str) -> None:
+    with pytest.raises(LaufFehler) as fehler:
+        Auftragsdaten(**({"mandant": "firma-a"} | AUFTRAG | felder))
+    assert str(fehler.value) == satz
+
+
+def test_zehn_fachquellen_sind_erlaubt() -> None:
+    assert Auftragsdaten(mandant="firma-a", **AUFTRAG, fachquellen=ZEHN).fachquellen == ZEHN
 
 
 def test_anlegen_weicht_vergebener_kennung_aus(lauf: Lauf, monkeypatch: pytest.MonkeyPatch) -> None:

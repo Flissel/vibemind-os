@@ -35,6 +35,9 @@ _WISSEN_VERLAUF = "wissen-verlauf"   # Sicherungen des Rowboat-Laufs (claw/wisse
 # kein Markenwissen: Agenten bekommen daraus nur Zahlen (Entscheidung D1). Newsletter-Runde 28.10.2026: 557
 # solcher Dateien verdraengten bei VibeMind das echte Markenwissen ("gekürzt, 200 von 569 Dateien").
 _KONTAKTE = "kontakte"
+# Quellen fuer Erklaerfilme (video/regie/skills/fachquelle.ORDNER): Hier gaelten sie ungeprueft als Markenwissen. Nur
+# die Regie laedt sie, und nur mit Eintrag im Quellenregister.
+_FACHQUELLEN = "fachquellen"
 _VERMERK = " … (gekürzt)"
 _TRENNER = "\n\n"
 _BITTE_MAX = 300
@@ -161,8 +164,8 @@ def _dateien(ordner: str, hinweise: list[str]) -> list[tuple[str, str]]:
         unterordner.sort()
         echte = []
         for u in unterordner:
-            if ort == ordner and u.casefold() in (_MARKE_VERLAUF, _WISSEN_VERLAUF, _KONTAKTE):
-                continue  # fruehere Fassungen, Sicherungen und Kontakte: nie Markenwissen
+            if ort == ordner and u.casefold() in (_MARKE_VERLAUF, _WISSEN_VERLAUF, _KONTAKTE, _FACHQUELLEN):
+                continue  # fruehere Fassungen, Sicherungen, Kontakte und Fachquellen: nie Markenwissen
             pfad = os.path.join(ort, u)
             if _echt(pfad, ort, firma_real):
                 echte.append(u)

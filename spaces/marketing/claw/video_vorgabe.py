@@ -15,6 +15,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from spaces.marketing.claw.video_steuerung import SCHLUESSEL
+from spaces.marketing.claw.video_texte import _feld
 
 ZIELGRUPPE_MAX = 300
 
@@ -262,11 +263,11 @@ def _kern() -> str:
 
 def schreibvorgabe(steuerung: dict[str, str], zielgruppe: str = "") -> str:
     """Die ganze Schreibvorgabe zu einer vollstaendigen Steuerung (aus `video_steuerung.aufloesen`). `zielgruppe` wird
-    eine Zeile mit hoechstens ZIELGRUPPE_MAX Zeichen; leer entfaellt sie."""
+    eine Zeile mit hoechstens ZIELGRUPPE_MAX Zeichen, danach maskiert wie ein Konzeptfeld; leer entfaellt sie."""
     teile = [_kern(), "## Für dieses Video"]
     wer = " ".join(zielgruppe.split())[:ZIELGRUPPE_MAX].rstrip()
     if wer:
-        teile.append(f"{_ZIELGRUPPE_HINWEIS}\nZielgruppe: {wer}")
+        teile.append(f"{_ZIELGRUPPE_HINWEIS}\nZielgruppe: {_feld(wer)}")
     teile += [f"### {NAMEN[s]}\n{BAUSTEINE[s][steuerung[s]]}" for s in SCHLUESSEL]
     return "\n\n".join([*teile, _RANGFOLGE])
 

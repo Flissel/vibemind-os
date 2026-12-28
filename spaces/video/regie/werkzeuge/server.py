@@ -6,6 +6,10 @@ steht im Lauf. Kein Werkzeug nimmt eine Marke, einen Skill, einen Pfad oder eine
 Folien einer Szene stehen Dateinamen, aber nur relativ zu freigegebenen Ordnern; das pruefen nicht die Schemata hier,
 sondern ``texte.szenen_abgeben`` und vor dem Bauen noch einmal ``bauen`` (``video_bild`` und ``video_code``).
 
+Beginnt eine Sitzung der Regie im Schritt der Aussagenliste, hat sie bis zu ihrem Ende nur ``NUR_AUSSAGEN``, und ist die
+Liste angenommen, sagt ihr auch ``auftrag_lesen`` nur noch, dass sie enden soll: Das Konzept schreibt danach eine
+frische Sitzung, die den Volltext der Fachquellen nie gesehen hat.
+
 Was ein Aufruf antwortet:
 
 - angenommen: das Ergebnis als JSON, bei ``bild_ansehen`` davor die Bilder
@@ -51,8 +55,9 @@ from . import bauen  # noqa: E402
 from .befund import (AUSSEHEN, OHNE_SKILL, TREFFER, _bereit, befund_abgeben, felder_fehler,  # noqa: E402
                      pruefstoff_lesen)
 from .bauteile import Bauteile  # noqa: E402
-from .lauf import Abgelehnt, Lauf, LaufFehler  # noqa: E402
-from .texte import SZENEN_JE_ABGABE, auftrag_lesen, gliederung_abgeben, konzept_abgeben, szenen_abgeben  # noqa: E402
+from .lauf import AUSSAGEN, Abgelehnt, Lauf, LaufFehler  # noqa: E402
+from .texte import (SZENEN_JE_ABGABE, auftrag_lesen, aussagen_abgeben, gliederung_abgeben,  # noqa: E402
+                    konzept_abgeben, liste_lesen, szenen_abgeben)
 
 LOG = logging.getLogger(__name__)
 
@@ -64,6 +69,7 @@ ROLLE_VAR = "VIDEO_REGIE_ROLLE"
 
 ROLLEN = {"regie": ("auftrag_lesen", "konzept_abgeben", "gliederung_abgeben", "szenen_abgeben"),
           "pruefer": ("pruefstoff_lesen", "befund_abgeben")}
+NUR_AUSSAGEN = ("auftrag_lesen", "aussagen_abgeben")
 NUR_MIT_BILDWEG = {"regie": (), "pruefer": ("bild_ansehen",)}
 
 BILD_BREITE = 960
@@ -91,6 +97,9 @@ _SAETZE, _OBJEKTE = {"type": "array", "items": _TEXT}, {"type": "array", "items"
 _WERKZEUGE = {werkzeug["name"]: werkzeug for werkzeug in (
     _werkzeug("auftrag_lesen", "Zuerst aufrufen. Gibt Auftrag, Material, Regeln, die Formen aller Abgaben und den "
               "Stand des Laufs zurück; naechstes sagt, was jetzt dran ist."),
+    _werkzeug("aussagen_abgeben", "Die Aussagenliste zu den Quellen abgeben, wenn auftrag_lesen das verlangt. Gibt "
+              "zurück, dass sie angenommen ist, oder die Sätze, die zu beheben sind.",
+              liste=_objekt("Form: regeln.formen.aussagen aus auftrag_lesen.", lernziele=_SAETZE, aussagen=_OBJEKTE)),
     _werkzeug("konzept_abgeben", "Das Konzept des Videos abgeben, wenn auftrag_lesen das verlangt. Gibt zurück, was "
               "als Nächstes dran ist, oder die Sätze, die zu beheben sind.",
               konzept=_objekt("Form: regeln.formen.konzept aus auftrag_lesen.", thema=_TEXT, hook=_TEXT,
@@ -122,13 +131,16 @@ _WERKZEUGE = {werkzeug["name"]: werkzeug for werkzeug in (
 )}
 
 
-def _namen(rolle: str, bildweg: str) -> tuple[str, ...]:
+def _namen(rolle: str, bildweg: str, *, nur_aussagen: bool = False) -> tuple[str, ...]:
+    if nur_aussagen:
+        return NUR_AUSSAGEN
     return ROLLEN[rolle] + (NUR_MIT_BILDWEG[rolle] if bildweg == "mcp" else ())
 
 
-def werkzeuge(rolle: str, bildweg: str) -> list[dict]:
-    """Die Werkzeuge einer Rolle, wie ``tools/list`` sie nennt; sie haengen an nichts anderem."""
-    return [_WERKZEUGE[name] for name in _namen(rolle, bildweg)]
+def werkzeuge(rolle: str, bildweg: str, *, nur_aussagen: bool = False) -> list[dict]:
+    """Die Werkzeuge einer Rolle, wie ``tools/list`` sie nennt; sie haengen an nichts anderem. ``nur_aussagen``: die
+    einer Sitzung der Regie, die im Schritt der Aussagenliste beginnt."""
+    return [_WERKZEUGE[name] for name in _namen(rolle, bildweg, nur_aussagen=nur_aussagen)]
 
 
 # --- Dienst --------------------------------------------------------------------------------------------------------
@@ -136,11 +148,13 @@ def werkzeuge(rolle: str, bildweg: str) -> list[dict]:
 
 @dataclass(frozen=True)
 class Dienst:
-    """Ein Lauf und die Rolle, die an ihm arbeitet. ``standbilder(lauf, nr)`` macht die Bilder einer Szene."""
+    """Ein Lauf und die Rolle, die an ihm arbeitet. ``standbilder(lauf, nr)`` macht die Bilder einer Szene.
+    ``nur_aussagen`` gilt fuer die ganze Sitzung, auch wenn die Liste inzwischen angenommen ist."""
 
     lauf: Lauf
     rolle: str
     standbilder: Callable[[Lauf, int], list[Path]]
+    nur_aussagen: bool = False
 
     @property
     def bildweg(self) -> str:
@@ -149,6 +163,13 @@ class Dienst:
 
 def _standbilder(lauf: Lauf, nr: int) -> list[Path]:
     return bauen.standbilder(lauf, nr, Bauteile.echt())
+
+
+def dienst_fuer(lauf: Lauf, rolle: str) -> Dienst:
+    """Der Dienst einer Sitzung, die jetzt beginnt. Ohne Fachquellen liest das keinen Stand: Ein unlesbarer meldet sich
+    dann erst beim Aufruf, mit einem Satz fuer den Agenten."""
+    nur_aussagen = rolle == "regie" and bool(lauf.daten.fachquellen) and lauf.schritt() == AUSSAGEN
+    return Dienst(lauf, rolle, _standbilder, nur_aussagen)
 
 
 # --- bild_ansehen --------------------------------------------------------------------------------------------------
@@ -203,8 +224,9 @@ def _bild_ansehen(dienst: Dienst, nr: int) -> tuple[list[str], dict]:
 # --- Aufruf --------------------------------------------------------------------------------------------------------
 
 _FUNKTIONEN: dict[str, Callable[..., dict]] = {
-    "auftrag_lesen": auftrag_lesen, "konzept_abgeben": konzept_abgeben, "gliederung_abgeben": gliederung_abgeben,
-    "szenen_abgeben": szenen_abgeben, "pruefstoff_lesen": pruefstoff_lesen, "befund_abgeben": befund_abgeben}
+    "auftrag_lesen": auftrag_lesen, "aussagen_abgeben": aussagen_abgeben, "konzept_abgeben": konzept_abgeben,
+    "gliederung_abgeben": gliederung_abgeben, "szenen_abgeben": szenen_abgeben, "pruefstoff_lesen": pruefstoff_lesen,
+    "befund_abgeben": befund_abgeben}
 
 
 def _einmal_lesen(wert: object) -> object:
@@ -233,14 +255,15 @@ def _angaben(name: str, roh: object) -> dict[str, Any]:
 
 def _ausfuehren(dienst: Dienst, name: object, roh: object) -> list[dict[str, str]]:
     """Ruft das Werkzeug; zurueck kommen die Bloecke der Antwort, erst die Bilder, dann der Text."""
-    namen = _namen(dienst.rolle, dienst.bildweg)
+    namen = _namen(dienst.rolle, dienst.bildweg, nur_aussagen=dienst.nur_aussagen)
     if name not in namen:
         raise Abgelehnt(f"Dieses Werkzeug gibt es hier nicht. Du hast: {', '.join(namen)}.")
     angaben = _angaben(name, roh)
     if name == "bild_ansehen":
         bilder, ergebnis = _bild_ansehen(dienst, **angaben)
     else:
-        bilder, ergebnis = [], _FUNKTIONEN[name](dienst.lauf, **angaben)
+        funktion = liste_lesen if dienst.nur_aussagen and name == "auftrag_lesen" else _FUNKTIONEN[name]
+        bilder, ergebnis = [], funktion(dienst.lauf, **angaben)
     return [{"type": "image", "data": bild, "mimeType": "image/jpeg"} for bild in bilder] + [_text(ergebnis)]
 
 
@@ -318,7 +341,8 @@ def handle_message(nachricht: Mapping[str, Any], dienst: Dienst) -> dict[str, An
     if methode == "ping":
         return antwort | {"result": {}}
     if methode == "tools/list":
-        return antwort | {"result": {"tools": werkzeuge(dienst.rolle, dienst.bildweg)}}
+        return antwort | {"result": {"tools": werkzeuge(dienst.rolle, dienst.bildweg,
+                                                         nur_aussagen=dienst.nur_aussagen)}}
     if methode == "tools/call":
         return antwort | {"result": _aufrufen(nachricht.get("params"), dienst)}
     return antwort | {"error": {"code": -32601, "message": "method not found"}}
@@ -341,7 +365,7 @@ def _dienst_aus_umgebung() -> Dienst:
         raise LaufFehler(f"{ROLLE_VAR} muss {' oder '.join(ROLLEN)} sein.")
     if not ordner:
         raise LaufFehler(f"{LAUF_VAR} fehlt.")
-    return Dienst(Lauf.laden(Path(ordner)), rolle, _standbilder)
+    return dienst_fuer(Lauf.laden(Path(ordner)), rolle)
 
 
 def main() -> int:

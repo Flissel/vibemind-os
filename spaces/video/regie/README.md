@@ -14,7 +14,7 @@ JSON-Beispiele, Ordner, Pfade mit `<…>`, CSS-Stücke. Ein Wort gilt als gefund
 
 1. **Vorbereiten:** Setup der Marke, Skill, Bauplan, Material; dazu die Bildprüfung, wenn sie für diese Marke fehlt.
 2. **Schreiben:** Konzept (entfällt mit `--konzept-pfad`), Gliederung (ohne Modell, wenn das Konzept schon passt),
-   Szenen. Der Lauf hält nach 3 Ablehnungen (Konzept, Gliederung, Befund), 2 je Szene, 5 unlesbaren Abgaben in Folge.
+   Szenen. Der Lauf hält nach 3 Ablehnungen (Liste, Konzept, Gliederung, Befund), 2 je Szene, 5 unlesbaren in Folge.
 3. **Bauen:** Bilder und Clips beschaffen (siehe „Mischung“), dann je Szene Ton oder Stille und ihr Clip. Gebaut wird
    nur, wenn 3 GB Speicher frei sind und die Werkbank aus ist oder ihre letzte Meldung höchstens 45 s alt ist und keine
    Arbeit nennt. Nach 30 Minuten Warten hält der Lauf.
@@ -33,6 +33,11 @@ python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Th
 python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --konzept-pfad <datei>
 python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --zugang-regie <adresse> --zugang-pruefer <adresse> --budget <skript>
 python -m spaces.video.regie.werkzeuge.ablauf fortsetzen <kennung> --zugang-regie <adresse> --zugang-pruefer <adresse> --budget <skript>
+# Nur aus geprüften Fachquellen (siehe dort): erst jede Datei eintragen, dann den Lauf anlegen
+python -m spaces.video.regie.skills.quellen_befehl pruefen --mandant <marke> --datei Fachquellen/<datei>.md --geprueft-von "<Name>"
+python -m spaces.video.regie.skills.quellen_befehl zuruecknehmen --mandant <marke> --datei Fachquellen/<datei>.md
+python -m spaces.video.regie.skills.quellen_befehl liste --mandant <marke>
+python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Thema>" --zielgruppe "<Zielgruppe>" --minuten 4 --fachquelle Fachquellen/<datei>.md
 # Einen fertigen stummen Lauf vertonen: neuer Lauf, dieselben Texte, kein Modell
 python -m spaces.video.regie.werkzeuge.ablauf vertonen <kennung> --schild 6 "Zwei Agenten"
 python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --nur-bauen --mit-kosten
@@ -56,8 +61,8 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
   Lauf (falscher Zugang?). Arbeitet Hermes aus einem früheren Start noch, nennt das Programm die PID und startet
   nichts; ein Hermes mit höheren Rechten, dessen Befehlszeile nicht lesbar ist, erkennt es nicht.
 - **Hart beendet beim Rendern:** Dann können ein Browser und ein Ordner `renders/szene-<…>` der Werkbank übrig bleiben.
-- **Deckel je Lauf** (`lauf.DECKEL`): Regie 16 Aufrufe und 10 je Szene, Prüfer 4 und 2 je Szene. Ist er erreicht, gibt
-  `fortsetzen` mit `--deckel-plus 20` (1 bis 50) dieser Rolle mehr. Die Tagesgrenze des Budgets bleibt.
+- **Deckel je Lauf** (`lauf.DECKEL`): Regie 16 Aufrufe und 10 je Szene, Prüfer 4 und 2 je Szene, Aussagenliste 12. Ist
+  einer erreicht, hebt `fortsetzen` mit `--deckel-plus 20` (1 bis 50) nur diesen. Die Tagesgrenze des Budgets bleibt.
 - **Stimme:** Vorgabe ist stumm. Gesprochen wird nur mit `--stimme setup` bei `neu` und `--mit-kosten` bei jedem Start;
   das kann ElevenLabs kosten und braucht das Ja des Betreibers. Fertiger Ton bleibt; wechselt zwischen zwei Starts der
   Sprechweg (`WERKBANK_STIMME`), werden Szenen mit Ton, aber ohne Clip noch einmal gesprochen.
@@ -84,9 +89,8 @@ python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das W
 und `konzept.html`, dazu `lauf.json` (Auftrag), `stand.json`, `protokoll.jsonl`, `medien/` und `szenen/` mit Ton und
 Clips. Nichts davon geht von selbst nach Rowboat oder in die Marketing-Datenbank, veröffentlicht wird nichts.
 
-**Was der Prüfer kann:** Er bekommt Konzept, Skill, Texte und Dauer jeder Szene und je Einschub das Motiv und ob er im
-Video ist, weder Ton noch Bilder; das Aussehen prüft der Betreiber. `--bildweg mcp` geht nur trocken: Bilder kamen beim
-Modell nachweislich nicht an (23.12.2026).
+**Was der Prüfer bekommt:** Konzept, Skill, je Szene Texte und Dauer, je Einschub Motiv und ob er im Video ist; weder
+Ton noch Bilder, das Aussehen prüft der Betreiber. `--bildweg mcp` geht nur trocken: Kein Bild kam an (23.12.2026).
 
 **Stand 24.12.2026:** ein Mischfilm: 8 Szenen, 21 Aufrufe, 32 Minuten, 47,5 Credits. Beide Abo-Zugänge müssen laufen
 (Budget je Agent 100 am Tag) und Werkzeugantworten bis 80.000 Zeichen durchlassen, sonst fehlen dem Prüfer Szenen.
@@ -137,6 +141,28 @@ still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `n
 - **Bericht:** Sekunden je Art, Bilder und Clips nach Herkunft, Credits (auch die des Films, wenn er mehr ausgab), jeder
   entfallene Einschub mit Grund. Er nennt, was das Video zeigt; Bezahltes, das darin fehlt, steht als eigener Satz da.
 
+### Fachquellen: ein Video nur aus geprüften Texten
+
+Mit `--fachquelle` (mehrfach, die Reihenfolge gilt) schreibt eine eigene Sitzung zuerst eine Aussagenliste aus diesen
+Dateien; Konzept und Szenen entstehen danach nur aus ihr und dem Auftrag. Nicht mit `--konzept-pfad` oder `allgemein`.
+
+- **Datei:** UTF-8, `.md` oder `.txt`, direkt in `<ROWBOAT_WISSEN_ORDNER>/<Firma>/Fachquellen/`. Kopf zwischen zwei
+  Zeilen aus drei Strichen, je Zeile `feld: wert`: `titel`, `herausgeber`, `jahr`, `kennung`, `adresse` (eins der zwei
+  darf leer sein), `abgerufen_am` (JJJJ-MM-TT), `umfang` (`volltext`, `auszug`, `abstract`).
+- **Grenzen:** 10 Dateien, je 20.000 Zeichen samt Kopf (`titel`, `herausgeber`, `adresse` je 500, sonst 200), zusammen
+  60.000 ohne Kopf, Umbrüche und Anführungszeichen doppelt. Gekürzt wird nie: Gilt etwas nicht, beginnt kein Lauf.
+- **Eintrag:** Erst `quellen_befehl` macht eine Datei zur Fachquelle, am Terminal mit getipptem `ja`, und nur in genau
+  dieser Fassung. Eine geänderte, neu eingetragene gilt ab dem nächsten Start, nach Annahme der Liste nur in einem neuen
+  Lauf; ein fertiger stummer Film lässt sich dann nicht mehr vertonen.
+- **Halt:** Belegen die Quellen nichts zum Thema, hält der Lauf ohne Drehbuch, und `stand` nennt die Lücken. Dann
+  bessere Fassungen dieser Dateien eintragen und `fortsetzen`, oder einen neuen Lauf mit anderen Dateien anlegen.
+- **Das Programm prüft,** ob Wortlaut und Fundstelle jeder Aussage zeichengenau in der Datei stehen (ohne Umbrüche und
+  Silbentrennung), ihre Zahlen auch (Einheit nur bei Prozent und Euro), und ob jede Szene Aussagen nennt oder als frei
+  von Sachaussagen gilt. Eigene Änderungen am Konzept prüft es nicht; was davon ins Video kommt, zeigt das Quellenblatt.
+- **Nur die Fachperson prüft,** ob die Aussage aus ihrer Stelle folgt und jeder Satz gedeckt ist: mit `quellenblatt.md`
+  im Lauf, geschrieben vor dem Bauen, am Ende und bei einem Halt nach Annahme der Liste, außer nach dem Konzept und beim
+  Vorbereiten. Code-Folien liest der Bau neu: Ist die Datei inzwischen anders, zeigt nur der Film den neuen Text.
+
 ## Umgebung und Ablage
 
 | Variable | Wirkung |
@@ -152,6 +178,7 @@ still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `n
   eingang/                        hier legt der Betreiber Videos ab
   zuordnung.json                  pflegt der Betreiber von Hand
   freigaben.json                  Freigabe-Register; schreibt nur freigabe.py auf den Befehl des Betreibers
+  fachquellen.json                Quellenregister; schreibt nur quellenregister.py auf den Befehl des Betreibers
   bildpruefung/<name>/<marke>/    ergebnis.json und <vorlage>-v<layout>.png je Skill und Marke; schreibt nur die Probe
   werkbuch/<marke>.jsonl          Befunde und Urteile je Marke; schreibt nur werkzeuge/werkbuch.py
 ```
@@ -315,9 +342,10 @@ ist nur ein Eintrag ungültig, nimmt `zuruecknehmen` ihn heraus). Ungültig hei�
    Aussehen zu einem freigegebenen Skill geben), und ein Hinweistext ist nie das Kennzeichen. Probe wird gekennzeichnet
    und geht nie in die Abnahme für eine Veröffentlichung. [Stufe 1 erzwingt teilweise: die Markengrenze und
    `ist_probe`; wer einschaltet, Kennzeichnung und Abnahme muss die Anbindung einhalten]
-6. Kein Agenten-Werkzeug darf `freigabe_befehl` starten, ein Terminal bedienen oder in die Wurzel der Ablage schreiben
-   (`freigaben.json`, `zuordnung.json`, `bildpruefung/`, `werkbuch/`); die Terminal-Prüfung sperrt keinen Agenten mit
-   Terminal-Werkzeug. Entwürfe kommen nur über `annahme.entwurf_annehmen`. [muss die Anbindung einhalten]
+6. Kein Agenten-Werkzeug darf `freigabe_befehl` oder `quellen_befehl` starten, ein Terminal bedienen oder in die Wurzel
+   der Ablage schreiben (`freigaben.json`, `fachquellen.json`, `zuordnung.json`, `bildpruefung/`, `werkbuch/`); die
+   Terminal-Prüfung sperrt keinen Agenten mit Terminal-Werkzeug. Entwürfe kommen nur über `annahme.entwurf_annehmen`.
+   [muss die Anbindung einhalten]
 7. Die Bildprüfung läuft nur in einem frischen Prozess: Ihre Summen kommen von der Platte; ein Prozess mit älterem
    Code im Speicher schriebe ein Ergebnis, das nicht zu dem passt, womit er maß. [muss die Anbindung einhalten]
 8. `freigegebene_skills` baut die Liste aus dem Register: je Eintrag genau `name`, `format`, `mandant` (die Marke der

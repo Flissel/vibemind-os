@@ -4,14 +4,16 @@ Der Ort kommt nur aus der Umgebungsvariable ``VIDEO_SKILL_ABLAGE``; es gibt kein
 leer oder zeigt sie auf keinen Ordner, liefert ``ablage()`` ``None`` und Aufrufer arbeiten wie ohne Skills.
 
 Layout: ``<Ablage>/skills/<name>/``, ``<Ablage>/katalog/<kuerzel>/``, ``<Ablage>/eingang/``,
-``<Ablage>/zuordnung.json``, ``<Ablage>/freigaben.json``, ``<Ablage>/bildpruefung/<name>/<marke>/``,
-``<Ablage>/werkbuch/<marke>.jsonl``.
+``<Ablage>/zuordnung.json``, ``<Ablage>/freigaben.json``, ``<Ablage>/fachquellen.json``,
+``<Ablage>/bildpruefung/<name>/<marke>/``, ``<Ablage>/werkbuch/<marke>.jsonl``.
 
 ``bildpruefung/`` gehoert dem Programm und dem Betreiber, nicht dem Skill: Dort liegen Ergebnis und Standbilder der
 Bildpruefung je Skill und Marke. ``freigaben.json`` ist das Freigabe-Register: Nur ``freigabe.py`` schreibt es, auf
 den Befehl des Betreibers (``freigabe_befehl``). Ein Skill-Ordner ist fremde Eingabe (aus Modellausgabe geschrieben
 oder hereinkopiert); was in ihm liegt, entscheidet nie ueber seine Freigabe. ``werkbuch/`` schreibt nur
 ``werkzeuge/werkbuch.py``: je Marke die Befunde ihrer Laeufe und die Urteile des Betreibers.
+``fachquellen.json`` ist das Quellenregister: Nur ``quellenregister.py`` schreibt es, auf den Befehl des Betreibers
+(``quellen_befehl``). Die Quellen selbst liegen nicht hier, sondern im Markenordner.
 """
 
 from __future__ import annotations
@@ -61,3 +63,8 @@ def werkbuch_ordner(wurzel: Path) -> Path:
 def freigaben_datei(wurzel: Path) -> Path:
     """``<wurzel>/freigaben.json``: das Freigabe-Register. Lesen und schreiben nur ueber ``freigabe.py``."""
     return wurzel / "freigaben.json"
+
+
+def fachquellen_datei(wurzel: Path) -> Path:
+    """``<wurzel>/fachquellen.json``: das Quellenregister. Lesen und schreiben nur ueber ``quellenregister.py``."""
+    return wurzel / "fachquellen.json"

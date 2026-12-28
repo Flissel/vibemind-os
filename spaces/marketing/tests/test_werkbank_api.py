@@ -458,6 +458,36 @@ def test_belege_grenzen_422(db, c, belege):
     assert len(db.sql) == 1
 
 
+def _beleg_mit(**felder):
+    return [{"aussage": "12 Teilnehmer", "quelle": "Fachquellen/a.md", **felder}]
+
+
+@pytest.mark.parametrize("nr", [1, 3, 999])
+def test_beleg_traegt_die_nummer_seiner_aussage(db, c, nr):
+    """Sie steht unveraendert im SQL beider Wege und kommt mit /arbeit so zurueck, wie die Datenbank sie haelt."""
+    belege = _beleg_mit(nr=nr)
+    gespeichert = f'[{{"aussage": "12 Teilnehmer", "quelle": "Fachquellen/a.md", "nr": {nr}}}]'
+    db.antworten = [[SZENE_OK], [{"k": KENNUNG}]]
+    assert c.post(f"{A}/szene/{SID}/text", json={**TEXT, "belege": belege}, headers=B).status_code == 200
+    assert f'"belege": {gespeichert}' in db.sql[1]
+    db.antworten = [[SZENE_OK], [{"ok": True}]]
+    assert c.post(f"{A}/szene/{SID}/bild", json={"bildart": "slide", "bild": TEXT["bild"], "belege": belege},
+                  headers=B).status_code == 200
+    assert f"'{gespeichert}'::jsonb) AS ok" in db.sql[3]
+    db.antworten = [[{"w": {"auftrag": AID, "szenen": [{"nr": 1, "belege": belege}]}, "mandant_name": "Muster GmbH"}]]
+    assert c.get(f"{A}/arbeit", headers=B).json()["werke"][0]["szenen"][0]["belege"] == belege
+
+
+@pytest.mark.parametrize("felder", [{"nr": 0}, {"nr": -1}, {"nr": True}, {"nr": "3"}, {"nr": 1000}, {"nr": 3.5},
+                                    {"nr": None}, {"x": 1}, {"nr": 3, "x": 1}])
+@pytest.mark.parametrize("weg", ["text", "bild"])
+def test_beleg_mit_falscher_nummer_oder_fremdem_feld_422(db, c, weg, felder):
+    db.antworten = [[SZENE_OK]]
+    koerper = {**TEXT, "bildart": "slide", "belege": _beleg_mit(**felder)}
+    assert c.post(f"{A}/szene/{SID}/{weg}", json=koerper, headers=B).status_code == 422
+    assert len(db.sql) == 1
+
+
 def test_belege_grenzen_kommen_aus_einer_quelle():
     """N4: API und Pruefung des Arbeiters lesen dieselben Grenzen."""
     from spaces.marketing.api import werkbank

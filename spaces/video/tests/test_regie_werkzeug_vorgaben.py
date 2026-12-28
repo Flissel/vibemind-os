@@ -21,10 +21,13 @@ from spaces.video.regie.skills.skill import skill_laden
 from spaces.video.regie.werkzeuge import probe_prozess
 from spaces.video.regie.werkzeuge import vorgaben as modul
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler
-from spaces.video.regie.werkzeuge.vorgaben import (GEAENDERT, Bausteine, aussehen_des_laufs, eigenes_konzept, eingabe,
-                                                   material, skill_des_laufs, vorbereiten, vorgaben)
+from spaces.video.regie.werkzeuge.vorgaben import (GEAENDERT, QUELLEN_GEAENDERT, Bausteine, aussehen_des_laufs,
+                                                   eigenes_konzept, eingabe, material, material_erneuern,
+                                                   skill_des_laufs, vorbereiten, vorgaben)
 from spaces.video.tests.regie_skill_hilfe import bild_bestanden, freigabe_eintragen, skill_kopieren
-from spaces.video.tests.regie_werkzeug_hilfe import AUFTRAG, lauf_anlegen
+from spaces.video.tests.regie_werkzeug_hilfe import (AUFTRAG, QUELLE_1, QUELLE_2, QUELLEN_KOPF, QUELLTEXTE, fachlauf,
+                                                     lauf_anlegen, lauf_vorbereiten, quelle_eintragen,
+                                                     quelle_schreiben)
 
 FREI = "freigegeben"
 MARKE = {"akzent": "#1F6FEB", "schrift_anzeige": "manrope", "schrift_text": "manrope", "logo": "", "grund_art": "hell"}
@@ -813,6 +816,125 @@ def test_geaenderter_skill_haelt(tmp_path: Path, ablage: Path, monkeypatch: pyte
     monkeypatch.delenv("VIDEO_SKILL_ABLAGE")
     with pytest.raises(LaufFehler, match="Ablage"):
         skill_des_laufs(lauf)
+
+
+# --- Fachquellen -----------------------------------------------------------------------------
+
+
+def _ohne_kontext(attrappe: Attrappe) -> Bausteine:
+    """Die Auswahl nach Relevanz hat in einem gekennzeichneten Lauf nichts zu suchen."""
+    def verboten(*_: Any, **__: Any) -> Kontext:
+        raise AssertionError("Das Markenwissen gehört nicht in einen Lauf mit Fachquellen.")
+
+    return dataclasses.replace(attrappe.bausteine(), kontext=verboten)
+
+
+def _dateien(lauf: Lauf) -> dict[str, bytes]:
+    return {name: (lauf.ordner / name).read_bytes() for name in ("vorgaben.json", "material.json")}
+
+
+def _aussagen_annehmen(lauf: Lauf) -> None:
+    lauf.aendern(lambda stand: stand.update(aussagen={"lernziele": [], "aussagen": []}))
+
+
+def test_gekennzeichneter_lauf_hat_nur_seine_quellen_als_material(tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    assert [d.name for d in material(lauf).dokumente] == [QUELLE_1, QUELLE_2]       # keine Marke.md
+    assert material(lauf).dokumente[1].text.strip() == QUELLTEXTE[QUELLE_2].strip()    # ohne den Kopf
+    assert material(lauf).hinweise == []
+    quellen = vorgaben(lauf)["fachquellen"]
+    assert [q["geprueft_von"] for q in quellen] == ["Muster Prüfer"] * 2
+    assert [q["name"] for q in quellen] == [QUELLE_1, QUELLE_2]
+    assert all(set(q) == {"name", "pruefsumme", "kopf", "geprueft_von", "datum"} for q in quellen)
+    assert quellen[0]["kopf"] == QUELLEN_KOPF and quellen[0]["datum"] == "2026-12-28"
+    assert quellen[0]["pruefsumme"] != quellen[1]["pruefsumme"]
+
+
+def test_ohne_kennzeichen_bleibt_die_vorbereitung_wie_sie_war(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch)
+
+    def verboten(*_: Any) -> list:
+        raise AssertionError("Ohne Kennzeichen wird keine Fachquelle geladen.")
+
+    vorbereiten(lauf, dataclasses.replace(Attrappe().bausteine(), fachquellen=verboten))
+    assert set(vorgaben(lauf)) == {"marke", "stimme", "figur", "skill", "aussehen", "probe", "bauplan", "bild_ordner",
+                                   "code_ordner", "firma", "hinweise"}
+    assert [d.name for d in material(lauf).dokumente] == ["Marke.md"]
+    assert set(lauf.stand()) == {"version", "halt", "konzept", "konzept_versuche", "konzept_frei", "gliederung",
+                                 "gliederung_versuche", "szenen", "befunde", "bilder_pruefer", "aufrufe", "video"}
+
+
+def test_kontext_wird_mit_fachquellen_nie_geholt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    bausteine = _ohne_kontext(Attrappe())
+    vorbereiten(lauf, bausteine)
+    vorher = _dateien(lauf)
+    material_erneuern(lauf, bausteine)
+    assert _dateien(lauf) == vorher
+    _aussagen_annehmen(lauf)
+    gliederung_annehmen(lauf)
+    (lauf.ordner / "material.json").unlink()            # fehlt es, kommt es wieder aus den Quellen
+    vorbereiten(lauf, bausteine)
+    assert _dateien(lauf) == vorher
+
+
+def test_untaugliche_quelle_haelt_vor_jeder_bildpruefung(tmp_path: Path, ablage: Path,
+                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, bild_fuer=OHNE_BILD)
+    quelle_schreiben(tmp_path, QUELLE_1, QUELLTEXTE[QUELLE_1])
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill="erklaer-a", fachquellen=(QUELLE_1,))
+    attrappe = Attrappe(ablage)
+    with pytest.raises(LaufFehler, match=f"^{QUELLE_1} steht nicht im Quellenregister"):
+        vorbereiten(lauf, attrappe.bausteine())
+    assert attrappe.aufrufe == []
+    assert not (lauf.ordner / "vorgaben.json").exists() and not (lauf.ordner / "material.json").exists()
+
+
+def test_vor_der_aussagenliste_gilt_die_neue_fassung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    vorher = vorgaben(lauf)["fachquellen"]
+    quelle_schreiben(tmp_path, QUELLE_2, QUELLTEXTE[QUELLE_2].replace("12", "13"))
+    quelle_eintragen(QUELLE_2)
+    lauf_vorbereiten(lauf)
+    assert "13 Schichten" in material(lauf).dokumente[1].text
+    nachher = vorgaben(lauf)["fachquellen"]
+    assert nachher[0] == vorher[0] and nachher[1]["pruefsumme"] != vorher[1]["pruefsumme"]
+
+
+@pytest.mark.parametrize(("mit_aussagen", "mit_gliederung"), [(True, False), (True, True), (False, True)])
+def test_geaenderte_quelle_nach_der_aussagenliste_haelt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                        mit_aussagen: bool, mit_gliederung: bool) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    if mit_aussagen:
+        _aussagen_annehmen(lauf)
+    if mit_gliederung:
+        gliederung_annehmen(lauf)
+    vorher = _dateien(lauf)
+    lauf_vorbereiten(lauf)                              # nichts geaendert: der Lauf geht weiter
+    assert _dateien(lauf) == vorher
+
+    quelle_schreiben(tmp_path, QUELLE_2, QUELLTEXTE[QUELLE_2].replace("12", "13"))
+    with pytest.raises(LaufFehler, match=f"^{QUELLE_2} hat sich seit der Prüfung geändert"):
+        lauf_vorbereiten(lauf)                          # ohne neuen Eintrag gilt sie gar nicht
+    quelle_eintragen(QUELLE_2)
+    for _ in range(2):                                  # der zweite Start haelt genauso
+        with pytest.raises(LaufFehler) as fehler:
+            lauf_vorbereiten(lauf)
+        assert str(fehler.value) == QUELLEN_GEAENDERT
+    assert _dateien(lauf) == vorher
+    assert QUELLEN_GEAENDERT == ("Eine Fachquelle hat sich seit der Aussagenliste geändert. Bitte einen neuen Lauf "
+                                 "anlegen.")
+
+
+def test_aussagenliste_ohne_fruehere_vorgaben_haelt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Womit die Liste entstand, ist dann nicht mehr festzustellen."""
+    lauf = fachlauf(tmp_path, monkeypatch)
+    _aussagen_annehmen(lauf)
+    (lauf.ordner / "vorgaben.json").unlink()
+    with pytest.raises(LaufFehler) as fehler:
+        lauf_vorbereiten(lauf)
+    assert str(fehler.value) == QUELLEN_GEAENDERT
 
 
 # --- Bildpruefung im eigenen Prozess ---------------------------------------------------------

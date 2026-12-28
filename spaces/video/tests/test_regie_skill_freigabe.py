@@ -988,12 +988,51 @@ def test_ausnahme_fuer_den_grafikspeicher_gilt_nur_genau_so() -> None:
         assert _verbotene(datei, ast.parse(text)), text
 
 
+# Das Quellenregister hat ein eigenes ``zuruecknehmen``. Erlaubt ist der Name dort nur, weil die beiden Module aus der
+# Freigabe nichts holen ausser diesen Hilfen: weder das Modul selbst noch etwas, das eine Freigabe schreibt. Auch ueber
+# ein drittes Modul nicht: Ihr ``zuruecknehmen`` ist immer der blosse Name aus ``quellenregister``.
+QUELLENREGISTER = ("skills/quellenregister.py", "skills/quellen_befehl.py")
+HILFEN_DER_FREIGABE = {"FreigabeFehler", "NICHT_LESBAR", "_datum_gueltig", "_json", "_marke_gueltig", "_zeigen",
+                       "anzeige"}
+
+
+def _aus_der_freigabe(baum: ast.AST) -> set[str]:
+    """Was ``baum`` aus ``freigabe`` holt; das Modul selbst (oder alles) zaehlt als ``freigabe`` (oder ``*``). Ein
+    Zugriff wie ``x.zuruecknehmen`` oder ``x.freigabe`` zaehlt immer, denn was ``x`` ist, sieht man ihm nicht an."""
+    namen: set[str] = set()
+    for knoten in ast.walk(baum):
+        if isinstance(knoten, ast.ImportFrom):
+            aus_ihr = (knoten.module or "").rsplit(".", 1)[-1] == "freigabe"
+            aus_dem_register = (knoten.module, knoten.level) == ("quellenregister", 1)
+            namen.update(a.name for a in knoten.names if aus_ihr or a.name in ("freigabe", "*")
+                         or a.name == "zuruecknehmen" and not aus_dem_register)
+        elif isinstance(knoten, ast.Import):
+            namen.update("freigabe" for a in knoten.names if "freigabe" in a.name.split("."))
+        elif isinstance(knoten, ast.Attribute) and knoten.attr in ("freigabe", "freigeben", "zuruecknehmen"):
+            namen.add(knoten.attr)
+    return namen
+
+
+def test_ausnahme_fuer_das_quellenregister_gilt_nur_genau_so() -> None:
+    assert _aus_der_freigabe(ast.parse("from .freigabe import anzeige\nfrom .grenzen import NAME")) == {"anzeige"}
+    assert not _aus_der_freigabe(ast.parse("from .quellenregister import zuruecknehmen\nzuruecknehmen('a', 'b')"))
+    for text in ("from .freigabe import zuruecknehmen", "from .freigabe import freigeben as f",
+                 "from . import freigabe", "from . import freigabe as f", "from .freigabe import *", "from .x import *",
+                 "import spaces.video.regie.skills.freigabe as f", "from .freigabe import _schreiben",
+                 "freigabe.zuruecknehmen('a')", "import spaces.video.regie.skills as s\ns.freigabe.zuruecknehmen('a')",
+                 "from . import freigabe_befehl as b\nb.zuruecknehmen('a')", "x = freigabe_befehl.freigabe",
+                 "from .freigabe_befehl import zuruecknehmen", "from x.quellenregister import zuruecknehmen"):
+        assert _aus_der_freigabe(ast.parse(text)) - HILFEN_DER_FREIGABE, text
+
+
 def test_nur_freigabe_schreibt_die_datei() -> None:
     module = _module()
     assert "skills/freigabe.py" in module and "skills/freigabe_befehl.py" in module and len(module) > 10
     for pfad, baum in module.items():
         if pfad not in ("skills/freigabe.py", "skills/freigabe_befehl.py"):
-            assert not _verbotene(pfad, baum), pfad
+            eigene = {"zuruecknehmen"} if pfad in QUELLENREGISTER else set()
+            assert not _verbotene(pfad, baum) - eigene, pfad
+            assert not eigene or not _aus_der_freigabe(baum) - HILFEN_DER_FREIGABE, pfad
         if pfad != "skills/ablage.py":
             texte = [k.value for k in ast.walk(baum) if isinstance(k, ast.Constant) and isinstance(k.value, str)]
             assert not [t for t in texte if "freigaben.json" in t], pfad

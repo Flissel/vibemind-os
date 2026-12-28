@@ -11,7 +11,7 @@ import io
 import random
 import shutil
 import wave
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +21,9 @@ from PIL import Image
 
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
 from spaces.marketing.workers.video_stimme import Gesprochen, Tageszaehler
+from spaces.video.regie.skills.ablage import ABLAGE_VAR
+from spaces.video.regie.skills.fachquelle import lesen
+from spaces.video.regie.skills.quellenregister import eintragen
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Auftragsdaten, Lauf
 from spaces.video.regie.werkzeuge.medien import Quellen
@@ -54,11 +57,15 @@ UMGEBUNG = ("VIDEO_SKILL_ABLAGE", "WERKBANK_FIGUR", "WERKBANK_ERKLAER", "WERKBAN
             "WERKBANK_LIPPEN_MAX_S")
 
 
+def _marken_ordner(tmp_path: Path) -> Path:
+    return tmp_path / "rowboat" / "knowledge" / "companys"
+
+
 def umgebung_leeren(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Nichts vom Rechner: keine Ablage, keine Bild- und Code-Ordner, die Rowboat-Ablage unter ``tmp_path``."""
     for name in UMGEBUNG:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("ROWBOAT_WISSEN_ORDNER", str(tmp_path / "rowboat" / "knowledge" / "companys"))
+    monkeypatch.setenv("ROWBOAT_WISSEN_ORDNER", str(_marken_ordner(tmp_path)))
 
 
 def lauf_vorbereiten(lauf: Lauf, dokumente: dict[str, str] | None = None) -> Lauf:
@@ -72,6 +79,68 @@ def lauf_vorbereiten(lauf: Lauf, dokumente: dict[str, str] | None = None) -> Lau
     vorbereiten(lauf, Bausteine(setup_holen=lambda _: None, marke=lambda _: dict(MARKE),
                                 kontext=lambda *_, **__: kontext, probe=keine_probe))
     return lauf
+
+
+# --- Lauf mit Fachquellen ----------------------------------------------------------------------
+
+QUELLE_1, QUELLE_2 = "Fachquellen/leitfaden-1.md", "Fachquellen/leitfaden-2.md"
+QUELLTEXTE = {
+    QUELLE_1: "# Kapitel 1 Übergabe\n\nEine Übergabe dauert höchstens 15 Minuten. Der Schicht-\nplan liegt vor Beginn "
+              "aus.\n\n## Abschnitt 1.2\n\nDer Abstand beträgt 0,5 cm an jeder Kante.\n",
+    QUELLE_2: "# Kapitel 2 Planung\n\nDer Betrieb plant 12 Schichten je Woche.\n"}
+QUELLEN_KOPF = {"titel": "Leitfaden Beispiel 2024", "herausgeber": "Muster GmbH", "jahr": "2024", "kennung": "MU-1",
+                "adresse": "", "abgerufen_am": "2026-12-28", "umfang": "volltext"}
+
+
+def quelle_schreiben(tmp_path: Path, name: str, text: str, mandant: str = MANDANT) -> None:
+    """Die Datei ``name`` der Marke mit Kopf anlegen oder ersetzen; ein frueherer Eintrag gilt danach nicht mehr."""
+    datei = _marken_ordner(tmp_path) / mandant / name
+    datei.parent.mkdir(parents=True, exist_ok=True)
+    kopf = "".join(f"{feld}: {wert}\n" for feld, wert in QUELLEN_KOPF.items())
+    datei.write_bytes(f"---\n{kopf}---\n{text}".encode())
+
+
+def quelle_eintragen(name: str, mandant: str = MANDANT) -> None:
+    """Die Datei in ihrer jetzigen Fassung als geprueft eintragen, wie es der Betreiber mit seinem Befehl tut."""
+    eintragen(mandant, name, "Muster Prüfer", heute=date(2026, 12, 28), erwartet=lesen(mandant, name).pruefsumme)
+
+
+def fachlauf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quellen: dict[str, str] | None = None,
+             **auftragsdaten: Any) -> Lauf:
+    """Ein vorbereiteter Lauf mit Fachquellen (Name: Text, ohne Angabe ``QUELLTEXTE``), alle eingetragen. Ablage und
+    Markenordner liegen danach unter ``tmp_path``, auch in der Umgebung."""
+    texte = QUELLTEXTE if quellen is None else quellen
+    ablage = tmp_path / "ablage"
+    ablage.mkdir(exist_ok=True)
+    monkeypatch.setenv(ABLAGE_VAR, str(ablage))
+    monkeypatch.setenv("ROWBOAT_WISSEN_ORDNER", str(_marken_ordner(tmp_path)))
+    mandant = auftragsdaten.get("mandant", MANDANT)
+    for name, text in texte.items():
+        quelle_schreiben(tmp_path, name, text, mandant)
+        quelle_eintragen(name, mandant)
+    return lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, **({"fachquellen": tuple(texte)} | auftragsdaten)))
+
+
+LUECKE = {"aussage": "Zur Übergabe am Wochenende sagen die Quellen nichts.", "quelle": "", "fundstelle": "",
+          "wortlaut": "", "art": "luecke"}
+
+
+def liste_text(**felder: Any) -> dict[str, Any]:
+    """Eine gueltige Aussagenliste zu ``QUELLTEXTE``, wie das Modell sie abgibt; das Programm zaehlt sie von 1 bis 4."""
+    def aussage(text: str, quelle: str, fundstelle: str, wortlaut: str, art: str = "direkt") -> dict[str, str]:
+        return {"aussage": text, "quelle": quelle, "fundstelle": fundstelle, "wortlaut": wortlaut, "art": art}
+
+    dauer, plan = "Eine Übergabe dauert höchstens 15 Minuten.", "Der Betrieb plant 12 Schichten je Woche."
+    return {"lernziele": ["Ablauf einer Übergabe kennen"], "aussagen": [
+        aussage(dauer, QUELLE_1, "Kapitel 1", dauer), aussage(plan, QUELLE_2, "Kapitel 2", plan),
+        aussage("Wer pünktlich übergibt, hat mehr Ruhe.", QUELLE_1, "Kapitel 1",
+                "Der Schichtplan liegt vor Beginn aus.", "uebertrag"), dict(LUECKE)]} | felder
+
+
+def belege_aus_liste(lauf: Lauf, szene: dict[str, Any]) -> dict[str, Any]:
+    """Die Szene, wie die Regie sie in ``lauf`` abgibt: Mit Fachquellen nennt ein Beleg nur ``nr``, hier die Aussage
+    mit den 12 Schichten aus ``liste_text``."""
+    return szene | {"belege": [{"nr": 2}]} if lauf.daten.fachquellen and szene["belege"] else szene
 
 
 # --- Texte, wie das Modell sie abgibt ----------------------------------------------------------
@@ -149,6 +218,7 @@ def bis_pruefung(lauf: Lauf) -> Lauf:
     Bauplan passen die Szenen auf ihre Plaetze, ohne sind es acht."""
     bauplan = vorgaben(lauf)["bauplan"]
     szenen = [szene_text(nr) for nr in range(1, 9)] if bauplan is None else [szene_fuer(p) for p in bauplan["szenen"]]
+    szenen = [belege_aus_liste(lauf, szene) for szene in szenen]
     konzept_abgeben(lauf, konzept_text([szene["bildart"] for szene in szenen]))
     for ab in range(0, len(szenen), SZENEN_JE_ABGABE):
         assert szenen_abgeben(lauf, szenen[ab:ab + SZENEN_JE_ABGABE])["abgelehnt"] == {}

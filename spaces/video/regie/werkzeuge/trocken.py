@@ -5,6 +5,9 @@ Annahme, Pruefungen, Bau und Bericht genauso wie im echten Lauf, nur steht in de
 nach dem Bauplan, ohne ihn nach der Gliederung, enthalten keine Zahl und behaupten nichts. Der Pruefer gibt genau eine
 Szene einmal zurueck, damit auch das Nachbessern mitlaeuft.
 
+In einem Lauf mit Fachquellen gibt es dazu je Quelle eine Musteraussage mit einer echten Stelle aus der Datei, und jede
+Szene nennt eine davon als Beleg.
+
 Gesprochen wird dabei nie: Ein Lauf mit Stimme ist ein ``LaufFehler``.
 """
 
@@ -18,25 +21,29 @@ import os
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import TracebackType
 from typing import Any
 
 from spaces.marketing.claw import video_bild, video_code, video_texte
+from spaces.marketing.claw.video_kontext import Kontext
 from spaces.video.regie.skills.grenzen import SZENEN_MIN
 
 from . import mischung, server
+from .aussagen import WORTLAUT_MAX, WORTLAUT_MIN, normal, stellen_in
 from .befund import NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL
 from .heim import _umgebung  # privat dort: Der Server soll genau das sehen, was er auch von Hermes bekommt
-from .lauf import GLIEDERUNG, KONZEPT, SZENEN, Lauf, LaufFehler
+from .lauf import AUSSAGEN, GLIEDERUNG, KONZEPT, SZENEN, Lauf, LaufFehler
 from .sitzung import Sitzung
 from .texte import SZENEN_JE_ABGABE, clip_szenen, mit_figur
-from .vorgaben import WURZEL, eingabe, erlaubte_ordner, vorgaben
+from .vorgaben import WURZEL, eingabe, erlaubte_ordner, material, vorgaben
 
 ZEITLIMIT_S = 300.0
 SERVER_LOG_DATEI = "trocken-server.log"
 DATEIEN_MAX = 2000                  # so viele Dateien sieht sich die Suche nach Code je Ordner hoechstens an
+WORTLAUT_MUSTER_MAX, FUNDSTELLE_MUSTER_MAX = WORTLAUT_MAX, 80      # Zeichen der Stellen in der Musterliste
+ANFAENGE_MAX = 500                  # ab so vielen Woertern sucht die Musterliste hoechstens nach einer Stelle
 
 NUR_STUMM = "Ein Trockenlauf ist immer stumm, dieser Lauf ist mit Stimme angelegt."
 
@@ -163,9 +170,44 @@ def _felder(vorlage: str, bild_ordner: frozenset[str] | None, code_ordner: froze
     return copy.deepcopy(MUSTER[vorlage])
 
 
-def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten: dict[str, Any]) -> dict[str, Any]:
+def _schnitte(woerter: list[str], minimum: int, maximum: int) -> Iterator[str]:
+    """Die ersten Woerter als Stelle mit ``minimum`` bis ``maximum`` Zeichen, die laengste zuerst."""
+    enden = itertools.accumulate(len(wort) + 1 for wort in woerter[:maximum])
+    for anzahl in reversed([anzahl for anzahl, ende in enumerate(enden, 1) if minimum < ende <= maximum + 1]):
+        yield " ".join(woerter[:anzahl])
+
+
+def _stelle(name: str, woerter: list[str], steht_da: Callable[[str], bool], minimum: int, maximum: int) -> str:
+    """Eine Stelle aus ganzen Woertern, die auch die Pruefung der Aussagenliste nimmt, moeglichst vom Anfang und
+    moeglichst lang. Eine Wortgrenze kann mitten in einer Zahlenangabe wie "10 000" liegen, darum entscheidet
+    ``steht_da``. ``LaufFehler``, wenn sich keine findet."""
+    for ab in range(min(len(woerter), ANFAENGE_MAX)):
+        if steht_da(" ".join(woerter[ab:])):            # sonst beginnt hier keine Stelle, wo immer sie endet
+            for stelle in _schnitte(woerter[ab:], minimum, maximum):
+                if steht_da(stelle):
+                    return stelle
+    raise LaufFehler(f"Aus {name} lässt sich keine Musterstelle abschreiben: Der Trockenlauf findet dort keine "
+                     f"{minimum} bis {maximum} Zeichen aus ganzen Wörtern und Zahlenangaben.")
+
+
+def _musteraussage(name: str, text: str) -> dict[str, str]:
+    woerter, steht_da = normal(text).split(" "), stellen_in(text)
+    return {"aussage": "Hier steht später eine Aussage.", "quelle": name,
+            "fundstelle": _stelle(name, woerter, steht_da, 1, FUNDSTELLE_MUSTER_MAX),
+            "wortlaut": _stelle(name, woerter, steht_da, WORTLAUT_MIN, WORTLAUT_MUSTER_MAX), "art": "direkt"}
+
+
+def _aussagen(unterlagen: Kontext) -> dict[str, Any]:
+    """Die Musterliste: ein Lernziel und je Quelle eine Aussage ohne Inhalt, belegt mit einer Stelle moeglichst vom
+    Anfang."""
+    return {"lernziele": ["Hier steht später ein Lernziel."],
+            "aussagen": [_musteraussage(quelle.name, quelle.text) for quelle in unterlagen.dokumente]}
+
+
+def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten: dict[str, Any],
+           aussage: int | None = None) -> dict[str, Any]:
     """Eine Szene ohne Aussage und ohne Zahl; mit Bauplan passt sie auf ihren ``platz``, sonst hat sie ``ziel``
-    Woerter."""
+    Woerter. ``aussage`` ist die Nummer der Musteraussage, die sie belegt, nur in einem Lauf mit Fachquellen."""
     folien = _FOLGEN[(nr - 1) % len(_FOLGEN)] if platz is None else platz["folien"]
     if platz is not None:
         ziel = (platz["woerter"]["min"] + platz["woerter"]["max"]) // 2
@@ -174,7 +216,8 @@ def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten
     return {"nr": nr, "sprechtext": _sprechtext(ziel, saetze), "bildart": bildart,
             "bild": {"schritte": [{"vorlage": folie, "ab_satz": i} | _felder(folie, *ordner)
                                   for i, folie in enumerate(folien)]},
-            "uebergang": "schnitt" if platz is None else platz["uebergang"], "belege": [], "ohne_sachaussage": True,
+            "uebergang": "schnitt" if platz is None else platz["uebergang"],
+            "belege": [] if aussage is None else [{"nr": aussage}], "ohne_sachaussage": aussage is None,
             "aendert_text": True}
 
 
@@ -236,6 +279,9 @@ def _regie(lauf: Lauf, kind: _Server, max_turns: int) -> None:
     while kind.aufrufe + 2 <= max_turns:            # eine Runde ist Lesen und Abgeben
         auftrag = kind.rufen("auftrag_lesen")
         bauplan, eingaben = auftrag["bauplan"], eingabe(lauf)
+        if auftrag["schritt"] == AUSSAGEN:
+            kind.rufen("aussagen_abgeben", liste=_aussagen(material(lauf)))
+            return                                  # das Konzept schreibt auch im echten Lauf eine neue Sitzung
         if auftrag["schritt"] == KONZEPT:
             kind.rufen("konzept_abgeben", konzept=_aufbau(
                 bauplan, thema=eingaben["thema"], kernaussage="Hier steht später die Kernaussage.",
@@ -247,8 +293,9 @@ def _regie(lauf: Lauf, kind: _Server, max_turns: int) -> None:
             ziel = video_texte.ziel_woerter(eingaben, len(auftrag["szenen"])) or video_texte.WOERTER_MIN
             offen = [szene for szene in auftrag["szenen"] if "bildart" in szene][:SZENEN_JE_ABGABE]
             daten = vorgaben(lauf)
-            szenen = [_szene(szene["nr"], szene["bildart"], plaetze.get(szene["nr"]), ziel, daten)
-                      for szene in offen]
+            aussagen = len(lauf.stand()["aussagen"]["aussagen"]) if lauf.daten.fachquellen else 0
+            szenen = [_szene(szene["nr"], szene["bildart"], plaetze.get(szene["nr"]), ziel, daten,
+                             (szene["nr"] - 1) % aussagen + 1 if aussagen else None) for szene in offen]
             if lauf.daten.mischung:
                 erlaubt = clip_szenen(daten)
                 mit_clip = (range(1, len(auftrag["szenen"]) + 1) if erlaubt is None else erlaubt)[:mischung.CLIPS_MAX]

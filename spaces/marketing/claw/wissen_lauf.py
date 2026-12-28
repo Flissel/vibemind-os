@@ -1,8 +1,8 @@
 """Rowboat-Lauf: Kandidaten, Ersetzungen, Sicherung (Spec sales-claw 2026-10-09-marke-exakt-logo-wissen §3).
 
 Wurzel ist die ganze Wissensbasis (~/.rowboat/knowledge). Kandidaten sind die Texte im eigenen Firmenordner
-(ohne Marke-Verlauf/, Wissen-Verlauf/, Marke.md, Markenhandbuch.md) und ausserhalb nur .md-Dateien, die den
-Firmennamen als ganzes Wort nennen. Gesperrt: People/, Bewerbung/, Diary/, Voice Memos/, die Ordner anderer
+(ohne Marke-Verlauf/, Wissen-Verlauf/, Fachquellen/, Marke.md, Markenhandbuch.md) und ausserhalb nur .md-Dateien,
+die den Firmennamen als ganzes Wort nennen. Gesperrt: People/, Bewerbung/, Diary/, Voice Memos/, die Ordner anderer
 Firmen, jede Datei, die eine andere aktive Firma nennt, und Verknuepfungen (Link-Sperre wie markenwissen).
 Geschrieben wird nur nach einer Sicherung unter companys/<Firma>/Wissen-Verlauf/<Stempel>/<relativer Pfad>,
 nur wenn die Datei seit dem Lesen unveraendert ist, und immer atomar. Kein Modell, kein Netz."""
@@ -27,7 +27,8 @@ VERLAUF = "Wissen-Verlauf"
 HANDBUCH = "Markenhandbuch.md"
 NEU_MAX = 20 * 1024            # je Ersetzung (Bytes UTF-8)
 HANDBUCH_MAX = 40 * 1024       # Markenhandbuch (Bytes UTF-8)
-_FIRMA_ORDNER_AUS = (markenprofil.VERLAUF.casefold(), VERLAUF.casefold())
+# Fachquellen: Kandidaten darf der Lauf ersetzen, eine gepruefte Quelle nie
+_FIRMA_ORDNER_AUS = (markenprofil.VERLAUF.casefold(), VERLAUF.casefold(), mw._FACHQUELLEN)
 _FIRMA_DATEIEN_AUS = (markenprofil.DATEI.casefold(), HANDBUCH.casefold())
 _FIRMA_ENDUNGEN = (".md", ".txt")
 _ALT_MAX = 200_000

@@ -28,12 +28,16 @@ from spaces.video.regie.werkzeuge import ablauf, medien, mischung, server, sicht
 from spaces.video.regie.werkzeuge import bericht as bericht_modul
 from spaces.video.regie.werkzeuge.ablauf import HALT, Sitzung, deckel, fahren, main
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
-from spaces.video.regie.werkzeuge.lauf import FERTIG, HALT_KONZEPT, Lauf, LaufFehler, sperre
-from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, konzept_html, szenen_abgeben
+from spaces.video.regie.werkzeuge.lauf import (DECKEL_AUSSAGEN, FERTIG, HALT_KONZEPT, Abgelehnt, Lauf, LaufFehler,
+                                               sperre)
+from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, aussagen_abgeben, konzept_abgeben, konzept_html,
+                                                szenen_abgeben)
 from spaces.video.regie.werkzeuge.vorgaben import WURZEL, Bausteine, vorbereiten, vorgaben
 from spaces.video.tests.regie_skill_hilfe import bild_bestanden, skill_kopieren
-from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, einschub, konzept_text,
-                                                     lauf_anlegen, mit_mischung, szene_text, umgebung_leeren)
+from spaces.video.tests.regie_werkzeug_hilfe import (LUECKE, MARKE, QUELLE_1, QUELLE_2, BauteileAttrappe, befund_text,
+                                                     belege_aus_liste, bis_pruefung, einschub, fachlauf, konzept_text,
+                                                     lauf_anlegen, liste_text, mit_mischung, szene_text,
+                                                     umgebung_leeren)
 
 ZUGANG_REGIE, ZUGANG_PRUEFER = "http://127.0.0.1:8156/v1", "http://127.0.0.1:8157/v1"
 AUFTRAG = ["--thema", "Wie eine Übergabe gelingt", "--zielgruppe", "Teams im Schichtbetrieb", "--minuten", "3"]
@@ -70,7 +74,7 @@ def im_prozess(monkeypatch: pytest.MonkeyPatch) -> None:
     """Der Trockenlauf spricht mit demselben Server-Code, aber ohne Kindprozess: Der braucht je Start Sekunden."""
     class ImProzess(trocken._Server):
         def __init__(self, lauf: Lauf, rolle: str) -> None:
-            self.dienst, self.aufrufe = server.Dienst(lauf, rolle, server._standbilder), 0
+            self.dienst, self.aufrufe = server.dienst_fuer(lauf, rolle), 0
 
         def __exit__(self, *_: object) -> None:
             pass
@@ -92,17 +96,27 @@ def bausteine(probe: Callable[..., str | None] | None = None) -> Bausteine:
 
 class Rollen:
     """Spielt beide Rollen im selben Prozess mit den echten Abgaben. ``zurueck`` nennt je Befund die Szenen zum
-    Nachbessern, danach ist alles gut."""
+    Nachbessern, danach ist alles gut. ``liste`` ist eine Aussagenliste, die nicht gilt: Sie kommt wieder, bis der Lauf
+    haelt."""
 
     def __init__(self, zurueck: list[dict[int, str]] | None = None, aufrufe: int = 3,
-                 einschuebe: dict[int, list[dict[str, Any]]] | None = None) -> None:
+                 einschuebe: dict[int, list[dict[str, Any]]] | None = None,
+                 liste: dict[str, Any] | None = None) -> None:
         self.zurueck, self.aufrufe, self.einschuebe = list(zurueck or []), aufrufe, einschuebe or {}
+        self.liste = liste
         self.sitzungen: list[tuple[str, int]] = []
 
     def __call__(self, lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
         self.sitzungen.append((rolle, max_turns))
         if rolle == "pruefer":
             befund_abgeben(lauf, befund_text(lauf, self.zurueck.pop(0) if self.zurueck else None))
+            return Sitzung(self.aufrufe, "", None)
+        if lauf.schritt() == "aussagen":        # mehr darf diese Sitzung nicht
+            if self.liste is None:
+                aussagen_abgeben(lauf, liste_text())
+            while self.liste is not None and lauf.stand()["halt"] is None:
+                with pytest.raises(Abgelehnt):
+                    aussagen_abgeben(lauf, self.liste)
             return Sitzung(self.aufrufe, "", None)
         if lauf.schritt() == "konzept":
             konzept_abgeben(lauf, konzept_text())
@@ -114,10 +128,12 @@ class Rollen:
 
 
     def _szene(self, lauf: Lauf, nr: int) -> dict[str, Any]:
-        """In einem Lauf mit Mischung zwei Bilder oder ``einschuebe``; nachgebessert hat das zweite ein neues Motiv."""
+        """In einem Lauf mit Mischung zwei Bilder oder ``einschuebe``; nachgebessert hat das zweite ein neues Motiv.
+        In einem Lauf mit Fachquellen nennen die Belege nur die Nummer ihrer Aussage."""
+        szene = belege_aus_liste(lauf, szene_text(nr))
         if not lauf.daten.mischung:
-            return szene_text(nr)
-        szene = mit_mischung(szene_text(nr), *self.einschuebe.get(nr, []))
+            return szene
+        szene = mit_mischung(szene, *self.einschuebe.get(nr, []))
         if lauf.stand()["szenen"][nr - 1]["runde"]:
             szene["mischung"][-1]["motiv"] = f"a window at dusk, scene {nr}"
         return szene
@@ -742,6 +758,64 @@ def test_fortsetzen_setzt_die_versuche_der_stelle_zurueck(lauf: Lauf) -> None:
     assert halten("befund", **voll)["befund_versuche"] == 0
     stand = halten("angehalten", **voll)
     assert (stand["konzept_versuche"], stand["befund_versuche"]) == (3, 3)
+    assert "aussagen_versuche" not in stand
+
+
+def test_fortsetzen_setzt_die_versuche_der_aussagenliste_zurueck(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    lauf.aendern(lambda stand: stand.update(aussagen_versuche=3, konzept_versuche=2))
+    lauf.halten("versuche", "Satz.")
+    ablauf._weiter(lauf)
+    stand = lauf.stand()
+    assert (stand["halt"], stand["aussagen_versuche"], stand["konzept_versuche"]) == (None, 0, 2)
+    aussagen_abgeben(lauf, liste_text())
+    lauf.halten("versuche", "Satz.")
+    ablauf._weiter(lauf)
+    assert lauf.stand()["konzept_versuche"] == 0
+
+
+def test_aussagenliste_in_eigener_sitzung_vor_dem_konzept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                         teile: BauteileAttrappe) -> None:
+    lauf, rollen = fachlauf(tmp_path, monkeypatch, halt_nach_konzept=True), Rollen()
+    assert los(lauf, teile, rollen) == HALT_KONZEPT
+    assert [rolle for rolle, _ in rollen.sitzungen] == ["regie", "regie"]
+    assert [zeile["schritt"] for zeile in protokoll(lauf, "schritt")] == ["aussagen", "konzept"]
+
+
+def test_nur_luecken_beginnt_kein_konzept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                         teile: BauteileAttrappe) -> None:
+    lauf, sitzungen = fachlauf(tmp_path, monkeypatch, halt_nach_konzept=True), []
+
+    def nur_luecken(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+        sitzungen.append(rolle)
+        with pytest.raises(Abgelehnt):
+            aussagen_abgeben(lauf, {"lernziele": ["Ablauf kennen"], "aussagen": [LUECKE]})
+        return Sitzung(3, "", None)
+
+    for _ in range(2):                                          # ohne bessere Quellen haelt er wieder genauso
+        assert los(lauf, teile, nur_luecken) == HALT
+        assert lauf.stand()["halt"]["grund"] == "quellen" and lauf.stand()["konzept"] is None
+        ablauf._weiter(lauf)
+    assert sitzungen == ["regie", "regie"]
+    assert los(lauf, teile, Rollen()) == HALT_KONZEPT
+
+
+def test_stand_nennt_die_luecken_nur_an_diesem_halt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                    teile: BauteileAttrappe,
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    boese = LUECKE | {"aussage": "Zur\u202e Nacht\nfehlt \u2028alles."}
+    with pytest.raises(Abgelehnt):
+        aussagen_abgeben(lauf, {"lernziele": ["Ablauf kennen"], "aussagen": [LUECKE, boese]})
+    assert befehl(teile, "stand", lauf.kennung) == 0
+    zeilen = capsys.readouterr().out.splitlines()
+    ab = zeilen.index(f"Angehalten: {lauf.stand()['halt']['satz']}")
+    assert zeilen[ab + 1:ab + 3] == [f"Lücke: {LUECKE['aussage']}", "Lücke: ZurU+202E Nacht fehlt alles."]
+    ablauf._weiter(lauf)
+    lauf.halten("sitzung", "Die Sitzung brach ab.")
+    assert befehl(teile, "stand", lauf.kennung) == 0
+    assert "Lücke: " not in capsys.readouterr().out
 
 
 def test_starten_verweist_bei_halt_auf_fortsetzen(lauf: Lauf, teile: BauteileAttrappe,
@@ -800,6 +874,72 @@ def test_deckel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: Bauteile
     assert f"fortsetzen {voll.kennung} --deckel-plus" in halt["satz"]
     ablauf._weiter(voll)                                        # fortsetzen setzt den Deckel nicht zurueck
     assert los(voll, teile, rollen) == HALT and rollen.sitzungen == []
+
+
+def test_liste_hat_ihr_eigenes_konto(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> None:
+    lauf, rollen, konten = fachlauf(tmp_path, monkeypatch, halt_nach_konzept=True), Rollen(aufrufe=4), []
+
+    def spielen(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+        konten.append(lauf.stand()["sitzung_konto"])            # steht schon da, bevor die Sitzung beginnt
+        return rollen(lauf, rolle, max_turns)
+
+    assert los(lauf, teile, spielen) == HALT_KONZEPT
+    assert rollen.sitzungen == [("regie", 12), ("regie", 166)] and DECKEL_AUSSAGEN == 12
+    assert konten == ["aussagen", "regie"]
+    assert lauf.stand()["aufrufe"] == {"regie": 4, "pruefer": 0, "aussagen": 4}
+
+
+def test_deckel_der_liste_und_plus_nur_fuer_sie(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                teile: BauteileAttrappe) -> None:
+    lauf, rechte = fachlauf(tmp_path, monkeypatch, halt_nach_konzept=True), []
+
+    def abgelehnt(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+        rechte.append((rolle, max_turns))
+        with pytest.raises(Abgelehnt):
+            aussagen_abgeben(lauf, liste_text(lernziele=[]))
+        return Sitzung(6, "", None)
+
+    assert los(lauf, teile, abgelehnt) == HALT
+    halt = lauf.stand()["halt"]
+    assert rechte == [("regie", 12), ("regie", 6)] and halt["grund"] == "deckel"
+    assert halt["satz"].startswith("Der Deckel für die Aussagenliste ist erreicht.")
+    assert f"fortsetzen {lauf.kennung} --deckel-plus" in halt["satz"]
+    assert lauf.stand()["aufrufe"] == {"regie": 0, "pruefer": 0, "aussagen": 12}
+
+    ablauf._weiter(lauf)                                        # ohne --deckel-plus bleibt es dabei
+    assert los(lauf, teile, abgelehnt) == HALT and len(rechte) == 2
+    ablauf._weiter(lauf, 5)
+    assert lauf.stand()["deckel_bis"] == {"aussagen": 17}
+    assert [(z["rolle"], z["plus"]) for z in protokoll(lauf, "deckel_plus")] == [("aussagen", 5)]
+    rollen = Rollen()
+    assert los(lauf, teile, rollen) == HALT_KONZEPT
+    assert rollen.sitzungen == [("regie", 5), ("regie", 166)]
+
+
+def test_am_deckel_der_regie_bleibt_das_konto_der_liste(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                        teile: BauteileAttrappe) -> None:
+    lauf, rollen = fachlauf(tmp_path, monkeypatch, halt_nach_konzept=True), Rollen()
+    lauf.aendern(lambda stand: stand["aufrufe"].update(regie=166))
+    assert los(lauf, teile, rollen) == HALT
+    halt = lauf.stand()["halt"]
+    assert rollen.sitzungen == [("regie", 12)] and halt["grund"] == "deckel"
+    assert halt["satz"].startswith("Der Deckel dieses Laufs ist erreicht.")
+    ablauf._weiter(lauf, 5)
+    assert lauf.stand()["deckel_bis"] == {"regie": 171}
+    assert lauf.stand()["aufrufe"] == {"regie": 166, "pruefer": 0, "aussagen": 3}
+
+
+def test_ohne_kennzeichen_kein_konto_im_stand(lauf: Lauf, teile: BauteileAttrappe) -> None:
+    rollen, vorher, beginn = Rollen(), lauf.stand(), []
+
+    def spielen(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+        beginn.append(lauf.stand())
+        return rollen(lauf, rolle, max_turns)
+
+    assert los(lauf, teile, spielen) == FERTIG
+    assert beginn[0] == vorher | {"trocken": False}
+    assert not any("sitzung_konto" in stand for stand in (*beginn, lauf.stand()))
+    assert lauf.stand()["aufrufe"] == {"regie": 3, "pruefer": 3}
 
 
 def test_ohne_fortschritt_haelt(lauf: Lauf, teile: BauteileAttrappe) -> None:
@@ -1240,6 +1380,80 @@ def test_deckel_plus_zaehlt_ab_dem_verbrauch(tmp_path: Path, monkeypatch: pytest
     assert rollen.sitzungen == [("regie", 5), ("pruefer", 20)] and lauf.stand()["deckel_bis"] == {"regie": 205}
 
 
+def test_hermes_bekommt_den_deckel_der_liste(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                             teile: BauteileAttrappe) -> None:
+    """Der Rest der Liste steht im Aufruf und im Heim der Sitzung, die naechste hat wieder den der Regie."""
+    lauf, rollen = fachlauf(tmp_path, monkeypatch, halt_nach_konzept=True), Rollen()
+    lauf.aendern(lambda stand: stand["aufrufe"].update(aussagen=3))
+
+    def antwort(rolle: str) -> str:
+        rollen(lauf, rolle, 0)
+        hermes.buchen("video-regie", 5)
+        return "Ende."
+
+    hermes = FalscherHermes(tmp_path, antwort)
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet) == 0
+    assert [(args[-2:], config["agent"]["max_turns"]) for args, config in hermes.chats] == [
+        (["--max-turns", "9"], 9), (["--max-turns", "166"], 166)]
+    assert lauf.stand()["aufrufe"] == {"regie": 5, "pruefer": 0, "aussagen": 8}
+
+
+def test_unlesbare_zaehlung_fuellt_nur_das_konto_der_liste(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           teile: BauteileAttrappe) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+
+    def antwort(rolle: str) -> str:
+        aussagen_abgeben(lauf, liste_text())                    # der Schritt ist danach schon das Konzept
+        hermes.stand.write_text("kaputt", encoding="utf-8")
+        return "Ende."
+
+    hermes = FalscherHermes(tmp_path, antwort)
+    assert befehl(teile, "starten", lauf.kennung, *echte_angaben(tmp_path), starten=hermes, abrufen=antwortet) == 1
+    assert lauf.stand()["aufrufe"] == {"regie": 0, "pruefer": 0, "aussagen": 12}
+
+
+@pytest.mark.parametrize(("konto", "gebucht"), [
+    ({"sitzung_konto": "aussagen"}, {"regie": 0, "pruefer": 0, "aussagen": 5}),
+    ({}, {"regie": 5, "pruefer": 0})])                          # ein Stand von vor dem eigenen Konto
+def test_abgestuerzte_sitzung_bucht_auf_das_konto_mit_dem_sie_begann(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, konto: dict[str, str], gebucht: dict[str, int]) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    offen = {"rolle": "regie", "vorher": 5, "datum": "2026-01-01", "max_turns": 12, "heim": "h", "pid": None,
+             "gestartet": None}
+    lauf.aendern(lambda stand: stand.update(sitzung_offen=offen, **konto))
+    aussagen_abgeben(lauf, liste_text())                        # angenommen, dann starb das Programm
+
+    def tagesstand(**_: Any) -> dict[str, Any]:
+        return {"datum": "2026-01-01", "agenten": [{"agent": "video-regie", "heute": 10}]}
+
+    ablauf._nachzaehlen(lauf, sitzung.HermesSitzung({}, None, "py.exe", None, tagesstand))
+    assert lauf.stand()["aufrufe"] == gebucht and "sitzung_offen" not in lauf.stand()
+    assert [(zeile["rolle"], zeile["aufrufe"]) for zeile in protokoll(lauf, "sitzung_nachgezaehlt")] == [
+        (konto.get("sitzung_konto", "regie"), 5)]
+
+
+def test_abgestuerzter_pruefer_bucht_nicht_auf_die_aussagenliste(tmp_path: Path,
+                                                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    aussagen_abgeben(lauf, liste_text())
+    bis_pruefung(lauf).aendern(lambda stand: stand.update(sitzung_konto="aussagen"))        # von der ersten Sitzung
+
+    def sterben(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+        lauf.aendern(lambda stand: stand.update(sitzung_offen={
+            "rolle": rolle, "vorher": 5, "datum": "2026-01-01", "max_turns": max_turns, "heim": "h", "pid": None,
+            "gestartet": None}))
+        raise SystemExit
+
+    with pytest.raises(SystemExit):
+        ablauf._sitzung(lauf, "pruefer", sterben, trockenlauf=False)
+
+    def tagesstand(**_: Any) -> dict[str, Any]:
+        return {"datum": "2026-01-01", "agenten": [{"agent": "video-pruefer", "heute": 9}]}
+
+    ablauf._nachzaehlen(lauf, sitzung.HermesSitzung({}, None, "py.exe", None, tagesstand))
+    assert lauf.stand()["aufrufe"] == {"regie": 0, "pruefer": 4} and "sitzung_offen" not in lauf.stand()
+
+
 @pytest.mark.parametrize("wert", ["0", "51", "viel"])
 def test_deckel_plus_hat_grenzen(lauf: Lauf, teile: BauteileAttrappe, wert: str) -> None:
     assert befehl(teile, "fortsetzen", lauf.kennung, "--trocken", "--deckel-plus", wert) == 2
@@ -1503,6 +1717,32 @@ def test_bericht_nennt_alles(lauf: Lauf, teile: BauteileAttrappe, ablage: Path) 
 
     (lauf.ordner / "bericht.md").unlink()                       # nach einem Absturz am Ende holt es ein Start nach
     assert los(lauf, teile) == FERTIG and bericht(lauf)[0] == text
+    assert "\n- Aufrufe: Regie 6, Prüfer 6\n- Schreiben: " in text
+
+
+def test_ganzer_lauf_mit_fachquellen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> None:
+    """Liste, Konzept, Szenen mit Belegen nach Nummer, eine Nachbesserung: am Ende steht das Video."""
+    lauf, rollen = fachlauf(tmp_path, monkeypatch), Rollen([{2: "Bitte klarer."}])
+    assert los(lauf, teile, rollen) == FERTIG, lauf.stand()["halt"]
+    assert [rolle for rolle, _ in rollen.sitzungen] == ["regie", "regie", "pruefer", "regie", "pruefer"]
+    stand = lauf.stand()
+    assert stand["aufrufe"] == {"regie": 6, "pruefer": 6, "aussagen": 3}
+    beleg = {"aussage": "Der Betrieb plant 12 Schichten je Woche.", "quelle": QUELLE_2, "nr": 2}
+    assert [szene["text"]["belege"] for szene in stand["szenen"]] == [
+        [beleg] if szene["nr"] % 3 == 2 else [] for szene in stand["szenen"]]
+    text, daten = bericht(lauf)
+    assert "\n- Aufrufe: Regie 6, Prüfer 6, Aussagenliste 3\n" in text and "\n- Aussagenliste: " in text
+    assert daten["aufrufe"] == stand["aufrufe"] and "Muster Prüfer" not in text
+
+
+def test_bericht_nennt_die_aussagenliste(lauf: Lauf, teile: BauteileAttrappe) -> None:
+    assert los(lauf, teile) == FERTIG
+    lauf.aendern(lambda stand: stand["aufrufe"].update(aussagen=4))
+    lauf.protokoll("schritt", schritt="aussagen", dauer_s=61.0)
+    bericht_modul.schreiben(lauf)
+    text, daten = bericht(lauf)
+    assert "\n- Aufrufe: Regie 3, Prüfer 3, Aussagenliste 4\n" in text and "\n- Aussagenliste: 1:01 Minuten\n" in text
+    assert daten["aufrufe"] == {"regie": 3, "pruefer": 3, "aussagen": 4}
 
 
 @pytest.mark.usefixtures("im_prozess")
@@ -1597,6 +1837,37 @@ def test_neu_mit_mischung_und_obergrenze(lauf: Lauf, teile: BauteileAttrappe,
     assert set(lauf.ordner.parent.iterdir()) == vorher
 
 
+def test_neu_mit_fachquellen(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                             capsys: pytest.CaptureFixture[str]) -> None:
+    def angelegt(*argumente: str) -> tuple[tuple[str, ...], str]:
+        vorher = set(lauf.ordner.parent.iterdir())
+        assert neu(teile, "--mandant", "firma-a", *AUFTRAG, *argumente) == 0
+        (ordner,) = set(lauf.ordner.parent.iterdir()) - vorher
+        return Lauf.laden(ordner).daten.fachquellen, capsys.readouterr().out.replace(ordner.name, "X")
+
+    ohne, ausgabe = angelegt()
+    assert ohne == () and ausgabe.splitlines() == [
+        "Angelegt: X", f"Ordner: {lauf.ordner.parent / 'X'}",
+        f"Kosten: höchstens {deckel('regie', 15)} Aufrufe der Regie und {deckel('pruefer', 15)} des Prüfers.",
+        "Bilder und Clips: Obergrenze 0 Credits für dieses Video. Es wird nichts Bezahltes bestellt.",
+        "Es läuft noch nichts. Weiter mit: starten X"]
+    mit, ausgabe_mit = angelegt("--fachquelle", QUELLE_2, "--fachquelle", QUELLE_1)
+    assert mit == (QUELLE_2, QUELLE_1)
+    zeilen = ausgabe.splitlines()
+    assert ausgabe_mit.splitlines() == [*zeilen[:3], "Dazu höchstens 12 Aufrufe für die Aussagenliste.", *zeilen[3:]]
+    assert angelegt()[0] == ()                          # die Vorgabe des Schalters sammelt nichts an
+
+    plan = tmp_path / "plan.html"
+    plan.write_text("", encoding="utf-8")
+    vorher = set(lauf.ordner.parent.iterdir())
+    for argumente, wort in ((["--mandant", "firma-a", "--konzept-pfad", str(plan)], "fertigen Konzept"),
+                            (["--mandant", "allgemein", *AUFTRAG], "allgemein"),
+                            (["--mandant", "firma-a", *AUFTRAG, "--fachquelle", QUELLE_1], "doppelt")):
+        assert neu(teile, *argumente, "--fachquelle", QUELLE_1) == 1
+        assert wort in capsys.readouterr().out
+    assert set(lauf.ordner.parent.iterdir()) == vorher
+
+
 def test_neu_lehnt_unpassendes_konzept_sofort_ab(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
                                                  capsys: pytest.CaptureFixture[str]) -> None:
     plan = tmp_path / "plan.html"
@@ -1618,10 +1889,18 @@ def test_stand_ohne_texte_des_modells(lauf: Lauf, teile: BauteileAttrappe, capsy
     assert befehl(teile, "stand", lauf.kennung) == 0
     ausgabe = capsys.readouterr().out
     assert lauf.stand()["halt"]["satz"] in ausgabe and "Eine Übergabe, die hält" in ausgabe
-    assert "Szene 1: Text ja, gebaut nein" in ausgabe and "Regie 3" in ausgabe
+    assert "Szene 1: Text ja, gebaut nein" in ausgabe and ausgabe.endswith("\nAufrufe: Regie 3, Prüfer 0\n")
     assert "Und so so" not in ausgabe and "feste Punkte" not in ausgabe
     assert befehl(teile, "stand", "20260101-0000-abcd") == 1
     assert capsys.readouterr().out.strip() == "Diesen Lauf gibt es nicht."
+
+
+def test_stand_nennt_die_aussagenliste(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe,
+                                       capsys: pytest.CaptureFixture[str]) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch, halt_nach_konzept=True)
+    assert los(lauf, teile, Rollen(aufrufe=4)) == HALT_KONZEPT
+    assert befehl(teile, "stand", lauf.kennung) == 0
+    assert capsys.readouterr().out.endswith("\nAufrufe: Regie 4, Prüfer 0, Aussagenliste 4\n")
 
 
 def test_urteil_kommt_ins_werkbuch(lauf: Lauf, teile: BauteileAttrappe, ablage: Path,

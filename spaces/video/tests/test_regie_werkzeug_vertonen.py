@@ -19,10 +19,12 @@ from spaces.video.regie.werkzeuge.ablauf import fahren, main
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
 from spaces.video.regie.werkzeuge.lauf import FERTIG, Lauf
 from spaces.video.regie.werkzeuge.sitzung import Sitzung
-from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
-from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorgaben
-from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, konzept_text, lauf_anlegen,
-                                                     mit_mischung, szene_text, umgebung_leeren)
+from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, aussagen_abgeben, konzept_abgeben, szenen_abgeben
+from spaces.video.regie.werkzeuge.vorgaben import QUELLEN_GEAENDERT, Bausteine, vorgaben
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, QUELLE_2, QUELLTEXTE, BauteileAttrappe, befund_text,
+                                                     belege_aus_liste, fachlauf, konzept_text, lauf_anlegen, liste_text,
+                                                     mit_mischung, quelle_eintragen, quelle_schreiben, szene_text,
+                                                     umgebung_leeren)
 
 
 @pytest.fixture(autouse=True)
@@ -52,6 +54,9 @@ def rollen(lauf: Lauf, rolle: str, _: int) -> Sitzung:
     if rolle == "pruefer":
         befund_abgeben(lauf, befund_text(lauf, {} if lauf.stand()["befunde"] else {2: "Bitte kürzer."}))
         return Sitzung(1, "", None)
+    if lauf.schritt() == "aussagen":
+        aussagen_abgeben(lauf, liste_text())
+        return Sitzung(1, "", None)
     if lauf.schritt() == "konzept":
         konzept = konzept_text()
         szenen = konzept["stufen"][0]["szenen"]
@@ -59,8 +64,8 @@ def rollen(lauf: Lauf, rolle: str, _: int) -> Sitzung:
         konzept_abgeben(lauf, konzept)
     while lauf.schritt() == "szenen":
         offen = [szene["nr"] for szene in lauf.stand()["szenen"] if szene["text"] is None]
-        szenen_abgeben(lauf, [mit_mischung(szene_text(nr)) if lauf.daten.mischung else szene_text(nr)
-                              for nr in offen[:SZENEN_JE_ABGABE]])
+        szenen_abgeben(lauf, [mit_mischung(szene_text(nr)) if lauf.daten.mischung
+                              else belege_aus_liste(lauf, szene_text(nr)) for nr in offen[:SZENEN_JE_ABGABE]])
     return Sitzung(1, "", None)
 
 
@@ -398,3 +403,58 @@ def test_protokoll_nennt_die_herkunft(stumm: Lauf, teile: BauteileAttrappe) -> N
     zeilen = (vertont(teile, stumm).ordner / "protokoll.jsonl").read_text(encoding="utf-8").splitlines()
     (eintrag,) = [zeile for zeile in map(json.loads, zeilen) if zeile["art"] == "vertont"]
     assert (eintrag["von"], eintrag["schilder"]) == (stumm.kennung, {})
+
+
+# --- Fachquellen -----------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def belegt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> Lauf:
+    """Ein fertiger stummer Lauf mit Fachquellen."""
+    lauf = fachlauf(tmp_path, monkeypatch)
+    assert fahren(lauf, rollen, bausteine(), teile.bauteile()) == FERTIG
+    teile.aufrufe.clear()
+    return lauf
+
+
+def test_vertonung_behaelt_liste_quellen_und_blatt(belegt: Lauf, teile: BauteileAttrappe,
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    vorher, alt = dateien(belegt), belegt.stand()
+    neu = vertont(teile, belegt)
+    assert neu.schritt() == "bauen" and neu.stand()["aussagen"] == alt["aussagen"]
+    assert neu.daten.fachquellen == belegt.daten.fachquellen
+    assert vorgaben(neu)["fachquellen"] == vorgaben(belegt)["fachquellen"]
+    assert not (neu.ordner / "quellenblatt.md").exists()                # das alte Blatt wird nicht kopiert
+
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0, capsys.readouterr().out
+    assert neu.stand()["aufrufe"] == {"regie": 0, "pruefer": 0}         # keine Sitzung
+    blatt = (neu.ordner / "quellenblatt.md").read_text(encoding="utf-8")
+    assert neu.kennung in blatt and belegt.kennung not in blatt
+    assert blatt.replace(neu.kennung, belegt.kennung) == vorher["quellenblatt.md"].decode("utf-8")
+    assert dateien(belegt) == vorher
+
+
+def test_neues_schild_steht_im_blatt_der_vertonung(belegt: Lauf, teile: BauteileAttrappe) -> None:
+    neu = vertont(teile, belegt, "--schild", "1", "Kurz gesagt")
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
+    assert "| Schild | Kurz gesagt |  |" in (neu.ordner / "quellenblatt.md").read_text(encoding="utf-8")
+
+
+def test_geaenderte_quelle_haelt_die_vertonung_vor_dem_sprechen(belegt: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                                                capsys: pytest.CaptureFixture[str]) -> None:
+    """Auch neu geprueft und eingetragen: Die Liste gilt nur fuer die Fassung, aus der sie entstand."""
+    neu = vertont(teile, belegt)
+    quelle_schreiben(tmp_path, QUELLE_2, QUELLTEXTE[QUELLE_2] + "Nachtrag.\n")
+    quelle_eintragen(QUELLE_2)
+    capsys.readouterr()
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 1
+    assert QUELLEN_GEAENDERT in capsys.readouterr().out and teile.aufrufe == []
+    assert not (neu.ordner / "quellenblatt.md").exists()
+
+
+def test_ohne_kennzeichen_keine_liste_und_kein_blatt(stumm: Lauf, teile: BauteileAttrappe) -> None:
+    neu = vertont(teile, stumm)
+    assert set(neu.stand()) == set(stumm.stand()) - {"unlesbar", "befund_versuche"} | {"vertont_von"}
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
+    assert "aussagen" not in neu.stand() and "fachquellen" not in vorgaben(neu)
+    assert not (neu.ordner / "quellenblatt.md").exists()

@@ -4,8 +4,8 @@ Der Ort kommt nur aus der Umgebungsvariable ``VIDEO_REGIE_ARBEIT``; es gibt kein
 ein Ordner direkt darunter, sein Name ist die Kennung (``JJJJMMTT-HHMM-<4 hex>``). Darin:
 
 - ``lauf.json``: der Auftrag, genau die Felder von ``Auftragsdaten``. Schreibt der Betreiber (``Lauf.anlegen``), danach
-  aendert ihn kein Programm. Die Marke, ``auch_entwurf``, ``stimme``, ``bildweg``, ``mischung`` und ``credits`` stehen
-  nur hier.
+  aendert ihn kein Programm. Die Marke, ``auch_entwurf``, ``stimme``, ``bildweg``, ``mischung``, ``credits`` und
+  ``fachquellen`` stehen nur hier.
 - ``stand.json``: wie weit der Lauf ist (Felder siehe unten). Gelesen mit ``stand()``, geaendert nur mit
   ``aendern(fn)``.
 - ``protokoll.jsonl``: eine Zeile je Ereignis, nur angehaengt.
@@ -23,7 +23,7 @@ Felder des Stands, von Anfang an da (``_leerer_stand``):
 - ``szenen``: je Szene ``nr``, ``stufe``, ``kurz``, ``bildart``, ``runde`` (1 nach einer Rueckgabe), ``versuche``,
   ``text``, ``bisher`` und ``wunsch`` (beim Nachbessern), ``clip``, ``bilder_gezeigt``.
 - ``befunde``: einer je Runde; ``bilder_pruefer``: Nummern der Szenen, deren Bilder der Pruefer in dieser Sitzung sah.
-- ``aufrufe``: verbrauchte Aufrufe je Rolle; ``video``: Datei, Dauer und ``probe`` des fertigen Videos.
+- ``aufrufe``: verbrauchte Aufrufe je Konto, jede Rolle hat eins; ``video``: Datei, Dauer, ``probe`` des Videos.
 
 Felder, die erst im Lauf dazukommen:
 
@@ -34,7 +34,11 @@ Felder, die erst im Lauf dazukommen:
   ``max_turns``, ``heim``, ``pid`` und ``gestartet``. Steht es nach einem Absturz noch da, sind ihre Aufrufe noch nicht
   gezaehlt.
 - ``vertont_von``: in einer Vertonung die Kennung des stummen Laufs.
-- ``deckel_bis``: je Rolle die Grenze der Aufrufe, die der Betreiber mit ``--deckel-plus`` gehoben hat.
+- ``deckel_bis``: je Konto die Grenze der Aufrufe, die der Betreiber mit ``--deckel-plus`` gehoben hat.
+- Nur in einem Lauf mit Fachquellen: ``aussagen``, die angenommene Aussagenliste (``aussagen.pruefen``);
+  ``aussagen_versuche`` (Ablehnungen); ``aussagen_nur_luecken``, eine Liste ohne belegte Aussage, nur zum Nachlesen;
+  ``sitzung_konto``, das Konto der letzten Sitzung, vor ihrem Start festgelegt: ``aussagen`` oder ihre Rolle. Das Konto
+  ``aussagen`` steht ab der ersten Buchung in ``aufrufe``.
 """
 
 from __future__ import annotations
@@ -55,7 +59,8 @@ from datetime import datetime
 from pathlib import Path, PurePath
 from typing import Any, TypeVar
 
-from spaces.video.regie.skills.grenzen import MANDANT, NAME, ROLLE
+from spaces.video.regie.skills.fachquelle import name_gueltig
+from spaces.video.regie.skills.grenzen import ALLGEMEIN, MANDANT, NAME, ROLLE
 
 if sys.platform == "win32":
     import msvcrt
@@ -72,6 +77,7 @@ STAND_VERSION = 1
 VERTONT_VON = "vertont_von"         # Feld im Stand: die Kennung des stummen Laufs
 
 # Schritte eines Laufs, in dieser Reihenfolge (``Lauf.schritt``)
+AUSSAGEN = "aussagen"               # nur mit Fachquellen
 KONZEPT = "konzept"
 HALT_KONZEPT = "halt_konzept"
 GLIEDERUNG = "gliederung"
@@ -84,12 +90,15 @@ FERTIG = "fertig"
 STIMMEN = ("stumm", "setup")
 BILDWEGE = ("kein", "mcp")
 DECKEL = {"regie": (16, 10), "pruefer": (4, 2)}     # Aufrufe je Lauf: fest und je Szene
+# Aufrufe je Lauf fuer die Aussagenliste, auf einem eigenen Konto. Keine Rolle, darum nicht in ``DECKEL``
+DECKEL_AUSSAGEN = 12
 THEMA_MIN, THEMA_MAX = 3, 300
 ZIELGRUPPE_MAX = 300
 BESCHREIBUNG_MAX = 8000
 FIRMA_MAX = 80
 MINUTEN_MIN, MINUTEN_MAX = 3, 5
 CREDITS_MAX = 100
+FACHQUELLEN_MAX = 10
 
 TAKT_S = 0.05
 # So lange gilt ein verweigerter Zugriff als kurze Ueberschneidung (nur Windows kennt sie). Der Rechner ist oft
@@ -157,7 +166,8 @@ def _einzeilig(text: str) -> bool:
 class Auftragsdaten:
     """Was der Betreiber bestellt: entweder ein fertiges Konzept (``konzept_pfad``) oder Thema, Zielgruppe und
     Minuten. ``mischung``: Szenen tragen Einschuebe; ``credits`` ist die Obergrenze fuer deren bezahlte Bilder und
-    Clips. Ungueltige Angaben sind schon beim Erzeugen ein ``LaufFehler``."""
+    Clips. ``fachquellen``: Namen der Dateien im Markenordner, aus denen allein das Video entsteht; nicht leer heisst
+    gekennzeichnet. Ungueltige Angaben sind schon beim Erzeugen ein ``LaufFehler``."""
 
     mandant: str
     thema: str = ""
@@ -175,6 +185,7 @@ class Auftragsdaten:
     halt_nach_konzept: bool = False
     mischung: bool = False
     credits: int = 0
+    fachquellen: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _fordern(_passt(MANDANT, self.mandant), "Die Marke des Laufs ist keine gültige Kennung.")
@@ -203,6 +214,25 @@ class Auftragsdaten:
         _fordern(type(self.credits) is int and 0 <= self.credits <= CREDITS_MAX,
                  f"Die Obergrenze der Credits ist eine ganze Zahl von 0 bis {CREDITS_MAX}.")
         _fordern(self.mischung or self.credits == 0, "Credits gibt es nur mit Bildern und Clips, nicht nur mit Folien.")
+        self._fachquellen_pruefen()
+
+    def _fachquellen_pruefen(self) -> None:
+        """Nur Form und Zahl; ob es die Dateien gibt und ob sie geprueft sind, sagt erst ``vorbereiten``."""
+        _fordern(isinstance(self.fachquellen, (list, tuple)), "Die Fachquellen müssen eine Liste sein.")
+        namen = tuple(self.fachquellen)
+        object.__setattr__(self, "fachquellen", namen)      # aus JSON und vom Befehl kommt eine Liste
+        if not namen:
+            return
+        _fordern(self.mandant != ALLGEMEIN,
+                 f"Fachquellen gehören zu einer Marke, mit {ALLGEMEIN} gibt es keine.")
+        _fordern(self.konzept_pfad is None,
+                 "Fachquellen gehen nicht mit einem fertigen Konzept, es wäre eine zweite, ungeprüfte Quelle.")
+        _fordern(len(namen) <= FACHQUELLEN_MAX,
+                 f"Der Auftrag nennt {len(namen)} Fachquellen, erlaubt sind höchstens {FACHQUELLEN_MAX}.")
+        for nr, name in enumerate(namen, 1):
+            _fordern(name_gueltig(name), f"Die Fachquelle Nr. {nr} im Auftrag hat keinen gültigen Namen, erwartet "
+                                         "wird Fachquellen/<datei>.md oder .txt.")
+            _fordern(name not in namen[:nr - 1], f"Die Fachquelle {name} steht doppelt im Auftrag.")
 
     def _auftrag_pruefen(self) -> None:
         _fordern(len(self.thema.strip()) >= THEMA_MIN and len(self.thema) <= THEMA_MAX,
@@ -456,6 +486,8 @@ class Lauf:
         """Was als Naechstes dran ist; der erste Treffer gilt. Ein Halt aendert daran nichts, er steht im Stand."""
         stand = self.stand()
         szenen = stand["szenen"]
+        if self.daten.fachquellen and stand.get("aussagen") is None:
+            return AUSSAGEN
         if stand["konzept"] is None:
             return KONZEPT
         if self.daten.halt_nach_konzept and self.daten.konzept_pfad is None and not stand["konzept_frei"]:

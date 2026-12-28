@@ -55,9 +55,10 @@ README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
 # Obergrenze der README. Sie traegt nur, was die Anbindung wissen muss; eigene Saetze brauchen die Bildpruefung fuer
 # jeden Skill (Ersatzwerte, Render der Marke allein, die Ausnahme fuer ein leeres Stilblatt), "freigegeben heisst
 # nicht nutzbar", die Liste aus dem Register, der Fehler in Stufe 3 und Transkript und Messung aus dem Katalog. Dazu
-# kommt, was der Betreiber fuer einen Lauf der Regie, fuer das Vertonen, fuer die Mischung samt ihren Kosten und fuer
-# eine Person als Figur wissen muss.
-ZEILEN_MAX = 397
+# kommt, was der Betreiber fuer einen Lauf der Regie, fuer das Vertonen, fuer die Mischung samt ihren Kosten, fuer
+# eine Person als Figur und fuer ein Video nur aus Fachquellen wissen muss (Eintrag, Grenzen, was nur die Fachperson
+# prueft).
+ZEILEN_MAX = 425
 _PAKETE = ("spaces.video.regie.skills", "spaces.video.regie.katalog", "spaces.video.regie.werkzeuge")
 SCHEMA_ORDNER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "schema"
 
@@ -496,7 +497,8 @@ def test_readme_nennt_die_schnittstelle():
                  "probe_folien", "freigaben.json", "freigabe_befehl", "freigabe_stand", "ist_probe",
                  "ersatzwerte_wirken", "VIDEO_REGIE_ARBEIT", "--trocken", "--halt-nach-konzept", "--deckel-plus",
                  "--stimme setup", "--mit-kosten", "--bildweg", "--credits", "--nur-folien", "FASTEMBED_CACHE_PATH",
-                 "video-regie", "video-pruefer"):
+                 "video-regie", "video-pruefer", "quellen_befehl", "--fachquelle", "fachquellen.json",
+                 "quellenblatt.md"):
         assert wort in text, wort
 
 

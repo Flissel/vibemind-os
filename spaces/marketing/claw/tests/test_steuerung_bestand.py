@@ -2,6 +2,9 @@
 Prompts und HTML der Szene byte-gleich zu ad4bcb33. steuerung_bestand_golden.json haelt je Fall SHA-256, bei Texten
 fuer das Modell dazu den vollen Text (damit eine Abweichung lesbar ist), bei HTML nur die Pruefsumme.
 
+Seit dem 28.12.2026 steht das Material der Prompts im Zaun (`video_texte._material_text`). Die Golden-Datei haelt
+weiter den Stand davor: Die Prompt-Faelle muessen ihr ausserhalb des Materialblocks Zeichen fuer Zeichen gleichen.
+
 Die Faelle haengen nicht vom Rechner ab: `texte` leert jede Variable WERKBANK_* und zeigt die Ablage der Stilprofile
 und die Firmenordner auf leere Testordner. Zeilenenden spielen keine Rolle: Vorlagen und Golden werden als Text
 gelesen (\\r\\n wird dabei zu \\n).
@@ -33,6 +36,8 @@ FAELLE = ("brief", "brief_mit_stil", "gliederung_ohne_konzept", "gliederung_mit_
           "gliederung_konzept_wunsch", "szenen_ohne_konzept", "szenen_mit_konzept", "szenen_zurueckgegeben",
           "komposition_quer", "komposition_erklaer")
 NUR_SUMME = ("komposition_quer", "komposition_erklaer")
+UNVERAENDERT = ("brief", "brief_mit_stil", "komposition_quer", "komposition_erklaer")
+PROMPTS = tuple(name for name in FAELLE if name not in UNVERAENDERT)
 
 BRIEF = "Schreibe kurz und klar.\n\nJeder Satz hat genau eine Aussage."
 KONTEXT = Kontext([Dokument("Marke.md", "Die Muster GmbH spart Teams 30 % Zeit.", "marke"),
@@ -141,12 +146,21 @@ def test_golden_hat_genau_die_faelle(heute):
     assert tuple(heute) == FAELLE and tuple(_golden()) == FAELLE
 
 
-@pytest.mark.parametrize("name", FAELLE)
+@pytest.mark.parametrize("name", UNVERAENDERT)
 def test_ohne_steuerung_byte_gleich(heute, name):
     soll = _golden()[name]
     if name not in NUR_SUMME:
         assert heute[name] == soll["text"]              # zuerst der Text: pytest zeigt die Stelle
     assert _summe(heute[name]) == soll["sha256"]
+
+
+@pytest.mark.parametrize("name", PROMPTS)
+def test_maskierung_aendert_nur_den_materialblock(heute, name):
+    system, nutzer = heute[name]
+    alt_system, alt_nutzer = _golden()[name]["text"]
+    neu, alt = video_texte._material_text(KONTEXT), video_texte._dokumente_text(KONTEXT)
+    assert system == alt_system and nutzer.count(neu) == 1
+    assert nutzer.replace(neu, alt) == alt_nutzer
 
 
 def test_faelle_treffen_was_sie_pruefen(heute):

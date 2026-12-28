@@ -25,12 +25,15 @@ from spaces.marketing.workers import video_rendern
 from spaces.video.regie.werkzeuge import bauen, server
 from spaces.video.regie.werkzeuge.befund import FELDER, OHNE_SKILL, TREFFER
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, PROTOKOLL_DATEI, Lauf, LaufFehler
-from spaces.video.regie.werkzeuge.server import LAUF_VAR, ROLLE_VAR, Dienst, handle_message, werkzeuge
+from spaces.video.regie.werkzeuge.server import (LAUF_VAR, NUR_AUSSAGEN, ROLLE_VAR, Dienst, dienst_fuer,
+                                                 handle_message, werkzeuge)
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren
-from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, befund_text, bis_pruefung,
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, QUELLE_1, QUELLTEXTE, BauteileAttrappe, befund_text,
+                                                     belege_aus_liste, bis_pruefung, clips_setzen, fachlauf,
                                                      gliederung_text, konzept_text, lauf_anlegen, lauf_vorbereiten,
-                                                     mit_mischung, szene_fuer, szene_text, umgebung_leeren)
+                                                     liste_text, mit_mischung, szene_fuer, szene_text,
+                                                     umgebung_leeren)
 
 WURZEL = Path(__file__).resolve().parents[3]
 REGIE = ["auftrag_lesen", "konzept_abgeben", "gliederung_abgeben", "szenen_abgeben"]
@@ -121,7 +124,8 @@ def test_listen_je_rolle_und_bildweg(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 def alle_werkzeuge() -> list[dict]:
-    return werkzeuge("regie", "mcp") + werkzeuge("pruefer", "mcp")
+    liste = [w for w in werkzeuge("regie", "mcp", nur_aussagen=True) if w["name"] == "aussagen_abgeben"]
+    return werkzeuge("regie", "mcp") + liste + werkzeuge("pruefer", "mcp")
 
 
 def eigenschaften(schema: object, pfad: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], dict]]:
@@ -158,6 +162,7 @@ def test_schema_nennt_die_felder_der_abgaben() -> None:
     assert set(konzept_text()) == set(felder["konzept_abgeben"]["konzept"]["properties"])
     assert set(gliederung_text()) == set(felder["gliederung_abgeben"]["gliederung"]["properties"])
     assert set(mit_mischung(szene_text(1))) == set(felder["szenen_abgeben"]["szenen"]["items"]["properties"])
+    assert set(liste_text()) == set(felder["aussagen_abgeben"]["liste"]["properties"])
     assert set(FELDER) == set(felder["befund_abgeben"]["befund"]["properties"])
     assert felder["auftrag_lesen"] == felder["pruefstoff_lesen"] == {}
     assert felder["bild_ansehen"]["nr"]["type"] == "integer"
@@ -167,7 +172,7 @@ def test_jede_liste_nennt_ihre_eintraege() -> None:
     """Ohne ``items`` lehnen Modell-Schnittstellen das ganze Schema ab, und die Sitzung haette kein Werkzeug."""
     listen = {(w["name"], *weg): teil for w in alle_werkzeuge() for weg, teil in eigenschaften(w["inputSchema"])
               if teil["type"] == "array"}
-    assert len(listen) == 9
+    assert len(listen) == 11
     assert [weg for weg, teil in listen.items() if teil.get("items", {}).get("type") not in ("object", "string")] == []
 
 
@@ -198,6 +203,136 @@ def test_fremde_rolle_abgelehnt(lauf: Lauf, rolle: str, name: object) -> None:
 def test_aufruf_ohne_namen_ist_ein_satz(lauf: Lauf, params: object) -> None:
     antwort = handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}, dienst(lauf))
     assert antwort is not None and abgelehnt(antwort["result"])
+
+
+# --- Schritt der Aussagenliste ---------------------------------------------------------------------
+
+
+def test_im_schritt_der_aussagen_nur_zwei_werkzeuge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert NUR_AUSSAGEN == ("auftrag_lesen", "aussagen_abgeben")
+    for bildweg in ("kein", "mcp"):
+        assert [w["name"] for w in werkzeuge("regie", bildweg, nur_aussagen=True)] == list(NUR_AUSSAGEN)
+    lauf = fachlauf(tmp_path, monkeypatch)
+    d = dienst_fuer(lauf, "regie")
+    antwort = handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, d)
+    assert antwort is not None and antwort["result"]["tools"] == werkzeuge("regie", "kein", nur_aussagen=True)
+    assert dienst_fuer(lauf, "pruefer").nur_aussagen is False
+
+
+def test_die_sitzung_der_liste_schreibt_kein_konzept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Das Konzept schreibt eine frische Sitzung: Diese hier kennt den Volltext der Quellen."""
+    lauf = fachlauf(tmp_path, monkeypatch)
+    d = dienst_fuer(lauf, "regie")
+    for _ in range(2):
+        (satz,) = abgelehnt(rufen(d, "konzept_abgeben", {"konzept": konzept_text()}))
+        assert satz.endswith("Du hast: auftrag_lesen, aussagen_abgeben.")
+        if lauf.schritt() == "aussagen":
+            assert angenommen(rufen(d, "aussagen_abgeben", {"liste": json.dumps(liste_text())}))["angenommen"] is True
+    assert lauf.stand()["konzept"] is None
+
+    danach = dienst_fuer(lauf, "regie")
+    assert danach.nur_aussagen is False
+    assert "aussagen_abgeben" not in abgelehnt(rufen(danach, "aussagen_abgeben", {"liste": liste_text()}))[0]
+    angenommen(rufen(danach, "konzept_abgeben", {"konzept": konzept_text()}))
+
+
+def test_werkzeuge_nennen_nie_wer_geprueft_hat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    pruefsummen = [quelle["pruefsumme"] for quelle in vorgaben(lauf)["fachquellen"]]
+    d = dienst_fuer(lauf, "regie")
+    antworten = [rufen(d, "auftrag_lesen"), rufen(d, "aussagen_abgeben", {"liste": liste_text(lernziele=[])}),
+                 rufen(d, "aussagen_abgeben", {"liste": "kaputt"}),
+                 rufen(d, "aussagen_abgeben", {"liste": liste_text()}),
+                 rufen(dienst_fuer(lauf, "regie"), "auftrag_lesen")]
+    text = json.dumps(antworten, ensure_ascii=False)
+    assert all(wort not in text for wort in ("Muster Prüfer", "geprueft_von", *pruefsummen))
+
+
+def test_die_sitzung_der_liste_soll_nach_ihr_enden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Den Auftrag fuer das Konzept bekommt erst die naechste Sitzung."""
+    lauf = fachlauf(tmp_path, monkeypatch)
+    d = dienst_fuer(lauf, "regie")
+    assert angenommen(rufen(d, "auftrag_lesen"))["schritt"] == "aussagen"
+    angenommen(rufen(d, "aussagen_abgeben", {"liste": liste_text()}))
+    vorher = lauf.stand()
+    for _ in range(2):
+        assert abgelehnt(rufen(d, "auftrag_lesen")) == ["Die Aussagenliste ist angenommen. Beende deine Antwort."]
+    assert lauf.stand() == vorher
+    assert angenommen(rufen(dienst_fuer(lauf, "regie"), "auftrag_lesen"))["schritt"] == "konzept"
+    lauf.halten("deckel", "Der Deckel ist erreicht.")
+    assert "Der Lauf ist angehalten" in abgelehnt(rufen(d, "auftrag_lesen"))[0]
+
+
+def alle_texte(wert: object) -> str:
+    """Alles, was in einer Antwort an Text steht, ohne die Maskierung von JSON."""
+    if isinstance(wert, dict):
+        return "\n".join(f"{feld}\n{alle_texte(inhalt)}" for feld, inhalt in wert.items())
+    return "\n".join(map(alle_texte, wert)) if isinstance(wert, list) else str(wert)
+
+
+def test_nach_der_liste_sieht_kein_agent_mehr_den_quelltext(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ein ganzer Lauf ueber den Server, mit Ablehnungen: Keine Antwort an Regie oder Pruefer traegt Text der Quellen,
+    der nicht in der Liste steht, oder den Namen des Menschen, der sie geprueft hat."""
+    lauf = fachlauf(tmp_path, monkeypatch, bildweg="mcp")
+    geheim = ("Der Abstand beträgt 0,5 cm", "an jeder Kante", "liegt vor Beginn aus", "Muster Prüfer",
+              "Leitfaden Beispiel 2024", *QUELLTEXTE.values())
+    erste = dienst_fuer(lauf, "regie")
+    mit_quellen = alle_texte(inhalt(rufen(erste, "auftrag_lesen")))
+    assert geheim[0] in mit_quellen and QUELLTEXTE[QUELLE_1].strip() in mit_quellen     # sonst bewiese der Test nichts
+    angenommen(rufen(erste, "aussagen_abgeben", {"liste": liste_text()}))
+
+    antworten = [inhalt(rufen(erste, "auftrag_lesen"))]
+    regie, pruefer = dienst_fuer(lauf, "regie"), dienst(lauf, "pruefer", gemalt())
+
+    def ruft(d: Dienst, name: str, argumente: object = None, *, gilt: bool = True) -> dict:
+        ergebnis = rufen(d, name, argumente)
+        (angenommen if gilt else abgelehnt)(ergebnis)
+        antworten.append(inhalt(ergebnis))
+        return antworten[-1]
+
+    ruft(regie, "auftrag_lesen")
+    ruft(regie, "konzept_abgeben", {"konzept": konzept_text(hook="Nur 0,5 cm Abstand?")}, gilt=False)
+    ruft(regie, "konzept_abgeben", {"konzept": konzept_text()})
+    lauf.aendern(lambda stand: stand.update(gliederung=None, szenen=[]))
+    ruft(regie, "auftrag_lesen")
+    ruft(regie, "gliederung_abgeben", {"gliederung": gliederung_text(titel="Mit 0,5 cm")}, gilt=False)
+    ruft(regie, "gliederung_abgeben", {"gliederung": gliederung_text()})
+    ruft(regie, "auftrag_lesen")
+
+    def abgeben(*nummern: int) -> dict:
+        return ruft(regie, "szenen_abgeben",
+                    {"szenen": [belege_aus_liste(lauf, szene_text(nr)) for nr in nummern]})
+
+    falsch = szene_text(2, belege=[{"nr": 99, "aussage": "Der Abstand", "quelle": QUELLE_1}])
+    assert "2" in ruft(regie, "szenen_abgeben", {"szenen": [falsch]})["abgelehnt"]
+    assert abgeben(1, 2, 3, 4)["abgelehnt"] == abgeben(5, 6, 7, 8)["abgelehnt"] == {}
+    clips_setzen(lauf)
+    ruft(pruefer, "pruefstoff_lesen")
+    ruft(pruefer, "bild_ansehen", {"nr": 2})
+    ruft(pruefer, "befund_abgeben", {"befund": {}}, gilt=False)
+    ruft(pruefer, "befund_abgeben", {"befund": befund_text(lauf, {2: "Bitte klarer."})})
+    zweite = ruft(dienst_fuer(lauf, "regie"), "auftrag_lesen")
+    assert "Der Betrieb plant 12 Schichten je Woche." in zweite["szenen"][1]["bisher"]
+    abgeben(2)
+    clips_setzen(lauf)
+    ruft(pruefer, "pruefstoff_lesen")
+
+    text = alle_texte(antworten)
+    assert [wort for wort in geheim if wort.strip() in text] == []
+
+
+def test_dienst_aus_der_umgebung_kennt_den_schritt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    monkeypatch.setenv(LAUF_VAR, str(lauf.ordner))
+    monkeypatch.setenv(ROLLE_VAR, "regie")
+    assert server._dienst_aus_umgebung().nur_aussagen is True
+
+
+def test_ohne_kennzeichen_liest_der_start_keinen_stand(lauf: Lauf) -> None:
+    """Ein unlesbarer Stand meldet sich wie bisher erst beim Werkzeugaufruf, mit einem Satz."""
+    (lauf.ordner / "stand.json").write_text("kaputt", encoding="utf-8")
+    d = dienst_fuer(lauf, "regie")
+    assert d.nur_aussagen is False and "stand.json" in inhalt(rufen(d, "auftrag_lesen"))["angehalten"]
 
 
 # --- Eingaben --------------------------------------------------------------------------------------

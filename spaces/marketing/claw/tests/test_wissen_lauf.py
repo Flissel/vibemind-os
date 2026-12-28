@@ -255,3 +255,17 @@ def test_verknuepfter_firmenordner_schreibt_nichts(tmp_path):
     erg = wl.anwenden(str(w), str(firma), {}, [], "# H\n", JETZT)
     assert erg.abbruch and "Verknüpfung" in erg.abbruch and erg.handbuch_rel is None
     assert not list(echt.iterdir())
+
+
+@pytest.mark.parametrize("ordner", ["Fachquellen", "fachquellen", "FACHQUELLEN"])
+def test_fachquellen_sind_nie_kandidaten(baum, ordner):
+    """Der Lauf duerfte Kandidaten ersetzen; eine gepruefte Quelle darf er weder lesen noch aendern."""
+    w, firma = baum
+    _datei(firma / ordner / "leitfaden.md", "VibeMind nennt diese Quelle in Türkis.")
+    _datei(firma / ordner / "gross.md", "VibeMind " + "x" * 21_000)
+    _datei(firma / ordner / "fremd.txt", "Firma B und VibeMind")
+    _datei(firma / "Angebote" / ordner / "x.md", "Ein Unterordner gleichen Namens")
+    hinweise = []
+    rels = _rels(wl.kandidaten(str(w), str(firma), NAMEN, ["Firma B"], hinweise))
+    assert [r for r in rels if "fachquellen" in r.casefold()] == [f"companys/VibeMind/Angebote/{ordner}/x.md"]
+    assert not [h for h in hinweise if "fachquellen" in h.casefold()]

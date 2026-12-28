@@ -23,7 +23,7 @@ from spaces.video.regie.skills.ablage import ABLAGE_VAR
 from spaces.video.regie.skills.grenzen import SZENEN_MAX
 
 from .lauf import ARBEIT_VAR, DECKEL, Lauf, deckel
-from .server import LAUF_VAR, ROLLE_VAR, ROLLEN, SERVER_NAME, werkzeuge
+from .server import LAUF_VAR, ROLLE_VAR, ROLLEN, SERVER_NAME, dienst_fuer, werkzeuge
 from .vorgaben import WURZEL
 
 # So viele Runden stehen in den Vorlagen: der Deckel fuer den laengsten Lauf. ``heim_bauen`` setzt den der Sitzung.
@@ -72,7 +72,9 @@ def heim_bauen(ziel: Path, *, rolle: str, lauf: Lauf, zugang_url: str, python: s
     config["agent"]["max_turns"] = max_turns
     server = config["mcp_servers"][SERVER_NAME]
     server.update(command=python, env=_umgebung(rolle, lauf, umgebung))
-    server["tools"]["include"] = [werkzeug["name"] for werkzeug in werkzeuge(rolle, lauf.daten.bildweg)]
+    nur_aussagen = dienst_fuer(lauf, rolle).nur_aussagen        # wie der Server beim Start dieser Sitzung
+    server["tools"]["include"] = [werkzeug["name"] for werkzeug in
+                                  werkzeuge(rolle, lauf.daten.bildweg, nur_aussagen=nur_aussagen)]
     if neu:
         ziel.mkdir(parents=True)      # ist er inzwischen da, gehoert er einer anderen Sitzung: FileExistsError
     text = yaml.safe_dump(config, sort_keys=False, allow_unicode=True, default_flow_style=False)

@@ -15,8 +15,8 @@ from spaces.marketing.claw import video_slides
 from . import medien
 from .bauen import ENGINE_NAMEN, _ton_lesen, gebauter_plan, gezeigt
 from .befund import NICHT_GEPRUEFT, OHNE_SKILL
-from .lauf import (BAUEN, GLIEDERUNG, KONZEPT, PROTOKOLL_DATEI, PRUEFUNG, SZENEN, VERTONT_VON, ZUSAMMENFUEGEN, Lauf,
-                   LaufFehler)
+from .lauf import (AUSSAGEN, BAUEN, GLIEDERUNG, KONZEPT, PROTOKOLL_DATEI, PRUEFUNG, SZENEN, VERTONT_VON, ZUSAMMENFUEGEN,
+                   Lauf, LaufFehler)
 from .mischung import motiv_schluessel
 from .vorgaben import material, vorgaben
 
@@ -24,8 +24,8 @@ BERICHT_TEXT, BERICHT_DATEN = "bericht.md", "bericht.json"
 WORTLAUT = "Der Wortlaut ist nicht deterministisch, Aufbau und Aussehen kommen aus dem Skill."
 WORTLAUT_OHNE_SKILL = "Der Wortlaut ist nicht deterministisch, und ohne Skill ist es auch der Aufbau nicht."
 
-_SCHRITTE = {KONZEPT: "Schreiben", GLIEDERUNG: "Schreiben", SZENEN: "Schreiben", BAUEN: "Bauen", PRUEFUNG: "Prüfen",
-             ZUSAMMENFUEGEN: "Zusammenfügen"}
+_SCHRITTE = {AUSSAGEN: "Aussagenliste", KONZEPT: "Schreiben", GLIEDERUNG: "Schreiben", SZENEN: "Schreiben",
+             BAUEN: "Bauen", PRUEFUNG: "Prüfen", ZUSAMMENFUEGEN: "Zusammenfügen"}
 _ANTEILE = {"bildszene": "Bilder", "clipszene": "Clips", "avatar": "Figur"}         # alles andere sind Folien
 _HERKUNFT = {"bezahlt": "bezahlt", "lokal": "am PC erzeugt", "muster": "Muster"}
 _URTEILE = {NICHT_GEPRUEFT: "nicht geprüft", OHNE_SKILL: "ohne Skill"}
@@ -40,6 +40,12 @@ def schreiben(lauf: Lauf) -> None:
         lauf.pfad(BERICHT_TEXT).write_text(_text(daten), encoding="utf-8", newline="\n")
     except OSError as ausnahme:
         raise LaufFehler("Der Bericht ließ sich nicht schreiben.") from ausnahme
+
+
+def aufrufe_satz(aufrufe: dict[str, int]) -> str:
+    """Verbrauchte Aufrufe je Konto; die Aussagenliste nur, wenn der Lauf eine hat."""
+    satz = f"Aufrufe: Regie {aufrufe['regie']}, Prüfer {aufrufe['pruefer']}"
+    return f"{satz}, Aussagenliste {aufrufe[AUSSAGEN]}" if AUSSAGEN in aufrufe else satz
 
 
 def _dauer_je_schritt(lauf: Lauf) -> dict[str, float]:
@@ -221,7 +227,7 @@ def _text(daten: dict[str, Any]) -> str:
                 else _mischung_text(daten["mischung"], daten["vertont_von"] is not None))
     zeilen = [*kopf, "", "## Skill", "", *wahl, "", "## Befund", "", *urteil, "", "Offene Punkte:", "", *offen,
               *gemischt, "", "## Aufwand", "",
-              f"- Aufrufe: Regie {daten['aufrufe']['regie']}, Prüfer {daten['aufrufe']['pruefer']}",
+              f"- {aufrufe_satz(daten['aufrufe'])}",
               *dauer, f"- Stimme: {daten['stimme']}"]
     if daten["hinweise"]:
         zeilen += ["", "## Hinweise", "", *_punkte(daten["hinweise"])]

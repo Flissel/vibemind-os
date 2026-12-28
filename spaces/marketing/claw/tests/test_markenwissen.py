@@ -550,3 +550,15 @@ def test_hinweise_auf_video_vorgaben_gehen_nicht_weiter(wurzel):
     w = mw.laden(str(wurzel), "m1", "Muster GmbH", "")
     assert "Marke.md: akzent ungültig" in w.hinweise and "Locker und freundlich" in w.text
     assert "video_" not in " ".join(w.hinweise) + w.text
+
+
+def test_fachquellen_sind_nie_markenwissen(wurzel):
+    """Der Ordner wird uebersprungen, ohne Hinweis; nur die Regie laedt ihn, mit Pruefung im Quellenregister."""
+    firma = wurzel / "VibeMind"
+    _schreiben(str(firma / "Marke.md"), "# VibeMind\n" + INHALT)
+    _schreiben(str(firma / "Fachquellen" / "leitfaden.md"), "UNGEPRUEFTE QUELLE " + INHALT)
+    _schreiben(str(firma / "Angebote" / "Fachquellen" / "x.md"), "UNTERORDNER BLEIBT " + INHALT)
+    w = mw.laden(str(wurzel), "vibemind", "VibeMind", "Leitfaden Quelle")
+    assert "UNGEPRUEFTE QUELLE" not in w.text and "leitfaden.md" not in w.text
+    assert w.hinweise == []
+    assert "### Angebote/Fachquellen/x.md" in w.text and "UNTERORDNER BLEIBT" in w.text

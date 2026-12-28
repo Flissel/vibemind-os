@@ -58,6 +58,11 @@ ZAHLEN_REGEL = ("Jede Ziffer in Sprechtext und Folie braucht eine Quelle, in der
                 "Programm. Verlange darum nie eine Zahl, die noch nicht im Video steht. Stört eine Zahl, verlange "
                 "Worte an ihrer Stelle. Schreibt der Bauplan dort eine Zahlfolie vor, bleibt ihre Zahl, und du "
                 "verlangst, dass der Satz sie erklärt.")
+# Nur in einem Lauf mit Fachquellen. Die Aussagen sieht der Pruefer nicht, also auch nicht, was sie hergeben.
+FACHQUELLEN_REGEL = ("Dieses Video darf nur sagen, was seine geprüften Aussagen hergeben; du siehst sie nicht. "
+                     "Verlange darum nie eine Tatsache, die noch nicht im Video steht, auch keinen Grund, kein "
+                     "Beispiel und nichts, was nur im Konzept steht. Ist etwas unklar oder zu viel, verlange "
+                     "einfachere Worte oder dass es wegfällt.")
 
 _NICHTS = "Es gibt gerade nichts zu prüfen. Beende deine Antwort."
 
@@ -126,7 +131,8 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
         "befunde": im_zaun(_json_zeile(befunde, True)) if befunde else None,
         "bilder": STANDBILDER_MAX if bilder else KEINE_BILDER,
         "regeln": {"zaun": KONZEPT_ZAUN, "bilder": _bilder_regel(bilder), "umfang": UMFANG, "zahlen": ZAHLEN_REGEL,
-                   "form": BEFUND_FORM} | ({"einschuebe": EINSCHUEBE_REGEL} if lauf.daten.mischung else {}),
+                   "form": BEFUND_FORM} | ({"einschuebe": EINSCHUEBE_REGEL} if lauf.daten.mischung else {})
+                  | ({"fachquellen": FACHQUELLEN_REGEL} if lauf.daten.fachquellen else {}),
         "naechstes": "Prüfe jede Szene und gib dann genau einen Befund mit befund_abgeben ab.",
     }
 

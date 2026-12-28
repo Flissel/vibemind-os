@@ -3,6 +3,9 @@
 Uebernommen werden Auftrag, Konzept, Gliederung, Szenentexte, Befunde und Vorgaben. Clips nicht: Die Folien richten sich
 nach den Satzzeiten, mit einer Stimme muss also jede Szene neu gebaut werden. Danach fehlt nur noch das Bauen, der neue
 Lauf ruft kein Modell. Bilder und Clips der Einschuebe kommen samt Bestellbuch mit. Der erste Lauf wird nur gelesen.
+
+Mit Fachquellen kommt auch die Aussagenliste mit. Sie gilt nur fuer die Fassungen, aus denen sie entstand: Hat sich
+seither eine Quelle geaendert, endet der Start der Vertonung in ``vorbereiten``, bevor etwas gesprochen ist.
 """
 
 from __future__ import annotations
@@ -83,4 +86,5 @@ def _uebernehmen(alt: dict[str, Any], namen: dict[str, str]) -> dict[str, Any]:
     for szene in szenen:
         szene.update(stufe=namen.get(szene["stufe"], szene["stufe"]), clip=None, bilder_gezeigt=0)
     return {"konzept": alt["konzept"], "konzept_frei": alt["konzept_frei"], "gliederung": gliederung, "szenen": szenen,
-            "befunde": alt["befunde"], "trocken": False}
+            "befunde": alt["befunde"], "trocken": False} | (
+                {"aussagen": alt["aussagen"]} if "aussagen" in alt else {})

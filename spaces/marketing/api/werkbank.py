@@ -49,6 +49,7 @@ UEBERGAENGE = ("schnitt", "blende", "higgsfield")
 SCHRITTE_MIN, SCHRITTE_MAX = 2, 5
 SPRECHTEXT_MAX, GRUND_MAX, SATZ_MAX, WUNSCH_MAX = 4000, 300, 300, 2000
 TITEL_MAX, BESCHREIBUNG_MAX, MESSNOTIZ_MAX = 100, 5000, 1500
+BELEG_NR_MAX = 999                           # Nummer einer Aussage aus der Aussagenliste der Regie
 JSON_MAX = 200_000                           # Gliederung/Bild als Text, gegen Missbrauch
 TEIL_MAX = 8 * 1024 * 1024                   # ein Teil des Uploads
 MAX_BYTES_VORGABE = 2 * 1024 ** 3
@@ -154,13 +155,15 @@ def _quellen(wert) -> list:
 
 
 def _ist_beleg(x) -> bool:
-    return (isinstance(x, dict) and set(x) == {"aussage", "quelle"}
+    return (isinstance(x, dict) and set(x) - {"nr"} == {"aussage", "quelle"}
+            and ("nr" not in x or (type(x["nr"]) is int and 1 <= x["nr"] <= BELEG_NR_MAX))
             and isinstance(x["aussage"], str) and 0 < len(x["aussage"]) <= BELEG_AUSSAGE_MAX
             and isinstance(x["quelle"], str) and 0 < len(x["quelle"]) <= BELEG_QUELLE_MAX)
 
 
 def _belege(wert) -> list:
-    """Gepruefte Belege einer Szene: [{aussage, quelle}], hoechstens BELEGE_MAX Eintraege."""
+    """Gepruefte Belege einer Szene: [{aussage, quelle}], hoechstens BELEGE_MAX Eintraege. Aus einer Aussagenliste der
+    Regie traegt ein Beleg dazu `nr`, die Nummer seiner Aussage."""
     return _liste(wert, "belege", BELEGE_MAX, _ist_beleg)
 
 

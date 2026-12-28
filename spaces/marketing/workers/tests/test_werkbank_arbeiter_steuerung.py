@@ -174,13 +174,13 @@ def test_zielgruppe_nach_festlegung_8(konzept, eingabe, marke, soll):
     c = _c(Marke({}, marke))
     assert wa._vorgaben(c, w).zielgruppe == soll
     zeilen = [z for z in wa._brief_mit_stil(c, w).splitlines() if z.startswith("Zielgruppe:")]
-    assert zeilen == ([f"Zielgruppe: {soll}"] if soll else [])
+    assert zeilen == ([f'Zielgruppe: "{soll}"'] if soll else [])
 
 
 def test_lange_zielgruppe_wird_gekuerzt():
     text = wa._brief_mit_stil(_c(Marke({"video_ton": "locker"}, "wort " * 200)), _werk())
     zeile_ = next(z for z in text.splitlines() if z.startswith("Zielgruppe:"))
-    assert len(zeile_) <= len("Zielgruppe: ") + ZIELGRUPPE_MAX
+    assert len(zeile_) <= len("Zielgruppe: ") + ZIELGRUPPE_MAX + 2          # die Anfuehrungszeichen
 
 
 # --- wessen Profil --------------------------------------------------------------------------------------------------
@@ -292,7 +292,7 @@ def test_von_der_echten_marke_md_bis_zum_prompt(F, tmp_path, monkeypatch):
     w = {**_werk(), "mandant": "Muster GmbH", "mandant_name": "Muster GmbH"}
     for stand in ({}, {"gliederung_stand": "text_ok", "gliederung": GLIEDERUNG, "szenen": [zeile(1)]}):
         system, nachricht = _gefragt({**F, "kontext": kontext}, {**w, **stand}, wa.marken_profil_lesen)
-        assert BAUSTEINE["ton"]["locker"] in system and "Zielgruppe: Praxen im Norden" in system
+        assert BAUSTEINE["ton"]["locker"] in system and 'Zielgruppe: "Praxen im Norden"' in system
         assert "akzent: #112233" in nachricht                       # die Marke.md steht als Material da
         assert "video_" not in system and "video_" not in nachricht
 
