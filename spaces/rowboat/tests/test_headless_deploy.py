@@ -14,7 +14,7 @@ def dienst(name: str = "rowboat-server") -> dict:
     compose = yaml.safe_load((HEADLESS / "compose.yml").read_text(encoding="utf-8"))
     assert sorted(compose["services"]) == ["rowboat-auftraege", "rowboat-gedaechtnis", "rowboat-gedaechtnis-shim",
                                         "rowboat-server", "rowboat-shim", "rowboat-vorbilder", "rowboat-werkzeuge",
-                                        "rowboat-wissen"]
+                                        "rowboat-wissen", "rowboat-zahlen"]
     return compose["services"][name]
 
 
@@ -67,7 +67,7 @@ def _env_dateien(svc: dict) -> list[str]:
 
 def test_compose_ohne_geheimnis():
     for dienstname in ("rowboat-server", "rowboat-shim", "rowboat-wissen", "rowboat-werkzeuge", "rowboat-auftraege",
-                       "rowboat-vorbilder"):
+                       "rowboat-vorbilder", "rowboat-zahlen"):
         svc = dienst(dienstname)
         for name, wert in umgebung(svc).items():
             assert not GEHEIM.search(name), f"Geheimnis-artiger Name in environment: {name}"
@@ -560,7 +560,8 @@ def test_auftraege_nur_im_eigenen_profil():
         assert "rowboat-auftraege" not in (svc.get("depends_on") or []), name
         if name == "rowboat-auftraege":
             assert svc["profiles"] == ["auftraege"]
-        elif name not in ("rowboat-vorbilder", "rowboat-gedaechtnis", "rowboat-gedaechtnis-shim"):   # eigene Profile, siehe unten
+        elif name not in ("rowboat-vorbilder", "rowboat-gedaechtnis", "rowboat-gedaechtnis-shim",
+                          "rowboat-zahlen"):                          # eigene Profile, siehe unten
             assert "profiles" not in svc, name
 
 
@@ -690,7 +691,7 @@ def test_auftraege_readme_nennt_reihenfolge_und_einheitliche_dateinamen():
 
 VORBILDER = HEADLESS / "vorbilder"
 VORBILDER_MODULE = ["server.py", "vorbilder_ablage.py", "vorbilder_seite.py", "vorbilder_themen.py",
-                    "vorbilder_youtube.py"]
+                    "vorbilder_youtube.py", "youtube_zahlen.py"]
 VORBILDER_NUR_AM_ZIEL = ("vorbilder-zugang", "youtube-schluessel", "vorbilder.env")
 
 
@@ -816,13 +817,49 @@ def test_bauen_kopiert_vorbilder_kontext_und_skill():
     anlegen = [z for z in zeilen if "'ssh'" in z and "$basis/vorbilder" in z]
     assert len(anlegen) == 2
     for zeile in anlegen:
-        assert "mkdir -p -m 0700 $basis/vorbilder-daten" in zeile and "$vorbilderSkillZiel" in zeile
+        assert "mkdir -p -m 0700 $basis/vorbilder-daten $basis/zahlen-daten" in zeile and "$vorbilderSkillZiel" in zeile
     # Schluessel, Einstellungen und die Aufgabe legt nur der Betreiber am Mini-PC an.
     for name in (*VORBILDER_NUR_AM_ZIEL, "aufgabe.yaml"):
         assert not any(name in z for z in zeilen), name
     for zeile in skript.splitlines():
         if "up -d" in zeile and "rowboat-vorbilder" in zeile:
             assert "--profile vorbilder" in zeile, zeile
+
+
+# --- Zahlen-Tafel: Container rowboat-zahlen ----------------------------------------------------------------
+
+def test_zahlen_dienst_vertrag():
+    svc = dienst("rowboat-zahlen")
+    assert svc["profiles"] == ["zahlen"] and "depends_on" not in svc
+    assert svc["build"] == "./vorbilder"
+    assert svc["image"] == "rowboat-zahlen:local"        # nie das Abbild des laufenden rowboat-vorbilder tauschen
+    assert svc["command"] == ["python3", "/opt/vorbilder/youtube_zahlen.py"]
+    assert svc["network_mode"] == "host" and "ports" not in svc and "env_file" not in svc
+    assert svc["healthcheck"]["test"] == ["CMD", *svc["command"], "--gesund"]
+    assert svc["restart"] == "unless-stopped" and svc["mem_limit"] == "128m"
+    assert svc["user"] == "1000:1000" and svc["read_only"] is True and svc["tmpfs"] == ["/tmp"]
+    assert svc["cap_drop"] == ["ALL"] and svc["security_opt"] == ["no-new-privileges:true"]
+
+
+def test_zahlen_einhaengungen():
+    # Der Ordner der Seite kann einen Namen enthalten: nur ueber ./.env am Mini-PC, nie in diesem Repository.
+    svc = dienst("rowboat-zahlen")
+    assert svc["volumes"] == [
+        _einhaengung("./zahlen-daten", "/daten", nur_lesend=False),
+        _einhaengung("${ZAHLEN_SEITE_ORDNER:-./zahlen-seite}", "/seite", nur_lesend=False),
+        _einhaengung("./youtube-schluessel", "/schluessel/youtube-schluessel", nur_lesend=True),
+    ]
+    env = umgebung(svc)
+    assert (env["DATEN_ORDNER"], env["SEITE_ORDNER"]) == ("/daten", "/seite")
+    assert env["YOUTUBE_SCHLUESSEL_DATEI"] == "/schluessel/youtube-schluessel"
+    assert "zahlen-daten/" in (HEADLESS / ".dockerignore").read_text(encoding="utf-8").split()
+
+
+def test_readme_zahlen():
+    teil = (HEADLESS / "README.md").read_text(encoding="utf-8").split("## Zahlen-Tafel `rowboat-zahlen`", 1)[1]
+    for wort in ("liste.json", "verlauf.json", "ZAHLEN_SEITE_ORDNER", "--profile zahlen up -d --build rowboat-zahlen",
+                 "abschalten", "30 Tage", "Rückweg"):
+        assert wort in teil, wort
 
 
 def test_readme_vorbilder():

@@ -1255,3 +1255,48 @@ Die beiden Ordner selbst bleiben, sonst startet der Dienst später nicht.
 Seiten, Auswahl, Datenablage und Schlüsseldateien bleiben liegen, bis der Betreiber sie löscht. Ohne den Dienst räumt niemand
 mehr auf: Angaben von YouTube dürfen höchstens 30 Tage alt werden. Bleibt der Dienst aus, 28 Tage nach dem letzten Lauf Seiten und
 Ablage löschen wie unter „Aufgabe abgeschaltet“. Die anderen Dienste sind vom Rückweg nicht betroffen.
+
+## Zahlen-Tafel `rowboat-zahlen`
+
+Zweck: Aufrufe, Likes und Kommentare eigener YouTube-Videos stündlich in eine Seite schreiben. Ein festes Programm
+(`vorbilder/youtube_zahlen.py`) fragt die offizielle YouTube-Schnittstelle, rechnet das Delta und schreibt `index.md` ganz neu.
+Kein Modell, kein Browser am PC, kein Tageslimit des Abos. Ein Lauf braucht zwei Abrufe von YouTube (Videos und Kanal).
+
+Der Dienst ersetzt eine Hintergrund-Aufgabe, die dieselben Zahlen über den Browser am PC las: Dort musste jemand am PC bestätigen,
+die Zahl fehlte oft im gelesenen Text, und das Speichern hing am Modell.
+
+### Einrichten (auf der VM, nur mit Betreiber-OK)
+
+1. Übertragen am PC: `bauen.ps1 -NurVorbilder` (legt auch `~/rowboat-headless/zahlen-daten` an).
+2. `~/rowboat-headless/zahlen-daten/liste.json` anlegen:
+
+   ```json
+   {"titel": "Zahlen meiner Videos", "videos": [{"id": "aaaaaaaaaa1", "name": "Rad im Winter"}]}
+   ```
+
+   `id` sind die elf Zeichen hinter `watch?v=`. Die Datei wird bei jedem Lauf neu gelesen, Änderungen brauchen keinen Neustart.
+3. Ordner der Seite in `~/rowboat-headless/.env` eintragen: `ZAHLEN_SEITE_ORDNER=/home/debian/rowboat-data/bg-tasks/<aufgabe>`.
+   Die Seite steht dann dort, wo die Aufgabe sie bisher hatte.
+4. Die alte Hintergrund-Aufgabe in der App abschalten, sonst schreiben zwei in dieselbe Datei. Die bisherige `index.md` sichern.
+   Die Aufgabe nicht löschen: Ihr Ordner ist der Ort der Seite.
+5. `docker compose --profile zahlen up -d --build rowboat-zahlen`, dann `docker compose --profile zahlen logs rowboat-zahlen`:
+   „Seite geschrieben, Abruf gelungen“.
+
+Frühere Werte mitnehmen: vor dem ersten Start `zahlen-daten/verlauf.json` anlegen. `zeit` ist der alte Abruf in UTC:
+
+```json
+{"videos": {"aaaaaaaaaa1": {"zeit": "2026-12-24T14:17:00Z", "aufrufe": 8, "likes": 0, "kommentare": null, "delta": null,
+                            "tage": {"2026-12-24": 8}}}}
+```
+
+### Verhalten
+
+- Störung bei YouTube: Die Zahlen bleiben stehen, der Grund steht mit Uhrzeit über der Tabelle. Der nächste Lauf versucht es neu.
+- Angaben von YouTube werden höchstens 30 Tage alt; Älteres fällt bei jedem Lauf weg. Bleibt der Dienst länger aus, Seite und
+  `verlauf.json` spätestens nach 30 Tagen von Hand löschen.
+- Ist `liste.json` unbrauchbar, bleibt die Seite unverändert, und im Protokoll steht, was fehlt.
+
+### Rückweg
+
+`docker compose --profile zahlen rm -sf rowboat-zahlen`, gesicherte `index.md` zurücklegen, Aufgabe in der App wieder einschalten.
+Andere Dienste sind nicht betroffen.

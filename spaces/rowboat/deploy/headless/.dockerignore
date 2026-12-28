@@ -22,6 +22,8 @@ vorbilder.env
 vorbilder-zugang
 youtube-schluessel
 vorbilder-daten/
+# Zahlen-Tafel: Videoliste und Verlauf nie in einen Build
+zahlen-daten/
 # Gedaechtnis: eigener Bau-Kontext; Datenbank, Modell-Dateien und Sperrliste nie in einen Build
 gedaechtnis/
 gedaechtnis-daten/

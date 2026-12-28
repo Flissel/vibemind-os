@@ -32,8 +32,8 @@
      Schluesseldateien heissen ueberall auftraege-zugang und sales-schluessel. Reihenfolge beim Ausrollen: SQL in Sales,
      Sales-Code, dieser Dienst mit --profile auftraege, zuletzt der mcp.json-Eintrag (README "Reihenfolge beim Ausrollen").
   8. Ohne -NurBauen ausserdem den Bau-Kontext der Vorbilder-Suche (rowboat-vorbilder) nach
-     ~/rowboat-headless/vorbilder/ (Dockerfile und die fuenf Module) und legt ~/rowboat-headless/vorbilder-daten (0700)
-     fuer die Datenablage an. Schluesseldateien (vorbilder-zugang, youtube-schluessel), vorbilder.env, den Ordner
+     ~/rowboat-headless/vorbilder/ (Dockerfile und die sechs Module) und legt ~/rowboat-headless/vorbilder-daten (0700)
+     fuer die Datenablage an, dazu ~/rowboat-headless/zahlen-daten (0700) fuer die Zahlen-Tafel (rowboat-zahlen). Schluesseldateien (vorbilder-zugang, youtube-schluessel), vorbilder.env, den Ordner
      knowledge/Vorbilder und die Hintergrund-Aufgabe legt dieses Skript NIE an (README "Vorbilder").
   Mit -NurWerkzeuge: kein npm-Bau; kopiert nur Schritt 6 plus compose.yml und .dockerignore.
   Mit -NurAuftraege: kein npm-Bau; kopiert nur Schritt 7 plus compose.yml, .dockerignore und mcp-eintrag.json.
@@ -109,7 +109,7 @@ function Test-AuftraegeKontext {
 
 # Vorbilder-Container: Bau-Kontext unter ~/rowboat-headless/vorbilder/, Datenablage daneben, dazu der Skill fuer den Chat.
 $vorbilderOrdner = Join-Path $PSScriptRoot 'vorbilder'
-$vorbilderDateien = @('Dockerfile', 'server.py', 'vorbilder_ablage.py', 'vorbilder_seite.py', 'vorbilder_themen.py', 'vorbilder_youtube.py')
+$vorbilderDateien = @('Dockerfile', 'server.py', 'vorbilder_ablage.py', 'vorbilder_seite.py', 'vorbilder_themen.py', 'vorbilder_youtube.py', 'youtube_zahlen.py')
 $vorbilderSkillOrdner = Join-Path $PSScriptRoot 'skills/vorbilder'
 $vorbilderSkillZiel = '~/rowboat-data/skills/vorbilder'
 function Test-VorbilderKontext {
@@ -177,7 +177,7 @@ if ($NurVorbilder) {
     # Kein npm-Bau: nur Vorbilder-Kontext, Skill, compose.yml, .dockerignore und mcp-eintrag.json uebertragen.
     Test-VorbilderKontext
     $vmHost, $appPfad, $basis = Get-ZielTeile $Ziel
-    Invoke-Schritt $PSScriptRoot @('ssh', $vmHost, "mkdir -p $basis/vorbilder $vorbilderSkillZiel && mkdir -p -m 0700 $basis/vorbilder-daten")
+    Invoke-Schritt $PSScriptRoot @('ssh', $vmHost, "mkdir -p $basis/vorbilder $vorbilderSkillZiel && mkdir -p -m 0700 $basis/vorbilder-daten $basis/zahlen-daten")
     Invoke-Schritt $vorbilderOrdner (@('scp', '-q') + $vorbilderDateien + @("${vmHost}:$basis/vorbilder/"))
     Invoke-Schritt $vorbilderSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$vorbilderSkillZiel/")
     Invoke-Schritt $PSScriptRoot @('scp', '-q', 'compose.yml', '.dockerignore', 'mcp-eintrag.json', "${vmHost}:$basis/")
@@ -247,7 +247,7 @@ if ($NurBauen) { return }
 
 $vmHost, $appPfad, $basis = Get-ZielTeile $Ziel
 
-Invoke-Schritt $PSScriptRoot @('ssh', $vmHost, "mkdir -p $appPfad $basis/shim $basis/wissen/wissen_suche $basis/werkzeuge $basis/auftraege $basis/vorbilder && mkdir -p -m 0700 ~/rowboat-data && mkdir -p -m 0700 $basis/budget && mkdir -p -m 0700 $basis/wissen-index && mkdir -p -m 0700 $basis/auftraege-log && mkdir -p -m 0700 $basis/vorbilder-daten && mkdir -p $skillZiel $werkzeugSkillZiel $kurzvideoSkillZiel $vorbilderSkillZiel")
+Invoke-Schritt $PSScriptRoot @('ssh', $vmHost, "mkdir -p $appPfad $basis/shim $basis/wissen/wissen_suche $basis/werkzeuge $basis/auftraege $basis/vorbilder && mkdir -p -m 0700 ~/rowboat-data && mkdir -p -m 0700 $basis/budget && mkdir -p -m 0700 $basis/wissen-index && mkdir -p -m 0700 $basis/auftraege-log && mkdir -p -m 0700 $basis/vorbilder-daten $basis/zahlen-daten && mkdir -p $skillZiel $werkzeugSkillZiel $kurzvideoSkillZiel $vorbilderSkillZiel")
 # Relative Namen aus dist-headless heraus (Invoke-Schritt wechselt hinein und zurueck): kein Laufwerks-
 # Doppelpunkt, den scp als host: deuten koennte; jedes Element ein eigenes Argument.
 $namen = @(Get-ChildItem -LiteralPath $dist -Name)

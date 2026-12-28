@@ -277,6 +277,58 @@ services:
       start_period: 20s
       retries: 3
 
+  # Zahlen-Tafel: holt stuendlich die Aufrufe eigener YouTube-Videos und schreibt sie als index.md in EINEN Ordner.
+  # Kein Modell, kein Browser, kein Netz-Eingang (kein Port). Gleicher Bau-Kontext wie rowboat-vorbilder (gleicher
+  # Zugang zu YouTube), aber eigener Abbild-Name: Ein Neubau tauscht nichts unter dem laufenden rowboat-vorbilder.
+  # ./zahlen-daten traegt liste.json (Titel und Videos, vom Betreiber) und verlauf.json (vom Dienst).
+  # ZAHLEN_SEITE_ORDNER (in ./.env) nennt den Ordner der Seite, zum Beispiel den einer Hintergrund-Aufgabe. Er steht nicht
+  # hier, weil er einen Namen enthalten kann und dieses Repository oeffentlich ist. Fehlt der Ordner, legt compose den
+  # Container nicht an. Start nur mit "docker compose --profile zahlen up -d rowboat-zahlen" (README "Zahlen-Tafel").
+  rowboat-zahlen:
+    profiles: ["zahlen"]
+    build: ./vorbilder
+    image: rowboat-zahlen:local
+    network_mode: host             # wie die anderen; der Dienst selbst oeffnet keinen Port
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: "0.25"
+    pids_limit: 32
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      ZAHLEN_ABSTAND_S: "3600"
+      DATEN_ORDNER: /daten
+      SEITE_ORDNER: /seite
+      YOUTUBE_SCHLUESSEL_DATEI: /schluessel/youtube-schluessel
+    command: ["python3", "/opt/vorbilder/youtube_zahlen.py"]
+    volumes:
+      - type: bind
+        source: ./zahlen-daten
+        target: /daten
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${ZAHLEN_SEITE_ORDNER:-./zahlen-seite}
+        target: /seite
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./youtube-schluessel
+        target: /schluessel/youtube-schluessel
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "python3", "/opt/vorbilder/youtube_zahlen.py", "--gesund"]
+      interval: 60s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
   # Abo-Zugang NUR fuer das Gedaechtnis: derselbe Bau-Kontext wie rowboat-shim, aber eigener Abbild-Name (ein Neubau
   # tauscht nichts unter dem laufenden rowboat-shim), eigener Port 8192, eigener Budget-Name rowboat-gedaechtnis
   # (200 Aufrufe am Tag, config/agent_budget.yaml), festes Modell (jeder Aufruf laeuft mit Haiku, egal was der
