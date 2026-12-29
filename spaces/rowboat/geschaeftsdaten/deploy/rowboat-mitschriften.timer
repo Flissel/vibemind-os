@@ -1,0 +1,10 @@
+[Unit]
+Description=Rowboat-Mitschriften alle zehn Minuten, ab Minute 2
+
+[Timer]
+OnCalendar=*:02/10
+Persistent=false
+Unit=rowboat-mitschriften.service
+
+[Install]
+WantedBy=timers.target

@@ -679,3 +679,21 @@ def test_main_ohne_wissensordner_und_bei_unerwartetem_fehler(tmp_path, monkeypat
     os.rmdir(wissen)
     monkeypatch.setattr(mod, "PsqlQuelle", _nie)
     assert mod.main([]) == 1
+
+
+# --- Dienst -----------------------------------------------------------------------------------------
+
+def _einheit(name: str) -> dict[str, str]:
+    text = (Path(mod.__file__).parent / "deploy" / name).read_text(encoding="utf-8")
+    return dict(z.split("=", 1) for z in text.splitlines() if "=" in z)
+
+
+def test_dienst_wie_die_stunde_und_alle_zehn_minuten():
+    neu, alt = _einheit("rowboat-mitschriften.service"), _einheit("rowboat-post-termine.service")
+    assert neu["ExecStart"].endswith("/geschaeftsdaten/mitschriften.py")
+    for eigenes in ("Description", "Documentation", "ExecStart"):
+        assert neu.pop(eigenes) != alt.pop(eigenes)
+    assert neu == alt
+    timer = _einheit("rowboat-mitschriften.timer")
+    assert timer["OnCalendar"] == "*:02/10" and timer["Unit"] == "rowboat-mitschriften.service"
+    assert timer["Persistent"] == "false" and timer["WantedBy"] == "timers.target"

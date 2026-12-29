@@ -1,0 +1,18 @@
+[Unit]
+Description=Rowboat-Mitschriften: freigegebene Mitschriften als Notizen nach Rowboats Wissen (nur mit ROWBOAT_MITSCHRIFTEN=an)
+Documentation=file:///home/debian/marketing-os/docs/superpowers/specs/2026-12-29-mitschriften-und-meetings-design.md
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=debian
+Group=debian
+WorkingDirectory=/home/debian
+ExecStart=/usr/bin/python3 /home/debian/marketing-os/spaces/rowboat/geschaeftsdaten/mitschriften.py
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=10min
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0022

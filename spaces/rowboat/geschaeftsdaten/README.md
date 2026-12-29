@@ -91,3 +91,54 @@ Exit-Codes: 0 ok oder ausgesetzt; 1 Teilerfolg oder Konfig-Fehler; 2 DB-Fehler v
 **Rückweg:** `sudo systemctl disable --now rowboat-post-termine.timer`. Die Notizen bleiben stehen; den
 Termin-Teil pflegt weiter der Nachtlauf. `Post/_overview.md` und `Post/Zu beantworten.md` kann man dann von
 Hand löschen (eigene Notizen erkennt man an `erzeugt_von: rowboat-geschaeftsdaten`).
+
+## Alle zehn Minuten: Mitschriften
+
+`mitschriften.py` (`rowboat-mitschriften.timer`, ab Minute 2 alle zehn Minuten) liest die freigegebenen
+Mitschriften aus `sales.rowboat_mitschriften` und schreibt sie als Notizen nach
+`Mitschriften/<Art>/<JJJJ-MM-TT> <Titel>.md`. Was freigegeben ist, entscheidet allein sales-claw. Haben zwei
+denselben Namen, bekommt die spätere ihre Kennung dazu: `… (1a2b3c4d).md`.
+
+**Schalter:** `ROWBOAT_MITSCHRIFTEN=an` in `~/sales-claw/.env`. Ohne ihn liest und ändert der Lauf nichts, auch
+nicht mit `--trocken`.
+
+**Was der Lauf anfasst:** nur Dateien mit `erzeugt_von: rowboat-mitschriften` im Kopf. Änderungen von Hand setzt
+er zurück. Steht am Ziel eine andere Datei, bleibt sie, die Mitschrift fehlt dort und der Lauf endet mit Exit 1.
+`Mitschriften/Anmerkungen/` gehört dem Betreiber und wird nie gelesen; eine Art dieses Namens landet in
+`Anmerkungen (Art)/`.
+
+**Reihenfolge:**
+
+1. Entfernen, ohne Obergrenze: Notizen, deren Mitschrift nicht mehr freigegeben ist, dazu eigene Doppel und die
+   Kopien des Wissens-Spiegels (`… (Konflikt …).md` und unter `_konflikte/`).
+2. `Mitschriften/` in `knowledge/.gitignore` eintragen, in jeder Tiefe. Gelingt das nicht, schreibt der Lauf
+   nichts und endet mit Exit 1; entfernt hat er trotzdem.
+3. Höchstens fünf Umzüge (neue Art, neuer Titel); der Rest folgt im nächsten Lauf.
+4. Schreiben, nur bei Änderung.
+
+**`.gitignore` ist fremd:** Der Lauf ändert nur einen eigenen Block. Gehört die Datei jemand anderem, diese zwei
+Zeilen ans Ende setzen; der nächste Lauf füllt den Block:
+
+```
+# rowboat-geschaeftsdaten: Anfang
+# rowboat-geschaeftsdaten: Ende
+```
+
+**Einrichten:** Reihenfolge einhalten.
+
+1. In sales-claw `db/rowboat-mitschriften.sql` einspielen, danach hier `db/rowboat_leser.sql` (erneut) und
+   `db/verify_rowboat_leser.sql`.
+2. Die beiden Einheiten aus `deploy/` nach `/etc/systemd/system/` kopieren, `sudo systemctl daemon-reload`.
+3. Schalter setzen, trocken laufen lassen, dann `sudo systemctl enable --now rowboat-mitschriften.timer`.
+
+```sh
+sudo -u debian -H sh -c 'cd /home/debian && /usr/bin/python3 /home/debian/marketing-os/spaces/rowboat/geschaeftsdaten/mitschriften.py --trocken'
+journalctl -u rowboat-mitschriften -n 50 --no-pager
+```
+
+Exit-Codes: 0 ok, ausgeschaltet oder Sperre nach 60 Sekunden noch belegt; 1 Abweichung oder Konfig-Fehler;
+2 DB-Fehler (auch: Tabelle fehlt), nichts geändert.
+
+**Rückweg:** `sudo systemctl disable --now rowboat-mitschriften.timer`. Die Notizen bleiben stehen und werden dann
+auch nicht mehr entfernt, wenn eine Mitschrift gelöscht oder jemand gesperrt wird. Beim Abschalten auf Dauer deshalb
+die Notizen unter `Mitschriften/` von Hand löschen, ohne `Mitschriften/Anmerkungen/`.
