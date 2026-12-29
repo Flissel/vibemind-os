@@ -35,6 +35,7 @@ from spaces.video.regie.werkzeuge.ablauf import Sitzung, fahren, main
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.bildbau import KARTE_S, Ebene
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
+from spaces.video.regie.werkzeuge.bildpaar import Paarplan
 from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Abgelehnt, Auftragsdaten, Lauf
 from spaces.video.regie.werkzeuge.medien import Quellen
 from spaces.video.regie.werkzeuge.person import Personen
@@ -271,12 +272,16 @@ def konzept_bild(szenen: int = 6, **felder: Any) -> dict[str, Any]:
 
 
 def szene_bild(nr: int, bild: str | None = None, einblendung: dict[str, Any] | None = None, *, woerter: int = 60,
-               **felder: Any) -> dict[str, Any]:
+               motiv_text: str | None = None, bezug: Any = None, paar: Any = None, **felder: Any) -> dict[str, Any]:
     """Eine gueltige Szene des Bildfilms, wie die Regie sie abgibt. Ohne ``bild`` wechseln die Bilder aus
-    ``bestand_ordner`` mit der Nummer, Nachbarinnen zeigen also nie dasselbe."""
+    ``bestand_ordner`` mit der Nummer, Nachbarinnen zeigen also nie dasselbe. Mit ``motiv_text`` ist das Motiv ein
+    Text, mit ``paar`` die Bewegung ein Bildpaar; ``bezug`` ist die Nummer in ``bezug_auf_szene``."""
     name = ("werkbank-weit", "werkbank-nah", "regal")[(nr - 1) % 3] if bild is None else bild
+    plan = {"motiv": {"bestand": name} if motiv_text is None else {"text": motiv_text},
+            "bewegung": "zoom" if paar is None else "bildpaar", "einblendung": einblendung}
+    plan |= {feld: wert for feld, wert in (("bezug_auf_szene", bezug), ("paar", paar)) if wert is not None}
     return {"nr": nr, "sprechtext": sprechtext(woerter), "belege": [], "ohne_sachaussage": True, "aendert_text": True,
-            "bildplan": {"motiv": {"bestand": name}, "bewegung": "zoom", "einblendung": einblendung}} | felder
+            "bildplan": plan} | felder
 
 
 def bildlauf_mit_gliederung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch | None = None, szenen: int = 6,
@@ -355,9 +360,11 @@ def ton_dauer(pfad: Path) -> float:
 @dataclasses.dataclass
 class QuellenAttrappe:
     """Der Bilddienst und die Bilderzeugung am PC, bei denen alles gelingt und jedes Medium die Pruefung besteht;
-    ``aufrufe`` nennt der Reihe nach, was gefragt wurde. Fuer Stoerungen gibt es ``Welt`` in den Tests zu ``medien``."""
+    ``aufrufe`` nennt der Reihe nach, was gefragt wurde, und nach einem Ruf mit Vorlagenbild den Namen seiner Datei.
+    Fuer Stoerungen gibt es ``Welt`` in den Tests zu ``medien``."""
 
     lokal_an: bool = True
+    vorlagen: bool | None = True
     preise: dict[str, float] = dataclasses.field(default_factory=lambda: {"bild": 2.0, "clip": 8.75})
     clip_zustand: str = "fertig"
     pruefung_fehlt: str | None = None
@@ -372,26 +379,34 @@ class QuellenAttrappe:
                         clip=lambda _: {"breite": 1920, "hoehe": 1080, "dauer_s": 5.0},
                         clipbild=lambda _, sekunde, ziel: ziel.write_bytes(self._bild(round(sekunde * 100)))),
             bild_preis=lambda _: self._preis("bild"), bild_bestellen=lambda _: (self._nummer("bild"), None),
+            bild_preis_mit=lambda _, vorlage: self._preis("bild", vorlage),
+            bild_bestellen_mit=lambda _, vorlage: (self._nummer("bild", vorlage), None),
+            vorlagen_moeglich=lambda: self.vorlagen,
             clip_preis=lambda *_: self._preis("clip"), clip_bestellen=lambda *_: self._nummer("clip"),
             nummer_suchen=lambda *_: None, stand=self._stand, laden=self._laden, lokal_laeuft=self._lokal_laeuft,
             lokal_bild=lambda *_: self._neues("lokal_bild"), lokal_freigeben=lambda: self.aufrufe.append("freigeben"),
-            muster_bild=lambda nummer: self._neues("muster_bild"), muster_clip=self._muster_clip,
+            muster_bild=self._muster_bild, muster_clip=self._muster_clip,
             schlafen=self._schlafen, jetzt=lambda: self.uhr)
 
     def bezahltes(self) -> list[str]:
-        return [name for name in self.aufrufe if name.startswith(("bild_", "clip_"))]
+        return [name for name in self.aufrufe
+                if name in ("bild_preis", "bild_preis_mit", "bild_bestellen", "bild_bestellen_mit", "clip_preis",
+                            "clip_bestellen")]
 
     def _schrift(self, bilder: list[Path]) -> list[str]:
         if self.pruefung_fehlt is not None:
             raise PruefungFehlt(self.pruefung_fehlt)
         return [""] * len(bilder)
 
-    def _preis(self, art: str) -> float:
-        self.aufrufe.append(f"{art}_preis")
+    def _merken(self, name: str, vorlage: Path | None) -> None:
+        self.aufrufe.extend([name] if vorlage is None else [f"{name}_mit", vorlage.name])
+
+    def _preis(self, art: str, vorlage: Path | None = None) -> float:
+        self._merken(f"{art}_preis", vorlage)
         return self.preise[art]
 
-    def _nummer(self, art: str) -> str:
-        self.aufrufe.append(f"{art}_bestellen")
+    def _nummer(self, art: str, vorlage: Path | None = None) -> str:
+        self._merken(f"{art}_bestellen", vorlage)
         self.bestellt += 1
         return f"{art}-{self.bestellt}"
 
@@ -418,6 +433,11 @@ class QuellenAttrappe:
         klein.putdata([tuple(zufall.randrange(256) for _ in range(3)) for _ in range(54)])
         klein.resize((1376, 768), Image.Resampling.BICUBIC).save(strom, "JPEG")
         return strom.getvalue()
+
+    def _muster_bild(self, nummer: int) -> bytes:
+        """Das echte: Es hat schon die Groesse des Films, die ein Bildpaar braucht."""
+        self.aufrufe.append("muster_bild")
+        return Quellen.echt().muster_bild(nummer)
 
     def _muster_clip(self, ziel: Path) -> None:
         self.aufrufe.append("muster_clip")
@@ -491,6 +511,7 @@ class BauteileAttrappe:
     zuschnitt_fehler: Exception | None = None
     personen: PersonenAttrappe = dataclasses.field(default_factory=PersonenAttrappe)
     bild_fehler: Exception | None = None
+    paar_fehler: Exception | None = None
     abschluss_fehler: Exception | None = None
 
     def bauteile(self) -> Bauteile:
@@ -500,7 +521,8 @@ class BauteileAttrappe:
                         speicher_frei=lambda: self.speicher, schlafen=self._schlafen, jetzt=lambda: self.uhr,
                         stimme_bereit=lambda: self.bereit, quellen=self.quellen.quellen(),
                         clip_zuschneiden=self._clip_zuschneiden, personen=self.personen.personen(),
-                        bildszene=self._bildszene, karte=self._karte, abschliessen=self._abschliessen)
+                        bildszene=self._bildszene, karte=self._karte, abschliessen=self._abschliessen,
+                        paarclip=self._paarclip, paarszene=self._paarszene)
 
     def von(self, name: str) -> list[tuple]:
         return [aufruf[1:] for aufruf in self.aufrufe if aufruf[0] == name]
@@ -537,6 +559,19 @@ class BauteileAttrappe:
 
     def _bildszene(self, bild: Path, ebenen: Sequence[Ebene], ton: Path, dauer_s: float, ziel: Path) -> None:
         self.aufrufe.append(("bildszene", bild, list(ebenen), ton, dauer_s, ziel))
+        if self.bild_fehler is not None:
+            raise self.bild_fehler
+        shutil.copyfile(ton, ziel)
+
+    def _paarclip(self, a: Path, b: Path, plan: Paarplan, dauer_s: float, ziel: Path) -> None:
+        self.aufrufe.append(("paarclip", a, b, plan, dauer_s, ziel))
+        ziel.write_bytes(b"paar")
+        if self.paar_fehler is not None:
+            raise self.paar_fehler
+
+    def _paarszene(self, clip: Path, ebenen: Sequence[Ebene], ton: Path, dauer_s: float, ziel: Path) -> None:
+        self.aufrufe.append(("paarszene", clip, list(ebenen), ton, dauer_s, ziel))
+        assert clip.read_bytes() == b"paar"
         if self.bild_fehler is not None:
             raise self.bild_fehler
         shutil.copyfile(ton, ziel)

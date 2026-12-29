@@ -40,12 +40,12 @@ from spaces.video.regie.skills.freigabe import anzeige
 
 from . import bericht, medien, quellenblatt, sichtpruefung, trocken, vertonen, werkbuch
 from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, bestand_holen,
-                    medien_holen, ton_vorab, video_zusammenfuegen, warten, werkbank_frei)
+                    bilder_holen, medien_holen, ton_vorab, video_zusammenfuegen, warten, werkbank_frei)
 from .bauteile import Bauteile
 from .bildfilm import grenzen
 from .lauf import (ARBEIT_VAR, AUSSAGEN, BAUEN, BILDWEGE, CREDITS_MAX, DECKEL_AUSSAGEN, FERTIG, GLIEDERUNG,
                    HALT_KONZEPT, MACHARTEN, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN, Auftragsdaten, Lauf, LaufFehler,
-                   arbeit_wurzel, deckel, sperre)
+                   arbeit_wurzel, deckel, kann_bestellen, sperre)
 from .sitzung import SATZ_LAEUFT_NOCH, HermesSitzung, Sitzung, laufende, verbrauch
 from .texte import KONZEPT_SEITE, _seite_lesen, gliederung_ableiten, konzept_freigeben
 from .vorgaben import Bausteine, material_erneuern, vorbereiten, vorgaben
@@ -123,6 +123,7 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
                 if lauf.daten.machart == "bild":        # erst der Ton: Nach ihm richtet sich, wie lang ein Bild steht
                     ton_vorab(lauf, bauteile)
                     bestand_holen(lauf, bauteile)
+                    bilder_holen(lauf, bauteile, mit_kosten=mit_kosten and not trockenlauf)
                 else:
                     medien_holen(lauf, bauteile, mit_kosten=mit_kosten and not trockenlauf)
                 alle_bauen(lauf, bauteile)
@@ -308,6 +309,10 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
             if not os.path.isdir(felder["bestand"]):
                 raise LaufFehler("Den Ordner des Bestands gibt es nicht.")
             felder["bestand"] = os.path.abspath(felder["bestand"])
+        if felder["vorlage"] is not None:
+            if not os.path.isfile(felder["vorlage"]):
+                raise LaufFehler("Die Datei der Vorlage gibt es nicht.")
+            felder["vorlage"] = os.path.abspath(felder["vorlage"])
     felder["steuerung"] = tuple(_steuerung_lesen(angabe) for angabe in felder["steuerung"])
     lauf = Lauf.anlegen(Auftragsdaten(**felder))
     szenen_min, szenen_max = grenzen(lauf.daten.machart).szenen
@@ -317,7 +322,7 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
            "Prüfers.")
     if lauf.daten.fachquellen:
         melden(f"Dazu höchstens {DECKEL_AUSSAGEN} Aufrufe für die Aussagenliste.")
-    if lauf.daten.mischung:
+    if lauf.daten.mischung or kann_bestellen(lauf.daten):       # die Mischung nennt auch die Obergrenze 0
         melden(f"Bilder und Clips: Obergrenze {lauf.daten.credits} Credits für dieses Video. "
                + ("Der Lauf geht dann nur mit --mit-kosten." if lauf.daten.credits
                   else "Es wird nichts Bezahltes bestellt."))
@@ -366,9 +371,12 @@ def _stimme_nennen(t: Bauteile, melden: Melden) -> None:
 
 def _credits_nennen(lauf: Lauf, mit_kosten: bool, melden: Melden) -> None:
     """``LaufFehler``, wenn dieser Start etwas bestellen koennte und der Schalter fehlt, oder wenn er bezahlen soll,
-    noch Geld uebrig hat und nicht darf: Der Lauf wuerde sonst ohne die bezahlten Bilder fertig."""
+    noch Geld uebrig hat und nicht darf: Der Lauf wuerde sonst ohne die bezahlten Bilder fertig. Ein Bildfilm, dem noch
+    Bilder fehlen, haelt daran auch ohne den Schalter, denn ihn verlangt bei einer Sperre niemand."""
     sperre = medien.sperrsatz(lauf)
     if sperre:
+        if lauf.daten.machart == "bild" and not _bilder_fertig(lauf):
+            raise LaufFehler(sperre)
         if mit_kosten and medien.ausgegeben(lauf) < lauf.daten.credits and medien.zu_beschaffen(lauf):
             raise LaufFehler(sperre)
         melden(sperre)
@@ -400,6 +408,25 @@ def _bilder_moeglich(lauf: Lauf, befehl: str, t: Bauteile, melden: Melden) -> No
         raise LaufFehler(SATZ_KEINE_BILDER.format(befehl=noch_einmal))
 
 
+def _bilder_fertig(lauf: Lauf) -> bool:
+    """Bildfilm: Stehen die Texte, und laesst sich fuer keine offene Szene mehr ein Bild beschaffen?"""
+    return lauf.schritt() in (BAUEN, PRUEFUNG, ZUSAMMENFUEGEN, FERTIG) and not medien.bilder_offen(lauf)
+
+
+def _bestellen_moeglich(lauf: Lauf, t: Bauteile) -> None:
+    """``LaufFehler``, wenn sich die Bilder eines Bildfilms hier nicht pruefen oder nicht mit Vorlagenbild bestellen
+    lassen: Sonst kosteten seine Texte Aufrufe fuer einen Film, den es nicht geben kann. Sind die Texte fertig und ist
+    kein Bild mehr offen, ist beides gleich."""
+    if _bilder_fertig(lauf):
+        return
+    satz = sichtpruefung.bereit(t.quellen.augen)
+    if satz is not None:
+        raise LaufFehler(f"{satz} {sichtpruefung.ABHILFE.get(satz, '')}".rstrip())
+    satz = medien.schalter_satz(t.quellen.vorlagen_moeglich())
+    if satz:
+        raise LaufFehler(satz)
+
+
 def _pc_erzeugt_bilder(t: Bauteile) -> bool:
     try:
         return bool(t.quellen.lokal_laeuft())
@@ -412,7 +439,7 @@ def _umgebung_nennen(lauf: Lauf, melden: Melden) -> None:
     namen = _UMGEBUNG
     if lauf.daten.stimme == "setup":
         namen += _UMGEBUNG_STIMME + (() if video_stimme.direkt_elevenlabs() else _UMGEBUNG_DIENST)
-    if lauf.daten.mischung:
+    if lauf.daten.mischung or lauf.daten.machart == "bild" and kann_bestellen(lauf.daten):
         namen += _UMGEBUNG_MISCHUNG
     fehlt = [name for name in namen if not os.environ.get(name, "").strip()]
     if fehlt:
@@ -508,7 +535,10 @@ def _fortsetzen(lauf: Lauf) -> str:
 
 
 def _halt_saetze(lauf: Lauf, halt: dict[str, Any]) -> list[str]:
-    """Der Satz des Halts und wie es weitergeht; am Deckel steht das bis auf ``--mit-kosten`` schon in seinem Satz."""
+    """Der Satz des Halts und wie es weitergeht; am Deckel steht das bis auf ``--mit-kosten`` schon in seinem Satz, und
+    wo nur ein neuer Lauf hilft, auch."""
+    if halt["satz"].endswith(medien.AUSWEGE):
+        return [halt["satz"]]
     if halt["grund"] != "deckel":
         return [halt["satz"], f"Weiter mit: {_fortsetzen(lauf)}"]
     return [halt["satz"]] + (["Dazu gehört auch --mit-kosten."] if _braucht_schalter(lauf) else [])
@@ -537,8 +567,10 @@ def _laufen(args: argparse.Namespace, melden: Melden, bausteine: Bausteine | Non
             if not args.mit_kosten:
                 raise LaufFehler("Dieser Lauf spricht mit Stimme, das kann kosten. Weiter geht es nur mit "
                                  "--mit-kosten.")
-        if not args.trocken and lauf.daten.mischung and lauf.daten.credits:
+        if not args.trocken and kann_bestellen(lauf.daten):
             _credits_nennen(lauf, args.mit_kosten, melden)
+            if lauf.daten.machart == "bild":
+                _bestellen_moeglich(lauf, t)
         if not args.trocken and lauf.daten.mischung:
             _bilder_moeglich(lauf, args.befehl, t, melden)
         if args.trocken:
@@ -629,8 +661,11 @@ def _parser() -> argparse.ArgumentParser:
         neu.add_argument(f"--{name}")
     neu.add_argument("--auch-entwurf", action="store_true", help="auch nicht freigegebene Skills; ergibt eine Probe")
     neu.add_argument("--machart", choices=MACHARTEN, default="folien",
-                     help="folien oder bild, ein Film aus eigenen Bildern mit Einblendungen")
-    neu.add_argument("--bestand", metavar="ORDNER", help="Ordner mit den Bildern eines Bildfilms")
+                     help="folien oder bild, ein Film aus Bildern mit Einblendungen")
+    neu.add_argument("--bestand", metavar="ORDNER", help="Ordner mit den Bildern eines Bildfilms, mit --credits "
+                     "freiwillig")
+    neu.add_argument("--vorlage", metavar="DATEI", help="Bild, dem die bestellten Bilder eines Bildfilms folgen, nur "
+                     "mit --credits")
     neu.add_argument("--steuerung", action="append", default=[], metavar="FELD=WERT",
                      help="Ton oder Aufbau eines Bildfilms anders als bei der Marke, mehrfach erlaubt")
     neu.add_argument("--stimme", choices=STIMMEN, default="stumm")

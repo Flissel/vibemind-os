@@ -53,7 +53,7 @@ from types import ModuleType
 
 from PIL import Image
 
-from spaces.video.regie.werkzeuge import bestand, bildbau
+from spaces.video.regie.werkzeuge import bestand, bildbau, bildfilm, bildpaar
 
 README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
 BILDFILM = README.with_name("BILDFILM.md")          # die Anleitung zum Bildfilm, geprueft mit denselben Regeln
@@ -515,8 +515,25 @@ def test_anleitung_zum_bildfilm_nennt_nur_vorhandenes():
     text = BILDFILM.read_text(encoding="utf-8")
     assert pruefen(text) == []
     for wort in ("`bestand.json`", "`--machart bild`", "`--steuerung`", "`bildstil`", "`--auch-entwurf`",
-                 "ROWBOAT_WISSEN_ORDNER", "fortsetzen <kennung>", "mindestens drei Bilder", bildbau.AUFDRUCK):
+                 "ROWBOAT_WISSEN_ORDNER", "fortsetzen <kennung>", "mindestens drei Bilder", bildbau.AUFDRUCK,
+                 "`--credits`", "`--vorlage <datei>`", "`--mit-kosten`", "(--image-references)", "`bezug_auf_szene`",
+                 "Ersatzbild", "`erscheinen`", "`ausbreiten`", "`vorlage_pruefsumme`"):
         assert wort in text, wort
+
+
+def test_wortgrenze_der_anleitung_ist_die_des_programms():
+    ziel = bildfilm.ziel_woerter(2, 7)
+    satz = f"Bei 2 Minuten und 7 Szenen sind das etwa {ziel} und höchstens {bildfilm.hoechst_woerter(ziel)} Wörter."
+    assert satz in " ".join(BILDFILM.read_text(encoding="utf-8").split())
+
+
+def test_probe_befehle_der_anleitung_gelten():
+    """Nicht nur die Schalter: Auch Form, Zeiten und Dauer passen zusammen."""
+    befehle = re.findall(r"^python -m spaces\.video\.regie\.werkzeuge\.bildpaar (.*)$",
+                         BILDFILM.read_text(encoding="utf-8"), re.M)
+    parser = bildpaar._parser()
+    formen = [bildpaar._paar(parser.parse_args(shlex.split(befehl)), parser)["form"] for befehl in befehle]
+    assert formen == ["erscheinen", "ausbreiten"]
 
 
 def test_beispielliste_der_anleitung_gilt(tmp_path):

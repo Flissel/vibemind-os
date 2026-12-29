@@ -9,7 +9,8 @@ In einem Lauf mit Fachquellen gibt es dazu je Quelle eine Musteraussage mit eine
 Szene nennt eine davon als Beleg.
 
 Ein Bildfilm hat so wenige Szenen, wie er haben darf. Seine Bilder nimmt er der Reihe nach aus dem Bestand, und die
-Einblendungen wechseln so, dass jede Art einmal gezeichnet wird, auch keine.
+Einblendungen wechseln so, dass jede Art einmal gezeichnet wird, auch keine. Duerfte der Lauf bestellen, haben drei
+Szenen ein Motiv als Text, die letzte davon als Bildpaar; statt bestellter Bilder kommen Muster (``medien``).
 
 Gesprochen wird dabei nie: Ein Lauf mit Stimme ist ein ``LaufFehler``.
 """
@@ -37,7 +38,7 @@ from . import bildfilm, mischung, server
 from .aussagen import WORTLAUT_MAX, WORTLAUT_MIN, normal, stellen_in
 from .befund import NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL
 from .heim import _umgebung  # privat dort: Der Server soll genau das sehen, was er auch von Hermes bekommt
-from .lauf import AUSSAGEN, GLIEDERUNG, KONZEPT, SZENEN, Lauf, LaufFehler
+from .lauf import AUSSAGEN, GLIEDERUNG, KONZEPT, SZENEN, Lauf, LaufFehler, kann_bestellen
 from .sitzung import Sitzung
 from .texte import SZENEN_JE_ABGABE, clip_szenen, mit_figur
 from .vorgaben import WURZEL, eingabe, erlaubte_ordner, material, vorgaben
@@ -76,6 +77,10 @@ _EINBLENDUNGEN: tuple[dict[str, Any] | None, ...] = (
     {"art": "wortreihe", "ab_satz": 0, "woerter": ["Mustersatz", "Probe", "Ablauf"]},
     {"art": "tafel", "ab_satz": 0, "ueberschrift": MUSTER["stichpunkte"]["ueberschrift"],
      "punkte": MUSTER["stichpunkte"]["punkte"]}, None)
+# Nur in einem Lauf, der bestellen kann: Diese Szenen haben ein Motiv als Text, das Bildpaar beginnt mit dem Bild davor
+_SZENEN_TEXT, _SZENE_PAAR = (1, 3, 4), 4
+_BILDPAAR = {"bewegung": "bildpaar", "bezug_auf_szene": _SZENE_PAAR - 1,
+             "paar": {"form": "erscheinen", "ab_satz": 1, "stellen": 2, "folge": "links"}}
 _SAETZE_BILD = 4                    # einer fuer die Ueberschrift der Tafel, je einer fuer ihre Punkte
 
 
@@ -235,15 +240,22 @@ def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten
             "aendert_text": True}
 
 
-def _bildszene(nr: int, ziel: int, bestand: list[dict[str, Any]], aussage: int | None = None) -> dict[str, Any]:
+def _bildszene(nr: int, ziel: int, bestand: list[dict[str, Any]], aussage: int | None = None, *,
+               bestellen: bool = False) -> dict[str, Any]:
     """Wie ``_szene`` fuer den Bildfilm. Das Bild folgt allein aus der Nummer: So zeigen zwei Nachbarinnen nie
-    dasselbe, zwei Bilder wechseln sich streng ab, und eine zurueckgegebene Szene behaelt ihres."""
+    dasselbe, zwei Bilder wechseln sich streng ab, und eine zurueckgegebene Szene behaelt ihres. Ohne Bestand ist jedes
+    Motiv ein Text. ``bestellen``: Der Lauf duerfte es, dann sind die Motive aus ``_SZENEN_TEXT`` Texte."""
     einblendung = _TITEL_BILD if nr == 1 else _EINBLENDUNGEN[(nr - 2) % len(_EINBLENDUNGEN)]
+    paar = _BILDPAAR if bestellen and nr == _SZENE_PAAR else {}
+    if not bestand or bestellen and nr in _SZENEN_TEXT:
+        motiv = {"text": f"two small tools now lie on the workbench, sample {nr}" if paar else
+                 f"an empty workbench in soft daylight, sample {nr}"}
+    else:
+        motiv = {"bestand": bestand[(nr - 1) % len(bestand)]["name"]}
     return {"nr": nr, "sprechtext": _sprechtext(ziel, _SAETZE_BILD, _WOERTER_BILD),
             "belege": [] if aussage is None else [{"nr": aussage}], "ohne_sachaussage": aussage is None,
             "aendert_text": True,
-            "bildplan": {"motiv": {"bestand": bestand[(nr - 1) % len(bestand)]["name"]},
-                         "bewegung": bildfilm.BEWEGUNGEN[0], "einblendung": einblendung}}
+            "bildplan": {"motiv": motiv, "bewegung": bildfilm.BEWEGUNGEN[0], "einblendung": einblendung} | paar}
 
 
 def _einschuebe(szene: dict[str, Any], *, mit_figur: bool, clip: bool) -> list[dict[str, Any]]:
@@ -329,7 +341,8 @@ def _regie(lauf: Lauf, kind: _Server, max_turns: int) -> None:
             for szene in offen:
                 nr = szene["nr"]
                 aussage = (nr - 1) % aussagen + 1 if aussagen else None
-                szenen.append(_bildszene(nr, ziel, daten["bestand"], aussage) if machart == "bild"
+                szenen.append(_bildszene(nr, ziel, daten["bestand"], aussage,
+                                         bestellen=kann_bestellen(lauf.daten)) if machart == "bild"
                               else _szene(nr, szene["bildart"], plaetze.get(nr), ziel, daten, aussage))
             if lauf.daten.mischung:
                 erlaubt = clip_szenen(daten)

@@ -19,7 +19,7 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.marketing.workers.video_stimme import Satz
 from spaces.video.regie.skills.freigabe import anzeige
 from spaces.video.regie.skills.grenzen import VORLAGEN
-from spaces.video.regie.werkzeuge import quellenblatt
+from spaces.video.regie.werkzeuge import medien, quellenblatt
 from spaces.video.regie.werkzeuge.ablauf import HALT, fahren
 from spaces.video.regie.werkzeuge.befund import befund_abgeben, pruefstoff_lesen
 from spaces.video.regie.werkzeuge.lauf import FERTIG, Lauf, LaufFehler
@@ -29,9 +29,9 @@ from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, auftrag_lesen,
                                                 szenen_abgeben)
 from spaces.video.regie.werkzeuge.vorgaben import VORGABEN_DATEI, Bausteine, vorgaben
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, QUELLE_1, BauteileAttrappe, befund_text, belege_aus_liste,
-                                                     bestand_ordner, bis_pruefung, einschub, fachlauf, konzept_bild,
-                                                     konzept_text, lauf_anlegen, lauf_vorbereiten, liste_text,
-                                                     szene_bild, szene_text, umgebung_leeren)
+                                                     bestand_ordner, bis_pruefung, clips_setzen, einschub, fachlauf,
+                                                     konzept_bild, konzept_text, lauf_anlegen, lauf_vorbereiten,
+                                                     liste_text, szene_bild, szene_text, umgebung_leeren)
 
 OHNE_AUSSAGE = "Diese Szene soll keine Sachaussage enthalten. Bitte prüfen."
 
@@ -545,6 +545,50 @@ def test_bildfilm_nennt_den_titel_der_veroeffentlichung(bildfilm: Lauf) -> None:
     assert ("| Titel der Veröffentlichung (nicht im Bild) | Die &lt;b&gt;Übergabe&lt;/b&gt; &#124; kurz |  |") in kopf
     assert "Titel im Video" not in kopf
     assert f"| Lauf | {bildfilm.kennung} | – |" in kopf
+
+
+MOTIV = "a <b>tidy</b> workbench | [more](https://firma-a.example)"
+IM_BLATT = r"a &lt;b&gt;tidy&lt;/b&gt; workbench &#124; \[more\](https\://firma-a.example)"
+
+
+@pytest.fixture
+def mit_motiv(bildfilm: Lauf) -> Lauf:
+    """Szene 2 hat statt des Bildes ein Motiv als Text und aendert das Bild von Szene 1; alle Szenen sind gebaut."""
+    bildfilm.aendern(lambda stand: stand["szenen"][1]["text"]["bildplan"].update(
+        motiv={"text": MOTIV}, bezug_auf_szene=1))
+    clips_setzen(bildfilm)
+    return bildfilm
+
+
+def bildzeile(lauf: Lauf, nr: int) -> str:
+    """Die Zeile zum Bild, die letzte der ersten Tabelle; sie hat genau drei Zellen."""
+    zeile = szene_im_blatt(lauf, nr).split("\n\n")[0].split("\n")[-1]
+    assert zeile.count("|") == 4
+    return zeile
+
+
+@pytest.mark.parametrize(("art", "platz", "zusatz"), [
+    ("bestellt", "Bestelltes Bild", "(vom Bilddienst erzeugt, bitte fachlich ansehen)"),
+    ("ersatz", "Ersatzbild", "Zu sehen ist ein anderes Bild des Films, bitte fachlich ansehen.")])
+def test_blatt_nennt_bestelltes_bild_und_ersatz(mit_motiv: Lauf, monkeypatch: pytest.MonkeyPatch, art: str,
+                                                platz: str, zusatz: str) -> None:
+    grund = "" if art == "bestellt" else "Der Preis | fehlt."
+    monkeypatch.setattr(medien, "gebaute_bilder", lambda _: {2: medien.Szenenbild("medien/x-1.jpg", art, grund)})
+    zeile = bildzeile(mit_motiv, 2)
+    assert zeile.startswith(f"| {platz} | ") and zusatz in zeile and f"{IM_BLATT}, wie Szene 1, nur geändert" in zeile
+    assert "medien/" not in zeile and ("Der Preis &#124; fehlt." in zeile) is (art == "ersatz")
+    assert bildzeile(mit_motiv, 3).startswith("| Bild aus dem Bestand | regal: ")
+
+
+def test_blatt_sagt_vor_dem_bau_und_im_trockenlauf_nichts_von_einer_bestellung(mit_motiv: Lauf) -> None:
+    mit_motiv.aendern(lambda stand: stand["szenen"][1].update(clip=None))
+    offen = bildzeile(mit_motiv, 2)
+    assert offen.startswith("| Geplantes Bild | ") and "noch nicht gebaut" in offen
+    clips_setzen(mit_motiv)
+    mit_motiv.aendern(lambda stand: stand.update(trocken=True))
+    muster = bildzeile(mit_motiv, 2)
+    assert muster.startswith("| Musterbild | ") and IM_BLATT in muster
+    assert "estellt" not in offen + muster and "Bilddienst" not in offen + muster
 
 
 def test_beschreibung_und_einblendung_bauen_das_blatt_nicht_um(bildfilm: Lauf) -> None:

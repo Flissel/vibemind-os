@@ -47,11 +47,12 @@ from spaces.rowboat.deploy.headless.auftraege.konzept_lesen import _video_fehler
 from spaces.video.regie.skills.bauplan import szene_passt
 from spaces.video.regie.skills.grenzen import ALLGEMEIN
 
-from . import aussagen, bildfilm, mischung, werkbuch
+from . import aussagen, bildfilm, bildmotive, medien, mischung, werkbuch
 from .bildfilm import FOLIEN, Grenzen
 
 # _bytes ist privat in lauf.py; konzept.html soll halbe Zeichenpaare genauso schreiben wie der Stand
-from .lauf import AUSSAGEN, GLIEDERUNG, HALT_KONZEPT, KONZEPT, SZENEN, Abgelehnt, Lauf, LaufFehler, _bytes
+from .lauf import (AUSSAGEN, GLIEDERUNG, HALT_KONZEPT, KONZEPT, SZENEN, Abgelehnt, Lauf, LaufFehler, _bytes,
+                   kann_bestellen)
 from .vorgaben import eigenes_konzept, eingabe, erlaubte_ordner, material, skill_des_laufs, vorgaben
 
 VERSUCHE_SZENE = 2
@@ -67,6 +68,9 @@ _NUMMERIERT = re.compile(r"\s*(?:(?:stufe|teil|schritt|kapitel|abschnitt)\s*\d|\
 KONZEPT_DATEI = "konzept.json"
 KONZEPT_SEITE = "konzept.html"
 HALT_SATZ_MAX = 300         # so viel vom Ablehnungssatz steht im Halt; er kann Text des Modells zitieren
+SATZ_BESTELLT = ("Szene {nr}: Für diese Szene wurde ein Bild bestellt, das es nicht oder noch nicht gibt. Lass das "
+                 "Motiv, wie es ist{oder}.")
+ODER_BESTAND = ", oder nimm ein Bild aus dem Bestand"
 
 KONZEPT_FORM = """{"thema": "3 bis 300 Zeichen", "hook": "ein Satz", "kernaussage": "ein bis zwei Sätze",
  "stufen": [{"name": "Einstieg", "szenen": [{"kurz": "worum es in der Szene geht, höchstens 300 Zeichen",
@@ -191,7 +195,11 @@ def _naechstes(lauf: Lauf) -> str:
     satz = (f"Gib jetzt mit szenen_abgeben die offenen Szenen ab, höchstens {SZENEN_JE_ABGABE} je Abgabe: "
             f"{', '.join(str(szene['nr']) for szene in offen)}.")
     ziel = _ziel_woerter(lauf)
-    if ziel is not None and any(szene["runde"] == 0 for szene in offen):
+    erste_runde = any(szene["runde"] == 0 for szene in offen)
+    if _bildfilm(lauf):             # die Grenze gilt in jeder Runde, das Ziel nur in der ersten
+        etwa = f"etwa {ziel}, " if erste_runde else ""
+        satz += f" Eine Szene hat {etwa}höchstens {bildfilm.hoechst_woerter(ziel)} Wörter."
+    elif ziel is not None and erste_runde:
         satz += f" Eine Szene hat etwa {ziel} Wörter."
     return satz
 
@@ -610,14 +618,20 @@ def _szenen_pruefen(lauf: Lauf, szenen: list[dict]) -> dict[int, list[str]]:
     bildarten = {zeile["nr"]: zeile["bildart"] for zeile in lauf.stand()["szenen"]}
     plaetze = {platz["nr"]: platz for platz in (daten["bauplan"] or {"szenen": []})["szenen"]}
     figur, clips = mit_figur(daten), clip_szenen(daten)
-    grenzen, bestand = _grenzen(lauf), _bestandsnamen(daten)
+    grenzen, bestand, bestellen = _grenzen(lauf), _bestandsnamen(daten), kann_bestellen(lauf.daten)
     anrede = (steuerung(lauf) or {}).get("anrede")
+    # Auch der Satz zu einer zu kurzen Szene nennt so die Grenze dieses Films, nicht die weitere der Machart
+    woerter = (grenzen.woerter[0], bildfilm.hoechst_woerter(_ziel_woerter(lauf)) if _bildfilm(lauf) else
+               grenzen.woerter[1])
+    gesperrt = medien.gesperrte_motive(lauf) if bestellen and _bildfilm(lauf) else {}
     fehler: dict[int, list[str]] = {}
     for szene in szenen:
         if _bildfilm(lauf):
             fehler[szene["nr"]] = video_texte.szene_pruefen(
-                szene, auftrag, unterlagen, konzept, anrede=anrede, aussagen=liste, woerter=grenzen.woerter,
-                einblendungen=bildfilm.einblendung_texte(szene["bildplan"])) + bildfilm.bildplan_fehler(szene, bestand)
+                szene, auftrag, unterlagen, konzept, anrede=anrede, aussagen=liste, woerter=woerter,
+                einblendungen=bildfilm.einblendung_texte(szene["bildplan"])) + (bildfilm.bildplan_fehler(
+                    szene, bestand, bestellen=bestellen) or _sperr_fehler(
+                        szene, gesperrt.get(szene["nr"]), bestand))
             continue
         nr, platz = szene["nr"], plaetze.get(szene["nr"])
         saetze = _schritt_fehler(szene, verweise, verweise or (platz is not None and "ausgaenge" in platz["folien"]))
@@ -635,13 +649,22 @@ def _szenen_pruefen(lauf: Lauf, szenen: list[dict]) -> dict[int, list[str]]:
     return fehler
 
 
+def _sperr_fehler(szene: dict, texte: set[str] | None, bestand: Collection[str]) -> list[str]:
+    """``texte`` sind die Motive, deren Bestellung fuer diese Szene offen oder gescheitert ist: Ein anderer Text waere
+    ein umformulierter zweiter Versuch. Der Bildplan gilt schon. Zum Bestand raet der Satz nur, wenn es einen gibt."""
+    motiv = szene["bildplan"]["motiv"].get("text")
+    if not texte or motiv is None or bildmotive.einheitlich(motiv) in texte:
+        return []
+    return [SATZ_BESTELLT.format(nr=szene["nr"], oder=ODER_BESTAND if bestand else "")]
+
+
 def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]], ziel: int | None, *,
-                 machart: str = "folien",
-                 bestand: Collection[str] = ()) -> tuple[dict[int, list[str]], tuple[int, str] | None]:
+                 machart: str = "folien", bestand: Collection[str] = (),
+                 bestellen: bool = False) -> tuple[dict[int, list[str]], tuple[int, str] | None]:
     """Traegt eine Abgabe in den Stand ein. Zurueck kommen die Ablehnungen und, wenn eine Szene keinen Versuch mehr hat,
     ihre Nummer mit dem ersten Satz. Hat der Pruefer sie zurueckgegeben, gilt stattdessen einmal wieder die Fassung, die
     er gesehen hat (``ersatz``); der Satz steht dann als ``gescheitert`` an der Szene. ``bestand`` nennt die Bilder
-    eines Bildfilms."""
+    eines Bildfilms, ``bestellen`` sagt, ob seine Motive auch Texte sein duerfen."""
     zeilen = {zeile["nr"]: zeile for zeile in stand["szenen"]}
     anzahl = Counter(szene["nr"] for szene in szenen)
     abgelehnt: dict[int, list[str]] = {}
@@ -656,14 +679,23 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]], 
 
     def neben_fehler(szene: dict) -> list[str]:
         """Was neben den anderen Szenen nicht geht. Im Bildfilm zaehlen nur angenommene, die davor und die danach,
-        bei nur zwei Bildern alle: Sollen zwei offene ihre Bilder tauschen, sperrte sonst die alte Fassung jeder die
-        neue der anderen."""
+        bei nur zwei Bildern und ohne Bestellung alle: Sollen zwei offene ihre Bilder tauschen, sperrte sonst die alte
+        Fassung jeder die neue der anderen. Ein Bezug darf auch eine offene Szene meinen."""
         nr = szene["nr"]
         if machart == "folien":
             return mischung.neben_fehler(szene, andere(nr))
         angenommen = {neben: zeile["text"] for neben, zeile in zeilen.items() if zeile["text"] is not None}
-        return bildfilm.wechsel_fehler(szene, angenommen, bestand) or [
-            satz for neben in (nr - 1, nr + 1) for satz in bildfilm.neben_fehler(szene, angenommen.get(neben))]
+        wechsel = [] if bestellen else bildfilm.wechsel_fehler(szene, angenommen, bestand)
+        return bildfilm.bezug_fehler(dict.fromkeys(zeilen, {}) | {nr: szene}, bestellen=bestellen) + (wechsel or [
+            satz for neben in (nr - 1, nr + 1) for satz in bildfilm.neben_fehler(szene, angenommen.get(neben))])
+
+    def bild_fehler(szene: dict) -> list[str]:
+        """Nur im Bildfilm und in jeder Runde: Laenge nach oben und Wortreihe."""
+        if machart != "bild":
+            return []
+        nr, text = szene["nr"], szene["sprechtext"]
+        zu_lang = None if ziel is None else bildfilm.laenge_fehler(nr, text, ziel)
+        return ([] if zu_lang is None else [zu_lang]) + bildfilm.reihe_fehler(nr, szene["bildplan"], text)
 
     def versuch(zeile: dict, saetze: list[str]) -> None:
         abgelehnt[zeile["nr"]] = saetze
@@ -685,7 +717,7 @@ def _entscheiden(stand: dict, szenen: list[dict], fehler: dict[int, list[str]], 
             # Bei einer zurueckgegebenen Szene geht der Wunsch dem Laengenziel vor, wie in der Werkbank.
             nachbar = video_texte.video_pruefen({nr: szene}, vorher=davor and video_texte.vorlagen_folge(davor),
                                                 ziel_woerter=ziel if zeile["runde"] == 0 else None)
-            saetze = list(dict.fromkeys(fehler[nr] + nachbar.get(nr, []) + neben_fehler(szene)))
+            saetze = list(dict.fromkeys(fehler[nr] + nachbar.get(nr, []) + bild_fehler(szene) + neben_fehler(szene)))
             if saetze and "ersatz" in zeile and zeile["versuche"] + 1 >= VERSUCHE_SZENE:
                 zeile.update(text=zeile.pop("ersatz"), bisher=None, wunsch=None, versuche=VERSUCHE_SZENE,
                              gescheitert=saetze[0])
@@ -746,7 +778,7 @@ def szenen_abgeben(lauf: Lauf, szenen: list) -> dict:
         halt_pruefen(stand)
         stand["unlesbar"] = 0
         abgelehnt, verbraucht = _entscheiden(stand, gelesen, fehler, ziel, machart=lauf.daten.machart,
-                                             bestand=bestand)
+                                             bestand=bestand, bestellen=kann_bestellen(lauf.daten))
         offen = [zeile["nr"] for zeile in stand["szenen"] if zeile["text"] is None]
         # Was die Schlusspruefung stehen liess, weil keine Szene mehr einen Versuch hat
         gleich = {} if offen or not _bildfilm(lauf) else bildfilm.film_fehler(
@@ -847,17 +879,19 @@ def _belegregeln_liste(grenzen: Grenzen = FOLIEN) -> str:
 
 def _regeln_bildfilm(lauf: Lauf, daten: dict) -> dict:
     """``_regeln`` ohne alles, was es nur fuer Folien gibt. Vom Bestand sieht das Modell Name und Beschreibung, nie den
-    Pfad."""
+    Pfad. Vom Bestellen liest es nur, wenn der Lauf bestellen kann; nur dann gibt es auch ``bestellen``."""
     grenzen, mit_liste = _grenzen(lauf), bool(lauf.daten.fachquellen)
     bilder = [_json_zeile({feld: bild[feld] for feld in ("name", "zeigt")}, True) for bild in daten["bestand"]]
+    motive = {"bestellen": kann_bestellen(lauf.daten), "bestand": bool(bilder)}
     return {
-        "zaun": KONZEPT_ZAUN, "bildfilm": bildfilm.REGEL, "bestand": im_zaun("\n".join(bilder)),
+        "zaun": KONZEPT_ZAUN, "bildfilm": bildfilm.regel(**motive), "bestand": im_zaun("\n".join(bilder)),
         "schreibvorgabe": _schreibvorgabe_bildfilm(lauf, daten["skill"] is not None),
         "wunsch": WUNSCH_REGEL, "werkbuch": f"{WERKBUCH_REGEL} {bildfilm.WERKBUCH_ZUSATZ}",
         "umfang": bildfilm.UMFANG, "stufen": bildfilm.stufen_regel(STUFENNAME_MAX),
         "belege": _belegregeln_liste(grenzen) if mit_liste else _belegregeln(eigenes_konzept(lauf), grenzen),
         "formen": {"konzept": bildfilm.KONZEPT_FORM, "gliederung": bildfilm.GLIEDERUNG_FORM,
-                   "szenen": bildfilm.SZENEN_FORM_LISTE if mit_liste else bildfilm.SZENEN_FORM}}
+                   "szenen": bildfilm.szenen_form(mit_liste, **motive)}
+    } | ({"bestellen": {"erlaubt": True}} if motive["bestellen"] else {})
 
 
 def _regeln(lauf: Lauf, daten: dict) -> dict:
@@ -894,7 +928,11 @@ def _szene_zeigen(zeile: dict) -> dict:
         bisher = {feld: wert for feld, wert in bisher.items() if feld not in ("bildart", "bild", "uebergang")}
     if zeile["text"] is not None:
         if "bildplan" in zeile["text"]:
-            return {"nr": zeile["nr"], "bestand": zeile["text"]["bildplan"]["motiv"]["bestand"]}
+            plan = zeile["text"]["bildplan"]
+            if "text" not in plan["motiv"]:
+                return {"nr": zeile["nr"], "bestand": plan["motiv"]["bestand"]}
+            # der abgegebene Text; nennt er nur eine Aenderung, steht dahinter, gegenueber welcher Szene
+            return {"nr": zeile["nr"], "motiv": im_zaun(bildfilm.motiv_beschreiben(plan, ()))}
         if "mischung" not in zeile["text"]:
             return {"nr": zeile["nr"]}
         einschuebe = [{feld: e[feld] for feld in ("art", "motiv") if feld in e} for e in zeile["text"]["mischung"]]

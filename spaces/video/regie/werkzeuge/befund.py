@@ -26,7 +26,8 @@ from spaces.video.regie.skills.grenzen import WOERTER_JE_MINUTE, runden
 
 from . import bildfilm
 from .bauen import STANDBILDER_MAX, gezeigt
-from .lauf import PRUEFUNG, Abgelehnt, Lauf
+from .lauf import PRUEFUNG, Abgelehnt, Lauf, kann_bestellen
+from .medien import gebaute_bilder
 
 # privat in texte.py; so rechnet der Pruefer mit genau dem Laengenziel, das die Regie bekam
 from .texte import _ziel_woerter, halt_pruefen, im_zaun, versuche_verbraucht
@@ -96,15 +97,19 @@ def _einschuebe(zeile: dict) -> dict[str, str]:
                                                for e in zeile["text"]["mischung"]], True))}
 
 
-def _bild(zeile: dict, zeigt: dict[str, str]) -> dict:
-    """``bild`` und ``einblendung`` einer gebauten Szene des Bildfilms, sonst nichts. ``zeigt``: je Bild des Bestands
-    seine Beschreibung."""
+def _bild(zeile: dict, bestand: list[dict]) -> dict:
+    """``bild`` und ``einblendung`` einer gebauten Szene des Bildfilms, sonst nichts. Ein bestelltes Bild steht mit
+    seinem Motivtext da, nie mit seiner Datei. ``bewegung`` und ``bezug_auf_szene`` nur, wo sie mehr sagen als der
+    Zoom ueber ein Bild des Bestands."""
     if "bildplan" not in zeile["text"]:
         return {}
     plan = zeile["text"]["bildplan"]
-    name, einblendung = plan["motiv"]["bestand"], plan["einblendung"]
-    return {"bild": {"name": name, "zeigt": im_zaun(zeigt[name])},
-            "einblendung": None if einblendung is None else im_zaun(_json_zeile(einblendung, True))}
+    motiv, einblendung = plan["motiv"], plan["einblendung"]
+    bild = {"motiv": im_zaun(bildfilm.motiv_zeigen(plan, bestand))} if "text" in motiv else {
+        "name": motiv["bestand"], "zeigt": im_zaun(bildfilm.motiv_beschreiben(plan, bestand))}
+    felder = ("bewegung", "bezug_auf_szene") if "text" in motiv or plan["bewegung"] == "bildpaar" else ()
+    return {"bild": bild, "einblendung": None if einblendung is None else im_zaun(_json_zeile(einblendung, True))} | {
+        feld: plan[feld] for feld in felder if feld in plan}
 
 
 def _soll_dauern(lauf: Lauf, daten: dict, anzahl: int) -> dict[int, int]:
@@ -131,7 +136,8 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
     _bereit(lauf, stand)
     skill, daten, bilder = skill_des_laufs(lauf), vorgaben(lauf), lauf.daten.bildweg == "mcp"
     soll = _soll_dauern(lauf, daten, len(stand["szenen"]))
-    zeigt = {bild["name"]: bild["zeigt"] for bild in daten.get("bestand", [])}
+    bestand, bestellen = daten.get("bestand", []), kann_bestellen(lauf.daten)
+    ersatz = {nr for nr, bild in gebaute_bilder(lauf).items() if bild.art == "ersatz"} if im_bildfilm else set()
     befunde = [{feld: wert for feld, wert in befund.items() if feld != "fassungen"} for befund in stand["befunde"]]
     return {
         "konzept": _vorlage_text(stand["konzept"]),         # traegt seinen Zaun selbst
@@ -142,16 +148,17 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
                     "folien": im_zaun(_json_zeile([_folie(s) for s in zeile["text"]["bild"]["schritte"]], True)),
                     "soll_s": soll.get(zeile["nr"]), "ist_s": round(zeile["clip"]["dauer_s"], 1),
                     "woerter": len(zeile["text"]["sprechtext"].split())} | _einschuebe(zeile)
-                   | _bild(zeile, zeigt)
+                   | _bild(zeile, bestand) | ({"ersatzbild": True} if zeile["nr"] in ersatz else {})
                    for zeile in stand["szenen"]],
         "befunde": im_zaun(_json_zeile(befunde, True)) if befunde else None,
         "bilder": STANDBILDER_MAX if bilder else KEINE_BILDER,
         "regeln": {"zaun": KONZEPT_ZAUN,
-                   "bilder": bildfilm.PRUEF_BILDER_REGEL if im_bildfilm else _bilder_regel(bilder),
+                   "bilder": bildfilm.pruef_bilder_regel(bestellen=bestellen) if im_bildfilm else _bilder_regel(bilder),
                    "umfang": UMFANG, "zahlen": ZAHLEN_REGEL, "form": BEFUND_FORM}
                   | ({"einschuebe": EINSCHUEBE_REGEL} if lauf.daten.mischung else {})
                   | ({"fachquellen": FACHQUELLEN_REGEL} if lauf.daten.fachquellen else {})
-                  | ({"bildfilm": bildfilm.PRUEF_REGEL} if im_bildfilm else {}),
+                  | ({"bildfilm": bildfilm.pruef_regel(bestellen=bestellen, bestand=bool(bestand))} if im_bildfilm
+                     else {}),
         "naechstes": "Prüfe jede Szene und gib dann genau einen Befund mit befund_abgeben ab.",
     }
 

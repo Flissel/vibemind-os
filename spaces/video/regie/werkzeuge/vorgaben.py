@@ -20,9 +20,10 @@ Fachquellen liest ``vorbereiten`` jedes Mal frisch und nur in einer eingetragene
 (``stand["aussagen"]``) gilt die jeweils neue; danach haelt es, sobald eine andere als die der Liste eingetragen ist.
 
 Ein Bildfilm liest den Bestand des Betreibers und legt ihn mit Pruefsummen ab. Von der ersten Vorbereitung an steht er
-fest: Jedes geaenderte, neue oder fehlende Bild haelt den Lauf. Von einem Skill gelten dort Anleitung und Stilvorlage
-(``bildstil``); Bauplan und Aussehen sind fuer Folien und wirken nicht. Seine Bildpruefung muss bestanden sein, laeuft
-hier aber nie.
+fest: Jedes geaenderte, neue oder fehlende Bild haelt den Lauf. Ebenso die feste Vorlage, wenn der Auftrag eine nennt;
+verlangt der Skill eine bestimmte und kann der Lauf bestellen, muss es genau diese sein. Von einem Skill gelten dort
+Anleitung und Stilvorlage (``bildstil``); Bauplan und Aussehen sind fuer Folien und wirken nicht. Seine Bildpruefung
+muss bestanden sein, laeuft hier aber nie.
 
 Alles, was nach aussen geht oder lange dauert, steckt in ``Bausteine``; Tests geben eigene hinein.
 """
@@ -63,7 +64,7 @@ from . import bestand, fachquellen, probe_prozess
 from .fachquellen import Geprueft
 
 # privat in lauf.py; die Dateien der Bildpruefung liegen im Ordner des Laufs und werden genauso gelesen und geschrieben
-from .lauf import Lauf, LaufFehler, _json_lesen, _json_schreiben
+from .lauf import Lauf, LaufFehler, _json_lesen, _json_schreiben, kann_bestellen
 
 LOG = logging.getLogger(__name__)
 
@@ -76,6 +77,8 @@ NICHT_VORBEREITET = "Der Lauf ist noch nicht vorbereitet."
 SETUP_NICHT_LESBAR = "Das Video-Setup der Marke ist nicht lesbar. Der Lauf beginnt erst, wenn es lesbar ist."
 GEAENDERT = "Skill oder Marke haben sich seit Beginn des Laufs geändert. Bitte einen neuen Lauf anlegen."
 KONZEPT_GEAENDERT = "Das Konzept hat sich seit Beginn des Laufs geändert. Bitte einen neuen Lauf anlegen."
+VORLAGE_GEAENDERT = ("Die Vorlage hat sich seit Beginn des Laufs geändert. Bitte die alte Datei wiederherstellen oder "
+                     "einen neuen Lauf anlegen.")
 QUELLEN_GEAENDERT = "Eine Fachquelle hat sich seit der Aussagenliste geändert. Bitte einen neuen Lauf anlegen."
 KONZEPT_NICHT_LESBAR = "Das Konzept ist nicht lesbar. Es muss als Datei im Ordner Konzepte von Rowboat liegen."
 KEINE_ABLAGE = "Die Ablage der Video-Skills ist nicht erreichbar."
@@ -253,8 +256,9 @@ def vorgaben(lauf: Lauf) -> dict:
     ``stimme``, ``figur``, ``bild_ordner`` und ``code_ordner`` (``None``: alle, leer: keine), ``firma``,
     ``hinweise``. Nur in einem Lauf mit Fachquellen auch ``fachquellen``: je Quelle ``name``, ``pruefsumme``, ``kopf``,
     ``geprueft_von`` und ``datum``. Nur im Bildfilm auch ``bestand``: je Bild ``name``, ``zeigt``, ``quelle`` (absoluter
-    Pfad, nie fuer das Modell) und ``pruefsumme``; ``bauplan``, ``aussehen`` und ``figur`` sind dort immer
-    ``None``. Gilt im Bildfilm ein Skill, steht unter ``bildstil`` seine Stilvorlage, wie ``stil.json`` sie nennt."""
+    Pfad, nie fuer das Modell) und ``pruefsumme``, ohne Bestand leer; ``bauplan``, ``aussehen`` und ``figur`` sind dort
+    immer ``None``. Gilt im Bildfilm ein Skill, steht unter ``bildstil`` seine Stilvorlage, wie ``stil.json`` sie nennt.
+    Nennt der Auftrag eine feste Vorlage, stehen unter ``vorlage`` ihre ``quelle`` und ``pruefsumme``."""
     return _abgelegt(lauf, VORGABEN_DATEI)
 
 
@@ -335,9 +339,12 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
 
     # vor Setup und Bildpruefung: Ein untauglicher Auftrag rendert nichts
     bildfilm = daten.machart == "bild"
-    bilder = [asdict(bild) for bild in bestand.lesen(daten.bestand)] if bildfilm else []
+    bilder = [] if daten.bestand is None else [asdict(bild) for bild in bestand.lesen(daten.bestand)]
+    vorlage = None if daten.vorlage is None else _vorlage_beschreiben(bestand.vorlage_lesen(daten.vorlage))
     if bildfilm and frueher:
         _bestand_vergleichen(frueher, bilder)
+        if frueher.get("vorlage") != vorlage:
+            raise LaufFehler(VORLAGE_GEAENDERT)
     quellen = bausteine.fachquellen(daten.mandant, daten.fachquellen) if daten.fachquellen else []
     if daten.fachquellen and material_steht:
         _quellen_vergleichen(frueher, quellen)
@@ -369,6 +376,8 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
         aussehen = Aussehen(None, [], False) if bildfilm else aussehen_waehlen(
             auftrag, zuordnung, foliensatz_marke=foliensatz, auch_entwurf=daten.auch_entwurf, marke=marke)
         bauplan = None if bildfilm or zuordnung.skill is None else bauplan_fuer(auftrag, zuordnung.skill)
+    if bildfilm and zuordnung.skill is not None and kann_bestellen(daten):
+        _feste_vorlage_pruefen(zuordnung.skill, vorlage)
     if bauplan is not None and eigenes_konzept(lauf):
         _szenenzahl_pruefen(len(bauplan["szenen"]))
     probe = ist_probe(zuordnung, aussehen)
@@ -401,6 +410,8 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
         neu["fachquellen"] = [_quelle_beschreiben(geprueft) for geprueft in quellen]
     if bildfilm:
         neu["bestand"] = bilder
+        if vorlage is not None:
+            neu["vorlage"] = vorlage
         if zuordnung.skill is not None:
             neu["bildstil"] = bildstil(zuordnung.skill.stil)
 
@@ -434,6 +445,10 @@ def _quelle_beschreiben(geprueft: Geprueft) -> dict:
     quelle, eintrag = geprueft.quelle, geprueft.eintrag
     return {"name": quelle.name, "pruefsumme": quelle.pruefsumme, "kopf": quelle.kopf,
             "geprueft_von": eintrag.geprueft_von, "datum": eintrag.datum}
+
+
+def _vorlage_beschreiben(bild: bestand.Bild) -> dict:
+    return {"quelle": bild.quelle, "pruefsumme": bild.pruefsumme}
 
 
 def material_erneuern(lauf: Lauf, bausteine: Bausteine) -> None:
@@ -490,6 +505,19 @@ def _szenenzahl_pruefen(anzahl: int) -> None:
     if not SZENEN_MIN <= anzahl <= SZENEN_MAX:
         raise LaufFehler(f"Der Bauplan des Skills hat {anzahl} Szenen. Ein Konzept hat {SZENEN_MIN} bis {SZENEN_MAX}, "
                          "so kann die Regie keins dafür schreiben.")
+
+
+def _feste_vorlage_pruefen(skill: Skill, vorlage: dict | None) -> None:
+    """Nennt die Stilvorlage des Skills eine feste Vorlage, gilt nur genau diese Datei."""
+    verlangt = (bildstil(skill.stil) or {}).get("vorlage_pruefsumme")
+    if verlangt is None:
+        return
+    if vorlage is None:
+        raise LaufFehler(f"Der Skill {skill.name} verlangt eine feste Vorlage. Bitte einen neuen Lauf mit --vorlage "
+                         "anlegen.")
+    if vorlage["pruefsumme"] != verlangt:
+        raise LaufFehler(f"Die Vorlage ist nicht die, die der Skill {skill.name} verlangt. Bitte einen neuen Lauf mit "
+                         "der richtigen Datei anlegen.")
 
 
 def _ohne_stilvorlage(skill: Skill) -> str:

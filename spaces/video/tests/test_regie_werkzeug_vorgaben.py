@@ -6,6 +6,7 @@ Attrappen, die jeden Aufruf vermerken. Rendern kommt nirgends vor.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import sys
 import time
@@ -1218,6 +1219,90 @@ def test_andere_reihenfolge_im_bestand_haelt_nicht(tmp_path: Path, monkeypatch: 
     _liste_aendern(tmp_path / "bestand", lambda bilder: bilder.reverse())
     lauf_vorbereiten(lauf)
     assert sorted(vorgaben(lauf)["bestand"], key=str) == sorted(vorher, key=str)
+
+
+# --- Bildfilm, der bestellen kann ------------------------------------------------------------
+
+
+def _vorlage(tmp_path: Path, farbe: tuple[int, int, int] = (90, 120, 150)) -> tuple[str, str]:
+    """Eine taugliche Vorlage des Betreibers: ihr Pfad und ihre Pruefsumme."""
+    datei = tmp_path / "vorlage.jpg"
+    malen(datei, 1920, 1080, farbe=farbe)
+    return str(datei), hashlib.sha256(datei.read_bytes()).hexdigest()
+
+
+def test_bildfilm_ohne_bestand_hat_eine_leere_liste(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bildlauf(tmp_path, monkeypatch, bestand=None, credits=20)
+    assert vorgaben(lauf)["bestand"] == [] and "vorlage" not in vorgaben(lauf)
+    vorher = _dateien(lauf)
+    gliederung_annehmen(lauf)
+    lauf_vorbereiten(lauf)
+    assert _dateien(lauf) == vorher
+
+
+@pytest.mark.parametrize("begonnen", [False, True])
+def test_geaenderte_vorlage_haelt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, begonnen: bool) -> None:
+    """Wie der Bestand: von der ersten Vorbereitung an."""
+    pfad, summe = _vorlage(tmp_path)
+    lauf = bildlauf(tmp_path, monkeypatch, bestand=None, credits=20, vorlage=pfad)
+    assert vorgaben(lauf)["vorlage"] == {"quelle": pfad, "pruefsumme": summe}
+    if begonnen:
+        gliederung_annehmen(lauf)
+    vorher = _dateien(lauf)
+    _vorlage(tmp_path, farbe=(9, 9, 9))
+    for _ in range(2):                                  # der zweite Start haelt genauso
+        with pytest.raises(LaufFehler) as fehler:
+            lauf_vorbereiten(lauf)
+        assert str(fehler.value) == ("Die Vorlage hat sich seit Beginn des Laufs geändert. Bitte die alte Datei "
+                                     "wiederherstellen oder einen neuen Lauf anlegen.")
+    assert _dateien(lauf) == vorher
+    _vorlage(tmp_path)                                  # wiederhergestellt geht es weiter
+    lauf_vorbereiten(lauf)
+    assert _dateien(lauf) == vorher
+
+
+def test_untaugliche_vorlage_haelt_vor_allem_anderen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    malen(tmp_path / "schmal.jpg", 800, 450)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", credits=20, vorlage=str(tmp_path / "schmal.jpg"))
+    attrappe = Attrappe()
+    with pytest.raises(LaufFehler, match="^Vorlage: "):
+        vorbereiten(lauf, attrappe.bausteine())
+    assert attrappe.aufrufe == [] and not (lauf.ordner / "vorgaben.json").exists()
+
+
+def test_skill_mit_fester_vorlage_verlangt_genau_sie(tmp_path: Path, ablage: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    pfad, summe = _vorlage(tmp_path)
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, marke=MARKE,
+                   bildstil=BILDSTIL | {"vorlage_pruefsumme": summe})
+
+    def vorbereitet(**felder: Any) -> Lauf:
+        lauf = _bildfilm(tmp_path, monkeypatch, skill="erklaer-a", **felder)
+        vorbereiten(lauf, Attrappe(ablage).bausteine())
+        return lauf
+
+    assert vorgaben(vorbereitet(credits=20, vorlage=pfad))["vorlage"]["pruefsumme"] == summe
+    assert "vorlage" not in vorgaben(vorbereitet())     # ohne Credits wird nichts bestellt, also braucht es keine
+    _vorlage(tmp_path, farbe=(9, 9, 9))
+    vorher = set((tmp_path / "arbeit").glob("*/vorgaben.json"))
+    for felder, satz in (
+            ({}, "Der Skill erklaer-a verlangt eine feste Vorlage. Bitte einen neuen Lauf mit --vorlage anlegen."),
+            ({"vorlage": pfad}, "Die Vorlage ist nicht die, die der Skill erklaer-a verlangt. Bitte einen neuen Lauf "
+                                "mit der richtigen Datei anlegen.")):
+        with pytest.raises(LaufFehler) as fehler:
+            vorbereitet(credits=20, **felder)
+        assert str(fehler.value) == satz
+    assert set((tmp_path / "arbeit").glob("*/vorgaben.json")) == vorher
+
+
+def test_ohne_feste_vorlage_im_skill_ist_sie_freiwillig(tmp_path: Path, ablage: Path,
+                                                        monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, marke=MARKE, bildstil=BILDSTIL)
+    pfad, summe = _vorlage(tmp_path)
+    for felder in ({}, {"vorlage": pfad}):
+        lauf = _bildfilm(tmp_path, monkeypatch, skill="erklaer-a", credits=20, **felder)
+        vorbereiten(lauf, Attrappe(ablage).bausteine())
+        assert vorgaben(lauf).get("vorlage", {}).get("pruefsumme") == (summe if felder else None)
 
 
 # --- Bildpruefung im eigenen Prozess ---------------------------------------------------------

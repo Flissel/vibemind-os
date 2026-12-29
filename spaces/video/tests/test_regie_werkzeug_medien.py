@@ -15,22 +15,22 @@ import random
 import types
 import urllib.request
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 
 from spaces.marketing.claw import bild_comfy
 from spaces.marketing.workers import higgsfield_cli as hf
 from spaces.marketing.workers.video_rendern import RenderFehler
-from spaces.video.regie.werkzeuge import bericht, medien, sichtpruefung
+from spaces.video.regie.werkzeuge import bericht, bildmotive, bildpaar, medien, sichtpruefung
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler
 from spaces.video.regie.werkzeuge.medien import (BUCH_DATEI, Quellen, ausgegeben, beschaffen, fertige,
                                                  film_ausgegeben, kann_kosten, kopieren, startbild, zusammenfassung)
-from spaces.video.regie.werkzeuge.mischung import motiv_schluessel
+from spaces.video.regie.werkzeuge.mischung import bild_schluessel, motiv_schluessel
 from spaces.video.regie.werkzeuge.sichtpruefung import Augen, PruefungFehlt
 from spaces.video.tests.regie_werkzeug_hilfe import (bildlauf, einschub, lauf_anlegen, lauf_vorbereiten, szene_bild,
                                                       szene_text, umgebung_leeren)
@@ -38,6 +38,8 @@ from spaces.video.tests.regie_werkzeug_hilfe import (bildlauf, einschub, lauf_an
 BILD_PREIS, CLIP_PREIS = 2.0, 8.75
 GLATT: tuple[BaseException | None, bool] = (None, True)
 FOLGEN = 40                         # der Zufallsprobe
+BEZAHLTE_RUFE = ("bild_preis", "bild_preis_mit", "bild_bestellen", "bild_bestellen_mit", "clip_preis",
+                 "clip_bestellen")
 
 
 @functools.lru_cache(maxsize=None)
@@ -60,7 +62,8 @@ class Welt:
     """Alles ausserhalb des Laufs. ``bestellt`` haelt je Bestellung Art und Text, ``konto`` die angekommenen Auftraege.
 
     ``antworten``: was beim Bestellen der Reihe nach geschieht, je eine Ausnahme oder ``None`` und ob der Auftrag
-    ankommt; danach laeuft alles glatt. ``urteile``: Motivwerte der Reihe nach."""
+    ankommt; danach laeuft alles glatt. ``urteile``: Motivwerte der Reihe nach. Was mit der n-ten Bestellung geschieht,
+    sagen ``bild_bleibt_offen``, ``scheitert`` und ``unklar``."""
 
     def __init__(self, lauf: Lauf) -> None:
         self.lauf = lauf
@@ -75,12 +78,32 @@ class Welt:
         self.liste_sichtbar = True
         self.vorlauf = timedelta()                      # so weit geht unsere Uhr der des Bilddienstes vor
         self.kuerzen: list[int | None] = []             # so viele Bytes der naechsten Dateien kommen an; None: alle
+        self.vorlagen: bool | None = True               # ob das Programm ein Vorlagenbild annimmt
         self.lokal_an = True
         self.lokal_fehler: list[BaseException] = []
         self.pruefung_fehlt: str | None = None
         self.clip_angaben = {"breite": 1920, "hoehe": 1080, "dauer_s": 5.0}
         self.clip_lesen: Callable[[Path], dict] = lambda _: dict(self.clip_angaben)
         self.bilder = 0
+        self.geplant: dict[int, str] = {}               # je Bestellung, gezaehlt ab 1: offen, gescheitert oder unklar
+        self.eigene_bilder: list[bytes] = []            # was die naechsten Bestellungen liefern, danach je ein neues
+        self.geprueft = 0                               # so oft stimmte, was ``beim_bestellen`` verlangt
+        self._beim_bestellen: Callable[[], bool] = lambda: True
+        self.geschickt: list[bytes | None] = []         # je Bestellung die Bytes des Vorlagenbildes
+        self.verglichen: list[str] = []                 # je Motivvergleich der Text
+
+    def bild_bleibt_offen(self, n: int) -> None:
+        self.geplant[n] = "offen"
+
+    def scheitert(self, n: int) -> None:
+        self.geplant[n] = "gescheitert"
+
+    def unklar(self, n: int) -> None:
+        """Der Auftrag kommt an, seine Nummer nicht zurueck, und in der Liste steht er nicht."""
+        self.geplant[n] = "unklar"
+
+    def beim_bestellen(self, stimmt: Callable[[], bool]) -> None:
+        self._beim_bestellen = stimmt
 
     def quellen(self) -> Quellen:
         return Quellen(
@@ -88,6 +111,8 @@ class Welt:
                         clip=lambda datei: self.clip_lesen(datei),
                         clipbild=lambda _, sekunde, ziel: ziel.write_bytes(bild_bytes(round(sekunde * 100)))),
             bild_preis=lambda _: self._preis("bild"), bild_bestellen=self._bild_bestellen,
+            bild_preis_mit=lambda _, vorlage: self._preis("bild", vorlage),
+            bild_bestellen_mit=self._bild_bestellen_mit, vorlagen_moeglich=lambda: self.vorlagen,
             clip_preis=lambda *_: self._preis("clip"), clip_bestellen=self._clip_bestellen,
             nummer_suchen=self._suchen, stand=self._stand, laden=self._laden, lokal_laeuft=self._lokal_laeuft,
             lokal_bild=self._lokal_bild, lokal_freigeben=lambda: self.aufrufe.append("freigeben"),
@@ -97,8 +122,12 @@ class Welt:
     def zahl(self, name: str) -> int:
         return self.aufrufe.count(name)
 
-    def bezahltes(self) -> set[str]:
-        return {"bild_preis", "clip_preis", "bild_bestellen", "clip_bestellen"} & set(self.aufrufe)
+    def bezahltes(self) -> list[str]:
+        return [name for name in self.aufrufe if name in BEZAHLTE_RUFE]
+
+    def _merken(self, name: str, vorlage: Path | None) -> None:
+        """Mit Vorlage steht hinter dem Namen des Rufs der ihrer Datei."""
+        self.aufrufe.extend([name] if vorlage is None else [f"{name}_mit", vorlage.name])
 
     def _neues_bild(self) -> bytes:
         self.bilder += 1
@@ -112,36 +141,49 @@ class Welt:
     def _motiv(self, _: Path, motiv: str) -> float:
         if motiv.startswith("a soft grey"):         # die Probe von ``bereit``
             return 0.3
+        self.verglichen.append(motiv)
         return self.urteile.pop(0) if self.urteile else 0.3
 
-    def _preis(self, art: str) -> float:
-        self.aufrufe.append(f"{art}_preis")
+    def _preis(self, art: str, vorlage: Path | None = None) -> float:
+        self._merken(f"{art}_preis", vorlage)
         preis = self.preise[art]
         if isinstance(preis, Exception):
             raise preis
         return preis
 
-    def _annehmen(self, art: str, prompt: str) -> dict:
-        self.aufrufe.append(f"{art}_bestellen")
+    def _annehmen(self, art: str, prompt: str, vorlage: Path | None = None) -> dict:
+        self._merken(f"{art}_bestellen", vorlage)
         eintrag = buch(self.lauf)[-1]
         fordern((eintrag["art"], eintrag["prompt"], eintrag["preis"]) == (art, prompt, self.preise[art])
                 and (eintrag["zustand"], eintrag["nummer"]) == ("bestellt", None), "bestellt, aber nicht so im Buch")
         fordern(datetime.fromisoformat(eintrag["zeit"]) == self.uhr and "+00:00" in eintrag["zeit"], "falsche Zeit")
+        fordern(self._beim_bestellen(), "beim Bestellen stimmt etwas nicht")
+        self.geprueft += 1
         self.bestellt.append((art, prompt))
+        self.geschickt.append(None if vorlage is None else vorlage.read_bytes())
+        plan = self.geplant.get(len(self.bestellt), "fertig")
         self.uhr += timedelta(seconds=2)
         auftrag = {"nummer": f"auftrag-{len(self.konto) + 1}", "prompt": prompt, "zeit": self.uhr - self.vorlauf, "art": art,
                    "modell": medien.BILD_MODELL if art == "bild" else hf.MODELL,
-                   "bytes": self._neues_bild() if art == "bild" else b"clip"}
+                   "bytes": b"clip" if art == "clip" else
+                   self.eigene_bilder.pop(0) if self.eigene_bilder else self._neues_bild(), "zustand": plan}
         fehler, angekommen = self.antworten.pop(0) if self.antworten else GLATT
+        if plan == "unklar":
+            fehler = hf.HfUnklar("Keine Nummer.")
         if angekommen:
             self.konto.append(auftrag)
         if fehler is not None:
             raise fehler
         return auftrag
 
-    def _bild_bestellen(self, prompt: str) -> tuple[str | None, str | None]:
-        nummer = self._annehmen("bild", prompt)["nummer"]
-        return nummer, f"https://ablage.example/{nummer}"
+    def _bild_bestellen(self, prompt: str, vorlage: Path | None = None) -> tuple[str | None, str | None]:
+        auftrag = self._annehmen("bild", prompt, vorlage)
+        nummer = auftrag["nummer"]
+        return nummer, f"https://ablage.example/{nummer}" if auftrag["zustand"] == "fertig" else None
+
+    def _bild_bestellen_mit(self, prompt: str, vorlage: Path) -> tuple[str | None, str | None]:
+        fordern(vorlage.is_file(), "bestellt ohne Vorlagenbild")
+        return self._bild_bestellen(prompt, vorlage)
 
     def _clip_bestellen(self, prompt: str, startbild: Path) -> str:
         fordern(startbild.is_file() and startbild.suffix == ".jpg", "Clip ohne Startbild")
@@ -149,14 +191,14 @@ class Welt:
 
     def _suchen(self, prompt: str, seit_iso: str, modell: str) -> str | None:
         self.aufrufe.append("nummer_suchen")
-        treffer = [a["nummer"] for a in self.konto if self.liste_sichtbar and a["prompt"] == prompt
-                   and a["modell"] == modell and a["zeit"].isoformat()[:19] >= seit_iso[:19]]
+        treffer = [a["nummer"] for a in self.konto if self.liste_sichtbar and a["zustand"] != "unklar"
+                   and a["prompt"] == prompt and a["modell"] == modell and a["zeit"].isoformat()[:19] >= seit_iso[:19]]
         return treffer[0] if len(treffer) == 1 else None
 
     def _stand(self, nummer: str) -> dict:
         self.aufrufe.append("stand")
-        art = next(auftrag["art"] for auftrag in self.konto if auftrag["nummer"] == nummer)
-        zustand = self.clip_zustand if art == "clip" else "fertig"
+        auftrag = next(auftrag for auftrag in self.konto if auftrag["nummer"] == nummer)
+        zustand = self.clip_zustand if auftrag["art"] == "clip" else auftrag["zustand"]
         return {"zustand": zustand, "url": f"https://ablage.example/{nummer}" if zustand == "fertig" else None}
 
     def _laden(self, url: str, grenze: int) -> bytes:
@@ -240,7 +282,7 @@ def vorlagen(lauf: Lauf, *einschuebe: dict[str, Any]) -> list[str | None]:
 def test_ohne_erlaubnis_nie_eine_bezahlte_funktion(neu: Any, credits: int, mit_kosten: bool) -> None:
     lauf, welt = neu(credits, [clip("a"), bild("b")], [bild("c")])
     beschaffen(lauf, welt.quellen(), mit_kosten=mit_kosten)
-    assert welt.bezahltes() == set()
+    assert welt.bezahltes() == []
     assert vorlagen(lauf, clip("a"), bild("b"), bild("c")) == ["bildszene"] * 3
     assert ausgegeben(lauf) == 0 and welt.zahl("freigeben") == 1
     bericht = zusammenfassung(lauf)
@@ -479,7 +521,7 @@ def test_unklarer_lauf_wird_mit_kennung_genannt(neu: Any, monkeypatch: pytest.Mo
     besorgen(welt, lauf)
     satz = medien.sperrsatz(lauf)
     assert fremd.kennung in satz and "verschieb" in satz and "anderen Fassung" not in satz and "\\" not in satz
-    assert welt.bezahltes() == set() and film_ausgegeben(lauf) is None and kann_kosten(lauf) is False
+    assert welt.bezahltes() == [] and film_ausgegeben(lauf) is None and kann_kosten(lauf) is False
     assert medien.SATZ_GESPERRT in zusammenfassung(lauf)["entfallen"][0] and zusammenfassung(lauf)["sperre"] == satz
 
 
@@ -547,7 +589,7 @@ def test_unlesbare_fassung_heisst_nichts_bezahlen(neu: Any, monkeypatch: pytest.
     monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
     assert film_ausgegeben(andere) is None and kann_kosten(andere) is False
     besorgen(welt, andere)
-    assert welt.bezahltes() == set() and zusammenfassung(andere)["film"] is None
+    assert welt.bezahltes() == [] and zusammenfassung(andere)["film"] is None
     satz, (grund,) = medien.sperrsatz(andere), zusammenfassung(andere)["entfallen"]
     assert satz == medien.SATZ_FASSUNG.format(kennung=eine.kennung) and "Sicherung" in satz and "\\" not in satz
     assert "beiseite" in satz and "zählen dann nicht mehr mit" in satz
@@ -1583,6 +1625,438 @@ def test_bericht_nennt_die_herkunft_aus_dem_bestand(tmp_path: Path, monkeypatch:
     assert "Bezahlt, aber nicht im Video" not in text
 
 
+# --- Bestellbuch Version 2 -----------------------------------------------------------------------
+
+
+MOTIV_TEXT = "A tidy workbench seen from the front"
+SUMME = "a" * 64
+STIL = bildmotive.Stil("werkstatt-hell", "Clean product photo, soft light.", (), False)
+# In der Form von Stufe 2, Feld fuer Feld ausgeschrieben: So liegen Buecher aelterer Laeufe auf der Platte
+BUCH_V1: dict[str, Any] = {
+    "version": 1,
+    "bestellungen": [
+        {"motiv": "0123456789abcdef", "art": "bild", "weg": "bezahlt", "zustand": "gescheitert", "preis": 2.0,
+         "nummer": "auftrag-alt", "zeit": "2026-12-23T18:00:00+00:00", "prompt": "A quiet shelf. Candid photograph.",
+         "modell": "nano_banana_2", "grund": "", "ladeversuche": 0, "pruefsumme": "",
+         "datei": "medien/0123456789abcdef-1.jpg"},
+        {"motiv": "fedcba9876543210", "art": "bild", "weg": "lokal", "zustand": "durchgefallen", "preis": 0,
+         "nummer": None, "zeit": "2026-12-23T18:01:00+00:00", "prompt": "A quiet drawer. Candid photograph.",
+         "modell": "", "grund": "Im Bild steht Schrift.", "ladeversuche": 0, "pruefsumme": "",
+         "datei": "medien/fedcba9876543210-1.jpg"}],
+    "hinweise": {"0123456789abcdef": {"bild": ["Die Bilderzeugung am PC läuft nicht."]}}}
+FESTE_VORLAGE = {"motiv": None, "datei": "medien/vorlage.jpg", "pruefsumme": SUMME, "fest": True}
+
+
+def neuer_eintrag(text: str = MOTIV_TEXT, vorlage: str = "", **felder: Any) -> dict[str, Any]:
+    """Ein bezahlter, noch offener Eintrag der neuen Art."""
+    motiv = bildmotive.schluessel(text, STIL.name, vorlage)
+    return {"motiv": motiv, "art": "bild", "weg": "bezahlt", "zustand": "bestellt", "preis": 2.0,
+            "nummer": f"auftrag-{motiv}", "zeit": "2026-12-29T12:00:00+00:00",
+            "prompt": bildmotive.auftrag(text, STIL, "mit_vorlage" if vorlage else "vorlage"),
+            "modell": medien.BILD_MODELL, "grund": "", "ladeversuche": 0, "pruefsumme": "",
+            "datei": f"medien/{motiv}-1.jpg", "stil": STIL.name, "vorlage": vorlage, "dauer_s": 0, "szene": 1,
+            "text": bildmotive.einheitlich(text)} | felder
+
+
+def abgelegt(lauf: Lauf, eintrag: dict[str, Any], roh: bytes) -> dict[str, Any]:
+    """Derselbe Eintrag, bestanden, und seine Datei liegt im Lauf."""
+    lauf.pfad("medien").mkdir(exist_ok=True)
+    lauf.pfad(eintrag["datei"]).write_bytes(roh)
+    return eintrag | {"zustand": "bestanden", "pruefsumme": hashlib.sha256(roh).hexdigest()}
+
+
+def als_vorlage(eintrag: dict[str, Any]) -> dict[str, Any]:
+    return {"motiv": eintrag["motiv"], "datei": eintrag["datei"], "pruefsumme": eintrag["pruefsumme"], "fest": False}
+
+
+def ganzes_buch(lauf: Lauf) -> dict[str, Any]:
+    return json.loads((lauf.ordner / BUCH_DATEI).read_text(encoding="utf-8"))
+
+
+def buch_setzen(lauf: Lauf, *eintraege: dict[str, Any], version: Any = 2, **felder: Any) -> None:
+    lauf.pfad("medien").mkdir(exist_ok=True)
+    lauf.schreiben_json(BUCH_DATEI, {"version": version, "bestellungen": list(eintraege), "hinweise": {}} | felder)
+
+
+def beschaffung(lauf: Lauf, welt: Welt) -> medien._Beschaffung:
+    daten = medien._buch_lesen(lauf)
+    return medien._Beschaffung(lauf, welt.quellen(), daten, *medien._fassungen(lauf, daten), True)
+
+
+def neuer_einschub(eintrag: dict[str, Any], text: str = MOTIV_TEXT) -> dict[str, Any]:
+    return {"art": "bild", "motiv": text, medien.EINSCHUB_SCHLUESSEL: eintrag["motiv"]}
+
+
+def bildmotiv(eintrag: dict[str, Any]) -> medien._Motiv:
+    return medien._Motiv(eintrag["motiv"], 1, neuer_einschub(eintrag), True, False, True)
+
+
+@pytest.fixture
+def bildlauf_mit_vorlage(neu: Any) -> tuple[Lauf, dict[str, Any]]:
+    """Ein Lauf, dessen erstes bestelltes Bild bestanden hat und seine Vorlage ist, und dieser Eintrag."""
+    lauf, _ = neu(40)
+    eintrag = abgelegt(lauf, neuer_eintrag(), b"vorlage")
+    buch_setzen(lauf, eintrag, vorlage=als_vorlage(eintrag))
+    return lauf, eintrag
+
+
+def test_ein_buch_der_version_1_wird_gelesen_wie_bisher(neu: Any) -> None:
+    lauf, _ = neu(20, [bild("a")])
+    buch_setzen(lauf, **BUCH_V1)
+    assert medien.bestellungen(lauf) == BUCH_V1["bestellungen"] and ausgegeben(lauf) == 2.0
+    assert medien.vorlage(lauf) is None
+
+
+def test_beschaffen_schreibt_ein_buch_der_version_1_wieder_so(neu: Any) -> None:
+    lauf, welt = neu(20, [bild("a")])
+    buch_setzen(lauf, **BUCH_V1)
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    daten = ganzes_buch(lauf)
+    assert list(daten) == ["version", "bestellungen", "hinweise", "film"] and daten["version"] == 1
+    assert daten["bestellungen"][:2] == BUCH_V1["bestellungen"] and len(daten["bestellungen"]) == 3
+    assert list(daten["bestellungen"][2]) == ["motiv", "art", "weg", "zustand", "preis", "nummer", "zeit", "prompt",
+                                              "modell", "grund", "ladeversuche", "pruefsumme", "datei"]
+    assert daten["hinweise"] == BUCH_V1["hinweise"] and ausgegeben(lauf) == 4.0
+
+
+@pytest.mark.parametrize("nur_vorlage", [False, True])
+def test_version_2_bleibt_beim_schreiben_samt_unbekannten_feldern(neu: Any, nur_vorlage: bool) -> None:
+    lauf, _ = neu(20)
+    alte, neue = BUCH_V1["bestellungen"], [] if nur_vorlage else [neuer_eintrag(zuerst=SUMME)]
+    vorlage = FESTE_VORLAGE if nur_vorlage else None
+    buch_setzen(lauf, *alte, *neue, vorlage=vorlage)
+    medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    daten = ganzes_buch(lauf)
+    assert daten["version"] == 2 and daten["vorlage"] == medien.vorlage(lauf) == vorlage
+    assert daten["bestellungen"][:-1] == [*alte, *neue]
+
+
+def test_ohne_eintrag_der_neuen_art_ist_es_version_1(neu: Any) -> None:
+    lauf, _ = neu(20)
+    buch_setzen(lauf, *BUCH_V1["bestellungen"], vorlage=None)
+    medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    daten = ganzes_buch(lauf)
+    assert list(daten) == ["version", "bestellungen", "hinweise", "film"] and daten["version"] == 1
+
+
+@pytest.mark.parametrize(("version", "felder"), [
+    (3, {}), (0, {}), ("2", {}), (None, {}), (1, {"bestellungen": [neuer_eintrag()]}), (1, {"vorlage": FESTE_VORLAGE})],
+    ids=["3", "0", "text", "keine", "neuer Eintrag in 1", "Vorlage in 1"])
+def test_falsche_version_ist_ein_fehler(neu: Any, version: Any, felder: dict[str, Any]) -> None:
+    lauf, _ = neu(20)
+    buch_setzen(lauf, version=version, **felder)
+    with pytest.raises(LaufFehler) as fehler:
+        medien.bestellungen(lauf)
+    assert str(fehler.value) == medien.SATZ_BUCH
+
+
+@pytest.mark.parametrize(("feld", "wert"), [
+    ("stil", None), ("stil", ""), ("stil", []), ("vorlage", "a" * 10), ("vorlage", None), ("vorlage", f"{SUMME}\n"),
+    ("vorlage", "A" * 64), ("dauer_s", -1), ("dauer_s", True), ("dauer_s", 0.5), ("szene", 0), ("szene", "1"),
+    ("szene", True), ("text", ""), ("text", 5)])
+def test_solche_werte_gelten_bei_der_neuen_art_nicht(neu: Any, feld: str, wert: Any) -> None:
+    lauf, _ = neu(20)
+    buch_setzen(lauf, neuer_eintrag())
+    assert len(medien.bestellungen(lauf)) == 1
+    buch_setzen(lauf, neuer_eintrag() | {feld: wert})
+    with pytest.raises(LaufFehler, match="Bestellbuch"):
+        medien.bestellungen(lauf)
+
+
+@pytest.mark.parametrize("feld", ["stil", "vorlage", "dauer_s", "szene", "text"])
+def test_der_neuen_art_fehlt_kein_feld(neu: Any, feld: str) -> None:
+    """Auch nicht ``stil``: Sonst gaelte der Eintrag als alt, und sein Motiv wuerde noch einmal bestellt."""
+    lauf, _ = neu(20)
+    eintrag = neuer_eintrag()
+    del eintrag[feld]
+    buch_setzen(lauf, eintrag)
+    with pytest.raises(LaufFehler, match="Bestellbuch"):
+        medien.bestellungen(lauf)
+
+
+@pytest.mark.parametrize("felder", [
+    {"datei": "vorlage.jpg"}, {"datei": "../medien/vorlage.jpg"}, {"datei": "medien/../vorlage.jpg"},
+    {"datei": "medien/unter/vorlage.jpg"}, {"datei": "C:/medien/vorlage.jpg"}, {"datei": "medien\\vorlage.jpg"},
+    {"datei": "medien/vorlage.mp4"}, {"datei": "medien/vorlage.jpg\n"}, {"datei": None}, {"pruefsumme": ""},
+    {"pruefsumme": "a" * 10}, {"pruefsumme": None}, {"motiv": "x"}, {"motiv": 5}, {"motiv": "0" * 16},
+    {"fest": 1}, {"fest": None}, {"fest": False}], ids=str)
+def test_solche_vorlagen_gelten_nicht(neu: Any, felder: dict[str, Any]) -> None:
+    """Eine feste Vorlage hat kein Motiv, eine bestellte immer: Sonst faende sie ihren eigenen Auftrag nicht."""
+    lauf, _ = neu(20)
+    buch_setzen(lauf, vorlage=FESTE_VORLAGE)
+    assert medien.vorlage(lauf) == FESTE_VORLAGE
+    ohne = {feld: wert for feld, wert in FESTE_VORLAGE.items() if feld not in felder}
+    for kaputt in (FESTE_VORLAGE | felder, ohne, []):
+        buch_setzen(lauf, vorlage=kaputt)
+        with pytest.raises(LaufFehler, match="Bestellbuch"):
+            medien.vorlage(lauf)
+
+
+def schluessel_im_film(lauf: Lauf, text: str, bezug: str | None = None) -> tuple[str, str]:
+    """Schluessel und Rolle, wie der Bildfilm sie aus dem Buch des Laufs nimmt."""
+    return medien._schluessel_im_buch(medien._buch_lesen(lauf), text, STIL, bezug)
+
+
+def test_das_vorlagenbild_behaelt_seinen_schluessel_wenn_es_vorlage_geworden_ist(bildlauf_mit_vorlage: Any) -> None:
+    lauf, eintrag = bildlauf_mit_vorlage
+    assert schluessel_im_film(lauf, MOTIV_TEXT) == (eintrag["motiv"], "vorlage")
+    assert eintrag["motiv"] == bildmotive.schluessel(MOTIV_TEXT, STIL.name, "")
+
+
+def test_schluessel_und_rolle_folgen_vorlage_und_bezug(bildlauf_mit_vorlage: Any) -> None:
+    lauf, eintrag = bildlauf_mit_vorlage
+    summe, anderes = eintrag["pruefsumme"], "A shelf full of boxes in soft light"
+    mit = bildmotive.schluessel(anderes, STIL.name, summe)
+    assert schluessel_im_film(lauf, anderes) == (mit, "mit_vorlage")
+    assert schluessel_im_film(lauf, anderes, summe) == (mit, "bezug")      # gewollt derselbe Schluessel
+    assert schluessel_im_film(lauf, MOTIV_TEXT, SUMME) == (
+        bildmotive.schluessel(MOTIV_TEXT, STIL.name, SUMME), "bezug")
+    with pytest.raises(ValueError):                             # so meldet ``_pruefsumme`` eine unlesbare Datei
+        schluessel_im_film(lauf, MOTIV_TEXT, "")
+    buch_setzen(lauf)
+    assert schluessel_im_film(lauf, anderes) == (
+        bildmotive.schluessel(anderes, STIL.name, ""), "vorlage")
+    buch_setzen(lauf, vorlage=FESTE_VORLAGE)
+    assert schluessel_im_film(lauf, MOTIV_TEXT) == (
+        bildmotive.schluessel(MOTIV_TEXT, STIL.name, SUMME), "mit_vorlage")
+
+
+def test_alte_und_neue_art_treffen_einander_nie() -> None:
+    folie = bild("a", motiv=MOTIV_TEXT)
+    rahmen = bildmotive.Stil(bildmotive.STIL_OHNE, medien.BILD_STIL, (), False)
+    eintrag = neuer_eintrag(prompt=bildmotive.auftrag(MOTIV_TEXT, rahmen, "vorlage"))
+    assert eintrag["prompt"].startswith(f"{MOTIV_TEXT}. {medien.BILD_STIL}")
+    eigener = neuer_einschub(eintrag)
+    assert medien.gehoert_zu(eintrag, eigener) and not medien.gehoert_zu(eintrag, folie)
+    assert not medien.gehoert_zu(eintrag | {"motiv": bild_schluessel(folie)}, folie)
+    assert not medien.gehoert_zu(neuer_eintrag(vorlage=SUMME), eigener)         # derselbe Text, ein anderes Bild
+    alt = BUCH_V1["bestellungen"][0] | {"prompt": eintrag["prompt"]}
+    assert medien.gehoert_zu(alt, folie) and not medien.gehoert_zu(alt, eigener)
+    assert not medien.gehoert_zu(alt | {"motiv": eintrag["motiv"]}, eigener)
+
+
+def test_folienfilm_bestellt_neben_einem_eintrag_der_neuen_art_wie_sonst(neu: Any) -> None:
+    lauf, welt = neu(40, [bild("a", motiv=MOTIV_TEXT)])
+    eintrag = abgelegt(lauf, neuer_eintrag(prompt=f"{MOTIV_TEXT}. {medien.BILD_STIL}"), bild_bytes(5))
+    buch_setzen(lauf, eintrag)
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert len(welt.bestellt) == 1 and buch(lauf)[0] == eintrag and ganzes_buch(lauf)["version"] == 2
+
+
+def test_kopieren_nimmt_neue_eintraege_und_vorlage_mit(neu: Any) -> None:
+    lauf, _ = neu(40)
+    eintrag = abgelegt(lauf, neuer_eintrag(zuerst=SUMME), b"vorlage")
+    buch_setzen(lauf, *BUCH_V1["bestellungen"], eintrag, vorlage=als_vorlage(eintrag))
+    fassung = vertonung(lauf)
+    assert buch(fassung) == [*BUCH_V1["bestellungen"], eintrag] and medien.vorlage(fassung) == als_vorlage(eintrag)
+    assert ganzes_buch(fassung)["version"] == 2 and film_im_buch(fassung) == lauf.kennung
+    assert fassung.pfad(eintrag["datei"]).read_bytes() == b"vorlage"
+    assert film_ausgegeben(fassung) == film_ausgegeben(lauf) == 4.0
+
+
+def test_die_summe_zaehlt_beide_arten_in_allen_fassungen(neu: Any) -> None:
+    stumm, _ = neu(40)
+    eine, andere = vertonung(stumm), vertonung(stumm)
+    gemeinsam, teurer = neuer_eintrag(), neuer_eintrag(vorlage=SUMME, preis=3.5)
+    buch_setzen(stumm, **BUCH_V1)
+    buch_setzen(eine, gemeinsam, film=stumm.kennung)
+    buch_setzen(andere, BUCH_V1["bestellungen"][0], gemeinsam, teurer, film=stumm.kennung)
+    assert [film_ausgegeben(lauf) for lauf in (stumm, eine, andere)] == [7.5] * 3
+    assert [ausgegeben(lauf) for lauf in (stumm, eine, andere)] == [2.0, 2.0, 7.5]
+
+
+def test_fassung_uebernimmt_eintrag_und_vorlage_auch_wenn_der_dateiname_vergeben_ist(neu: Any) -> None:
+    stumm, welt = neu(40)
+    fassung = vertonung(stumm)
+    eintrag = abgelegt(stumm, neuer_eintrag(zuerst=SUMME), b"vorlage")
+    buch_setzen(stumm, eintrag, vorlage=als_vorlage(eintrag))
+    eigener = abgelegt(fassung, neuer_eintrag("Another shelf in soft light", datei=eintrag["datei"]), b"eigenes")
+    buch_setzen(fassung, eigener, film=stumm.kennung)
+    beschaffung(fassung, welt).uebernehmen(bildmotiv(eintrag))
+    assert buch(fassung) == [eigener, eintrag | {"datei": f"medien/{eintrag['motiv']}-2.jpg"}]
+    assert fassung.pfad(eigener["datei"]).read_bytes() == b"eigenes"
+    assert medien.vorlage(fassung) == als_vorlage(eintrag) | {"datei": medien.VORLAGE_DATEI}
+    assert fassung.pfad(medien.VORLAGE_DATEI).read_bytes() == b"vorlage"
+    assert schluessel_im_film(fassung, MOTIV_TEXT) == (eintrag["motiv"], "vorlage")
+    assert welt.bezahltes() == []
+
+
+def test_die_vorlage_kommt_auch_ohne_ihr_motiv_und_ersetzt_keine_eigene(neu: Any) -> None:
+    """Ohne sie haette jedes weitere Motiv der Fassung einen anderen Schluessel und wuerde noch einmal bezahlt."""
+    stumm, welt = neu(40)
+    ohne, mit = vertonung(stumm), vertonung(stumm)
+    eintrag = abgelegt(stumm, neuer_eintrag(), b"vorlage")
+    buch_setzen(stumm, eintrag, vorlage=als_vorlage(eintrag))
+    beschaffung(ohne, welt).vorlage_uebernehmen()
+    assert medien.vorlage(ohne)["pruefsumme"] == eintrag["pruefsumme"] and buch(ohne) == []
+    buch_setzen(mit, vorlage=FESTE_VORLAGE, film=stumm.kennung)
+    beschaffung(mit, welt).vorlage_uebernehmen()
+    assert medien.vorlage(mit) == FESTE_VORLAGE and not mit.pfad(medien.VORLAGE_DATEI).exists()
+
+
+def test_eine_verlorene_vorlage_wird_ohne_datei_eingetragen(neu: Any) -> None:
+    """Wer sie braucht, haelt an der Pruefsumme an, statt eine zweite zu bestellen. Hat eine andere Fassung sie noch,
+    kommt sie von dort."""
+    stumm, welt = neu(40)
+    fassung, dritte = vertonung(stumm), vertonung(stumm)
+    eintrag = abgelegt(stumm, neuer_eintrag(), b"vorlage")
+    buch_setzen(stumm, eintrag, vorlage=als_vorlage(eintrag))
+    stumm.pfad(eintrag["datei"]).write_bytes(b"beschaedigt")
+    beschaffung(fassung, welt).vorlage_uebernehmen()
+    assert medien.vorlage(fassung)["pruefsumme"] == eintrag["pruefsumme"]
+    assert not fassung.pfad(medien.VORLAGE_DATEI).exists()
+    kopie = abgelegt(fassung, eintrag, b"vorlage")
+    buch_setzen(fassung, kopie, vorlage=als_vorlage(kopie), film=stumm.kennung)
+    beschaffung(dritte, welt).vorlage_uebernehmen()
+    assert dritte.pfad(medien.VORLAGE_DATEI).read_bytes() == b"vorlage"
+
+
+@pytest.mark.parametrize("zustand", ["bestellt", "durchgefallen"])
+@pytest.mark.parametrize("verloren", [False, True])
+def test_unbekannte_felder_kommen_auch_zu_einem_eigenen_eintrag(neu: Any, zustand: str, verloren: bool) -> None:
+    stumm, welt = neu(40)
+    fassung = vertonung(stumm)
+    fremd = abgelegt(stumm, neuer_eintrag(zuerst=SUMME), b"bild")
+    buch_setzen(stumm, fremd)
+    if verloren:
+        stumm.pfad(fremd["datei"]).unlink()
+    eigener = neuer_eintrag(zustand=zustand, eigenes="bleibt")
+    buch_setzen(fassung, eigener, film=stumm.kennung)
+    beschaffung(fassung, welt).uebernehmen(bildmotiv(fremd))
+    assert buch(fassung) == [(eigener if verloren else fremd) | {"zuerst": SUMME, "eigenes": "bleibt"}]
+
+
+def test_unvollstaendiger_eintrag_kommt_nie_ins_buch(bildlauf_mit_vorlage: Any) -> None:
+    lauf, _ = bildlauf_mit_vorlage
+    vorher = lauf.pfad(BUCH_DATEI).read_bytes()
+    eintrag = neuer_eintrag("A shelf full of boxes in soft light", vorlage=SUMME)
+    del eintrag["szene"]
+    for fehler in ({"bestellungen": [eintrag]}, {"vorlage": FESTE_VORLAGE | {"datei": "../vorlage.jpg"}}):
+        b = beschaffung(lauf, Welt(lauf))
+        b.buch.update(fehler)
+        with pytest.raises(LaufFehler) as gemeldet:
+            b.sichern()
+        assert str(gemeldet.value) == medien.SATZ_EINTRAG and lauf.pfad(BUCH_DATEI).read_bytes() == vorher
+
+
+@pytest.mark.parametrize("felder", [{}, {"stil": STIL.name}], ids=["keines", "nur stil"])
+def test_was_spaeter_niemand_faende_wird_nicht_bestellt(neu: Any, monkeypatch: pytest.MonkeyPatch,
+                                                        felder: dict[str, Any]) -> None:
+    """Ein Eintrag zu einem Bildfilm-Motiv ohne die neuen Felder: Er gaelte als alt, und es wuerde neu bestellt."""
+    lauf, welt = neu(40)
+    b, bauen = beschaffung(lauf, welt), medien._Beschaffung.eintrag
+    monkeypatch.setattr(medien._Beschaffung, "eintrag", lambda *angaben: bauen(*angaben) | felder)
+    with pytest.raises(LaufFehler):
+        b._bild_bezahlt(bildmotiv(neuer_eintrag()))
+    assert welt.bestellt == [] and not lauf.pfad(BUCH_DATEI).exists()
+
+
+def test_altes_buch_mit_allem_was_heute_gilt_laesst_sich_schreiben(neu: Any) -> None:
+    lauf, _ = neu(20)
+    alt, lokal = BUCH_V1["bestellungen"]
+    eintraege = [alt | {"war_bestanden": True, "preis": 2, "nummer": None}, lokal | {"notiz": {"von": "Hand"}},
+                 alt | {"motiv": "", "prompt": "", "nummer": "", "zustand": "nicht_bestellt"}]
+    buch_setzen(lauf, *eintraege, version=1, vorlage=None)
+    fassung = vertonung(lauf)                                   # ``kopieren`` traegt den Film nach
+    medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    assert buch(fassung) == eintraege == buch(lauf)[:-1]
+    assert [ganzes_buch(wo)["version"] for wo in (lauf, fassung)] == [1, 1]
+
+
+@pytest.mark.parametrize("felder", [{"motiv": "0" * 16}, {"text": "another shelf."}, {"stil": "anders"},
+                                    {"vorlage": SUMME}, {"dauer_s": 5}], ids=str)
+def test_der_schluessel_eines_eintrags_passt_zu_seinen_feldern(neu: Any, felder: dict[str, Any]) -> None:
+    lauf, _ = neu(20)
+    buch_setzen(lauf, neuer_eintrag() | felder)
+    with pytest.raises(LaufFehler, match="Bestellbuch"):
+        medien.bestellungen(lauf)
+
+
+def test_ein_leerer_schluessel_im_einschub_gilt_ueberall_als_neue_art() -> None:
+    m = medien._Motiv("", 1, bild("a", **{medien.EINSCHUB_SCHLUESSEL: ""}), True, False, True)
+    alt = BUCH_V1["bestellungen"][0] | {"motiv": bild_schluessel(m.einschub)}
+    assert m.name("bild") == "" and not medien.gehoert_zu(alt, m.einschub)
+
+
+@pytest.mark.parametrize("schaden", [None, b"beschaedigt"], ids=["fehlt", "beschaedigt"])
+@pytest.mark.parametrize("woher", ["eigener Eintrag", "Vorlage der Fassung", "Eintrag der Fassung"])
+def test_die_eigene_vorlage_wird_nur_mit_ihrer_pruefsumme_geheilt(neu: Any, woher: str, schaden: bytes | None) -> None:
+    lauf, welt = neu(40)
+    andere = vertonung(lauf)
+    eintrag = abgelegt(andere, neuer_eintrag(), b"vorlage")
+    falsche = abgelegt(andere, neuer_eintrag("Another shelf in soft light"), b"eine andere")
+    vorlage = als_vorlage(eintrag) | {"datei": medien.VORLAGE_DATEI}
+    lauf.pfad("medien").mkdir()
+    if schaden is not None:
+        lauf.pfad(medien.VORLAGE_DATEI).write_bytes(schaden)
+
+    def heilen(eigene: list[dict], fremde: list[dict], fremde_vorlage: dict[str, Any]) -> bytes | None:
+        buch_setzen(lauf, *eigene, vorlage=vorlage)
+        buch_setzen(andere, *fremde, vorlage=fremde_vorlage, film=lauf.kennung)
+        beschaffung(lauf, welt).vorlage_uebernehmen()
+        assert medien.vorlage(lauf) == vorlage and buch(lauf) == eigene
+        datei = lauf.pfad(medien.VORLAGE_DATEI)
+        return datei.read_bytes() if datei.exists() else None
+
+    assert heilen([], [falsche], als_vorlage(falsche)) == schaden               # die einzige andere heilt nicht
+    if woher == "eigener Eintrag":
+        assert heilen([abgelegt(lauf, eintrag, b"vorlage")], [falsche], als_vorlage(falsche)) == b"vorlage"
+    elif woher == "Vorlage der Fassung":
+        assert heilen([], [falsche], als_vorlage(eintrag)) == b"vorlage"
+    else:
+        assert heilen([], [falsche, eintrag], als_vorlage(falsche)) == b"vorlage"
+
+
+def test_geheilt_wird_neben_dem_neu_geladenen_bild_der_vorlage(neu: Any) -> None:
+    """Das bezahlte Bild kam mit anderen Bytes wieder: Es bleibt, die Vorlage liegt danach in ihrer eigenen Datei."""
+    lauf, welt = neu(40)
+    andere = vertonung(lauf)
+    alt = abgelegt(andere, neuer_eintrag(), b"vorlage")
+    buch_setzen(andere, alt, vorlage=als_vorlage(alt), film=lauf.kennung)
+    geladen = abgelegt(lauf, neuer_eintrag(), b"neu geladen")
+    buch_setzen(lauf, geladen, vorlage=als_vorlage(alt))
+    beschaffung(lauf, welt).vorlage_uebernehmen()
+    assert medien.vorlage(lauf) == als_vorlage(alt) | {"datei": medien.VORLAGE_DATEI}
+    assert lauf.pfad(medien.VORLAGE_DATEI).read_bytes() == b"vorlage"
+    assert buch(lauf) == [geladen] and lauf.pfad(geladen["datei"]).read_bytes() == b"neu geladen"
+
+
+def test_ein_muster_ist_nie_die_vorlage_einer_anderen_fassung(neu: Any) -> None:
+    stumm, welt = neu(40)
+    fassung = vertonung(stumm)
+    muster = abgelegt(stumm, neuer_eintrag(weg="muster", preis=0, nummer=None), b"muster")
+    buch_setzen(stumm, muster, vorlage=als_vorlage(muster))
+    beschaffung(fassung, welt).vorlage_uebernehmen()
+    assert not fassung.pfad(BUCH_DATEI).exists()
+    echt = abgelegt(stumm, neuer_eintrag(datei=f"medien/{muster['motiv']}-2.jpg"), b"echt")
+    buch_setzen(stumm, muster, echt, vorlage=als_vorlage(echt))         # derselbe Schluessel, danach echt bestellt
+    beschaffung(fassung, welt).vorlage_uebernehmen()
+    assert medien.vorlage(fassung)["pruefsumme"] == echt["pruefsumme"]
+
+
+def test_bilder_unter_einer_fremden_vorlage_zaehlen_aber_treffen_nicht(neu: Any) -> None:
+    eine, welt = neu(40)
+    andere = vertonung(eine)
+    zweites = "A shelf full of boxes in soft light"
+    buecher = []
+    for lauf, erstes, roh in ((eine, MOTIV_TEXT, b"eine"), (andere, "A drawer with tools seen from above", b"andere")):
+        vorlage = abgelegt(lauf, neuer_eintrag(erstes), roh)
+        mit = abgelegt(lauf, neuer_eintrag(zweites, vorlage["pruefsumme"]), roh + b" mit")
+        buch_setzen(lauf, vorlage, mit, vorlage=als_vorlage(vorlage), film=eine.kennung)
+        buecher.append([vorlage, mit])
+    schluessel, rolle = schluessel_im_film(eine, zweites)
+    assert (schluessel, rolle) == (buecher[0][1]["motiv"], "mit_vorlage") and schluessel != buecher[1][1]["motiv"]
+    b = beschaffung(eine, welt)
+    for text in (MOTIV_TEXT, zweites):
+        motiv = schluessel_im_film(eine, text)[0]
+        einschub_neu = {"art": "bild", "motiv": text, medien.EINSCHUB_SCHLUESSEL: motiv}
+        m = medien._Motiv(motiv, 1, einschub_neu, True, False, True)
+        b.uebernehmen(m)
+        assert [e["motiv"] for e in medien._versuche_im_film(eine, b.buch, b.andere, einschub_neu, "bild")] == [motiv]
+    assert [buch(eine), buch(andere)] == buecher and medien.vorlage(eine) == als_vorlage(buecher[0][0])
+    assert film_ausgegeben(eine) == film_ausgegeben(andere) == 8.0 and ausgegeben(eine) == 4.0
+
+
 # --- echte Quellen, ohne dass etwas hinausgeht ---------------------------------------------------
 
 
@@ -1646,6 +2120,100 @@ def test_echter_bildpreis(programm: dict[str, Any]) -> None:
         programm["antwort"] = antwort
         with pytest.raises(hf.HfFehler):
             Quellen.echt().bild_preis("x")
+
+
+AUFTRAG = json.dumps({"id": "abc-123456", "result_url": "https://x.example/1.png"})
+HILFE = ("Media flags: --image-references, --video-references, --audio-references, --start-image, --end-image.\n"
+         "Short aliases: --image, --video, --audio.\n")
+
+
+@pytest.fixture
+def vorlagenbild(tmp_path: Path) -> Path:
+    datei = tmp_path / "vorlage.jpg"
+    datei.write_bytes(bild_bytes(1))
+    return datei
+
+
+def test_das_vorlagenbild_steht_als_schalter_vor_json(programm: dict[str, Any], vorlagenbild: Path) -> None:
+    programm["antwort"] = 0, '{"credits": 2}'
+    assert Quellen.echt().bild_preis_mit("A tidy workbench.", vorlagenbild) == 2
+    rahmen = ["nano_banana_2", "--prompt=A tidy workbench.", "--aspect_ratio", "16:9", "--image-references",
+              str(vorlagenbild)]
+    assert programm["args"] == ["generate", "cost", *rahmen, "--json"] and programm["zeitlimit_s"] == hf.ZEIT_KURZ_S
+    programm["antwort"] = 0, AUFTRAG
+    assert Quellen.echt().bild_bestellen_mit("A tidy workbench.", vorlagenbild) == (
+        "abc-123456", "https://x.example/1.png")
+    assert programm["args"] == ["generate", "create", *rahmen, "--wait", "--json"]
+    assert programm["zeitlimit_s"] == medien.BILD_ZEITLIMIT_S
+
+
+def test_der_pfad_der_vorlage_ist_nie_ein_schalter(programm: dict[str, Any], tmp_path: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    name = "--wait nicht.jpg"
+    Path(name).write_bytes(bild_bytes(1))
+    for ruf, antwort in ((medien._bild_preis_mit, '{"credits": 2}'), (medien._bild_bestellen_mit, AUFTRAG)):
+        programm["antwort"] = 0, antwort
+        ruf("x", Path(name))
+        args = programm["args"]
+        assert args[args.index(medien.VORLAGEN_SCHALTER) + 1] == str(tmp_path / name)
+
+
+@pytest.mark.parametrize("antwort", [(1, '{"credits": 2}'), (0, "[]"), (0, ""), hf.HfFehler("Zeitlimit")])
+def test_preis_mit_vorlage_ohne_brauchbare_antwort(programm: dict[str, Any], vorlagenbild: Path, antwort: Any) -> None:
+    programm["antwort"] = antwort
+    with pytest.raises(hf.HfFehler):
+        medien._bild_preis_mit("x", vorlagenbild)
+
+
+@pytest.mark.parametrize("antwort", [(0, ""), (1, "{}"), (0, "[]"), (0, '{"id": 5}'), hf.HfFehler("Zeitlimit")])
+def test_mit_vorlage_ist_nach_dem_start_alles_unklar(programm: dict[str, Any], vorlagenbild: Path,
+                                                     antwort: Any) -> None:
+    programm["antwort"] = antwort
+    with pytest.raises(hf.HfUnklar):
+        medien._bild_bestellen_mit("x", vorlagenbild)
+    assert "args" in programm
+
+
+@pytest.mark.parametrize("fehlt", ["programm", "datei", "ordner statt datei"])
+def test_mit_vorlage_vor_dem_start_sicher_nicht_bestellt(programm: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+                                                         vorlagenbild: Path, fehlt: str) -> None:
+    def kein_programm() -> str:
+        raise hf.HfFehler("Das Programm fehlt.")
+
+    programm["antwort"] = 0, AUFTRAG
+    if fehlt == "programm":
+        monkeypatch.setattr(hf, "programm", kein_programm)
+    else:
+        vorlagenbild.unlink()
+    if fehlt == "ordner statt datei":
+        vorlagenbild.mkdir()
+    with pytest.raises(hf.HfFehler) as gefangen:
+        medien._bild_bestellen_mit("x", vorlagenbild)
+    assert not isinstance(gefangen.value, hf.HfUnklar) and "args" not in programm
+    assert vorlagenbild.name not in gefangen.value.grund
+
+
+def test_vorlagen_sind_moeglich_wenn_die_hilfe_den_schalter_nennt(programm: dict[str, Any]) -> None:
+    programm["antwort"] = 0, HILFE
+    assert Quellen.echt().vorlagen_moeglich() is True
+    assert programm["args"] == ["generate", "create", "nano_banana_2", "--help"]
+    assert programm["zeitlimit_s"] == hf.ZEIT_KURZ_S
+
+
+@pytest.mark.parametrize("antwort", [
+    (0, "--prompt  --aspect_ratio"), (0, "--image-references-max"), (0, "--no--image-references"), (0, "--image")])
+def test_ohne_schalter_in_der_hilfe_sind_vorlagen_nicht_moeglich(programm: dict[str, Any], antwort: Any) -> None:
+    programm["antwort"] = antwort
+    assert medien._vorlagen_moeglich() is False
+
+
+@pytest.mark.parametrize("antwort", [
+    (0, ""), (1, HILFE), hf.HfFehler("Das Programm fehlt."), hf.HfFehler("Nicht rechtzeitig geantwortet."),
+    OSError("weg")])
+def test_ohne_brauchbare_hilfe_ist_der_schalter_nur_unbekannt(programm: dict[str, Any], antwort: Any) -> None:
+    programm["antwort"] = antwort
+    assert medien._vorlagen_moeglich() is None
 
 
 def test_echter_clip_mit_startbild_und_fuenf_sekunden(programm: dict[str, Any]) -> None:
@@ -1762,8 +2330,9 @@ class Stoerer(Welt):
     def quellen(self) -> Quellen:
         q = super().quellen()
         self.liste_sichtbar = self.wuerfel.random() < 0.6           # sonst bleibt eine Bestellung den Durchgang lang offen
-        for name in ("bild_preis", "bild_bestellen", "clip_preis", "clip_bestellen", "nummer_suchen", "stand", "laden",
-                     "lokal_laeuft", "lokal_bild", "lokal_freigeben", "schlafen"):
+        for name in ("bild_preis", "bild_bestellen", "bild_preis_mit", "bild_bestellen_mit", "clip_preis",
+                     "clip_bestellen", "nummer_suchen", "stand", "laden", "lokal_laeuft", "lokal_bild",
+                     "lokal_freigeben", "schlafen"):
             setattr(q, name, self.stoeren(getattr(q, name)))
         for name in ("schrift", "motiv", "clip", "clipbild"):
             setattr(q.augen, name, self.stoeren(getattr(q.augen, name), PruefungFehlt("Ausgefallen.")))
@@ -1792,13 +2361,13 @@ class Stoerer(Welt):
         return next(eintrag["motiv"] for lauf in self.fassungen if (lauf.ordner / BUCH_DATEI).is_file()
                     for eintrag in buch(lauf) if eintrag["prompt"] == prompt)
 
-    def _annehmen(self, art: str, prompt: str) -> dict:
+    def _annehmen(self, art: str, prompt: str, vorlage: Path | None = None) -> dict:
         motiv, da = buch(self.lauf)[-1]["motiv"], [a["nummer"] for a in self.konto if a["art"] == art]
         fordern(motiv not in map(self._motiv_zu, da) or art == "bild" and motiv in self.erlaubt,
                 "ohne Grund noch einmal bestellt")
         self.antworten = [self.wuerfel.choice([GLATT, GLATT, GLATT, (hf.HfUnklar("x"), True), (OSError("x"), True),
                                                (hf.HfUnklar("x"), False), (hf.HfFehler("x"), False)])]
-        return super()._annehmen(art, prompt)
+        return super()._annehmen(art, prompt, vorlage)
 
     def _motiv(self, datei: Path, motiv: str) -> float:
         if motiv.startswith("a soft grey") or self.wuerfel.random() < 0.8:
@@ -1916,3 +2485,1366 @@ def test_zufallsprobe_nie_doppelt_nie_ueber_der_grenze(neu: Any, monkeypatch: py
             zahlen["zweites Bild"] += zahl == 2
         zahlen["fertig"] += len(fertige(lauf))
     assert min(zahlen.values()) >= 5, zahlen                            # sonst prueft die Probe nichts
+
+
+# --- Bestellte Bilder im Bildfilm ----------------------------------------------------------------
+
+
+MOTIV_A, MOTIV_B = MOTIV_TEXT, "A steel shelf with folded cloths"
+MOTIV_C = "A row of hand tools on a wooden wall"
+AENDERUNG = "The top drawer stands open"
+VORLAGE_ZUERST = ["bild_preis", "bild_bestellen"]
+MIT_VORLAGE = ["bild_preis_mit", "bild_bestellen_mit"]
+
+
+def plaene_setzen(lauf: Lauf, texte: dict[int, str | None], bezug: dict[int, int] | None = None,
+                  gebaut: tuple[int, ...] = ()) -> None:
+    """Je Nummer eine Szene mit ihrem Motiv, ``None``: das Bild ``regal`` aus dem Bestand; ``bezug``: Nummer auf
+    Nummer; ``gebaut``: die Szenen mit Clip."""
+    zeilen = [{"nr": nr, "runde": 0, "clip": {"datei": "x"} if nr in gebaut else None, "bisher": None,
+               "text": szene_bild(nr, "regal", motiv_text=text, bezug=(bezug or {}).get(nr))}
+              for nr, text in sorted(texte.items())]
+    lauf.aendern(lambda stand: stand.update(szenen=zeilen))
+
+
+@pytest.fixture
+def welt() -> Welt:
+    return Welt(None)                                           # type: ignore[arg-type]    # den Lauf setzt der Test
+
+
+@pytest.fixture
+def bildlauf_bestellt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, welt: Welt) -> Callable[..., Lauf]:
+    """Ein Bildfilm mit Credits bis zum Bauen; ``vorgabe`` ergaenzt seine Vorgaben."""
+    def anlegen(texte: dict[int, str | None], bezug: dict[int, int] | None = None, credits: int = 40,
+                **vorgabe: Any) -> Lauf:
+        lauf = bildlauf(tmp_path, monkeypatch, credits=credits)
+        lauf.schreiben_json("vorgaben.json", lauf.lesen_json("vorgaben.json") | vorgabe)
+        plaene_setzen(lauf, texte, bezug)
+        welt.lauf = lauf
+        return lauf
+
+    return anlegen
+
+
+def holen(lauf: Lauf, welt: Welt, *, mit_kosten: bool = True) -> list[str]:
+    """Ein Durchgang; zurueck kommt, was er beim Bilddienst Bezahltes rief. Den PC fragt der Bildfilm nie."""
+    welt.lauf = lauf
+    welt.aufrufe.clear()
+    medien.bilder_beschaffen(lauf, welt.quellen(), mit_kosten=mit_kosten)
+    assert not {"lokal_laeuft", "lokal_bild", "freigeben"} & set(welt.aufrufe)
+    return welt.bezahltes()
+
+
+def zu_szene(lauf: Lauf, nr: int) -> list[dict]:
+    return [eintrag for eintrag in buch(lauf) if eintrag.get("szene") == nr]
+
+
+def zeigt(lauf: Lauf, *nummern: int) -> list[str]:
+    return [medien.szenenbild(lauf, nr).art for nr in nummern]
+
+
+def andere_fassung(stumm: Lauf) -> Lauf:
+    """Eine Vertonung des Bildfilms, wie ``vertonen.anlegen`` sie hinterlaesst: alles kopiert, nichts gebaut."""
+    neu = Lauf.anlegen(replace(stumm.daten, stimme="setup"))
+    neu.schreiben_json("vorgaben.json", stumm.lesen_json("vorgaben.json"))
+    kopieren(stumm, neu)
+    szenen = [zeile | {"clip": None} for zeile in stumm.stand()["szenen"]]
+    neu.aendern(lambda stand: stand.update(vertont_von=stumm.kennung, szenen=szenen))
+    return neu
+
+
+def pixel_anders(eines: Path, anderes: Path) -> float:
+    """Der Anteil der Pixel, die sich deutlich unterscheiden."""
+    with Image.open(eines) as a, Image.open(anderes) as b:
+        assert a.size == b.size
+        werte = ImageChops.difference(a.convert("L"), b.convert("L")).histogram()
+    return sum(werte[40:]) / sum(werte)
+
+
+def test_die_vorlage_wird_zuerst_und_allein_bestellt(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: MOTIV_C})
+    welt.bild_bleibt_offen(1)                                   # der Dienst antwortet auf das erste Bild noch nicht
+    assert holen(lauf, welt) == VORLAGE_ZUERST and medien.vorlage(lauf) is None
+    assert holen(lauf, welt) == [] and medien.szenenbild(lauf, 2).datei is None
+    welt.konto[0]["zustand"] = "fertig"
+    assert holen(lauf, welt) == MIT_VORLAGE * 2 and zeigt(lauf, 1, 2, 3) == ["bestellt"] * 3
+    assert medien.vorlage(lauf)["motiv"] == zu_szene(lauf, 1)[0]["motiv"]
+
+
+def test_die_kleinste_szene_ohne_bezug_wird_vorlage(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: None, 2: AENDERUNG, 3: MOTIV_B, 4: MOTIV_C}, {2: 1})
+    assert holen(lauf, welt) == VORLAGE_ZUERST + MIT_VORLAGE
+    assert [e["szene"] for e in buch(lauf) if e["weg"] == "bezahlt"] == [3, 4]      # Szene 2: Das Regal fehlt im Lauf
+    assert medien.vorlage(lauf)["datei"] == zu_szene(lauf, 3)[0]["datei"]
+
+
+def test_jede_bestellung_steht_vor_dem_aufruf_im_buch(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.beim_bestellen(lambda: [e["zustand"] for e in medien.bestellungen(lauf)][-1] == medien.BESTELLT)
+    holen(lauf, welt)
+    assert welt.geprueft == 2 and welt.aufrufe.count("bild_bestellen_mit") == 1
+
+
+def test_ein_auftrag_traegt_schluessel_szene_stil_und_vorlage(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2})
+    holen(lauf, welt)
+    stil = bildmotive.Stil(bildmotive.STIL_OHNE, medien.BILD_STIL, (), False)
+    eins, zwei, drei = buch(lauf)
+    for eintrag, text, davor, rolle in ((eins, MOTIV_A, "", "vorlage"),
+                                        (zwei, MOTIV_B, eins["pruefsumme"], "mit_vorlage"),
+                                        (drei, AENDERUNG, zwei["pruefsumme"], "bezug")):
+        assert eintrag["motiv"] == bildmotive.schluessel(text, stil.name, davor)
+        assert (eintrag["vorlage"], eintrag["stil"], eintrag["dauer_s"]) == (davor, stil.name, 0)
+        assert eintrag["text"] == bildmotive.einheitlich(text) and eintrag["preis"] == BILD_PREIS
+        assert eintrag["prompt"] == bildmotive.auftrag(text, stil, rolle)
+    assert [e["szene"] for e in (eins, zwei, drei)] == [1, 2, 3]
+    dateien = [lauf.pfad(e["datei"]).read_bytes() for e in (eins, zwei)]
+    assert welt.geschickt == [None, *dateien]                   # der Reihe nach: nichts, die Vorlage, das Bezugsbild
+    assert welt.verglichen == [MOTIV_A, MOTIV_B]                # der Text einer Aenderung beschreibt das Bild nicht
+
+
+@pytest.mark.parametrize("wie", ["gescheitert", "unklar", "offen"])
+def test_ohne_ergebnis_keine_zweite_bestellung_und_ersatz(bildlauf_bestellt: Any, welt: Welt, wie: str) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.geplant[2] = wie
+    gerufen = [name for _ in range(3) for name in [*holen(lauf, welt), *welt.aufrufe]]
+    assert len(welt.bestellt) == 2 and ("nummer_suchen" in gerufen) is (wie == "unklar")
+    bild = medien.szenenbild(lauf, 2)
+    assert (bild.art, bild.datei) == ("ersatz", medien.vorlage(lauf)["datei"])
+    assert bild.grund == {"gescheitert": medien.SATZ_GESCHEITERT, "unklar": medien.SATZ_NICHT_ZU_FINDEN,
+                          "offen": medien.SATZ_OFFEN}[wie]
+    assert set(medien.gesperrte_motive(lauf)) == {2}
+    assert ("das Bild für Szene 2" in medien.steht_aus(lauf)) is (wie == "offen")
+    assert wie == "offen" or medien.steht_aus(lauf) == ""
+
+
+def test_es_steht_aus_was_eine_offene_szene_noch_braucht(bildlauf_bestellt: Any, welt: Welt) -> None:
+    """Auch das Bezugsbild einer gebauten Szene, das neu geladen wird, aber nichts, was niemand mehr zeigt."""
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2})
+    welt.bild_bleibt_offen(2)
+    holen(lauf, welt)
+    satz = medien.steht_aus(lauf)
+    assert "Szene 2" in satz and "Szene 1" not in satz and "Szene 3" not in satz
+    assert "bestellt nichts davon noch einmal" in satz and "neuer Lauf" in satz and medien.SATZ_AUSWEG not in satz
+    welt.konto[1]["zustand"] = "fertig"
+    assert holen(lauf, welt) == MIT_VORLAGE and medien.steht_aus(lauf) == ""
+    lauf.pfad(zu_szene(lauf, 2)[0]["datei"]).unlink()
+    welt.konto[1]["zustand"] = "laeuft"
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B, 3: "The lamp is lit"}, {3: 2}, gebaut=(1, 2))
+    assert holen(lauf, welt) == [] and "Szene 2" in medien.steht_aus(lauf)
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B, 3: MOTIV_C}, gebaut=(1, 2))
+    assert holen(lauf, welt) == MIT_VORLAGE and medien.steht_aus(lauf) == ""
+
+
+def test_vor_einem_vorhandenen_bezugsbild_steht_nichts_aus(bildlauf_bestellt: Any, welt: Welt) -> None:
+    """Szene 4 aendert das Bild von Szene 3, und das ist da; auf das von Szene 2 wartet dafuer niemand."""
+    texte = {1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}
+    lauf = bildlauf_bestellt(texte, {3: 2})
+    holen(lauf, welt)
+    lauf.pfad(zu_szene(lauf, 2)[0]["datei"]).unlink()
+    welt.konto[1]["zustand"] = "laeuft"
+    welt.scheitert(4)
+    plaene_setzen(lauf, texte | {4: "The lamp is lit"}, {3: 2, 4: 3}, gebaut=(1, 2, 3))
+    assert holen(lauf, welt) == MIT_VORLAGE and zeigt(lauf, 3, 4) == ["bestellt", "ersatz"]
+    assert zu_szene(lauf, 2)[0]["zustand"] == "bestellt" and medien.steht_aus(lauf) == ""
+
+
+@pytest.mark.parametrize("wo", ["hier", "in einer anderen Fassung"])
+def test_nach_dem_offenen_auftrag_einer_gebauten_bezugsszene_wird_nachgesehen(bildlauf_bestellt: Any, welt: Welt,
+                                                                              wo: str) -> None:
+    """Szene 2 wurde mit Ersatz gebaut, erst danach ist ihr Auftrag zu finden. Nur nachsehen, nie noch einmal
+    bestellen; kommt das Bild, laesst sich seine Aenderung in Szene 3 bestellen."""
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    holen(lauf, welt)
+    dran = lauf if wo == "hier" else andere_fassung(lauf)
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B}, gebaut=(1,))
+    welt.bild_bleibt_offen(2)
+    holen(lauf, welt)
+    plaene_setzen(dran, {1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2}, gebaut=(1, 2))
+    for mit_kosten in (False, True):
+        assert holen(dran, welt, mit_kosten=mit_kosten) == [] and "stand" in welt.aufrufe
+        assert "das Bild für Szene 2" in medien.steht_aus(dran)
+    welt.konto[1]["zustand"] = "fertig"
+    assert holen(dran, welt) == MIT_VORLAGE and medien.steht_aus(dran) == "" and len(welt.bestellt) == 3
+    assert zeigt(dran, 2, 3) == ["bestellt"] * 2 and AENDERUNG in welt.bestellt[-1][1]
+
+
+def test_auch_ein_auftrag_zu_einem_frueheren_bezug_haelt_nicht_fuer_immer(bildlauf_bestellt: Any,
+                                                                          welt: Welt) -> None:
+    """Derselbe Text wurde als Aenderung von Szene 2 bestellt. Sein Bild gehoert nicht zu Szene 3, wie sie jetzt ist."""
+    texte = {1: MOTIV_A, 2: MOTIV_C, 3: MOTIV_B}
+    lauf = bildlauf_bestellt(texte, {3: 2})
+    welt.bild_bleibt_offen(3)
+    holen(lauf, welt)
+    plaene_setzen(lauf, texte | {4: AENDERUNG}, {4: 3}, gebaut=(1, 2, 3))
+    assert holen(lauf, welt) == [] and "das Bild für Szene 3" in medien.steht_aus(lauf)
+    welt.konto[2]["zustand"] = "fertig"
+    assert holen(lauf, welt) == [] and medien.steht_aus(lauf) == "" == medien.noch_bestellbar(lauf)
+    assert zeigt(lauf, 3, 4) == ["ersatz"] * 2
+
+
+def test_scheitert_der_offene_auftrag_der_bezugsszene_geht_es_mit_ersatz_weiter(bildlauf_bestellt: Any,
+                                                                               welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.bild_bleibt_offen(2)
+    holen(lauf, welt)
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2}, gebaut=(1, 2))
+    welt.konto[1]["zustand"] = "gescheitert"
+    assert holen(lauf, welt) == [] and medien.steht_aus(lauf) == "" == medien.noch_bestellbar(lauf)
+    assert medien.szenenbild(lauf, 3).grund == medien.SATZ_BEZUG_FEHLT.format(nr=2)
+    assert medien.bilder_offen(lauf) is False
+
+
+def ausfall(lauf: Lauf, welt: Welt, wie: str) -> str:
+    """Ab jetzt faellt das Bestellen aus; zurueck kommt, was der Halt dazu sagt."""
+    if wie == "preis":
+        welt.preise["bild"] = hf.HfFehler("nein")
+        return medien.SATZ_PREIS
+    if wie == "nicht_bestellt":
+        welt.antworten = [(hf.HfFehler("nein"), False)] * 9
+        return medien.SATZ_NICHT_BESTELLT
+    fremd = lauf.ordner.parent / "20260101-0000-abcd"
+    (fremd / "medien").mkdir(parents=True)
+    (fremd / BUCH_DATEI).write_text("{", encoding="utf-8")
+    return medien.SATZ_UNKLAR.format(kennung=fremd.name)
+
+
+@pytest.mark.parametrize("wie", ["preis", "nicht_bestellt", "gesperrt"])
+def test_noch_bestellbar_ist_was_nur_gerade_nicht_ging(bildlauf_bestellt: Any, welt: Welt, wie: str) -> None:
+    """Szene 3 fehlt nur, weil Szene 2 fehlt; genannt wird die fruehere. Szene 4 hat denselben Grund wie Szene 2."""
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    holen(lauf, welt)
+    grund, preis = ausfall(lauf, welt, wie), BILD_PREIS
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG, 4: MOTIV_C}, {3: 2})
+    for _ in range(2):
+        holen(lauf, welt)
+        satz = medien.noch_bestellbar(lauf)
+        assert f"Szene 2, 4: {grund}" in satz and satz.count(grund) == 1
+        assert "Szene 1" not in satz and "Szene 3" not in satz and "Fortsetzen" in satz
+        # Liegt es am Dienst, steht der Ausweg da; eine unlesbare Fassung nennt ihren eigenen
+        assert satz.endswith(medien.SATZ_DIENST_PRUEFEN) is (wie != "gesperrt")
+        assert ("Anmeldung" in satz and "neuer Lauf" in satz) is (wie != "gesperrt")
+        assert medien.steht_aus(lauf) == "" and zeigt(lauf, 1, 2, 3, 4) == ["bestellt"] + ["ersatz"] * 3
+    welt.preise["bild"], welt.antworten = preis, []
+    if wie == "gesperrt":
+        (lauf.ordner.parent / "20260101-0000-abcd" / BUCH_DATEI).unlink()
+        (lauf.ordner.parent / "20260101-0000-abcd" / "medien").rmdir()
+        (lauf.ordner.parent / "20260101-0000-abcd").rmdir()
+    assert holen(lauf, welt) == MIT_VORLAGE * 3 and medien.noch_bestellbar(lauf) == ""
+
+
+@pytest.mark.parametrize("wie", ["gescheitert", "unklar", "durchgefallen", "rest"])
+def test_was_endgueltig_fehlt_ist_nicht_mehr_bestellbar(bildlauf_bestellt: Any, welt: Welt, wie: str) -> None:
+    """Auch nicht die Abwandlung davon: Ihr Bezugsbild ist selbst Ersatz."""
+    lauf = bildlauf_bestellt({1: MOTIV_A}, credits=3 if wie == "rest" else 40)
+    holen(lauf, welt)
+    if wie == "durchgefallen":
+        welt.urteile = [0.1, 0.1]
+    elif wie != "rest":
+        welt.geplant[2] = wie
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2})
+    holen(lauf, welt)
+    assert zeigt(lauf, 1, 2, 3) == ["bestellt", "ersatz", "ersatz"]
+    assert medien.noch_bestellbar(lauf) == "" and medien.steht_aus(lauf) == ""
+
+
+def test_ist_der_deckel_ausgeschoepft_ist_nichts_mehr_bestellbar(bildlauf_bestellt: Any, welt: Welt) -> None:
+    """Auch wenn die Preisfrage gerade ausfiel: Bezahlen ginge ohnehin nicht mehr."""
+    lauf = bildlauf_bestellt({1: MOTIV_A}, credits=2)
+    holen(lauf, welt)
+    ausfall(lauf, welt, "preis")
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B})
+    holen(lauf, welt)
+    assert zeigt(lauf, 2) == ["ersatz"] and medien.noch_bestellbar(lauf) == ""
+
+
+def test_im_trockenlauf_ist_nichts_bestellbar(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    assert medien.noch_bestellbar(lauf) != ""
+    lauf.aendern(lambda stand: stand.update(trocken=True))
+    assert medien.noch_bestellbar(lauf) == ""
+
+
+def test_die_vorlage_steht_aus_oder_ist_nicht_zu_finden(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.unklar(1)
+    assert holen(lauf, welt) == VORLAGE_ZUERST
+    assert medien.steht_aus(lauf) == f"{medien.SATZ_VORLAGE_NICHT_ZU_FINDEN} {medien.SATZ_AUSWEG}"
+    welt.konto[0]["zustand"] = "laeuft"                         # jetzt fuehrt ihn die Liste
+    assert holen(lauf, welt) == [] and "das Bild für Szene 1" in medien.steht_aus(lauf)
+    welt.konto[0]["zustand"] = "fertig"
+    assert holen(lauf, welt) == MIT_VORLAGE and medien.steht_aus(lauf) == ""
+
+
+def test_auch_eine_verlorene_vorlage_steht_aus(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    holen(lauf, welt)
+    lauf.pfad(medien.vorlage(lauf)["datei"]).unlink()
+    welt.konto[0]["zustand"] = "laeuft"
+    plaene_setzen(lauf, {1: MOTIV_C})
+    assert holen(lauf, welt) == [] and "das Vorlagenbild (Szene 1)" in medien.steht_aus(lauf)
+    welt.konto[0]["zustand"] = "fertig"
+    assert holen(lauf, welt) == MIT_VORLAGE and medien.steht_aus(lauf) == ""
+
+
+@pytest.mark.parametrize("wie", ["gescheitert", "unklar"])
+def test_die_sperre_haengt_am_text_im_ganzen_film(bildlauf_bestellt: Any, welt: Welt, wie: str) -> None:
+    """Ein anderer Bezug, eine andere Szene und eine andere Fassung geben denselben Text nicht wieder frei."""
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.geplant[2] = wie
+    holen(lauf, welt)
+    fast_gleich = f"  {MOTIV_B.upper()}. "
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_C, 3: fast_gleich, 4: MOTIV_B}, {3: 2})
+    assert holen(lauf, welt) == MIT_VORLAGE and welt.bestellt[-1][1].count(MOTIV_C) == 1
+    assert ("nummer_suchen" in welt.aufrufe) is (wie == "unklar")
+    assert zeigt(lauf, 2, 3, 4) == ["bestellt", "ersatz", "ersatz"]
+    assert set(medien.gesperrte_motive(lauf)) == {2, 3, 4}
+    fassung = andere_fassung(lauf)
+    assert holen(fassung, welt) == [] and set(medien.gesperrte_motive(fassung)) == {2, 3, 4}
+
+
+def test_die_sperre_gilt_auch_aus_einer_anderen_fassung(bildlauf_bestellt: Any, welt: Welt) -> None:
+    """Die andere bestellte erst, als diese ihr Buch schon hatte."""
+    stumm = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_C, 3: MOTIV_B})
+    fassung = andere_fassung(stumm)
+    welt.scheitert(3)
+    holen(stumm, welt)
+    assert set(medien.gesperrte_motive(fassung)) == {3}
+    plaene_setzen(fassung, {1: MOTIV_A, 2: MOTIV_C, 3: MOTIV_B}, {3: 2})
+    assert holen(fassung, welt) == [] and zeigt(fassung, 1, 2, 3) == ["bestellt", "bestellt", "ersatz"]
+
+
+def test_kommt_ein_offenes_bild_doch_noch_an_ist_der_text_wieder_frei(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_C, 3: MOTIV_B})
+    welt.bild_bleibt_offen(3)
+    holen(lauf, welt)
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_C, 3: MOTIV_B}, {3: 2})   # derselbe Text, jetzt als Aenderung von Szene 2
+    assert holen(lauf, welt) == [] and zeigt(lauf, 3) == ["ersatz"]
+    welt.konto[2]["zustand"] = "fertig"
+    assert holen(lauf, welt) == MIT_VORLAGE and set(medien.gesperrte_motive(lauf)) == set()
+    assert zeigt(lauf, 3) == ["bestellt"] and len(zu_szene(lauf, 3)) == 2
+
+
+def test_ein_zweiter_durchgang_bestellt_und_fragt_nichts(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2})
+    holen(lauf, welt)
+    vorher = ganzes_buch(lauf)
+    assert holen(lauf, welt) == [] and welt.aufrufe == [] and ganzes_buch(lauf) == vorher
+    assert zeigt(lauf, 1, 2, 3) == ["bestellt"] * 3 and film_ausgegeben(lauf) == 6
+
+
+def test_eine_vertonung_bestellt_nichts_und_zeigt_dieselben_bilder(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 1})
+    holen(lauf, welt)
+    fassung = andere_fassung(lauf)
+    assert holen(fassung, welt) == [] and welt.aufrufe == []
+    for nr in (1, 2, 3):
+        hier, dort = (wo.pfad(medien.szenenbild(wo, nr).datei).read_bytes() for wo in (fassung, lauf))
+        assert hier == dort and zeigt(fassung, nr) == ["bestellt"]
+    assert film_ausgegeben(fassung) == film_ausgegeben(lauf) == 6
+
+
+@pytest.mark.parametrize("anders", [False, True])
+def test_eine_fassung_nimmt_die_vorlage_der_anderen(bildlauf_bestellt: Any, welt: Welt, anders: bool) -> None:
+    """Sie wurde angelegt, bevor die andere bestellte; ohne deren Vorlage bezahlte sie eine zweite."""
+    stumm = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    fassung = andere_fassung(stumm)
+    holen(stumm, welt)
+    if anders:
+        plaene_setzen(fassung, {1: MOTIV_C, 2: MOTIV_B})
+    assert holen(fassung, welt) == (MIT_VORLAGE if anders else [])
+    assert medien.vorlage(fassung)["pruefsumme"] == medien.vorlage(stumm)["pruefsumme"]
+    assert zeigt(fassung, 1, 2) == ["bestellt"] * 2
+
+
+def test_ein_anderes_motiv_fuer_szene_1_laesst_die_vorlage_stehen(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    holen(lauf, welt)
+    vorlage = medien.vorlage(lauf)
+    plaene_setzen(lauf, {1: MOTIV_C, 2: MOTIV_B}, gebaut=(2,))
+    assert holen(lauf, welt) == MIT_VORLAGE and medien.vorlage(lauf) == vorlage
+    assert welt.geschickt[-1] == lauf.pfad(vorlage["datei"]).read_bytes() and zeigt(lauf, 1, 2) == ["bestellt"] * 2
+
+
+def test_reicht_der_rest_nicht_gibt_es_ersatz(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B}, credits=3)
+    assert holen(lauf, welt) == [*VORLAGE_ZUERST, "bild_preis_mit"]
+    assert medien.szenenbild(lauf, 2) == medien.Szenenbild(medien.vorlage(lauf)["datei"], "ersatz", medien.SATZ_REST)
+    fassung = andere_fassung(lauf)                              # der Deckel gilt fuer den Film, nicht je Fassung
+    plaene_setzen(fassung, {1: MOTIV_A, 2: MOTIV_C})
+    assert holen(fassung, welt) == ["bild_preis_mit"] and film_ausgegeben(fassung) == 2
+
+
+def test_ist_die_obergrenze_erreicht_ist_das_auch_ohne_erlaubnis_der_grund(bildlauf_bestellt: Any,
+                                                                            welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B}, credits=4)
+    holen(lauf, welt)
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_C})
+    assert holen(lauf, welt, mit_kosten=False) == [] and medien.szenenbild(lauf, 2).grund == medien.SATZ_REST
+    assert medien.noch_bestellbar(lauf) == ""                   # der Film wird mit Ersatz fertig
+
+
+@pytest.mark.parametrize("vorlage_da", [True, False])
+def test_unzaehlbare_fassungen_sperren_jede_bestellung(bildlauf_bestellt: Any, welt: Welt, vorlage_da: bool) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    if vorlage_da:
+        holen(lauf, welt)
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B})
+    (andere_fassung(lauf).ordner / BUCH_DATEI).parent.mkdir(exist_ok=True)
+    for ordner in lauf.ordner.parent.iterdir():
+        if ordner.name != lauf.kennung and (ordner / "medien").is_dir():
+            (ordner / BUCH_DATEI).write_text("{", encoding="utf-8")
+    if vorlage_da:
+        assert holen(lauf, welt) == [] and medien.szenenbild(lauf, 2).grund == medien.SATZ_GESPERRT
+        return
+    with pytest.raises(LaufFehler, match=medien.SATZ_GESPERRT) as gefangen:
+        holen(lauf, welt)
+    assert welt.bezahltes() == [] and medien.sperrsatz(lauf) != ""
+    assert str(gefangen.value).endswith(medien.sperrsatz(lauf))         # er nennt den Lauf, an dem es liegt
+
+
+def test_ohne_erlaubnis_nennt_der_satz_die_sperre_oder_den_schalter(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    holen(lauf, welt)
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B, 3: MOTIV_C})
+    holen(lauf, welt, mit_kosten=False)
+    satz = medien.noch_bestellbar(lauf)
+    assert f"Szene 2, 3: {medien.SATZ_OHNE_ERLAUBNIS}" in satz and medien.SATZ_DIENST_PRUEFEN not in satz
+    sperre = ausfall(lauf, welt, "gesperrt")
+    holen(lauf, welt, mit_kosten=False)
+    assert f"Szene 2, 3: {sperre}" in medien.noch_bestellbar(lauf)
+    assert medien.SATZ_NOCH_NICHT not in medien.noch_bestellbar(lauf)
+    lauf.aendern(lambda stand: stand.update(trocken=True))
+    assert medien.noch_bestellbar(lauf) == ""
+
+
+def test_mit_erreichter_obergrenze_haelt_auch_eine_unlesbare_fassung_nichts_auf(bildlauf_bestellt: Any,
+                                                                               welt: Welt) -> None:
+    """Bestellen liesse sich ohnehin nichts mehr; das sagt schon das eigene Buch."""
+    lauf = bildlauf_bestellt({1: MOTIV_A}, credits=2)
+    holen(lauf, welt)
+    ausfall(lauf, welt, "gesperrt")
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B})
+    holen(lauf, welt, mit_kosten=False)
+    assert medien.noch_bestellbar(lauf) == "" and medien.szenenbild(lauf, 2).grund == medien.SATZ_REST
+
+
+def test_ohne_erlaubnis_wird_nichts_gefragt_und_nichts_bestellt(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: AENDERUNG}, {2: 1})
+    welt.vorlagen = False                                       # danach fragt nur, wer bestellen will
+    assert holen(lauf, welt, mit_kosten=False) == [] and welt.aufrufe == [] and medien.bestellungen(lauf) == []
+    assert medien.szenenbild(lauf, 1) == medien.Szenenbild(None, "ersatz", medien.SATZ_NOCH_NICHT)
+    assert medien.szenenbild(lauf, 2).datei is None
+
+
+def test_ohne_schalter_kommt_nicht_einmal_eine_preisfrage(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    welt.vorlagen = False
+    with pytest.raises(LaufFehler) as gefangen:
+        holen(lauf, welt)
+    assert str(gefangen.value) == medien.SATZ_KEIN_SCHALTER and welt.bezahltes() == [] == medien.bestellungen(lauf)
+
+
+def test_ohne_antwort_des_programms_heisst_es_nicht_der_schalter_fehle(bildlauf_bestellt: Any, welt: Welt) -> None:
+    """Es haelt genauso, sagt aber, was zu pruefen ist."""
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    welt.vorlagen = None
+    with pytest.raises(LaufFehler) as gefangen:
+        holen(lauf, welt)
+    satz = str(gefangen.value)
+    assert satz == medien.SATZ_KEINE_ANTWORT and "nimmt" not in satz and "installiert" in satz
+    assert welt.bezahltes() == [] == medien.bestellungen(lauf)
+
+
+@pytest.mark.parametrize("texte", [{1: MOTIV_A}, {1: None, 2: AENDERUNG}])
+def test_ohne_sichtpruefung_haelt_es_vor_der_bestellung(bildlauf_bestellt: Any, welt: Welt,
+                                                        texte: dict[int, str | None]) -> None:
+    """Auch wenn nur eine Aenderung offen ist: Deren Urteil fragt das Messmodell nicht."""
+    lauf = bildlauf_bestellt(texte, {2: 1})
+    medien.bestand_eintragen(lauf, "regal", bild_bytes(7))
+    welt.pruefung_fehlt = sichtpruefung.SATZ_SCHRIFT_FEHLT
+    with pytest.raises(LaufFehler) as gefangen:
+        holen(lauf, welt)
+    assert sichtpruefung.SATZ_SCHRIFT_FEHLT in str(gefangen.value) and welt.bezahltes() == []
+
+
+def test_faellt_die_pruefung_mittendrin_aus_bleibt_der_auftrag(bildlauf_bestellt: Any, welt: Welt,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    urteil = sichtpruefung.bild_maengel
+
+    def ausfall(*_: Any) -> list[str]:
+        welt.pruefung_fehlt = sichtpruefung.SATZ_SCHRIFT_FEHLT
+        raise PruefungFehlt(sichtpruefung.SATZ_SCHRIFT_FEHLT)
+
+    monkeypatch.setattr(sichtpruefung, "bild_maengel", ausfall)
+    with pytest.raises(LaufFehler, match="Schrift|Text"):
+        holen(lauf, welt)
+    assert zustaende(lauf) == [("bild", "bezahlt", "bestellt")]
+    monkeypatch.setattr(sichtpruefung, "bild_maengel", urteil)
+    welt.pruefung_fehlt = None
+    assert holen(lauf, welt) == [] and zeigt(lauf, 1) == ["bestellt"]
+
+
+def test_nach_einem_trockenlauf_wird_die_vorlage_echt_bestellt(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    lauf.aendern(lambda stand: stand.update(trocken=True))
+    assert holen(lauf, welt) == [] and medien.vorlage(lauf) is not None
+    lauf.aendern(lambda stand: stand.update(trocken=False))
+    assert holen(lauf, welt) == VORLAGE_ZUERST + MIT_VORLAGE
+    assert {e["weg"] for e in buch(lauf)} == {"bezahlt"}
+    assert welt.geschickt == [None, lauf.pfad(zu_szene(lauf, 1)[0]["datei"]).read_bytes()]
+
+
+def test_ohne_vorlage_wird_nichts_weiter_bestellt(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.scheitert(1)
+    satz = f"{medien.SATZ_VORLAGE_FEHLT.format(grund=medien.SATZ_GESCHEITERT)} {medien.SATZ_AUSWEG}"
+    for _ in range(3):
+        with pytest.raises(LaufFehler) as gefangen:
+            holen(lauf, welt)
+        assert str(gefangen.value) == satz
+    assert len(welt.bestellt) == 1 and medien.szenenbild(lauf, 2).datei is None
+
+
+def test_eine_vorlage_ohne_rest_nennt_den_grund(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A}, credits=1)
+    with pytest.raises(LaufFehler, match=medien.SATZ_REST) as gefangen:
+        holen(lauf, welt)
+    assert welt.bestellt == [] and str(gefangen.value).endswith(medien.SATZ_AUSWEG_CREDITS)
+    assert "mit mehr Credits" in medien.SATZ_AUSWEG_CREDITS and "Credits" not in medien.SATZ_AUSWEG
+
+
+def test_eine_zweimal_durchgefallene_vorlage_nennt_den_ausweg(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.urteile = [0.1, 0.1]
+    for _ in range(2):
+        with pytest.raises(LaufFehler) as gefangen:
+            holen(lauf, welt)
+        assert str(gefangen.value).endswith(medien.SATZ_AUSWEG) and len(welt.bestellt) == 2
+
+
+def test_ist_der_deckel_ausgeschoepft_haelt_die_fehlende_vorlage_auch_ohne_erlaubnis(bildlauf_bestellt: Any,
+                                                                                    welt: Welt) -> None:
+    """Der Start verlangt den Schalter dann nicht mehr; still ohne Bild weiterzubauen waere falsch."""
+    lauf = bildlauf_bestellt({1: MOTIV_A}, credits=2)
+    welt.urteile = [0.1]
+    with pytest.raises(LaufFehler, match=medien.SATZ_REST):
+        holen(lauf, welt)
+    assert kann_kosten(lauf) is False
+    with pytest.raises(LaufFehler, match=medien.SATZ_REST) as gefangen:
+        holen(lauf, welt, mit_kosten=False)
+    assert str(gefangen.value).endswith(medien.SATZ_AUSWEG_CREDITS) and len(welt.bestellt) == 1
+
+
+@pytest.mark.parametrize("wie", ["preis", "nicht_bestellt", "gesperrt"])
+def test_was_sich_noch_geben_kann_nennt_keinen_ausweg(bildlauf_bestellt: Any, welt: Welt, wie: str) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    if wie == "preis":
+        welt.preise["bild"] = None
+    elif wie == "nicht_bestellt":
+        welt.antworten = [(hf.HfFehler("nein"), False)]
+    else:
+        fremd = lauf.ordner.parent / "20260101-0000-abcd"
+        (fremd / "medien").mkdir(parents=True)
+        (fremd / BUCH_DATEI).write_text("{", encoding="utf-8")
+    with pytest.raises(LaufFehler, match="seine Vorlage") as gefangen:
+        holen(lauf, welt)
+    satz = str(gefangen.value)
+    assert medien.SATZ_AUSWEG not in satz and medien.SATZ_AUSWEG_CREDITS not in satz
+    assert satz.endswith(medien.sperrsatz(lauf) if wie == "gesperrt" else medien.SATZ_DIENST_PRUEFEN)
+
+
+def feste_vorlage(tmp_path: Path) -> dict[str, str]:
+    datei = tmp_path / "vorlage-des-betreibers.jpg"
+    datei.write_bytes(bild_bytes(77))
+    return {"quelle": str(datei), "pruefsumme": hashlib.sha256(datei.read_bytes()).hexdigest()}
+
+
+def test_mit_fester_vorlage_geht_schon_das_erste_bild_mit_ihr(bildlauf_bestellt: Any, welt: Welt,
+                                                             tmp_path: Path) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B}, vorlage=feste_vorlage(tmp_path))
+    assert holen(lauf, welt) == MIT_VORLAGE * 2
+    vorlage, roh = medien.vorlage(lauf), lauf.pfad("medien/vorlage.jpg").read_bytes()
+    assert vorlage == {"motiv": None, "datei": "medien/vorlage.jpg", "fest": True,
+                       "pruefsumme": hashlib.sha256(roh).hexdigest()}
+    assert welt.geschickt == [roh, roh] and welt.bestellt[0][1].startswith(bildmotive.VORLAGE_SATZ)
+
+
+@pytest.mark.parametrize("schaden", ["weg", "anders"])
+@pytest.mark.parametrize("fassung", [False, True])
+def test_eine_verlorene_feste_vorlage_kommt_neu_aus_ihrer_quelle(bildlauf_bestellt: Any, welt: Welt, tmp_path: Path,
+                                                                monkeypatch: pytest.MonkeyPatch, schaden: str,
+                                                                fassung: bool) -> None:
+    """Auch wenn die Bildbibliothek sie inzwischen anders schreibt: Fuer die Schluessel gilt die erste Pruefsumme."""
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B}, vorlage=feste_vorlage(tmp_path))
+    holen(lauf, welt)
+    erste, zurichten = medien.vorlage(lauf)["pruefsumme"], sichtpruefung.bild_zurichten
+
+    def anders(roh: bytes, ziel: Path, **angaben: bool) -> str | None:
+        mangel = zurichten(roh, ziel, **angaben)
+        with Image.open(ziel) as offen:
+            bild = offen.convert("RGB")
+        bild.save(ziel, "JPEG", quality=80)
+        return mangel
+
+    monkeypatch.setattr(sichtpruefung, "bild_zurichten", anders)
+    datei = lauf.pfad("medien/vorlage.jpg")
+    datei.unlink() if schaden == "weg" else datei.write_bytes(bild_bytes(78))
+    if fassung:
+        lauf = andere_fassung(lauf)
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B, 3: MOTIV_C})
+    assert holen(lauf, welt) == MIT_VORLAGE and zeigt(lauf, 1, 2, 3) == ["bestellt"] * 3     # nur das neue Motiv
+    vorlage = medien.vorlage(lauf)
+    assert vorlage["zuerst"] == erste != vorlage["pruefsumme"] and vorlage["fest"] is True
+    assert zu_szene(lauf, 3)[0]["vorlage"] == erste
+    assert welt.geschickt[-1] == lauf.pfad("medien/vorlage.jpg").read_bytes()
+    assert holen(lauf, welt) == [] and welt.aufrufe == []
+
+
+@pytest.mark.parametrize("wert", ["", "abc", None, 5])
+def test_eine_vorlage_mit_kaputter_erster_pruefsumme_gilt_nicht(bildlauf_bestellt: Any, welt: Welt, tmp_path: Path,
+                                                                wert: Any) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A}, vorlage=feste_vorlage(tmp_path))
+    holen(lauf, welt)
+    kaputt = ganzes_buch(lauf)
+    kaputt["vorlage"]["zuerst"] = wert
+    lauf.schreiben_json(BUCH_DATEI, kaputt)
+    with pytest.raises(LaufFehler, match="Bestellbuch"):
+        medien.vorlage(lauf)
+
+
+def test_eine_veraenderte_vorlage_haelt_an(bildlauf_bestellt: Any, welt: Welt, tmp_path: Path) -> None:
+    """Auch die Quelle des Betreibers ist nicht mehr dieselbe; stellt er sie wieder her, geht es weiter."""
+    angabe = feste_vorlage(tmp_path)
+    lauf = bildlauf_bestellt({1: MOTIV_A}, vorlage=angabe)
+    holen(lauf, welt)
+    lauf.pfad("medien/vorlage.jpg").write_bytes(bild_bytes(78))
+    Path(angabe["quelle"]).write_bytes(bild_bytes(79))
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B})
+    with pytest.raises(LaufFehler) as gefangen:
+        holen(lauf, welt)
+    satz = str(gefangen.value)
+    assert satz.startswith(medien.SATZ_VORLAGE_VERAENDERT) and "wiederherstellen" in satz and welt.bezahltes() == []
+    Path(angabe["quelle"]).write_bytes(bild_bytes(77))
+    assert holen(lauf, welt) == MIT_VORLAGE
+
+
+def test_eine_verlorene_bestellte_vorlage_wird_geladen_nicht_bestellt(bildlauf_bestellt: Any, welt: Welt) -> None:
+    """Auch wenn ihre Szene laengst etwas anderes zeigt. Kommt sie mit anderen Bytes, gilt fuer die Schluessel weiter
+    die erste Pruefsumme."""
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    holen(lauf, welt)
+    vorlage, welt.konto[0]["bytes"] = medien.vorlage(lauf), bild_bytes(5)
+    lauf.pfad(vorlage["datei"]).unlink()
+    plaene_setzen(lauf, {1: MOTIV_C, 2: MOTIV_B})
+    assert holen(lauf, welt) == MIT_VORLAGE                     # nur das neue Motiv
+    eintrag = buch(lauf)[0]
+    assert medien.vorlage(lauf)["pruefsumme"] == eintrag["zuerst"] == vorlage["pruefsumme"] != eintrag["pruefsumme"]
+    assert zu_szene(lauf, 1)[-1]["vorlage"] == vorlage["pruefsumme"] and zeigt(lauf, 1, 2) == ["bestellt"] * 2
+    assert welt.geschickt[-1] == lauf.pfad(eintrag["datei"]).read_bytes()
+    assert holen(lauf, welt) == [] and welt.aufrufe == []
+
+
+def test_eine_neu_geladene_vorlage_gilt_auch_in_einer_anderen_fassung(bildlauf_bestellt: Any, welt: Welt) -> None:
+    """Die andere zeigt das Motiv der Vorlage gar nicht mehr und kennt deren Auftrag nur aus dem fremden Buch."""
+    stumm = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    fassung = andere_fassung(stumm)
+    holen(stumm, welt)
+    lauf_vorlage, welt.konto[0]["bytes"] = medien.vorlage(stumm), bild_bytes(5)
+    stumm.pfad(lauf_vorlage["datei"]).unlink()
+    holen(stumm, welt)
+    plaene_setzen(fassung, {1: MOTIV_C, 2: MOTIV_B})
+    assert holen(fassung, welt) == MIT_VORLAGE and zeigt(fassung, 1, 2) == ["bestellt"] * 2
+    assert medien.vorlage(fassung)["pruefsumme"] == lauf_vorlage["pruefsumme"]
+
+
+def test_laesst_sich_die_vorlage_nicht_mehr_laden_haelt_es_an(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A})
+    holen(lauf, welt)
+    lauf.pfad(medien.vorlage(lauf)["datei"]).unlink()
+    welt.konto[0]["zustand"] = "gescheitert"
+    plaene_setzen(lauf, {1: MOTIV_C})
+    with pytest.raises(LaufFehler) as gefangen:
+        holen(lauf, welt)
+    assert str(gefangen.value) == f"{medien.SATZ_VORLAGE_VERAENDERT} {medien.SATZ_AUSWEG}" and welt.bezahltes() == []
+
+
+@pytest.mark.parametrize("fassung", [False, True])
+def test_neu_geladene_bilder_behalten_den_schluessel_ihrer_abwandlungen(bildlauf_bestellt: Any, welt: Welt,
+                                                                       fassung: bool) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2})
+    holen(lauf, welt)
+    lauf.pfad(zu_szene(lauf, 2)[0]["datei"]).unlink()
+    welt.konto[1]["bytes"] = bild_bytes(5)
+    if fassung:
+        lauf = andere_fassung(lauf)
+    assert holen(lauf, welt) == [] and zeigt(lauf, 1, 2, 3) == ["bestellt"] * 3 and len(welt.bestellt) == 3
+    assert zu_szene(lauf, 3)[0]["vorlage"] == zu_szene(lauf, 2)[0]["zuerst"]
+
+
+@pytest.mark.parametrize("wert", ["", "abc", None, 5])
+def test_eine_kaputte_erste_pruefsumme_gilt_nicht(neu: Any, wert: Any) -> None:
+    lauf, _ = neu(40)
+    vom_bestand = neuer_eintrag(zuerst=wert, weg="bestand", zustand="bestanden", preis=0, nummer=None)
+    for feld in ("stil", "vorlage", "dauer_s", "szene", "text"):
+        del vom_bestand[feld]
+    for eintrag in (neuer_eintrag(zuerst=wert), vom_bestand):
+        buch_setzen(lauf, eintrag)
+        with pytest.raises(LaufFehler, match="Bestellbuch"):
+            medien.bestellungen(lauf)
+
+
+def test_bezug_auf_ein_bestandsbild_schickt_dessen_datei(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: None, 2: AENDERUNG}, {2: 1})
+    datei = medien.bestand_eintragen(lauf, "regal", bild_bytes(7))
+    assert medien.szenenbild(lauf, 1) == medien.Szenenbild(datei, "bestand", "")
+    assert holen(lauf, welt) == MIT_VORLAGE and welt.geschickt == [lauf.pfad(datei).read_bytes()]
+    assert "bestand-regal.jpg" in welt.aufrufe and medien.vorlage(lauf) is None     # ohne eigenes Motiv keine Vorlage
+    assert zeigt(lauf, 2) == ["bestellt"]
+
+
+@pytest.mark.parametrize("fassung", [False, True])
+def test_ein_neu_abgelegtes_bestandsbild_behaelt_den_schluessel_seiner_abwandlung(bildlauf_bestellt: Any, welt: Welt,
+                                                                                 fassung: bool) -> None:
+    """Es kommt nach einem Verlust neu in den Lauf, und die Bildbibliothek schreibt es inzwischen anders."""
+    lauf = bildlauf_bestellt({1: None, 2: AENDERUNG}, {2: 1})
+    medien.bestand_eintragen(lauf, "regal", bild_bytes(7))
+    holen(lauf, welt)
+    erste = buch(lauf)[0]["pruefsumme"]
+    if fassung:
+        lauf = andere_fassung(lauf)
+    for saat in (8, 9):
+        lauf.pfad("medien/bestand-regal.jpg").unlink()
+        datei = medien.bestand_eintragen(lauf, "regal", bild_bytes(saat))
+        assert buch(lauf)[0]["zuerst"] == erste != buch(lauf)[0]["pruefsumme"]
+        assert holen(lauf, welt) == [] and zeigt(lauf, 1, 2) == ["bestand", "bestellt"]
+    plaene_setzen(lauf, {1: None, 2: AENDERUNG, 3: "The lamp is lit"}, {2: 1, 3: 1})
+    assert holen(lauf, welt) == MIT_VORLAGE and zu_szene(lauf, 3)[0]["vorlage"] == erste
+    assert welt.geschickt[-1] == lauf.pfad(datei).read_bytes()
+
+
+def test_ein_film_nur_aus_dem_bestand_schreibt_sein_buch_wie_bisher(tmp_path: Path,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bildlauf(tmp_path, monkeypatch)
+    for saat in (7, 8):
+        medien.bestand_eintragen(lauf, "regal", bild_bytes(saat))
+    (eintrag,) = buch(lauf)
+    assert "zuerst" not in eintrag and ganzes_buch(lauf)["version"] == 1
+
+
+def test_bezug_auf_einen_ersatz_bestellt_nichts(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG, 4: "The lamp is lit"}, {3: 2, 4: 3})
+    welt.scheitert(2)
+    for _ in range(2):
+        holen(lauf, welt)
+    assert len(welt.bestellt) == 2 and zeigt(lauf, 2, 3, 4) == ["ersatz"] * 3
+    bilder = [medien.szenenbild(lauf, nr) for nr in (3, 4)]
+    assert [bild.datei for bild in bilder] == [medien.vorlage(lauf)["datei"]] * 2
+    assert "Szene 2" in bilder[0].grund and "Szene 3" in bilder[1].grund
+
+
+def test_faellt_eine_aenderung_aus_zeigt_die_szene_das_bezugsbild(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2})
+    welt.scheitert(3)
+    holen(lauf, welt)
+    assert medien.szenenbild(lauf, 3) == medien.Szenenbild(zu_szene(lauf, 2)[0]["datei"], "ersatz",
+                                                           medien.SATZ_GESCHEITERT)
+
+
+def test_ein_verlorenes_bezugsbild_einer_gebauten_szene_wird_nur_geladen(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    holen(lauf, welt)
+    lauf.pfad(zu_szene(lauf, 2)[0]["datei"]).unlink()
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2}, gebaut=(1, 2))
+    assert holen(lauf, welt) == MIT_VORLAGE and welt.zahl("laden") == 2 and zeigt(lauf, 2, 3) == ["bestellt"] * 2
+
+
+def test_ein_unwiederbringliches_bezugsbild_wird_nicht_durch_die_vorlage_ersetzt(bildlauf_bestellt: Any,
+                                                                                welt: Welt) -> None:
+    """Die Aenderung ist fuer das Bild von Szene 2 gemeint, nicht fuer deren Ersatz."""
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    holen(lauf, welt)
+    lauf.pfad(zu_szene(lauf, 2)[0]["datei"]).unlink()
+    welt.konto[1]["zustand"] = "gescheitert"
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG}, {3: 2}, gebaut=(1, 2))
+    assert holen(lauf, welt) == [] and zeigt(lauf, 2, 3) == ["ersatz"] * 2
+    assert medien.szenenbild(lauf, 3).grund == medien.SATZ_BEZUG_FEHLT.format(nr=2)
+
+
+def test_durchgefallen_genau_ein_zweiter_versuch_im_bildfilm(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.urteile = [0.3, 0.1, 0.1]
+    for _ in range(3):
+        holen(lauf, welt)
+    erster, zweiter = zu_szene(lauf, 2)
+    assert zweiter["prompt"] == erster["prompt"] + medien.ZWEITER_VERSUCH and len(welt.bestellt) == 3
+    assert zweiter["motiv"] == erster["motiv"] and medien.ZUSATZ not in zweiter["prompt"]
+    assert medien.szenenbild(lauf, 2).grund == "Das Bild zeigt das Motiv nicht." and zeigt(lauf, 2) == ["ersatz"]
+    assert set(medien.gesperrte_motive(lauf)) == set()
+
+
+def test_auch_die_vorlage_hat_einen_zweiten_versuch(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.urteile = [0.1]
+    assert holen(lauf, welt) == VORLAGE_ZUERST * 2 + MIT_VORLAGE
+    assert medien.vorlage(lauf)["datei"] == zu_szene(lauf, 1)[1]["datei"]
+
+
+def test_gleiche_auftragstexte_bekommen_den_zusatz(bildlauf_bestellt: Any, welt: Welt) -> None:
+    """Zwei Szenen mit derselben Aenderung an verschiedenen Bildern: Der Dienst findet einen Auftrag nur am Text."""
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG, 4: AENDERUNG}, {3: 1, 4: 2})
+    welt.urteile = [0.3, 0.3]
+    holen(lauf, welt)
+    (drei,), (vier,) = zu_szene(lauf, 3), zu_szene(lauf, 4)
+    assert vier["prompt"] == drei["prompt"] + medien.ZWEITER_VERSUCH and drei["motiv"] != vier["motiv"]
+    lauf.aendern(lambda stand: stand["szenen"].append(
+        {"nr": 5, "runde": 0, "clip": None, "bisher": None, "text": szene_bild(5, motiv_text=AENDERUNG, bezug=3)}))
+    holen(lauf, welt)
+    assert zu_szene(lauf, 5)[0]["prompt"] == drei["prompt"] + 2 * medien.ZWEITER_VERSUCH
+
+
+def test_doppelt_ist_nur_was_dem_ersten_versuch_gleicht(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: MOTIV_C})
+    gleich, anderes = bild_bytes(1), bild_bytes(2)
+    welt.eigene_bilder = [gleich, gleich, anderes, anderes]     # Szene 2 gleicht der Vorlage: Das ist in Ordnung
+    welt.urteile = [0.3, 0.3, 0.1]
+    holen(lauf, welt)
+    assert zeigt(lauf, 1, 2, 3) == ["bestellt", "bestellt", "ersatz"]
+    assert [e["grund"] for e in zu_szene(lauf, 3)] == [
+        "Das Bild zeigt das Motiv nicht.",
+        "Das Bild sieht fast gleich aus wie das erste zu diesem Motiv, und das fiel schon durch."]
+
+
+def test_im_folienfilm_heisst_doppelt_weiter_ein_anderes_im_video(neu: Any) -> None:
+    lauf, welt = neu(40, [bild("a")], [bild("b")])
+    welt.eigene_bilder = [bild_bytes(1), bild_bytes(1)]
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert [e["grund"] for e in buch(lauf)][:2] == ["", "Das Bild sieht fast gleich aus wie ein anderes im Video."]
+
+
+@pytest.mark.parametrize("dunkel", [False, True])
+def test_der_stil_stellt_die_pruefung_auf_dunkel(bildlauf_bestellt: Any, welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                 dunkel: bool) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A}, bildstil={
+        "name": "werkstatt", "bild_rahmen": "Soft light.", "verbote": ["people"], "dunkel": dunkel})
+    gesehen, zurichten = [], sichtpruefung.bild_zurichten
+    monkeypatch.setattr(sichtpruefung, "bild_zurichten", lambda *a, **k: (gesehen.append(k), zurichten(*a, **k))[1])
+    holen(lauf, welt)
+    assert gesehen == [{"dunkel": dunkel}] and "Avoid: people." in welt.bestellt[0][1]
+    assert buch(lauf)[0]["stil"] == "werkstatt"
+
+
+def test_trocken_gibt_es_muster_in_derselben_reihenfolge(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: AENDERUNG, 2: MOTIV_A, 3: MOTIV_B, 4: AENDERUNG, 5: MOTIV_C}, {4: 3})
+    lauf.aendern(lambda stand: stand.update(trocken=True))
+    welt.vorlagen, welt.pruefung_fehlt = False, "Die Prüfung fehlt."
+    assert holen(lauf, welt) == [] and welt.aufrufe == ["muster_bild"] * 4
+    assert zeigt(lauf, 1, 2, 3, 4, 5) == ["bestellt"] * 5 and ausgegeben(lauf) == 0
+    assert [e["szene"] for e in buch(lauf)] == [1, 2, 3, 5, 4] and {e["weg"] for e in buch(lauf)} == {"muster"}
+    assert medien.vorlage(lauf)["datei"] == zu_szene(lauf, 1)[0]["datei"]
+    drei, vier = (lauf.pfad(zu_szene(lauf, nr)[0]["datei"]) for nr in (3, 4))
+    assert 0.001 < pixel_anders(drei, vier) < 0.03
+    vorher = ganzes_buch(lauf)
+    assert holen(lauf, welt) == [] and welt.aufrufe == [] and ganzes_buch(lauf) == vorher
+
+
+@pytest.mark.parametrize("stellen", range(1, 7))
+def test_das_muster_hat_so_viele_scheiben_wie_das_bildpaar_stellen(bildlauf_bestellt: Any, welt: Welt,
+                                                                   stellen: int) -> None:
+    """Mit den echten Musterbildern: So wird auch im Trockenlauf wirklich ein Paar gerechnet."""
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: AENDERUNG, 4: AENDERUNG}, {3: 1, 4: 2})
+    paar = {"form": "erscheinen", "ab_satz": 0, "stellen": stellen, "folge": "links"}
+
+    def setzen(stand: dict) -> None:
+        stand["trocken"] = True
+        for zeile in stand["szenen"][2:]:
+            zeile["text"]["bildplan"] |= {"bewegung": "bildpaar", "paar": paar}
+
+    lauf.aendern(setzen)
+    quellen = welt.quellen()
+    quellen.muster_bild = Quellen.echt().muster_bild
+    medien.bilder_beschaffen(lauf, quellen, mit_kosten=False)
+    for a, b in ((1, 3), (2, 4)):
+        bilder = [bildpaar.laden(lauf.pfad(medien.szenenbild(lauf, nr).datei)) for nr in (a, b)]
+        plan = bildpaar.planen(*bilder, paar, [1.0] * stellen)
+        assert isinstance(plan, bildpaar.Paarplan), plan
+        assert len(plan.orte) == len(bildpaar.flecken(*bilder)) == stellen
+
+
+def paar_ist_offen(stand: dict) -> None:
+    """Gebaut ist alles bis auf Szene 3, ein Bildpaar auf Szene 2."""
+    for zeile in stand["szenen"][:2]:
+        zeile["clip"] = {"datei": "x"}
+    stand["szenen"][2]["text"]["bildplan"] |= {
+        "bewegung": "bildpaar", "bezug_auf_szene": 2,
+        "paar": {"form": "erscheinen", "ab_satz": 0, "stellen": 1, "folge": "links"}}
+
+
+def test_das_bild_einer_gebauten_bezugsszene_kommt_aus_einer_anderen_fassung(bildlauf_bestellt: Any,
+                                                                             welt: Welt) -> None:
+    stumm = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: None})
+    holen(stumm, welt)
+    neu = andere_fassung(stumm)
+    neu.aendern(paar_ist_offen)
+    datei = neu.pfad(medien.szenenbild(neu, 2).datei)
+    inhalt = datei.read_bytes()
+    datei.unlink()
+    assert holen(neu, welt, mit_kosten=False) == [] and welt.aufrufe == [] and datei.read_bytes() == inhalt
+
+
+def test_geladen_wird_nur_das_bild_mit_dem_das_paar_beginnt(bildlauf_bestellt: Any, welt: Welt) -> None:
+    """Szene 2 ist selbst eine Aenderung von Szene 1; fehlen beide Dateien, steht der Schluessel von 2 trotzdem fest."""
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: AENDERUNG, 3: None}, {2: 1})
+    holen(lauf, welt)
+    lauf.aendern(paar_ist_offen)
+    for nr in (1, 2):
+        lauf.pfad(zu_szene(lauf, nr)[0]["datei"]).unlink()
+    assert holen(lauf, welt) == [] and welt.aufrufe.count("laden") == 1 and zeigt(lauf, 2) == ["bestellt"]
+    assert medien.steht_aus(lauf) == "" and len(buch(lauf)) == 2
+
+
+@pytest.mark.parametrize("vorlage", [False, True])
+def test_trocken_wird_das_muster_einer_gebauten_bezugsszene_neu_gezeichnet(bildlauf_bestellt: Any, welt: Welt,
+                                                                           vorlage: bool) -> None:
+    lauf = bildlauf_bestellt({1: None if vorlage else MOTIV_A, 2: MOTIV_B, 3: None})
+    lauf.aendern(lambda stand: stand.update(trocken=True))
+    holen(lauf, welt)
+    lauf.aendern(paar_ist_offen)
+    lauf.pfad(medien.szenenbild(lauf, 2).datei).unlink()
+    assert holen(lauf, welt) == [] and welt.aufrufe == ["muster_bild"] and zeigt(lauf, 2) == ["bestellt"]
+
+
+def test_im_trockenlauf_gibt_es_die_feste_vorlage_auch(bildlauf_bestellt: Any, welt: Welt, tmp_path: Path) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A}, vorlage=feste_vorlage(tmp_path))
+    lauf.aendern(lambda stand: stand.update(trocken=True))
+    assert holen(lauf, welt) == [] and medien.vorlage(lauf)["fest"] is True and zeigt(lauf, 1) == ["bestellt"]
+
+
+def test_sicher_nicht_bestellt_ist_kein_versuch_und_kostet_nichts(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    welt.antworten = [GLATT, *[(hf.HfFehler("nein"), False)] * 3]
+    for _ in range(3):
+        assert holen(lauf, welt)[-2:] == MIT_VORLAGE
+        assert medien.szenenbild(lauf, 2).grund == medien.SATZ_NICHT_BESTELLT and film_ausgegeben(lauf) == 2
+        assert set(medien.gesperrte_motive(lauf)) == set()
+    assert holen(lauf, welt) == MIT_VORLAGE and zeigt(lauf, 2) == ["bestellt"] and film_ausgegeben(lauf) == 4
+
+
+def test_absturz_zwischen_eintrag_und_antwort_bestellt_nie_neu(bildlauf_bestellt: Any, welt: Welt) -> None:
+    for angekommen in (False, True):
+        lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+        welt.antworten, welt.konto, welt.bestellt = [(KeyboardInterrupt(), angekommen)], [], []
+        with pytest.raises(KeyboardInterrupt):
+            holen(lauf, welt)
+        assert zustaende(lauf) == [("bild", "bezahlt", "bestellt")]
+        assert holen(lauf, welt) == (MIT_VORLAGE if angekommen else [])     # nur gesucht, nie noch einmal bestellt
+        assert zeigt(lauf, 1, 2) == ["bestellt" if angekommen else "ersatz"] * 2
+
+
+@pytest.mark.parametrize("stelle", ["_pruefen", "vorlage_nachtragen"])
+def test_absturz_nach_dem_laden_bestellt_nie_neu(bildlauf_bestellt: Any, welt: Welt, monkeypatch: pytest.MonkeyPatch,
+                                                 stelle: str) -> None:
+    """Vor dem Urteil und zwischen dem Urteil und dem Eintrag der Vorlage."""
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B})
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    lauf.aendern(lambda stand: stand["befunde"].append({}))
+
+    def absturz(selbst: Any, *_: Any) -> None:
+        if welt.bestellt:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as kurz:
+        kurz.setattr(medien._Beschaffung, stelle, absturz)
+        with pytest.raises(KeyboardInterrupt):
+            holen(lauf, welt)
+    assert len(welt.bestellt) == 1 and medien.vorlage(lauf) is None and kann_kosten(lauf) is True
+    assert holen(lauf, welt) == MIT_VORLAGE and zeigt(lauf, 1, 2) == ["bestellt"] * 2
+
+
+def test_kann_kosten_im_bildfilm_solange_ein_bild_offen_ist(bildlauf_bestellt: Any, welt: Welt,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: AENDERUNG}, {2: 1})
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    lauf.aendern(lambda stand: stand["befunde"].append({}))     # danach gibt der Pruefer nichts mehr zurueck
+    assert kann_kosten(lauf) is True and medien.zu_beschaffen(lauf) is True
+    holen(lauf, welt)
+    assert kann_kosten(lauf) is False and medien.zu_beschaffen(lauf) is False
+    plaene_setzen(lauf, {1: MOTIV_A, 2: MOTIV_B}, gebaut=(1,))  # der Aenderungswunsch bringt ein neues Motiv
+    assert kann_kosten(lauf) is True
+    welt.scheitert(3)
+    holen(lauf, welt)
+    assert kann_kosten(lauf) is False and zeigt(lauf, 2) == ["ersatz"]
+    plaene_setzen(lauf, {1: MOTIV_A, 2: None}, gebaut=(1,))
+    assert kann_kosten(lauf) is False
+
+
+def test_eine_wieder_offene_bezugsszene_oeffnet_auch_die_kosten(bildlauf_bestellt: Any, welt: Welt,
+                                                               monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bildlauf_bestellt({1: MOTIV_A, 2: AENDERUNG, 3: "The lamp is lit"}, {2: 1, 3: 2})
+    holen(lauf, welt)
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    lauf.aendern(lambda stand: stand["befunde"].append({}))
+    plaene_setzen(lauf, {1: MOTIV_C, 2: AENDERUNG, 3: "The lamp is lit"}, {2: 1, 3: 2}, gebaut=(2, 3))
+    assert medien.wieder_offen(lauf.stand()) == [1, 2, 3] and kann_kosten(lauf) is True
+    assert holen(lauf, welt) == MIT_VORLAGE * 3 and zeigt(lauf, 1, 2, 3) == ["bestellt"] * 3
+
+
+def test_wieder_offen_folgt_dem_bezug_ueber_mehrere_stufen(bildlauf_bestellt: Any) -> None:
+    lauf = bildlauf_bestellt({1: None})
+    plaene_setzen(lauf, dict.fromkeys(range(1, 6)), {3: 2, 4: 3, 5: 1}, gebaut=(1, 3, 4, 5))
+    assert medien.wieder_offen(lauf.stand()) == [2, 3, 4]       # auch Bildpaare aus dem Bestand
+    plaene_setzen(lauf, dict.fromkeys(range(1, 6)), {3: 2, 4: 3, 5: 1}, gebaut=(1, 2, 3, 4, 5))
+    assert medien.wieder_offen(lauf.stand()) == []
+
+
+def test_ohne_motiv_als_text_ruehrt_der_bildfilm_nichts_an(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: None, 2: None})
+    assert holen(lauf, welt) == [] and not (lauf.ordner / BUCH_DATEI).exists() and welt.aufrufe == []
+
+
+def test_im_folienfilm_gibt_es_nach_gescheitert_nur_noch_den_pc(neu: Any) -> None:
+    lauf, welt = neu(40, [bild("a")], [bild("b")])
+    welt.scheitert(1)
+    welt.urteile = [0.3]
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert zustaende(lauf) == [("bild", "bezahlt", "gescheitert"), ("bild", "lokal", "bestanden"),
+                               ("bild", "bezahlt", "bestanden")]
+    ohne_pc, welt = neu(40, [bild("a")])
+    welt.lokal_an = False
+    welt.scheitert(1)
+    for _ in range(3):
+        beschaffen(ohne_pc, welt.quellen(), mit_kosten=True)
+    assert len(welt.bestellt) == 1 and medien.SATZ_GESCHEITERT in " ".join(zusammenfassung(ohne_pc)["entfallen"])
+
+
+def test_nach_gescheitert_verlangt_der_folienfilm_die_kosten_nicht_umsonst(neu: Any,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf, welt = neu(40, [bild("a")])
+    welt.lokal_an = False
+    welt.scheitert(1)
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    lauf.aendern(lambda stand: stand["befunde"].append({}))
+    assert kann_kosten(lauf) is True
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert kann_kosten(lauf) is False and medien.bezahlbar(lauf) is False
+    welt.lokal_an, welt.urteile = True, [0.3]                   # der Weg ueber den PC bleibt
+    beschaffen(lauf, welt.quellen(), mit_kosten=False)
+    assert zustaende(lauf)[-1] == ("bild", "lokal", "bestanden")
+
+
+def test_zu_einem_gescheiterten_startbild_bleibt_der_clip_bezahlbar(neu: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Der PC kann das Startbild noch erzeugen, und dann kostet der Clip."""
+    lauf, welt = neu(40, [clip("a")])
+    welt.lokal_an = False
+    welt.scheitert(1)
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    lauf.aendern(lambda stand: stand["befunde"].append({}))
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert zustaende(lauf) == [("bild", "bezahlt", "gescheitert")] and kann_kosten(lauf) is True
+
+
+def test_zufallsprobe_im_bildfilm(bildlauf_bestellt: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Abstuerze, offene und gescheiterte Auftraege, durchgefallene Bilder, neue Motive und Bezuege in zwei Fassungen:
+    Nie wird ein Text bestellt, dessen Auftrag offen oder gescheitert ist, nie derselbe Schluessel ein drittes Mal oder
+    nach einem bestandenen Bild, nie zweimal derselbe Auftragstext und nie mehr als der Deckel."""
+    for saat in range(FOLGEN // 2):
+        wuerfel = random.Random(saat)
+        welt = Welt(None)                                       # type: ignore[arg-type]
+        lauf = bildlauf_bestellt({1: MOTIV_A}, credits=20)
+        fassungen = [lauf, andere_fassung(lauf)]
+        welt.geplant = {n: wuerfel.choice(["fertig"] * 6 + ["gescheitert", "offen", "unklar"]) for n in range(2, 40)}
+        welt.urteile = [wuerfel.choice([0.3, 0.3, 0.1]) for _ in range(60)]
+
+        def stimmt(welt: Welt = welt, fassungen: list[Lauf] = fassungen) -> bool:
+            neuer = buch(welt.lauf)[-1]
+            je_auftrag: dict[tuple[str, str], list[dict]] = {}      # derselbe Auftrag steht in beiden Buechern
+            for e in (e for f in fassungen if (f.ordner / BUCH_DATEI).exists() for e in buch(f)):
+                if e["zustand"] != "nicht_bestellt" and not medien._derselbe(e, neuer):
+                    je_auftrag.setdefault((e["prompt"], e["zeit"]), []).append(e)
+            gesperrt = [e[0]["text"] for e in je_auftrag.values()
+                        if {x["zustand"] for x in e} in ({"bestellt"}, {"gescheitert"}, {"bestellt", "gescheitert"})]
+            gleiche = [{x["zustand"] for x in e} for e in je_auftrag.values() if e[0]["motiv"] == neuer["motiv"]]
+            return (neuer["text"] not in gesperrt and len(gleiche) <= 1
+                    and all("durchgefallen" in zustaende for zustaende in gleiche)
+                    and neuer["prompt"] not in {prompt for prompt, _ in je_auftrag}
+                    and film_ausgegeben(welt.lauf) <= welt.lauf.daten.credits)
+
+        welt.beim_bestellen(stimmt)
+        for _ in range(wuerfel.randrange(4, 9)):
+            dran = wuerfel.choice(fassungen)
+            texte = {nr: wuerfel.choice([MOTIV_A, MOTIV_B, MOTIV_C, AENDERUNG]) for nr in range(1, 5)}
+            plaene_setzen(dran, texte, {nr: wuerfel.randrange(1, nr) for nr in (2, 3, 4) if wuerfel.random() < 0.5})
+            for datei in dran.ordner.glob("medien/*.jpg"):
+                if wuerfel.random() < 0.1:
+                    datei.unlink()
+            welt.lauf, quellen = dran, welt.quellen()
+            for name in ("bild_preis", "bild_preis_mit", "bild_bestellen", "bild_bestellen_mit", "laden", "stand"):
+                setattr(quellen, name, abstuerzend(getattr(quellen, name), wuerfel))
+            try:
+                medien.bilder_beschaffen(dran, quellen, mit_kosten=True)
+            except (KeyboardInterrupt, LaufFehler):
+                pass
+            for nr in texte:
+                bild = medien.szenenbild(dran, nr)
+                assert bild.datei is None or dran.pfad(bild.datei).is_file(), saat
+        assert len(welt.bestellt) * BILD_PREIS <= 20
+
+
+def abstuerzend(fn: Callable[..., Any], wuerfel: random.Random) -> Callable[..., Any]:
+    """Stirbt manchmal vor und manchmal nach dem Ruf."""
+    def ruf(*angaben: Any) -> Any:
+        wurf = wuerfel.random()
+        if wurf < 0.03:
+            raise KeyboardInterrupt
+        ergebnis = fn(*angaben)
+        if wurf > 0.97:
+            raise KeyboardInterrupt
+        return ergebnis
+
+    return ruf
+
+
+# --- Bericht zu bestellten Bildern ---------------------------------------------------------------
+
+
+def bericht_text(lauf: Lauf) -> str:
+    bericht.schreiben(lauf)
+    return lauf.pfad(bericht.BERICHT_TEXT).read_text(encoding="utf-8")
+
+
+def machart(lauf: Lauf) -> list[str]:
+    """Die Zeilen des Berichts von der Machart bis zum Abschnitt Skill."""
+    kopf = bericht_text(lauf).split("\n\n## ")[0].split("\n")
+    return kopf[next(i for i, zeile in enumerate(kopf) if zeile.startswith("- Machart")):]
+
+
+def fertig(lauf: Lauf) -> None:
+    """Alle Szenen gebaut, ein Befund und das Video."""
+    szenen = [zeile | {"clip": {"datei": f"szenen/s{zeile['nr']}-r0/clip.mp4", "dauer_s": 20.0, "engine": "stumm",
+                                "stimme": "stumm"}} for zeile in lauf.stand()["szenen"]]
+    fertig_gebaut(lauf, szene_bild(1))
+    lauf.aendern(lambda stand: stand.update(szenen=szenen))
+
+
+@pytest.fixture
+def bildfilm_fertig(bildlauf_bestellt: Any, welt: Welt) -> Callable[..., Lauf]:
+    """Ein fertiger Film mit sechs Szenen: ``bestellt`` haben ein bestelltes Bild, die Szenen aus ``rueckfall`` und
+    ``gerechnet`` sind Bildpaare auf ihre Vorgaengerin, zu denen aus ``ersatz`` ging keine Bestellung ab. Was nicht
+    bestellt ist, zeigt das Bild ``regal``."""
+    def bauen_(bestellt: int = 0, rueckfall: dict[int, str] | None = None, gerechnet: tuple[int, ...] = (),
+               ersatz: frozenset[int] | set[int] = frozenset(), *, trocken: bool = False) -> Lauf:
+        rueckfall = rueckfall or {}
+        nummern = [nr for nr in (1, 3, 4, 2, 6, 5) if nr not in ersatz][:bestellt]
+        texte = {nr: f"{MOTIV_TEXT}, view {nr}" if nr in nummern else None for nr in range(1, 7)}
+        lauf = bildlauf_bestellt(texte)
+        lauf.aendern(lambda stand: stand.update(trocken=True) if trocken else None)
+        holen(lauf, welt)
+        if ersatz:
+            welt.preise["bild"] = hf.HfFehler("nein")
+            plaene_setzen(lauf, texte | {nr: f"{MOTIV_TEXT}, view {nr}" for nr in ersatz})
+            holen(lauf, welt)
+        paare = {nr: {"form": "erscheinen", "gerechnet": nr in gerechnet, "rueckfall": rueckfall.get(nr),
+                      "deckung": None} for nr in (*gerechnet, *rueckfall)}
+
+        def setzen(stand: dict) -> None:
+            for nr in paare:
+                stand["szenen"][nr - 1]["text"]["bildplan"]["bewegung"] = "bildpaar"
+
+        lauf.aendern(setzen)
+        lauf.schreiben_json("bildpaare.json", paare)
+        fertig(lauf)
+        return lauf
+
+    return bauen_
+
+
+def test_bericht_ohne_bestellung_sagt_den_heutigen_satz(bildlauf_bestellt: Any, welt: Welt) -> None:
+    lauf = bildlauf_bestellt({1: None, 2: None})
+    lauf.aendern(lambda stand: stand["szenen"][1]["text"]["bildplan"].update(motiv={"bestand": "werkbank-nah"}))
+    holen(lauf, welt)
+    fertig(lauf)
+    assert machart(lauf) == ["- Machart: Bildfilm. 2 Bilder aus dem Bestand, nichts bestellt."]
+    assert "bestellt" not in lauf.lesen_json(bericht.BERICHT_DATEN)
+
+
+def test_bericht_nennt_bestellte_bilder_rueckfall_und_ersatz(bildfilm_fertig: Any) -> None:
+    lauf = bildfilm_fertig(bestellt=3, rueckfall={4: "Die beiden Bilder\n# decken sich nicht."}, gerechnet=(3,),
+                           ersatz={5})
+    assert machart(lauf) == [
+        "- Machart: Bildfilm. 1 Bild aus dem Bestand, 3 bestellt für 6 Credits. 1 Bildpaar gerechnet.",
+        "- Szene 4: Bildpaar nicht gerechnet. Die beiden Bilder # decken sich nicht.",
+        f"- Szene 5: Ersatzbild. {medien.SATZ_PREIS}"]
+
+
+def test_bericht_eines_films_mit_bildpaar_ohne_bestellung(bildfilm_fertig: Any) -> None:
+    assert machart(bildfilm_fertig(gerechnet=(2, 4))) == [
+        "- Machart: Bildfilm. 1 Bild aus dem Bestand, nichts bestellt. 2 Bildpaare gerechnet."]
+
+
+def test_bericht_im_trockenlauf_spricht_von_mustern(bildfilm_fertig: Any) -> None:
+    text = bericht_text(bildfilm_fertig(bestellt=3, trocken=True))
+    assert "- Machart: Bildfilm. 1 Bild aus dem Bestand, 3 Musterbilder, nichts bestellt.\n" in text
+    assert "Credits" not in text
+
+
+def test_bericht_einer_vertonung_nennt_die_credits_des_stummen_laufs(bildfilm_fertig: Any, welt: Welt) -> None:
+    stumm = bildfilm_fertig(bestellt=2)
+    fassung = andere_fassung(stumm)
+    fassung.schreiben_json("material.json", stumm.lesen_json("material.json"))
+    fertig(fassung)
+    assert machart(fassung)[0] == ("- Machart: Bildfilm. 1 Bild aus dem Bestand, 2 für den Film bestellt, 4 Credits "
+                                   "mit denen des stummen Laufs.")
+    plaene_setzen(stumm, {1: f"{MOTIV_TEXT}, view 1", 2: MOTIV_C, 3: f"{MOTIV_TEXT}, view 3"})
+    assert holen(stumm, welt) == MIT_VORLAGE
+    assert machart(fassung)[0].endswith("des stummen Laufs, 6 Credits mit allen Fassungen dieses Films.")
+
+
+@pytest.mark.parametrize("inhalt", [None, "{", "[]", '{"2": 7, "4": {"gerechnet": "ja"}, "6": {"gerechnet": true}}',
+                                    '{"2": {"gerechnet": false, "rueckfall": null}}'])
+def test_bericht_stuerzt_an_der_datei_der_bildpaare_nicht_ab(bildfilm_fertig: Any, inhalt: str | None) -> None:
+    """Szene 6 ist kein Bildpaar mehr, ihr Eintrag zaehlt nicht."""
+    lauf = bildfilm_fertig(gerechnet=(2, 4))
+    if inhalt is None:
+        lauf.pfad("bildpaare.json").unlink()
+    else:
+        lauf.pfad("bildpaare.json").write_text(inhalt, encoding="utf-8")
+    zeilen = machart(lauf)
+    assert zeilen[0].endswith("nichts bestellt.") and len(zeilen) == 3
+    assert zeilen[2] == "- Szene 4: Ob das Bildpaar gerechnet wurde, ist nicht vermerkt."
+    assert zeilen[1].startswith("- Szene 2: ")
+
+
+def vermerken(lauf: Lauf, *nummern: int) -> None:
+    """Wie der Bau: neben den Clip, womit die Szene jetzt gebaut wird."""
+    for nr in nummern:
+        lauf.pfad(f"szenen/s{nr}-r0").mkdir(parents=True, exist_ok=True)
+        lauf.schreiben_json(f"szenen/s{nr}-r0/{medien.BILD_VERMERK}", asdict(medien.szenenbild(lauf, nr)))
+
+
+@pytest.mark.parametrize("neu_gebaut", [False, True])
+def test_ein_spaeter_verlorenes_bild_ist_kein_ersatz(bildfilm_fertig: Any, welt: Welt, neu_gebaut: bool) -> None:
+    """Fehlt nur die Datei, zeigt der Clip das Bild noch. Danach neu gebaut, zeigt er den Ersatz."""
+    lauf = bildfilm_fertig(bestellt=3)
+    vermerken(lauf, 1, 3, 4)
+    lauf.pfad(zu_szene(lauf, 3)[0]["datei"]).unlink()
+    if neu_gebaut:
+        lauf.aendern(lambda stand: stand["szenen"][2].update(clip=None))
+        welt.konto[1]["zustand"] = "gescheitert"
+        holen(lauf, welt)
+        vermerken(lauf, 3)
+        fertig(lauf)
+    assert medien.szenenbild(lauf, 3).art == "ersatz"
+    arten = {nr: bild.art for nr, bild in medien.gebaute_bilder(lauf).items()}
+    assert arten == {1: "bestellt", 3: "ersatz" if neu_gebaut else "bestellt", 4: "bestellt"}
+    assert machart(lauf) == ([
+        "- Machart: Bildfilm. 1 Bild aus dem Bestand, 2 bestellt für 4 Credits.",
+        "- Bezahlt, aber nicht im Video: 1 Bild, zusammen 2 Credits.", f"- Szene 3: Ersatzbild. {medien.SATZ_WEG}"]
+        if neu_gebaut else ["- Machart: Bildfilm. 1 Bild aus dem Bestand, 3 bestellt für 6 Credits."])
+
+
+@pytest.mark.parametrize("inhalt", [
+    None, "{", "[]", "{}", '{"datei": 7, "art": "ersatz", "grund": ""}', '{"datei": "x", "art": [], "grund": ""}',
+    '{"datei": "x", "art": "bestand", "grund": ""}', '{"datei": "x", "art": "ersatz", "grund": null}'])
+def test_ohne_brauchbaren_vermerk_gilt_das_bestellbuch(bildfilm_fertig: Any, inhalt: str | None) -> None:
+    lauf = bildfilm_fertig(bestellt=2)
+    ordner = lauf.pfad("szenen/s3-r0")
+    ordner.mkdir(parents=True)
+    if inhalt is None:
+        (ordner / medien.BILD_VERMERK).mkdir()                  # so laesst er sich nicht einmal oeffnen
+    else:
+        (ordner / medien.BILD_VERMERK).write_text(inhalt, encoding="utf-8")
+    datei = zu_szene(lauf, 3)[0]["datei"]
+    assert medien.gebaute_bilder(lauf)[3] == medien.Szenenbild(datei, "bestellt", "")
+    assert machart(lauf)[0].endswith("2 bestellt für 4 Credits.")
+
+
+def test_gebaute_bilder_nennt_nur_gebaute_szenen(bildfilm_fertig: Any) -> None:
+    lauf = bildfilm_fertig(bestellt=2)
+    lauf.aendern(lambda stand: stand["szenen"][0].update(clip=None))
+    assert set(medien.gebaute_bilder(lauf)) == {3}
+
+
+def test_bezahlt_und_nicht_im_film(bildfilm_fertig: Any) -> None:
+    lauf = bildfilm_fertig(bestellt=2)
+    plaene_setzen(lauf, dict.fromkeys(range(1, 7)))
+    fertig(lauf)
+    assert machart(lauf) == ["- Machart: Bildfilm. 1 Bild aus dem Bestand, kein bestelltes im Film.",
+                             "- Bezahlt, aber nicht im Video: 2 Bilder, zusammen 4 Credits."]
+
+
+@pytest.fixture
+def zwei_bestellt(bildlauf_bestellt: Any, welt: Welt) -> Callable[..., Lauf]:
+    """Szene 1 ist die Vorlage, Szene 2 hat das zweite bestellte Bild, Szene 3 zeigt den Bestand. ``danach``: die
+    Motive nach dem ersten Durchgang."""
+    def anlegen(danach: dict[int, str | None] | None = None) -> Lauf:
+        lauf = bildlauf_bestellt({1: MOTIV_A, 2: MOTIV_B, 3: None})
+        holen(lauf, welt)
+        if danach is not None:
+            plaene_setzen(lauf, danach)
+            holen(lauf, welt)
+        fertig(lauf)
+        return lauf
+
+    return anlegen
+
+
+UEBRIG = "- Bezahlt, aber nicht im Video: 1 Bild, zusammen 2 Credits."
+
+
+def test_ein_zweiter_versuch_steht_eigens_da(zwei_bestellt: Any, welt: Welt) -> None:
+    welt.urteile = [0.3, 0.1]
+    lauf = zwei_bestellt()
+    assert ausgegeben(lauf) == 6
+    assert machart(lauf) == ["- Machart: Bildfilm. 1 Bild aus dem Bestand, 2 bestellt für 4 Credits.", UEBRIG]
+    assert lauf.lesen_json(bericht.BERICHT_DATEN)["bestellt"]["credits"] == 6
+
+
+def test_ein_ersetztes_motiv_steht_eigens_da(zwei_bestellt: Any) -> None:
+    lauf = zwei_bestellt({1: MOTIV_A, 2: MOTIV_C, 3: None})
+    assert machart(lauf) == ["- Machart: Bildfilm. 1 Bild aus dem Bestand, 2 bestellt für 4 Credits.", UEBRIG]
+
+
+def test_eine_vorlage_ohne_szene_zaehlt_zu_den_uebrigen(zwei_bestellt: Any) -> None:
+    lauf = zwei_bestellt({1: None, 2: MOTIV_B, 3: None})
+    assert medien.vorlage(lauf) is not None
+    assert machart(lauf) == ["- Machart: Bildfilm. 1 Bild aus dem Bestand, 1 bestellt für 2 Credits.", UEBRIG]
+
+
+@pytest.mark.parametrize(("wie", "satz", "grund"), [
+    ("gescheitert", UEBRIG, medien.SATZ_GESCHEITERT),
+    ("unklar", "- Bestellt, Ausgang offen: 1 Bild, zusammen 2 Credits.", medien.SATZ_NICHT_ZU_FINDEN)])
+def test_ohne_ergebnis_steht_der_preis_eigens_da(zwei_bestellt: Any, welt: Welt, wie: str, satz: str,
+                                                 grund: str) -> None:
+    """Was offen ist, heisst nicht bezahlt."""
+    welt.geplant[2] = wie
+    assert machart(zwei_bestellt()) == [
+        "- Machart: Bildfilm. 1 Bild aus dem Bestand, 1 bestellt für 2 Credits.", satz,
+        f"- Szene 2: Ersatzbild. {grund}"]
+
+
+def test_ein_bild_das_nur_als_ersatz_zu_sehen_ist(zwei_bestellt: Any, welt: Welt) -> None:
+    """Die Vorlage hat keine eigene Szene mehr, Szene 2 zeigt sie statt ihres Bildes: im Video ist sie also."""
+    welt.geplant[2] = "gescheitert"
+    assert machart(zwei_bestellt({1: None, 2: MOTIV_B, 3: None})) == [
+        "- Machart: Bildfilm. 1 Bild aus dem Bestand, bestellte nur als Ersatz.",
+        "- Bezahlt und nur als Ersatzbild im Video: 1 Bild, zusammen 2 Credits.", UEBRIG,
+        f"- Szene 2: Ersatzbild. {medien.SATZ_GESCHEITERT}"]
+
+
+def test_eine_vertonung_nennt_die_uebrigen_auch(zwei_bestellt: Any, welt: Welt) -> None:
+    welt.urteile = [0.3, 0.1]
+    stumm = zwei_bestellt()
+    fassung = andere_fassung(stumm)
+    fassung.schreiben_json("material.json", stumm.lesen_json("material.json"))
+    fertig(fassung)
+    assert machart(fassung)[:2] == ["- Machart: Bildfilm. 1 Bild aus dem Bestand, 2 für den Film bestellt, 4 Credits "
+                                    "mit denen des stummen Laufs.", UEBRIG]
+
+
+def test_die_vorlage_zaehlt_auch_als_kopie_zum_film(zwei_bestellt: Any) -> None:
+    lauf = zwei_bestellt()
+    lauf.pfad("szenen/s1-r0").mkdir(parents=True)
+    lauf.schreiben_json(f"szenen/s1-r0/{medien.BILD_VERMERK}",
+                        {"datei": medien.VORLAGE_DATEI, "art": "bestellt", "grund": ""})
+    assert machart(lauf) == ["- Machart: Bildfilm. 1 Bild aus dem Bestand, 2 bestellt für 4 Credits."]

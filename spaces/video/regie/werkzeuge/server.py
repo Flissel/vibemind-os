@@ -115,8 +115,9 @@ _WERKZEUGE = {werkzeug["name"]: werkzeug for werkzeug in (
                   sprechtext=_TEXT, bildart=_TEXT, bild={"type": "object"}, uebergang=_TEXT, belege=_OBJEKTE,
                   ohne_sachaussage=_WAHR, aendert_text=_WAHR, mischung=_OBJEKTE | {
                       "description": "Einschübe, nur wenn auftrag_lesen die Regel mischung nennt."},
-                  bildplan={"type": "object", "description": "Nur im Bildfilm: Form in regeln.formen.szenen aus "
-                                                             "auftrag_lesen."})}),
+                  bildplan={"type": "object", "description": (
+                      "Nur im Bildfilm: Form in regeln.formen.szenen aus auftrag_lesen. motiv.text gibt es nur wenn "
+                      "der Lauf bestellt, paar nur bei der Bewegung bildpaar.")})}),
     _werkzeug("pruefstoff_lesen", "Zuerst aufrufen. Gibt Konzept, alle Szenen, die Regeln und die Form des Befunds "
               "zurück."),
     _werkzeug("befund_abgeben", "Den einen Befund abgeben, wenn jede Szene geprüft ist. Gibt die Nummern zurück, die "

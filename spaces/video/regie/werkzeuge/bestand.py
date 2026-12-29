@@ -5,7 +5,8 @@ Modell sieht je Bild nur ``name`` und ``zeigt``. Liste und Bilder sind fremde Ei
 direkt in diesem Ordner, und kein Satz nennt einen Pfad oder wiederholt einen ungueltigen Namen.
 
 Geprueft wird nur die Form: lesbar, nahe 16:9, breit genug, nicht zu gross. Was ein Bild zeigt, sagt der Betreiber.
-Ein untaugliches Bild faellt nie still weg, ``lesen`` nennt alle Maengel auf einmal.
+Ein untaugliches Bild faellt nie still weg, ``lesen`` nennt alle Maengel auf einmal. Dieselbe Form verlangt
+``vorlage_lesen`` von der einzelnen Datei, die der Betreiber als feste Vorlage nennt.
 """
 
 from __future__ import annotations
@@ -223,6 +224,20 @@ def lesen(ordner: str) -> list[Bild]:
     if maengel:
         raise LaufFehler(" ".join(maengel))
     return bilder
+
+
+def vorlage_lesen(pfad: str) -> Bild:
+    """Die feste Vorlage des Betreibers, frisch von der Platte, als Bild mit dem Namen ``vorlage`` und ohne
+    Beschreibung. Taugt sie nicht, ``LaufFehler`` mit einem Satz ohne Pfad."""
+    ordner, datei = os.path.split(os.path.abspath(pfad))
+    try:
+        inhalt = _datei_lesen(ordner, datei, DATEI_MAX)
+        if maengel := _bild_maengel(inhalt):
+            raise _Mangel("; ".join(maengel))
+    except _Mangel as mangel:
+        raise LaufFehler(f"Vorlage: {mangel}.") from mangel
+    return Bild(name="vorlage", zeigt="", quelle=os.path.join(ordner, datei),
+                pruefsumme=hashlib.sha256(inhalt).hexdigest())
 
 
 def roh(bild: Mapping[str, str]) -> bytes:

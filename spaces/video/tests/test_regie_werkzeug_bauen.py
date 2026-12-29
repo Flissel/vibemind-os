@@ -22,12 +22,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image, ImageDraw
 
 from spaces.marketing.workers import video_rendern, video_zusammen
+from spaces.marketing.workers.higgsfield_cli import HfFehler, HfUnklar
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.marketing.workers.video_stimme import StimmeFehler, Tageszaehler, ZaehlerFehler
 from spaces.video.regie.skills.skill import skill_laden
-from spaces.video.regie.werkzeuge import bauen, bildfilm, medien, mischung
+from spaces.video.regie.werkzeuge import bauen, bildfilm, bildpaar, medien, mischung
 from spaces.video.regie.werkzeuge import bauteile as bauteile_modul
 from spaces.video.regie.werkzeuge import lauf as lauf_modul
 from spaces.video.regie.werkzeuge.ablauf import _weiter
@@ -38,9 +40,9 @@ from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler, sperre
 from spaces.video.regie.werkzeuge.person import Personen
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren, skill_stil
-from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, bildlauf, bis_bauen, einschub,
-                                                     lauf_anlegen, lauf_vorbereiten, malen, szene_bild, szene_text,
-                                                     ton_dauer, umgebung_leeren)
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, bestand_ordner, bildlauf, bis_bauen,
+                                                     einschub, lauf_anlegen, lauf_vorbereiten, malen, szene_bild,
+                                                     szene_text, ton_dauer, umgebung_leeren)
 
 JETZT = datetime(2026, 12, 22, 18, 0)
 PFADE = ("\\", "/", "C:", "Traceback")
@@ -1355,6 +1357,268 @@ def test_mangel_faellt_vor_dem_bezahlten_sprechen_auf(film_mit_stimme: Lauf, tei
     assert teile.von("sprechen") == [] and gebucht(teile) == []
 
 
+def test_textmotiv_haelt_den_bau_nur_ohne_credits(film_mit_stimme: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                                  monkeypatch: pytest.MonkeyPatch) -> None:
+    mit = bis_bauen(bildlauf(tmp_path, monkeypatch, credits=20), szenen=6)
+    for lauf in (film_mit_stimme, mit):
+        plan = szene_bild(2, motiv_text="a tidy workbench in soft daylight")["bildplan"]
+        szene_setzen(lauf, 2, text=zeile(lauf, 2)["text"] | {"bildplan": plan})
+    assert len(bauen._offene_bildszenen(mit, vorgaben(mit))) == 6 and mit.stand()["halt"] is None
+    halt = angehalten(film_mit_stimme, bauen.ton_vorab, film_mit_stimme, teile.bauteile())
+    assert halt["grund"] == "bau" and "bestellt" in halt["satz"] and teile.von("sprechen") == []
+
+
+MOTIV = "A tidy workbench seen from the front"
+
+
+@pytest.fixture
+def film_bestellt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lauf:
+    """Ein stummer Bildfilm mit Credits; Szene 2 hat ein Motiv als Text, Szene 3 eine Aenderung davon."""
+    lauf = bis_bauen(bildlauf(tmp_path, monkeypatch, credits=20), szenen=6)
+    for nr, plan in ((2, szene_bild(2, motiv_text=MOTIV)),
+                     (3, szene_bild(3, motiv_text="The top drawer stands open", bezug=2))):
+        szene_setzen(lauf, nr, text=zeile(lauf, nr)["text"] | {"bildplan": plan["bildplan"]})
+    return lauf
+
+
+def test_bilder_holen_beschafft_nach_ton_und_bestand(film_bestellt: Lauf, teile: BauteileAttrappe) -> None:
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    bauen.ton_vorab(lauf, bauteile)
+    bauen.bestand_holen(lauf, bauteile)
+    assert {e["weg"] for e in medien.bestellungen(lauf)} == {"bestand"} and teile.quellen.aufrufe == []
+    with pytest.raises(Angehalten):
+        bauen.bilder_holen(lauf, bauteile, mit_kosten=False)
+    assert teile.quellen.bezahltes() == [] and medien.SATZ_OHNE_ERLAUBNIS in lauf.stand()["halt"]["satz"]
+    _weiter(lauf)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    assert teile.quellen.bezahltes() == ["bild_preis", "bild_bestellen", "bild_preis_mit", "bild_bestellen_mit"]
+    assert [medien.szenenbild(lauf, nr).art for nr in (1, 2, 3)] == ["bestand", "bestellt", "bestellt"]
+    assert lauf.stand()["halt"] is None
+
+
+def test_ohne_vorlage_haelt_der_lauf_beim_beschaffen(film_bestellt: Lauf, teile: BauteileAttrappe) -> None:
+    bauteile = teile.bauteile()
+    bauteile.quellen.stand = lambda _: {"zustand": "gescheitert", "url": None}
+    for _ in range(2):
+        with pytest.raises(Angehalten):
+            bauen.bilder_holen(film_bestellt, bauteile, mit_kosten=True)
+        halt = film_bestellt.stand()["halt"]
+        satz = medien.SATZ_VORLAGE_FEHLT.format(grund=medien.SATZ_GESCHEITERT)
+        assert halt == {"grund": "medien", "satz": f"{satz} {medien.SATZ_AUSWEG}"}
+        _weiter(film_bestellt)
+    assert teile.quellen.bezahltes() == ["bild_preis", "bild_bestellen"]
+
+
+def test_ein_bestelltes_bild_das_noch_fehlt_haelt_vor_dem_bau(film_bestellt: Lauf, teile: BauteileAttrappe) -> None:
+    """Sonst stuende dort Ersatz, und das bezahlte Bild erschiene nie."""
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    bauen.bestand_holen(lauf, bauteile)
+    fertig, zustand = bauteile.quellen.stand, {"bild-1": "fertig", "bild-2": "laeuft"}
+    bauteile.quellen.stand = lambda nummer: fertig(nummer) if zustand[nummer] == "fertig" else {
+        "zustand": "laeuft", "url": None}
+    for _ in range(2):
+        with pytest.raises(Angehalten):
+            bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+        halt = lauf.stand()["halt"]
+        assert halt["grund"] == "medien" and "Szene 3" in halt["satz"] and "neuer Lauf" in halt["satz"]
+        assert "Szene 2" not in halt["satz"] and all(z["clip"] is None for z in lauf.stand()["szenen"])
+        _weiter(lauf)
+    zustand["bild-2"] = "fertig"
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=False)
+    assert medien.szenenbild(lauf, 3).art == "bestellt" and teile.quellen.bezahltes().count("bild_bestellen_mit") == 1
+
+
+def test_ein_bild_das_noch_bestellbar_ist_haelt_vor_dem_bau(film_bestellt: Lauf, teile: BauteileAttrappe) -> None:
+    """Der Bilddienst faellt mitten im Durchgang aus. Auch ohne Erlaubnis zu bezahlen entsteht nicht still Ersatz."""
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    bauen.bestand_holen(lauf, bauteile)
+    preis = bauteile.quellen.bild_preis_mit
+
+    def ausfall(*_: Any) -> float:
+        raise HfFehler("nein")
+
+    bauteile.quellen.bild_preis_mit = ausfall
+    for _ in range(2):
+        with pytest.raises(Angehalten):
+            bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+        halt = lauf.stand()["halt"]
+        assert halt["grund"] == "medien" and f"Szene 3: {medien.SATZ_PREIS}" in halt["satz"]
+        assert "Szene 2" not in halt["satz"] and all(z["clip"] is None for z in lauf.stand()["szenen"])
+        _weiter(lauf)
+    with pytest.raises(Angehalten):
+        bauen.bilder_holen(lauf, bauteile, mit_kosten=False)
+    assert f"Szene 3: {medien.SATZ_OHNE_ERLAUBNIS}" in lauf.stand()["halt"]["satz"]
+    _weiter(lauf)
+    bauteile.quellen.bild_preis_mit = preis
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    assert medien.szenenbild(lauf, 3).art == "bestellt" and teile.quellen.bestellt == 2
+
+
+def fassung_unlesbar(lauf: Lauf) -> str:
+    fremd = lauf.ordner.parent / "20260101-0000-abcd"
+    (fremd / "medien").mkdir(parents=True)
+    (fremd / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
+    return medien.SATZ_UNKLAR.format(kennung=fremd.name)
+
+
+def neues_motiv(lauf: Lauf) -> None:
+    """Der Pruefer gab Szene 3 zurueck, und die Regie schrieb ein neues."""
+    plan = szene_bild(3, motiv_text="A steel shelf with folded cloths")["bildplan"]
+    szene_setzen(lauf, 3, text=zeile(lauf, 3)["text"] | {"bildplan": plan})
+
+
+@pytest.mark.parametrize("mit_kosten", [False, True])
+def test_eine_unlesbare_fassung_haelt_mit_ihrem_satz_statt_still_ersatz_zu_bauen(
+        film_bestellt: Lauf, teile: BauteileAttrappe, mit_kosten: bool) -> None:
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    bauen.bestand_holen(lauf, bauteile)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    neues_motiv(lauf)
+    satz = fassung_unlesbar(lauf)
+    with pytest.raises(Angehalten):
+        bauen.bilder_holen(lauf, bauteile, mit_kosten=mit_kosten)
+    assert f"Szene 3: {satz}" in lauf.stand()["halt"]["satz"] and teile.quellen.bestellt == 2
+
+
+@pytest.mark.parametrize("fremd", [False, True])
+def test_mit_erreichter_obergrenze_baut_der_lauf_ohne_erlaubnis_weiter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                       teile: BauteileAttrappe, fremd: bool) -> None:
+    lauf, bauteile = bis_bauen(bildlauf(tmp_path, monkeypatch, credits=2), szenen=6), teile.bauteile()
+    plan = szene_bild(2, motiv_text=MOTIV)["bildplan"]
+    szene_setzen(lauf, 2, text=zeile(lauf, 2)["text"] | {"bildplan": plan})
+    bauen.bestand_holen(lauf, bauteile)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    neues_motiv(lauf)
+    if fremd:
+        fassung_unlesbar(lauf)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=False)
+    bild_bauen(lauf, teile, bauteile)
+    assert lauf.stand()["halt"] is None and lauf.schritt() == "pruefung" and teile.quellen.bestellt == 1
+    assert medien.gebaute_bilder(lauf)[3].grund == medien.SATZ_REST
+
+
+def test_trocken_und_ohne_credits_fragt_niemand_nach_der_erlaubnis(film: Lauf, film_bestellt: Lauf,
+                                                                   teile: BauteileAttrappe) -> None:
+    """Auch dann nicht, wenn daneben ein Lauf liegt, der sich nicht zuordnen laesst."""
+    fassung_unlesbar(film)
+    film_bestellt.aendern(lambda stand: stand.update(trocken=True))
+    for lauf in (film, film_bestellt):
+        bauen.bestand_holen(lauf, teile.bauteile())
+        bauen.bilder_holen(lauf, teile.bauteile(), mit_kosten=False)
+        bild_bauen(lauf, teile)
+        assert lauf.stand()["halt"] is None and lauf.schritt() == "pruefung"
+    assert teile.quellen.bezahltes() == []
+
+
+@pytest.mark.parametrize("mit_kosten", [False, True])
+def test_die_vertonung_eines_films_mit_ersatzbild_baut_weiter(film_bestellt: Lauf, teile: BauteileAttrappe,
+                                                              mit_kosten: bool) -> None:
+    """Obwohl von der Obergrenze noch etwas uebrig ist: Das Bild fehlt endgueltig."""
+    stumm, bauteile = film_bestellt, teile.bauteile()
+    stand = bauteile.quellen.stand
+    bauteile.quellen.stand = lambda nummer: ({"zustand": "gescheitert", "url": None} if nummer == "bild-2"
+                                             else stand(nummer))
+    bauen.bestand_holen(stumm, bauteile)
+    bauen.bilder_holen(stumm, bauteile, mit_kosten=True)
+    neu = Lauf.anlegen(dataclasses.replace(stumm.daten, stimme="setup"))
+    neu.schreiben_json("vorgaben.json", stumm.lesen_json("vorgaben.json"))
+    medien.kopieren(stumm, neu)
+    szenen = stumm.stand()["szenen"]
+    neu.aendern(lambda stand: stand.update(vertont_von=stumm.kennung, szenen=szenen))
+    bauen.bilder_holen(neu, bauteile, mit_kosten=mit_kosten)
+    assert neu.stand()["halt"] is None and medien.szenenbild(neu, 3).art == "ersatz" and teile.quellen.bestellt == 2
+
+
+@pytest.mark.parametrize("vorlage", [True, False])
+def test_ein_auftrag_ohne_nummer_haelt_nur_bei_der_vorlage(film_bestellt: Lauf, teile: BauteileAttrappe,
+                                                          vorlage: bool) -> None:
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    ohne_nummer = "bild_bestellen" if vorlage else "bild_bestellen_mit"
+
+    def unklar(*_: Any) -> None:
+        raise HfUnklar("Keine Nummer.")
+
+    setattr(bauteile.quellen, ohne_nummer, unklar)
+    if not vorlage:
+        bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+        assert medien.szenenbild(lauf, 3).art == "ersatz" and lauf.stand()["halt"] is None
+        assert medien.szenenbild(lauf, 3).grund == medien.SATZ_NICHT_ZU_FINDEN
+        return
+    with pytest.raises(Angehalten):
+        bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    assert lauf.stand()["halt"] == {
+        "grund": "medien", "satz": f"{medien.SATZ_VORLAGE_NICHT_ZU_FINDEN} {medien.SATZ_AUSWEG}"}
+    _weiter(lauf)
+    bauteile.quellen.nummer_suchen = lambda *_: "bild-9"        # Fortsetzen sieht zuerst wieder nach
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    assert medien.szenenbild(lauf, 2).art == "bestellt" and "bild_bestellen" not in teile.quellen.bezahltes()
+
+
+@pytest.mark.parametrize("schaden", ["weg", "anders"])
+def test_das_bestandsbild_einer_gebauten_bezugsszene_kommt_wieder(film_bestellt: Lauf, teile: BauteileAttrappe,
+                                                                 schaden: str) -> None:
+    """Ohne es liesse sich die Aenderung nie bestellen, und der Lauf verlangte fuer immer ``--mit-kosten``."""
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    bauen.bestand_holen(lauf, bauteile)
+    szene_setzen(lauf, 2, text=zeile(lauf, 2)["text"] | {
+        "bildplan": szene_bild(2, motiv_text="The top drawer stands open", bezug=1)["bildplan"]})
+    clip = {"datei": "szenen/x/clip.mp4", "dauer_s": 21.0, "engine": "stumm", "stimme": "stumm"}
+    lauf.pfad("szenen", "x").mkdir(parents=True)
+    lauf.pfad(clip["datei"]).write_bytes(b"clip")
+    for nr in (1, 3, 4, 5, 6):
+        szene_setzen(lauf, nr, clip=clip)
+    szene_setzen(lauf, 3, text=zeile(lauf, 4)["text"])
+    datei = lauf.pfad(medien.szenenbild(lauf, 1).datei)
+    datei.unlink() if schaden == "weg" else datei.write_bytes(b"kaputt")
+    assert medien.bilder_offen(lauf) is True
+    bauen.ton_vorab(lauf, bauteile)
+    bauen.bestand_holen(lauf, bauteile)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    assert teile.quellen.bezahltes() == ["bild_preis_mit", "bild_bestellen_mit"]
+    assert medien.szenenbild(lauf, 2).art == "bestellt" and medien.bilder_offen(lauf) is False
+    assert zeile(lauf, 1)["clip"] == clip
+
+
+def test_unerwarteter_fehler_beim_beschaffen_haelt_ohne_fremden_text(film_bestellt: Lauf, teile: BauteileAttrappe,
+                                                                    monkeypatch: pytest.MonkeyPatch) -> None:
+    def werfen(*_: Any, **__: Any) -> None:
+        raise RuntimeError(r"C:\geheim")
+
+    monkeypatch.setattr(bauen, "bilder_beschaffen", werfen)
+    with pytest.raises(Angehalten):
+        bauen.bilder_holen(film_bestellt, teile.bauteile(), mit_kosten=True)
+    assert film_bestellt.stand()["halt"] == {"grund": "medien", "satz": bauen.SATZ_MEDIEN}
+
+
+def test_ein_angehaltener_lauf_bestellt_nichts(film_bestellt: Lauf, teile: BauteileAttrappe) -> None:
+    film_bestellt.halten("betreiber", "Bitte warten.")
+    with pytest.raises(Angehalten):
+        bauen.bilder_holen(film_bestellt, teile.bauteile(), mit_kosten=True)
+    assert teile.quellen.aufrufe == []
+
+
+def test_wer_sich_auf_eine_offene_szene_bezieht_wird_neu_gebaut(film: Lauf, teile: BauteileAttrappe) -> None:
+    """Bildpaare aus dem Bestand, ganz ohne Credits, ueber zwei Stufen: 4 auf 3 auf 2."""
+    paar = {"form": "erscheinen", "ab_satz": 0, "stellen": 2, "folge": "links"}
+    for nr in (3, 4):
+        szene_setzen(film, nr, text=zeile(film, nr)["text"] | szene_bild(nr, bezug=nr - 1, paar=paar))
+    clip = {"datei": "szenen/x/clip.mp4", "dauer_s": 21.0, "engine": "stumm", "stimme": "stumm"}
+    for nr in range(1, 7):
+        szene_setzen(film, nr, clip=clip)
+    vorher = (film.ordner / "stand.json").stat().st_mtime_ns
+    bauen.bilder_holen(film, teile.bauteile(), mit_kosten=False)
+    assert (film.ordner / "stand.json").stat().st_mtime_ns == vorher        # nichts offen, nichts geschrieben
+    szene_setzen(film, 2, clip=None)
+    bauen.bilder_holen(film, teile.bauteile(), mit_kosten=False)
+    assert [z["nr"] for z in film.stand()["szenen"] if z["clip"] is None] == [2, 3, 4]
+    assert teile.quellen.aufrufe == []
+
+
+def test_bilder_holen_ist_im_folienfilm_nichts(lauf: Lauf, teile: BauteileAttrappe) -> None:
+    bauen.bilder_holen(lauf, teile.bauteile(), mit_kosten=True)
+    assert teile.quellen.aufrufe == [] and not (lauf.ordner / "medien").exists()
+
+
 def test_sperren_gelten_auch_fuer_den_ton_vorab(film_mit_stimme: Lauf, teile: BauteileAttrappe,
                                                 monkeypatch: pytest.MonkeyPatch) -> None:
     teile.bereit = False
@@ -1508,6 +1772,394 @@ def test_bildfilm_wird_zusammengefuegt(film: Lauf, teile: BauteileAttrappe) -> N
 def test_vom_bildfilm_gibt_es_keine_standbilder(film: Lauf, teile: BauteileAttrappe) -> None:
     bild_bauen(film, teile)
     assert standbilder(film, 1, teile.bauteile()) == [] and teile.von("standbild") == []
+
+
+# --- Bildpaar ------------------------------------------------------------------------------------
+
+ZWEI_STELLEN = {"form": "erscheinen", "ab_satz": 1, "stellen": 2, "folge": "links"}
+
+
+@pytest.fixture
+def paarlauf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> Any:
+    """Ein Bildfilm aus dem Bestand, dessen Szene 3 ein Bildpaar mit Szene 2 ist; die Bilder liegen im Lauf.
+    ``deckend``: Bild 3 ist Bild 2 mit zwei Scheiben, Bild 1 ist es mit einer anderen, sonst sind alle verschieden."""
+    def anlegen(deckend: bool = True, einblendung: dict[str, Any] | None = None, **felder: Any) -> Lauf:
+        ordner = bestand_ordner(tmp_path)
+        if deckend:
+            with Image.open(ordner / "werkbank-nah.jpg") as offen:
+                bild = offen.convert("RGB")
+            for name, orte in (("regal", [(1500, 300), (700, 800)]), ("werkbank-weit", [(300, 900)])):
+                gemalt = bild.copy()
+                for x, y in orte:
+                    ImageDraw.Draw(gemalt).ellipse((x - 40, y - 40, x + 40, y + 40), fill=(250, 250, 240))
+                gemalt.save(ordner / f"{name}.jpg", quality=95)
+        lauf = bis_bauen(bildlauf(tmp_path, monkeypatch, bestand=str(ordner), **felder), szenen=6)
+        plan = szene_bild(3, einblendung=einblendung, bezug=2, paar=ZWEI_STELLEN)["bildplan"]
+        szene_setzen(lauf, 3, text=zeile(lauf, 3)["text"] | {"bildplan": plan})
+        bauen.bestand_holen(lauf, teile.bauteile())
+        return lauf
+
+    return anlegen
+
+
+def paare(lauf: Lauf) -> dict[str, Any] | None:
+    return lauf.lesen_json(bauen.PAARE_DATEI)
+
+
+def test_ein_deckendes_paar_wird_gerechnet_und_als_paarszene_gebaut(paarlauf: Any, teile: BauteileAttrappe) -> None:
+    reihe = {"art": "wortreihe", "ab_satz": 0, "woerter": ["Übergabe", "Schicht"]}
+    lauf = paarlauf(einblendung=reihe)
+    szene_setzen(lauf, 3, text=zeile(lauf, 3)["text"] | {"sprechtext": "Die Übergabe hilft jeder Schicht sehr. " * 5})
+    szene_bauen(lauf, 3, teile.bauteile())
+    ((a, b, plan, dauer_s, paarclip),), ((clip, ebenen, ton, szene_s, ziel),) = (teile.von("paarclip"),
+                                                                                 teile.von("paarszene"))
+    ordner = lauf.ordner / "szenen" / "s3-r0"
+    assert teile.von("bildszene") == []
+    assert [bild.name for bild in (a, b)] == ["bestand-werkbank-nah.jpg", "bestand-regal.jpg"]
+    assert clip == paarclip == ordner / "bau" / "paar.mp4" and (ton, ziel) == (ordner / "ton.wav", ordner / "clip.mp4")
+    gesprochen = lauf.lesen_json("szenen/s3-r0/gesprochen.json")
+    saetze = [bauen.Satz(**satz) for satz in gesprochen["saetze"]]
+    assert dauer_s == szene_s == gesprochen["dauer_s"]
+    assert plan.zeiten == bildfilm.paar_zeiten(ZWEI_STELLEN, saetze, dauer_s)
+    assert [(x, y) == pytest.approx(soll, abs=8) for (x, y), soll in zip(plan.orte, [(700, 800), (1500, 300)])] == [
+        True, True]
+    soll = bildfilm.auftritte(zeile(lauf, 3)["text"]["bildplan"], saetze, dauer_s)
+    assert [(e.start_s, e.ende_s) for e in ebenen] == [(x.start_s, x.ende_s) for x in soll] != []
+
+    eintrag = paare(lauf)["3"]
+    assert set(paare(lauf)) == {"3"} and set(eintrag) == {"form", "gerechnet", "rueckfall", "deckung"}
+    assert (eintrag["form"], eintrag["gerechnet"], eintrag["rueckfall"]) == ("erscheinen", True, "")
+    assert set(eintrag["deckung"]) == {"inhalt_anteil", "aussen"} and 0 < eintrag["deckung"]["inhalt_anteil"] < 0.1
+    assert sorted(datei.name for datei in ordner.iterdir()) == ["clip.mp4", "gesprochen.json", "ton.wav"]
+    assert zeile(lauf, 3)["clip"]["datei"] == "szenen/s3-r0/clip.mp4"
+
+
+def test_ein_paar_das_nicht_deckt_baut_mit_zoom_ueber_dem_zweiten_bild(paarlauf: Any, teile: BauteileAttrappe) -> None:
+    lauf = paarlauf(deckend=False)
+    szene_bauen(lauf, 3, teile.bauteile())
+    assert teile.von("paarclip") == teile.von("paarszene") == []
+    ((bild, *_),) = teile.von("bildszene")
+    assert bild.name == "bestand-regal.jpg"
+    eintrag = paare(lauf)["3"]
+    assert eintrag["gerechnet"] is False and eintrag["rueckfall"] == bildpaar.SATZ_DECKT_NICHT
+    assert eintrag["deckung"]["inhalt_anteil"] > 0.25
+
+
+@pytest.mark.parametrize("gleich", ["datei", "inhalt"])
+def test_zweimal_dasselbe_bild_ist_kein_paar(paarlauf: Any, teile: BauteileAttrappe, monkeypatch: pytest.MonkeyPatch,
+                                             gleich: str) -> None:
+    lauf, echt = paarlauf(), medien.szenenbild
+    zwei, drei = (lauf.pfad(echt(lauf, nr).datei) for nr in (2, 3))
+    if gleich == "datei":
+        monkeypatch.setattr(bauen, "szenenbild", lambda lauf, nr: echt(lauf, 2))
+    else:
+        shutil.copyfile(zwei, drei)
+        monkeypatch.setattr(medien, "_unversehrt", lambda *_: True)
+    szene_bauen(lauf, 3, teile.bauteile())
+    assert teile.von("paarclip") == [] and len(teile.von("bildszene")) == 1
+    assert paare(lauf)["3"] == {"form": "erscheinen", "gerechnet": False, "rueckfall": bauen.SATZ_PAAR_GLEICH,
+                                "deckung": None}
+
+
+@pytest.mark.parametrize("ersatz", [2, 3])
+def test_ein_ersatzbild_ist_kein_paar_und_der_grund_steht_da(film_bestellt: Lauf, teile: BauteileAttrappe,
+                                                             ersatz: int) -> None:
+    """Szene 1 ist die Vorlage; der Auftrag zu Szene 2 oder zu der Aenderung in Szene 3 scheitert."""
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    drei = szene_bild(3, motiv_text="The top drawer stands open" if ersatz == 3 else None, bezug=2, paar=ZWEI_STELLEN)
+    for nr, plan in ((1, szene_bild(1, motiv_text="A shelf with tools, seen from the left")), (3, drei)):
+        szene_setzen(lauf, nr, text=zeile(lauf, nr)["text"] | {"bildplan": plan["bildplan"]})
+    stand = bauteile.quellen.stand
+    bauteile.quellen.stand = lambda nummer: ({"zustand": "gescheitert", "url": None} if nummer == f"bild-{ersatz}"
+                                             else stand(nummer))
+    bauen.bestand_holen(lauf, bauteile)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    assert medien.szenenbild(lauf, ersatz).art == "ersatz"
+    szene_bauen(lauf, 3, bauteile)
+    assert teile.von("paarclip") == [] and len(teile.von("bildszene")) == 1
+    eintrag = paare(lauf)["3"]
+    assert eintrag["gerechnet"] is False and eintrag["deckung"] is None
+    assert f"Szene {ersatz}" in eintrag["rueckfall"] and eintrag["rueckfall"].endswith(medien.SATZ_GESCHEITERT)
+
+
+def test_bestelltes_bild_mit_zoom_kommt_aus_dem_bestellbuch(film_bestellt: Lauf, teile: BauteileAttrappe) -> None:
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    bauen.bestand_holen(lauf, bauteile)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    alle_bauen(lauf, bauteile)
+    assert lauf.stand()["halt"] is None and lauf.schritt() == "pruefung"
+    dateien = [e["datei"] for e in medien.bestellungen(lauf) if e["weg"] == "bezahlt"]
+    assert [bild for bild, *_ in teile.von("bildszene")][1:3] == [lauf.pfad(datei) for datei in dateien]
+    assert paare(lauf) is None and teile.von("paarclip") == []
+
+
+@pytest.mark.parametrize("bewegung", ["zoom", "bildpaar"])
+def test_ohne_eigenes_bild_haelt_der_lauf_vor_dem_ton(film_bestellt: Lauf, teile: BauteileAttrappe,
+                                                      bewegung: str) -> None:
+    lauf, paar = film_bestellt, None if bewegung == "zoom" else ZWEI_STELLEN
+    plan = szene_bild(3, motiv_text="The top drawer stands open", bezug=2, paar=paar)["bildplan"]
+    szene_setzen(lauf, 3, text=zeile(lauf, 3)["text"] | {"bildplan": plan})
+    bauen.bestand_holen(lauf, teile.bauteile())
+    halt = angehalten(lauf, szene_bauen, lauf, 3, teile.bauteile())
+    assert halt == {"grund": "medien", "satz": bauen.SATZ_SZENENBILD_FEHLT.format(nr=3)}
+    assert teile.von("bildszene") == [] and not (lauf.ordner / "szenen").exists()
+
+
+@pytest.fixture
+def paar_offen(film_bestellt: Lauf, teile: BauteileAttrappe) -> Any:
+    """Szene 1 und 2 sind gebaut, offen ist das Bildpaar 3 auf 2; danach verschwindet das bestellte Bild von Szene 2.
+    ``vorlage``: Es ist zugleich die Vorlage des Films, sonst ist das Szene 1. ``bestellt``: auch Bild 3 ist es."""
+    def anlegen(vorlage: bool, bestellt: bool) -> Lauf:
+        lauf, bauteile = film_bestellt, teile.bauteile()
+        plaene = {3: szene_bild(3, motiv_text="The top drawer stands open" if bestellt else None, bezug=2,
+                                paar=ZWEI_STELLEN)}
+        if not vorlage:
+            plaene[1] = szene_bild(1, motiv_text="A shelf with tools, seen from the left")
+        for nr, plan in plaene.items():
+            szene_setzen(lauf, nr, text=zeile(lauf, nr)["text"] | {"bildplan": plan["bildplan"]})
+        bauen.bestand_holen(lauf, bauteile)
+        bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+        for nr in (1, 2):
+            szene_bauen(lauf, nr, bauteile)
+        lauf.pfad(medien.szenenbild(lauf, 2).datei).unlink()
+        teile.aufrufe.clear()
+        teile.quellen.aufrufe.clear()
+        return lauf
+
+    return anlegen
+
+
+PAAR_OFFEN = pytest.mark.parametrize(("vorlage", "bestellt"), [(True, True), (True, False), (False, True),
+                                                               (False, False)])
+
+
+@PAAR_OFFEN
+@pytest.mark.parametrize("mit_kosten", [False, True])
+def test_das_verlorene_bild_der_gebauten_bezugsszene_kommt_wieder(paar_offen: Any, teile: BauteileAttrappe,
+                                                                  vorlage: bool, bestellt: bool,
+                                                                  mit_kosten: bool) -> None:
+    lauf, bauteile = paar_offen(vorlage, bestellt), teile.bauteile()
+    clip = zeile(lauf, 2)["clip"]
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=mit_kosten)
+    assert teile.quellen.bezahltes() == [] and teile.quellen.aufrufe == ["laden"]
+    assert medien.szenenbild(lauf, 2).art == "bestellt" and zeile(lauf, 2)["clip"] == clip
+    szene_bauen(lauf, 3, bauteile)
+    eintrag = paare(lauf)["3"]                                  # verglichen mit dem echten Bild, das nur nicht passt
+    assert eintrag["rueckfall"] == bildpaar.SATZ_DECKT_NICHT and eintrag["deckung"] is not None
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=mit_kosten)
+    assert teile.quellen.aufrufe == ["laden"]
+
+
+@PAAR_OFFEN
+def test_laesst_es_sich_gerade_nicht_laden_haelt_der_lauf(paar_offen: Any, teile: BauteileAttrappe, vorlage: bool,
+                                                          bestellt: bool) -> None:
+    lauf, bauteile = paar_offen(vorlage, bestellt), teile.bauteile()
+    fertig = bauteile.quellen.stand
+    bauteile.quellen.stand = lambda _: {"zustand": "laeuft", "url": None}
+    for _ in range(2):
+        with pytest.raises(Angehalten):
+            bauen.bilder_holen(lauf, bauteile, mit_kosten=False)
+        assert lauf.stand()["halt"] == {
+            "grund": "medien", "satz": medien.SATZ_STEHT_AUS.format(was="das Bild für Szene 2")}
+        _weiter(lauf)
+    bauteile.quellen.stand = fertig
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=False)
+    assert medien.szenenbild(lauf, 2).art == "bestellt" and teile.quellen.bezahltes() == []
+
+
+@PAAR_OFFEN
+def test_gibt_es_das_verlorene_bild_nicht_mehr_nennt_der_rueckfall_das(paar_offen: Any, teile: BauteileAttrappe,
+                                                                       vorlage: bool, bestellt: bool) -> None:
+    """Auch ohne jedes Bild der Bezugsszene: Das eigene ist da, und Fortsetzen aenderte nichts mehr."""
+    lauf, bauteile = paar_offen(vorlage, bestellt), teile.bauteile()
+    bauteile.quellen.stand = lambda _: {"zustand": "gescheitert", "url": None}
+    for _ in range(2):
+        bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    assert teile.quellen.bezahltes() == [] and lauf.stand()["halt"] is None
+    szene_bauen(lauf, 3, bauteile)
+    assert paare(lauf)["3"] == {"form": "erscheinen", "gerechnet": False,
+                                "rueckfall": "Das Bild von Szene 2 ist nicht mehr da.", "deckung": None}
+    assert len(teile.von("bildszene")) == 1
+
+
+def test_ein_ersatz_in_der_gebauten_bezugsszene_bleibt_einer(film_bestellt: Lauf, teile: BauteileAttrappe) -> None:
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    for nr, plan in ((1, szene_bild(1, motiv_text="A shelf with tools, seen from the left")),
+                     (3, szene_bild(3, bezug=2, paar=ZWEI_STELLEN))):
+        szene_setzen(lauf, nr, text=zeile(lauf, nr)["text"] | {"bildplan": plan["bildplan"]})
+    stand = bauteile.quellen.stand
+    bauteile.quellen.stand = lambda nummer: ({"zustand": "gescheitert", "url": None} if nummer == "bild-2"
+                                             else stand(nummer))
+    bauen.bestand_holen(lauf, bauteile)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    for nr in (1, 2):
+        szene_bauen(lauf, nr, bauteile)
+    teile.quellen.aufrufe.clear()
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    assert teile.quellen.aufrufe == [] and lauf.stand()["halt"] is None
+    szene_bauen(lauf, 3, bauteile)
+    assert paare(lauf)["3"]["rueckfall"] == f"Szene 2 hat nur ein Ersatzbild. {medien.SATZ_GESCHEITERT}"
+
+
+def vermerk(lauf: Lauf, nr: int) -> dict[str, Any] | None:
+    return lauf.lesen_json(f"szenen/s{nr}-r0/{medien.BILD_VERMERK}")
+
+
+def test_der_bau_vermerkt_je_textmotiv_womit_er_gebaut_hat(film_bestellt: Lauf, teile: BauteileAttrappe) -> None:
+    lauf, bauteile = film_bestellt, teile.bauteile()
+    bauen.bestand_holen(lauf, bauteile)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    alle_bauen(lauf, bauteile)
+    for nr in (2, 3):
+        assert vermerk(lauf, nr) == {"datei": medien.szenenbild(lauf, nr).datei, "art": "bestellt", "grund": ""}
+    assert [vermerk(lauf, nr) for nr in (1, 4, 5, 6)] == [None] * 4
+
+
+def test_mit_ersatz_neu_gebaut_ist_die_szene_nicht_mehr_bestellt(paar_offen: Any, teile: BauteileAttrappe) -> None:
+    """Der alte Clip zeigt das verlorene Bild noch, der neue nicht mehr."""
+    lauf, bauteile = paar_offen(False, False), teile.bauteile()
+    bauteile.quellen.stand = lambda _: {"zustand": "gescheitert", "url": None}
+    for _ in range(2):
+        bauen.bilder_holen(lauf, bauteile, mit_kosten=True)
+    assert medien.szenenbild(lauf, 2).art == "ersatz" and medien.gebaute_bilder(lauf)[2].art == "bestellt"
+    szene_setzen(lauf, 2, clip=None)
+    szene_bauen(lauf, 2, bauteile)
+    neu = medien.gebaute_bilder(lauf)[2]
+    assert neu == medien.szenenbild(lauf, 2) and (neu.art, neu.grund) == ("ersatz", medien.SATZ_WEG)
+    szene_bauen(lauf, 3, bauteile)
+    assert paare(lauf)["3"]["rueckfall"] == f"Szene 2 hat nur ein Ersatzbild. {medien.SATZ_WEG}"
+
+
+def test_ohne_vermerk_baut_die_szene_trotzdem(paar_offen: Any, teile: BauteileAttrappe,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    """Auch der alte Vermerk ist dann weg: Er gehoerte zum alten Clip."""
+    lauf, schreiben = paar_offen(False, False), Lauf.schreiben_json
+    assert vermerk(lauf, 2) is not None
+
+    def gesperrt(selbst: Lauf, name: str, daten: dict) -> None:
+        if name.endswith(medien.BILD_VERMERK):
+            raise LaufFehler("ließ sich nicht schreiben.")
+        schreiben(selbst, name, daten)
+
+    monkeypatch.setattr(Lauf, "schreiben_json", gesperrt)
+    szene_setzen(lauf, 2, clip=None)
+    szene_bauen(lauf, 2, teile.bauteile())
+    assert zeile(lauf, 2)["clip"] is not None and vermerk(lauf, 2) is None
+    assert [z["nr"] for z in protokoll(lauf, "bild_nicht_vermerkt")] == [2]
+    assert medien.gebaute_bilder(lauf)[2].art == "bestellt"     # der Rueckfall auf das Bestellbuch
+
+
+@pytest.mark.parametrize("wie", ["gescheitert", "bestand"])
+def test_der_alte_vermerk_ueberlebt_keinen_neubau(paar_offen: Any, teile: BauteileAttrappe, wie: str) -> None:
+    lauf, bauteile = paar_offen(False, False), teile.bauteile()
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=False)
+    assert vermerk(lauf, 2) is not None
+    szene_setzen(lauf, 2, clip=None)
+    if wie == "bestand":
+        szene_setzen(lauf, 2, text=zeile(lauf, 2)["text"] | szene_bild(2, "werkbank-weit"))
+        bauen.bestand_holen(lauf, bauteile)
+        szene_bauen(lauf, 2, bauteile)
+    else:
+        teile.bild_fehler = RenderFehler("Der Clip ließ sich nicht schreiben.")
+        angehalten(lauf, szene_bauen, lauf, 2, teile.bauteile())
+    assert vermerk(lauf, 2) is None and (zeile(lauf, 2)["clip"] is None) is (wie == "gescheitert")
+
+
+def test_neues_motiv_der_bezugsszene_rechnet_das_paar_neu(paarlauf: Any, teile: BauteileAttrappe) -> None:
+    lauf = paarlauf()
+    bild_bauen(lauf, teile)
+    vorher = paare(lauf)["3"]
+    szene_setzen(lauf, 2, clip=None, text=zeile(lauf, 2)["text"] | szene_bild(2, "werkbank-weit"))
+    bauteile = teile.bauteile()
+    bauen.bestand_holen(lauf, bauteile)
+    bauen.bilder_holen(lauf, bauteile, mit_kosten=False)
+    alle_bauen(lauf, bauteile)
+    assert [(a.name, b.name) for a, b, *_ in teile.von("paarclip")] == [
+        ("bestand-werkbank-nah.jpg", "bestand-regal.jpg"), ("bestand-werkbank-weit.jpg", "bestand-regal.jpg")]
+    nachher = paare(lauf)["3"]
+    assert set(paare(lauf)) == {"3"} and nachher["gerechnet"] is vorher["gerechnet"] is True
+    assert nachher["deckung"]["inhalt_anteil"] > vorher["deckung"]["inhalt_anteil"]
+
+
+def test_das_bestandsbild_der_bezugsszene_fehlt(paarlauf: Any, teile: BauteileAttrappe) -> None:
+    lauf = paarlauf()
+    lauf.pfad(medien.szenenbild(lauf, 2).datei).unlink()
+    halt = angehalten(lauf, szene_bauen, lauf, 3, teile.bauteile())
+    assert halt["grund"] == "medien" and "werkbank-nah" in halt["satz"]
+
+
+def test_bestandsfilm_ohne_bildpaar_kennt_nichts_neues(film: Lauf, teile: BauteileAttrappe) -> None:
+    bild_bauen(film, teile)
+    assert paare(film) is None and [name for name, *_ in teile.aufrufe] == ["bildszene"] * 6
+    assert {e["weg"] for e in medien.bestellungen(film)} == {"bestand"}
+
+
+def test_ohne_bestandsmotiv_wird_nichts_eingetragen(film_bestellt: Lauf, teile: BauteileAttrappe) -> None:
+    lauf = film_bestellt
+    for nr in range(1, 7):
+        szene_setzen(lauf, nr, text=zeile(lauf, nr)["text"] | szene_bild(nr, motiv_text=f"{MOTIV}, view {nr}"))
+    bauen.bestand_holen(lauf, teile.bauteile())
+    assert medien.bestellungen(lauf) == [] and lauf.stand()["halt"] is None
+
+
+def test_ohne_speicher_haelt_der_lauf_vor_dem_paar_statt_zu_zoomen(paarlauf: Any, teile: BauteileAttrappe) -> None:
+    lauf, bauteile = paarlauf(), teile.bauteile()
+    frei = iter([8 * 1024 ** 3])                                # beim Bauplatz reicht es noch
+    bauteile.speicher_frei = lambda: next(frei, 1024 ** 3)
+    halt = angehalten(lauf, szene_bauen, lauf, 3, bauteile)
+    assert halt == {"grund": "speicher", "satz": bauen.SATZ_SPEICHER}
+    assert teile.von("paarclip") == teile.von("bildszene") == [] and paare(lauf) is None
+    assert sorted(p.name for p in (lauf.ordner / "szenen" / "s3-r0").iterdir()) == ["gesprochen.json", "ton.wav"]
+    _weiter(lauf)
+    szene_bauen(lauf, 3, teile.bauteile())
+    assert len(teile.von("paarszene")) == 1
+
+
+@pytest.mark.parametrize("wo", ["paar_fehler", "bild_fehler"])
+def test_scheitert_das_paar_haelt_der_lauf_und_raeumt_auf(paarlauf: Any, teile: BauteileAttrappe, wo: str) -> None:
+    lauf = paarlauf()
+    setattr(teile, wo, RenderFehler("Das Bildpaar ließ sich nicht als Clip schreiben."))
+    halt = angehalten(lauf, szene_bauen, lauf, 3, teile.bauteile())
+    assert halt == {"grund": "bau", "satz": "Szene 3: Das Bildpaar ließ sich nicht als Clip schreiben."}
+    assert len(teile.von("paarclip")) == 1 and teile.von("bildszene") == [] and paare(lauf) is None
+    assert sorted(p.name for p in (lauf.ordner / "szenen" / "s3-r0").iterdir()) == ["gesprochen.json", "ton.wav"]
+
+
+def test_je_szene_steht_nur_ihr_letztes_paar_da(paarlauf: Any, teile: BauteileAttrappe) -> None:
+    lauf = paarlauf()
+    andere = {"form": "ausbreiten", "gerechnet": False, "rueckfall": "Ein Satz.", "deckung": None}
+    lauf.schreiben_json(bauen.PAARE_DATEI, {"5": andere, "3": andere})
+    szene_bauen(lauf, 3, teile.bauteile())
+    assert paare(lauf)["5"] == andere and paare(lauf)["3"]["gerechnet"] is True
+    szene_setzen(lauf, 3, clip=None, text=zeile(lauf, 3)["text"] | szene_bild(3))
+    szene_bauen(lauf, 3, teile.bauteile())
+    assert paare(lauf) == {"5": andere}
+
+
+@pytest.mark.parametrize("inhalt", ["{", "[]", '{"3": 7, "4": "x"}'])
+def test_unlesbare_paare_halten_den_bau_nicht_auf(paarlauf: Any, teile: BauteileAttrappe, inhalt: str) -> None:
+    lauf = paarlauf()
+    datei = lauf.pfad(bauen.PAARE_DATEI)
+    datei.write_text(inhalt, encoding="utf-8")
+    szene_bauen(lauf, 2, teile.bauteile())                      # kein Bildpaar: die Datei bleibt, wie sie ist
+    assert datei.read_text(encoding="utf-8") == inhalt
+    szene_bauen(lauf, 3, teile.bauteile())
+    assert set(paare(lauf)) == {"3"} and paare(lauf)["3"]["gerechnet"] is True
+
+
+def test_paare_lassen_sich_nicht_schreiben(paarlauf: Any, teile: BauteileAttrappe,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf, schreiben = paarlauf(), Lauf.schreiben_json
+
+    def gesperrt(selbst: Lauf, name: str, daten: dict) -> None:
+        if name == bauen.PAARE_DATEI:
+            raise LaufFehler("ließ sich nicht schreiben.")
+        schreiben(selbst, name, daten)
+
+    monkeypatch.setattr(Lauf, "schreiben_json", gesperrt)
+    szene_bauen(lauf, 3, teile.bauteile())
+    assert zeile(lauf, 3)["clip"] is not None
+    assert [z["nr"] for z in protokoll(lauf, "bildpaare_nicht_geschrieben")] == [3]
 
 
 # --- Echte Bauteile ------------------------------------------------------------------------------

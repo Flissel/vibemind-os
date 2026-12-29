@@ -1,7 +1,8 @@
 """Aus angenommenen Szenentexten werden Clips, aus den Clips wird das Video. Das macht das Programm, nie der Agent.
 
 Je Szene ein Ordner ``szenen/s<nr>-r<runde>/``: ``ton.wav`` und ``gesprochen.json`` (der Ton und seine Satzzeiten),
-``clip.mp4`` und spaeter die Standbilder. Der Ton entsteht zuerst und bleibt: Scheitert danach etwas, wird er beim
+``clip.mp4`` und spaeter die Standbilder; im Bildfilm sagt ``bild.json`` bei einem bestellten Motiv, mit welchem Bild
+der Clip gebaut ist. Der Ton entsteht zuerst und bleibt: Scheitert danach etwas, wird er beim
 Fortsetzen wiederverwendet, solange Sprechtext, Stimme und Sprechweg gleich sind, also nichts zweimal gesprochen und
 gezaehlt. ``bau/`` liegt nur nach einem gescheiterten Bau noch da; beim Bildfilm ist es auch dann weggeraeumt.
 
@@ -12,10 +13,13 @@ In einem Lauf mit Mischung liegen Bilder, Clips und die grosse Figur ueber den F
 ``medien_holen`` beschafft sie vor dem Bauen; was beim Bauen fehlt, faellt weg, und die Folie laeuft weiter. Der
 gebaute Plan steht als ``bild`` beim Clip im Stand.
 
-Ein Bildfilm hat keine Seite: Seine Szene ist ein Bild aus dem Bestand mit durchsichtigen Ebenen (``bildbau``). Erst
-spricht ``ton_vorab`` alle offenen Szenen, dann legt ``bestand_holen`` ihre Bilder in den Lauf, dann wird gebaut. Was
-sich ohne Ton pruefen laesst, prueft ``ton_vorab`` vorher. Fehlt ein Bild oder ist es ein anderes, haelt der Lauf. Gibt
-der Pruefer eine Szene zurueck und ihr Sprechtext bleibt gleich, wird sie nicht noch einmal gesprochen.
+Ein Bildfilm hat keine Seite: Seine Szene ist ein Bild (``medien.szenenbild``) mit durchsichtigen Ebenen (``bildbau``).
+Bei einem Bildpaar wird daraus ein Clip gerechnet, der mit dem Bild der Bezugsszene beginnt (``bildpaar``); geht das mit
+diesen beiden Bildern nicht, zeigt die Szene ihr eigenes mit Zoom, und ``bildpaare.json`` sagt je Szene, warum. Erst
+spricht ``ton_vorab`` alle offenen Szenen, dann legt ``bestand_holen`` ihre Bilder in den Lauf und ``bilder_holen``
+beschafft die bestellten, dann wird gebaut. Was sich ohne Ton pruefen laesst, prueft ``ton_vorab`` vorher. Fehlt ein
+Bild oder ist es ein anderes, haelt der Lauf. Gibt der Pruefer eine Szene zurueck und ihr Sprechtext bleibt gleich,
+wird sie nicht noch einmal gesprochen.
 
 Ist die Figur der Marke eine Person (``person``), bewegt sie in der gesprochenen Szene die Lippen, wo sie gross ist.
 Antwortet die Laufzeit nicht, haelt der Lauf vor dem Sprechen; ist der Ton schon da oder scheitert ein Lauf, steht dort
@@ -34,6 +38,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import filecmp
 import hashlib
 import itertools
 import json
@@ -62,13 +67,14 @@ from spaces.marketing.workers.werkbank_arbeiter import (SATZ_LIPPEN_AUSGEFALLEN,
                                                         an_wortgrenze)
 from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
 from spaces.video.regie.skills.skill import Skill, SkillFehler
-from spaces.video.regie.werkzeuge import bestand, bildfilm
+from spaces.video.regie.werkzeuge import bestand, bildfilm, bildpaar
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.bildbau import AUFDRUCK, KARTE_S, ebenen, karten_umbruch
 from spaces.video.regie.werkzeuge.lauf import (_STEUERZEICHEN, ZUSAMMENFUEGEN, Lauf, LaufFehler, arbeit_wurzel,
-                                               sperre)
-from spaces.video.regie.werkzeuge.medien import (MEDIEN_ORDNER, beschaffen, bestand_datei, bestand_eintragen, fertige,
-                                                 startbild)
+                                               kann_bestellen, sperre)
+from spaces.video.regie.werkzeuge.medien import (BILD_VERMERK, MEDIEN_ORDNER, Szenenbild, beschaffen, bestand_datei,
+                                                 bestand_eintragen, bilder_beschaffen, fertige, gebaute_bilder,
+                                                 noch_bestellbar, startbild, steht_aus, szenenbild, wieder_offen)
 from spaces.video.regie.werkzeuge.mischung import mischen
 from spaces.video.regie.werkzeuge.person import (RAHMEN_FELDER, SATZ_LIPPEN, lippen_bereit, pause_merken,
                                                  person_des_laufs)
@@ -87,6 +93,7 @@ STANDBILDER_MAX = 3
 ENGINE_NAMEN = {"elevenlabs": "ElevenLabs", "chatterbox": "Chatterbox"}
 LIPPEN_SAETZE = {"ausfaelle": SATZ_LIPPEN_AUSGEFALLEN, "gekappt": SATZ_LIPPEN_GEKAPPT}     # Zaehler von lippen.Lippen
 ZWISCHEN, KARTE = "zusammen.mp4", "quellenkarte.mp4"      # der Film noch ohne Aufdruck, die Quellenkarte als Clip
+PAARE_DATEI = "bildpaare.json"      # je Bildpaar der letzte Stand, nur fuer den Bericht
 KARTE_EINTRAEGE_MAX, KARTE_EINTRAG_ZEILEN = 6, 2
 # Nach diesen Wortenden und nach kurzen Woertern beendet ein Punkt im Herausgeber keinen Satz, ausser es ist eine
 # Rechtsform. Was fehlt, kuerzt den Namen falsch; was zu viel ist, laesst ihn nur laenger
@@ -114,6 +121,10 @@ SATZ_MEDIEN = ("Die Bilder und Clips ließen sich nicht beschaffen. Versuch es n
                "doppelt. Bleibt es dabei, leg den Lauf mit --nur-folien neu an.")
 SATZ_BESTAND = "Die Bilder des Bestands ließen sich nicht in den Lauf legen. Der Lauf lässt sich später fortsetzen."
 SATZ_BILD_FEHLT = "Bild {name} liegt nicht unversehrt im Lauf. Beim Fortsetzen kommt es neu aus dem Bestand."
+SATZ_SZENENBILD_FEHLT = "Für Szene {nr} gibt es kein Bild."
+SATZ_PAAR_ERSATZ = "Szene {nr} hat nur ein Ersatzbild."
+SATZ_PAAR_WEG = "Das Bild von Szene {nr} ist nicht mehr da."
+SATZ_PAAR_GLEICH = "Beide Szenen zeigen dasselbe Bild."
 SATZ_TON_KURZ = ("Der abgelegte Ton ist kürzer als der gesprochene. Noch einmal gesprochen wird erst, wenn "
                  "{ordner}/ton.wav im Ordner des Laufs gelöscht ist.")
 
@@ -483,14 +494,11 @@ def _rahmen(stand: dict, zeile: dict, daten: dict, person: dict) -> dict:
 # --- Bildfilm ------------------------------------------------------------------------------------------------------
 
 
-def _bildplan_pruefen(zeile: dict, daten: dict) -> None:
-    fehler = bildfilm.bildplan_fehler(zeile["text"] | {"nr": zeile["nr"]}, [bild["name"] for bild in daten["bestand"]])
+def _bildplan_pruefen(lauf: Lauf, zeile: dict, daten: dict) -> None:
+    fehler = bildfilm.bildplan_fehler(zeile["text"] | {"nr": zeile["nr"]}, [bild["name"] for bild in daten["bestand"]],
+                                      bestellen=kann_bestellen(lauf.daten))
     if fehler:
         raise RenderFehler(fehler[0])
-
-
-def _bildname(zeile: dict) -> str:
-    return zeile["text"]["bildplan"]["motiv"]["bestand"]
 
 
 def _offene_bildszenen(lauf: Lauf, daten: dict) -> list[dict]:
@@ -499,14 +507,24 @@ def _offene_bildszenen(lauf: Lauf, daten: dict) -> list[dict]:
              if zeile["text"] is not None and _clip_datei(lauf, zeile) is None]
     for zeile in offen:
         with _bauhalt(lauf, zeile["nr"]):
-            _bildplan_pruefen(zeile, daten)
+            _bildplan_pruefen(lauf, zeile, daten)
     return offen
 
 
 def _einzutragen(lauf: Lauf, offen: list[dict], daten: dict) -> list[dict]:
-    """Die Bilder dieser Szenen, je einmal, die noch nicht unversehrt im Lauf liegen."""
+    """Die Bilder des Bestands, je einmal, die noch nicht unversehrt im Lauf liegen: die dieser Szenen und die der
+    Szenen, auf die sie sich beziehen, auch wenn jene schon gebaut sind. Ohne sie liesse sich die Aenderung an so einem
+    Bild nicht bestellen."""
     bilder = {bild["name"]: bild for bild in daten["bestand"]}
-    return [bilder[name] for name in dict.fromkeys(map(_bildname, offen)) if bestand_datei(lauf, name) is None]
+    plaene = {zeile["nr"]: zeile["text"]["bildplan"] for zeile in lauf.stand()["szenen"] if zeile["text"] is not None}
+    namen: dict[str, None] = {}
+    for zeile in offen:
+        nr = zeile["nr"]
+        while nr in plaene:                 # ein Bezug zeigt immer auf eine fruehere Szene
+            if (name := plaene[nr]["motiv"].get("bestand")) is not None:
+                namen[name] = None
+            nr = plaene[nr].get("bezug_auf_szene")
+    return [bilder[name] for name in namen if bestand_datei(lauf, name) is None]
 
 
 def _ton_uebernehmen(lauf: Lauf, zeile: dict, stimme: str) -> None:
@@ -580,6 +598,26 @@ def bestand_holen(lauf: Lauf, t: Bauteile) -> None:
                 _eintragen(lauf, bild)
 
 
+def bilder_holen(lauf: Lauf, t: Bauteile, *, mit_kosten: bool) -> None:
+    """Beschafft im Bildfilm die Bilder zu den Motiven als Text. Vorher wird jede gebaute Szene wieder geoeffnet, die
+    sich auf eine offene bezieht, auch ein Bildpaar aus dem Bestand: Ihr Clip zeigt noch das alte Bild der anderen.
+    Ohne Vorlage haelt der Lauf, und auch, solange ein bestelltes Bild noch kommen oder eines noch bestellt werden
+    kann, selbst wenn dieser Durchgang es nicht darf: Mit Ersatz gebaut, erschiene es nie. Das gilt auch fuer das
+    verlorene Bild einer gebauten Szene, das ein offenes Bildpaar braucht; sie selbst bleibt gebaut. Fehlt ein Bild
+    endgueltig, zeigt seine Szene einen Ersatz (``medien.szenenbild``)."""
+    if lauf.daten.machart != "bild":
+        return
+    with _bauplatz(lauf, t):
+        stand = _nicht_angehalten(lauf)
+        gebaut = {zeile["nr"] for zeile in stand["szenen"] if zeile["clip"] is not None}
+        for nr in gebaut.intersection(wieder_offen(stand)):
+            _clip_setzen(lauf, nr, None)
+        with _medienhalt(lauf, SATZ_MEDIEN):
+            bilder_beschaffen(lauf, t.quellen, mit_kosten=mit_kosten)
+            if satz := steht_aus(lauf) or noch_bestellbar(lauf):
+                raise LaufFehler(satz)
+
+
 def _eintragen(lauf: Lauf, bild: dict) -> None:
     name, inhalt = bild["name"], bestand.roh(bild)
     try:
@@ -590,27 +628,117 @@ def _eintragen(lauf: Lauf, bild: dict) -> None:
         raise LaufFehler(SATZ_BILD_FEHLT.format(name=name))
 
 
+def _bild_der_szene(lauf: Lauf, nr: int) -> Szenenbild:
+    """Ihr eigenes Bild, auch ein Ersatz; ohne Datei haelt der Lauf an."""
+    return _mit_datei(lauf, nr, szenenbild(lauf, nr))
+
+
+def _bild_der_bezugsszene(lauf: Lauf, nr: int) -> Szenenbild:
+    """Wie ``_bild_der_szene``, nur haelt ein bestelltes Bild ohne Datei den Lauf nicht an: Nachgeladen hat es schon
+    ``bilder_holen``, Fortsetzen aenderte also nichts mehr, und die Szene kann ihr eigenes zeigen."""
+    bild = szenenbild(lauf, nr)
+    return bild if bild.art == "ersatz" else _mit_datei(lauf, nr, bild)
+
+
+def _mit_datei(lauf: Lauf, nr: int, bild: Szenenbild) -> Szenenbild:
+    if bild.datei is not None:
+        return bild
+    if bild.art == "bestand":
+        name = _zeile(lauf.stand(), nr)["text"]["bildplan"]["motiv"]["bestand"]
+        raise _halten(lauf, "medien", SATZ_BILD_FEHLT.format(name=name))
+    raise _halten(lauf, "medien", SATZ_SZENENBILD_FEHLT.format(nr=nr))
+
+
+def _paar_planen(lauf: Lauf, bilder: Mapping[int, Szenenbild], paar: dict,
+                 gesprochen: Gesprochen) -> tuple[bildpaar.Paarplan | None, dict]:
+    """Der Plan des Bildpaars und sein Eintrag fuer ``PAARE_DATEI``; ohne Plan nennt der, warum. ``bilder`` sind erst
+    das der Bezugsszene, dann das eigene, je unter ihrer Nummer."""
+    eintrag = {"form": paar["form"], "gerechnet": False, "rueckfall": "", "deckung": None}
+    for nr, bild in bilder.items():
+        if bild.art == "ersatz":
+            gebaut = gebaute_bilder(lauf).get(nr)           # nur die Bezugsszene: Die eigene ist noch offen
+            if gebaut is not None and gebaut.art == "bestellt":
+                return None, eintrag | {"rueckfall": SATZ_PAAR_WEG.format(nr=nr)}
+            anfang = (SATZ_SZENENBILD_FEHLT if bild.datei is None else SATZ_PAAR_ERSATZ).format(nr=nr)
+            return None, eintrag | {"rueckfall": f"{anfang} {bild.grund}".strip()}
+    a, b = (lauf.pfad(bild.datei) for bild in bilder.values())
+    if a == b or filecmp.cmp(a, b, shallow=False):
+        return None, eintrag | {"rueckfall": SATZ_PAAR_GLEICH}
+    felder = bildpaar.laden(a), bildpaar.laden(b)
+    masse = bildpaar.deckung(*felder)
+    eintrag["deckung"] = {"inhalt_anteil": round(masse.inhalt_anteil, 4), "aussen": round(masse.aussen, 2)}
+    plan = bildpaar.planen(*felder, paar, bildfilm.paar_zeiten(paar, gesprochen.saetze, gesprochen.dauer_s),
+                           masse)
+    if isinstance(plan, str):
+        return None, eintrag | {"rueckfall": plan}
+    return plan, eintrag | {"gerechnet": True}
+
+
+def _paar_merken(lauf: Lauf, nr: int, eintrag: dict | None) -> None:
+    """Der Eintrag der Szene in ``PAARE_DATEI``; ``None`` nimmt einen frueheren weg. Die Datei ist nur fuer den Bericht
+    da: Ist sie nicht zu lesen, faengt sie neu an, und ein Fehler haelt den Bau nicht auf."""
+    try:
+        try:
+            alle = lauf.lesen_json(PAARE_DATEI) or {}
+        except LaufFehler:
+            lauf.protokoll("bildpaare_unlesbar", nr=nr)
+            alle = {}
+        if eintrag is None and str(nr) not in alle:
+            return
+        andere = {name: wert for name, wert in alle.items() if name != str(nr) and isinstance(wert, dict)}
+        lauf.schreiben_json(PAARE_DATEI, andere if eintrag is None else andere | {str(nr): eintrag})
+    except LaufFehler:
+        lauf.protokoll("bildpaare_nicht_geschrieben", nr=nr)
+
+
+def _bild_merken(lauf: Lauf, nr: int, vermerk: str, bild: Szenenbild) -> None:
+    """Haelt fest, womit die Szene gebaut ist; ein Bild des Bestands nennt schon ihr Plan. Ein Fehler haelt den Bau
+    nicht auf, dann gilt das Bestellbuch."""
+    if bild.art == "bestand":
+        return
+    try:
+        lauf.schreiben_json(vermerk, asdict(bild))
+    except LaufFehler:
+        lauf.protokoll("bild_nicht_vermerkt", nr=nr)
+
+
 def _bild_bauen(lauf: Lauf, zeile: dict, t: Bauteile) -> dict:
-    """Wie ``_bauen`` fuer eine Szene des Bildfilms: ihr Bild, die Ebenen ihrer Einblendung und der Ton."""
+    """Wie ``_bauen`` fuer eine Szene des Bildfilms: ihr Bild oder ihr Bildpaar, die Ebenen ihrer Einblendung und der
+    Ton."""
     daten = vorgaben(lauf)
-    _bildplan_pruefen(zeile, daten)
-    plan, datei = zeile["text"]["bildplan"], bestand_datei(lauf, _bildname(zeile))
-    if datei is None:
-        raise _halten(lauf, "medien", SATZ_BILD_FEHLT.format(name=_bildname(zeile)))
-    bild, gesprochen = lauf.pfad(datei), _ganzer_ton(lauf, zeile, daten["stimme"], t)
+    _bildplan_pruefen(lauf, zeile, daten)
+    nr, plan = zeile["nr"], zeile["text"]["bildplan"]
+    bilder, bezug = {nr: _bild_der_szene(lauf, nr)}, plan["bezug_auf_szene"] if plan["bewegung"] == "bildpaar" else None
+    if bezug is not None:
+        bilder = {bezug: _bild_der_bezugsszene(lauf, bezug)} | bilder
+    bild, gesprochen = lauf.pfad(bilder[nr].datei), _ganzer_ton(lauf, zeile, daten["stimme"], t)
     ordner = _szenenordner(zeile)
-    bau, ziel = lauf.pfad(ordner, "bau"), lauf.pfad(ordner, "clip.mp4")
+    bau, ziel, vermerk = lauf.pfad(ordner, "bau"), lauf.pfad(ordner, "clip.mp4"), f"{ordner}/{BILD_VERMERK}"
     ziel.unlink(missing_ok=True)
+    lauf.pfad(vermerk).unlink(missing_ok=True)      # er gilt nur fuer den Clip, der eben ging
     shutil.rmtree(bau, ignore_errors=True)
     try:
+        paarplan, eintrag = (None, None) if bezug is None else _paar_planen(lauf, bilder, plan["paar"], gesprochen)
         auftritte = bildfilm.auftritte(plan, gesprochen.saetze, gesprochen.dauer_s)
-        t.bildszene(bild, ebenen(plan, bild, auftritte, bau), gesprochen.wav, gesprochen.dauer_s, ziel)
+        darueber = ebenen(plan, bild, auftritte, bau)
+        if paarplan is None:
+            t.bildszene(bild, darueber, gesprochen.wav, gesprochen.dauer_s, ziel)
+        else:
+            if not warten(lauf, t):             # ffmpeg braucht dafuer rund 1 GB; seit dem Bauplatz verging Zeit
+                raise _angehalten(lauf)
+            _nicht_angehalten(lauf)
+            bau.mkdir(parents=True, exist_ok=True)
+            clip = bau / "paar.mp4"
+            t.paarclip(lauf.pfad(bilder[bezug].datei), bild, paarplan, gesprochen.dauer_s, clip)
+            t.paarszene(clip, darueber, gesprochen.wav, gesprochen.dauer_s, ziel)
         dauer_s = _clip_messen(ziel, gesprochen, t)
     except BaseException:                       # ffmpeg laesst eine halbe Datei liegen
         ziel.unlink(missing_ok=True)
         raise
     finally:
         shutil.rmtree(bau, ignore_errors=True)
+    _paar_merken(lauf, nr, eintrag)
+    _bild_merken(lauf, nr, vermerk, bilder[nr])
     return {"datei": f"{ordner}/clip.mp4", "dauer_s": dauer_s, "engine": gesprochen.engine, "stimme": daten["stimme"]}
 
 

@@ -16,9 +16,10 @@ from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
-from spaces.video.regie.werkzeuge import bauen, bauteile, bildbau
+from spaces.video.regie.werkzeuge import bauen, bauteile, bildbau, bildpaar
 from spaces.video.regie.werkzeuge.bildbau import BREITE, HOEHE, RAND, Ebene
 from spaces.video.regie.werkzeuge.bildfilm import Auftritt
+from spaces.video.regie.werkzeuge.bildpaar import Paarplan
 from spaces.video.tests.regie_werkzeug_hilfe import BauteileAttrappe, ton_dauer
 
 braucht_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
@@ -301,13 +302,27 @@ def test_szene_argumente(tmp_path: Path) -> None:
     assert args.index(str(ordner / "b.jpg")) == args.index("-i") + 1 and "-loop" not in args[:args.index("-i")]
 
 
+def test_paarszene_ist_eine_bildszene_mit_dem_clip_als_bild() -> None:
+    ebenen = [*folge(1.0, 3.0, 5.0), Ebene(Path("e9.png"), 5.5, 7.6)]
+    szene, paar = (bauer(Path("quelle"), ebenen, Path("t.wav"), 8.0, Path("z.mp4"))
+                   for bauer in (bildbau.szene_argumente, bildbau.paarszene_argumente))
+    ort = szene.index("-filter_complex") + 1
+    kopf, rest = szene[ort].split("[szene];", 1)
+    kopf_paar, rest_paar = paar[ort].split("[szene];", 1)
+    assert "zoompan" in kopf and "zoompan" not in kopf_paar and "scale" not in kopf_paar
+    assert rest_paar == rest and "end_frame=240" in kopf_paar
+    assert paar[:ort] == szene[:ort] and paar[ort + 1:] == szene[ort + 1:]
+    assert paar[paar.index("-i") + 1] == "quelle" and "-loop" not in paar[:paar.index("-i")]
+
+
 def test_einheitsformat_wie_ein_folienclip() -> None:
-    """Alles, was ``normal_argumente`` ueber die Ausgabe sagt, sagen auch die drei eigenen Laeufe."""
+    """Alles, was ``normal_argumente`` ueber die Ausgabe sagt, sagen auch die vier eigenen Laeufe."""
     soll = video_rendern.normal_argumente(Path("a"), Path("z.mp4"))
     paare = {(soll[i], soll[i + 1]) for i, arg in enumerate(soll) if arg in ("-r", "-c:v", "-pix_fmt", "-c:a", "-ar",
                                                                           "-ac", "-movflags")}
     assert len(paare) == 7
     for args in (bildbau.szene_argumente(Path("b"), [], Path("t"), 2.0, Path("z.mp4")),
+                 bildbau.paarszene_argumente(Path("c"), [], Path("t"), 2.0, Path("z.mp4")),
                  bildbau.karte_argumente(Path("k"), Path("z.mp4")),
                  bildbau.abschluss_argumente(Path("f"), Path("k"), Path("a"), Path("z.mp4"))):
         assert paare <= set(zip(args, args[1:])) and "setsar=1" in filtertext(args)
@@ -365,12 +380,13 @@ def test_echte_bauteile_zeichnen_rufen_ffmpeg_und_raeumen_auf(tmp_path: Path, mo
 
     def alle() -> list[Any]:
         return [lambda: echt.bildszene(bild, [], ton, 2.0, ziel), lambda: echt.karte(["Muster GmbH"], ziel),
-                lambda: echt.abschliessen(film, karte, ziel)]
+                lambda: echt.abschliessen(film, karte, ziel), lambda: echt.paarszene(film, [], ton, 2.0, ziel)]
 
     for bauteil in alle():
         bauteil()
     assert gerufen[0] == bildbau.szene_argumente(bild, [], ton, 2.0, ziel)
-    assert [args[-1] for args in gerufen] == [str(ziel)] * 3
+    assert gerufen[3] == bildbau.paarszene_argumente(film, [], ton, 2.0, ziel)
+    assert [args[-1] for args in gerufen] == [str(ziel)] * 4
     assert str(film) in gerufen[2] and str(karte) in gerufen[2]
     code = 1
     for bauteil in alle():
@@ -387,9 +403,14 @@ def test_attrappe_haelt_die_dauern(tmp_path: Path) -> None:
     teile.bildszene(bild, folge(0.4, 1.0), ton, 1.2, clip)
     teile.karte(["Muster GmbH"], karte)
     teile.abschliessen(clip, karte, ziel)
+    plan = Paarplan("erscheinen", (0.5,), ((400, 500),))
+    teile.paarclip(bild, bild, plan, 1.2, tmp_path / "p.mp4")
+    teile.paarszene(tmp_path / "p.mp4", [], ton, 1.2, tmp_path / "s.mp4")
+    assert ton_dauer(tmp_path / "s.mp4") == ton_dauer(ton)
+    assert attrappe.von("paarclip") == [(bild, bild, plan, 1.2, tmp_path / "p.mp4")]
     assert ton_dauer(clip) == ton_dauer(ton) and ton_dauer(karte) == bildbau.KARTE_S
     assert ton_dauer(ziel) == pytest.approx(ton_dauer(ton) + 5.0)
-    assert [name for name, *_ in attrappe.aufrufe] == ["bildszene", "karte", "abschliessen"]
+    assert [name for name, *_ in attrappe.aufrufe] == ["bildszene", "karte", "abschliessen", "paarclip", "paarszene"]
     assert attrappe.von("abschliessen") == [(clip, karte, ziel)]
     attrappe.bild_fehler, attrappe.abschluss_fehler = RenderFehler("Bild"), RenderFehler("Abschluss")
     with pytest.raises(RenderFehler, match="Bild"):
@@ -444,6 +465,19 @@ def szene_rendern(ordner: Path, dauer_s: float, plan: Mapping[str, Any], auftrit
     return ziel
 
 
+def paar_rendern(ordner: Path, dauer_s: float, plan: Mapping[str, Any], auftritte: Sequence[Auftritt]) -> Path:
+    """Wie ``szene_rendern``, aber das graue Musterbild bekommt nach einer halben Sekunde eine Scheibe."""
+    a, b, ziel = musterbild(ordner), ordner / "b.jpg", ordner / "paar-clip.mp4"
+    with Image.open(a) as offen:
+        bild = offen.convert("RGB")
+    ImageDraw.Draw(bild).ellipse((360, 460, 440, 540), fill=(250, 250, 240))
+    bild.save(b, "JPEG", quality=95)
+    echt, zwischen = bauteile.Bauteile.echt(), ordner / "paar.mp4"
+    echt.paarclip(a, b, Paarplan("erscheinen", (0.5,), ((400, 500),)), dauer_s, zwischen)
+    echt.paarszene(zwischen, bildbau.ebenen(plan, b, auftritte, ordner), ton_datei(ordner, dauer_s), dauer_s, ziel)
+    return ziel
+
+
 @pytest.fixture(scope="module")
 def titelclip(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return szene_rendern(tmp_path_factory.mktemp("titel"), 2.0, titel(), [Auftritt("titel", 0, 0.4, 1.6)], ORANGE)
@@ -487,6 +521,52 @@ def test_szene_hat_das_format_eines_folienclips_und_laesst_sich_anhaengen(tmp_pa
     bauteile._zusammenfuegen([folienclip, titelclip], gemischt, None, True)
     ffmpeg("-xerror", "-i", gemischt, "-f", "null", "-")
     assert feld(gemischt, (100, 100, 200, 200))[30 + 30].mean(axis=(0, 1)) == pytest.approx(ORANGE, abs=6)
+
+
+@braucht_ffmpeg
+def test_paarszene_mit_wortreihe(tmp_path: Path) -> None:
+    auftritte = [Auftritt("wortreihe", 1, 0.6, 1.6), Auftritt("wortreihe", 2, 1.6, 2.6)]
+    clip = paar_rendern(tmp_path, 3.0, reihe("Wärme", "Druck"), auftritte)
+    assert format_von(clip) == {"breite": 1920, "hoehe": 1080, "bilder_je_s": 30, "video": "h264", "ton": "aac",
+                                "abtastrate": 48000, "kanaele": 2}
+    gemessen = video_rendern.pruefen(clip)
+    assert gemessen["dauer_s"] == pytest.approx(3.0, abs=0.2) and gemessen["ton"] is True
+    stelle = feld(clip, (375, 475, 405, 505)).mean(axis=(1, 2, 3))
+    assert len(stelle) == 90 and stelle[0] < 5 and stelle[14] == pytest.approx(120, abs=6) and stelle[70] > 225
+    worte = feld(clip, (700, 860, 1220, 930)).max(axis=(1, 2, 3))
+    assert worte[60] > worte[14] + 60
+
+
+@braucht_ffmpeg
+@pytest.mark.parametrize("dauer_s", [1.516, 1.55])
+def test_paarszene_ist_so_lang_wie_eine_bildszene_und_laesst_sich_verbinden(tmp_path: Path, dauer_s: float) -> None:
+    """Dauern, die auf kein ganzes Bild fallen."""
+    for name in ("paar", "bild"):
+        (tmp_path / name).mkdir()
+    paar = paar_rendern(tmp_path / "paar", dauer_s, {}, [])
+    bild = szene_rendern(tmp_path / "bild", dauer_s, {}, [], ORANGE)
+    gleich = ("codec_name", "profile", "level", "pix_fmt", "width", "height", "sample_aspect_ratio", "r_frame_rate",
+              "time_base", "refs", "has_b_frames", "color_range", "sample_fmt", "sample_rate", "channels",
+              "channel_layout", "nb_frames", "duration", "start_time")
+    eins, zwei = stroeme(paar), stroeme(bild)
+    for art in ("video", "audio"):
+        assert {name: eins[art].get(name) for name in gleich} == {name: zwei[art].get(name) for name in gleich}
+    beide = tmp_path / "beide.mp4"
+    bauteile._zusammenfuegen([paar, bild], beide, None, True)
+    ffmpeg("-xerror", "-i", beide, "-f", "null", "-")
+    assert video_rendern.pruefen(beide)["dauer_s"] == pytest.approx(2 * dauer_s, abs=0.1)
+    ecke = feld(beide, (100, 100, 200, 200)).mean(axis=(1, 2))
+    assert int(stroeme(beide)["video"]["nb_frames"]) == 2 * int(eins["video"]["nb_frames"])
+    assert ecke[22] == pytest.approx(GRAU, abs=6) and ecke[-22] == pytest.approx(ORANGE, abs=6)
+
+
+@braucht_ffmpeg
+def test_ein_zu_kurzer_clip_haelt_sein_letztes_bild(tmp_path: Path) -> None:
+    kurz, ziel = tmp_path / "kurz.mp4", tmp_path / "ziel.mp4"
+    ffmpeg("-f", "lavfi", "-i", "color=c=0x787878:s=1920x1080:r=30:d=1", "-pix_fmt", "yuv420p", kurz)
+    bauteile.Bauteile.echt().paarszene(kurz, [], ton_datei(tmp_path, 1.2), 1.2, ziel)
+    ecke = feld(ziel, (100, 100, 200, 200)).mean(axis=(1, 2, 3))
+    assert len(ecke) == 36 and ecke[31] > 10
 
 
 @braucht_ffmpeg

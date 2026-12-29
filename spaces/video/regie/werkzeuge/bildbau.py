@@ -358,10 +358,22 @@ def szene_argumente(bild: Path, ebenen: Sequence[Ebene], ton: Path, dauer_s: flo
     Vor dem Zoom wird das Bild vergroessert und bekommt die volle Farbaufloesung: ``zoompan`` schneidet nur an ganzen
     Farbpunkten, und bei halber Aufloesung spraenge der Ausschnitt sichtbar."""
     bilder = round(dauer_s * FPS)
-    eingaenge = ["-i", str(bild)]
-    filter_ = [f"[0:v]scale={2 * BREITE}:{2 * HOEHE}:flags=lanczos:{_FARBEN},format=yuv444p,"
-               f"zoompan=z='1+{ZOOM_ENDE - 1:.2f}*on/{bilder}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-               f":d={bilder}:s={BREITE}x{HOEHE}:fps={FPS},format=yuv420p[szene]"]
+    return _szene(bild, f"scale={2 * BREITE}:{2 * HOEHE}:flags=lanczos:{_FARBEN},format=yuv444p,"
+                        f"zoompan=z='1+{ZOOM_ENDE - 1:.2f}*on/{bilder}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+                        f":d={bilder}:s={BREITE}x{HOEHE}:fps={FPS},format=yuv420p", ebenen, ton, dauer_s, ziel)
+
+
+def paarszene_argumente(clip: Path, ebenen: Sequence[Ebene], ton: Path, dauer_s: float, ziel: Path) -> list[str]:
+    """Wie ``szene_argumente`` mit dem gerechneten Clip eines Bildpaars, der seinen Zoom schon hat. Es werden genauso
+    viele Bilder; ist der Clip kuerzer, steht sein letztes."""
+    return _szene(clip, f"tpad=stop=-1:stop_mode=clone,trim=end_frame={round(dauer_s * FPS)},format=yuv420p",
+                  ebenen, ton, dauer_s, ziel)
+
+
+def _szene(quelle: Path, kopf: str, ebenen: Sequence[Ebene], ton: Path, dauer_s: float, ziel: Path) -> list[str]:
+    """Die Argumente einer Szene; ``kopf`` macht aus ``quelle`` das bewegte Bild unter den Ebenen."""
+    eingaenge = ["-i", str(quelle)]
+    filter_ = [f"[0:v]{kopf}[szene]"]
     strom, naechster = "szene", 1
     for folge in _folgen(ebenen):
         dazu, ketten = _folge_filter(folge, naechster, dauer_s)
