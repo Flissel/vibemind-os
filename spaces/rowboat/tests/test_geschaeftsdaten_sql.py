@@ -129,3 +129,8 @@ def test_verify_mitschriften_spalten_nur_im_schema_sales():
     assert f"when r.nspname = 'sales' and r.relname = 'rowboat_mitschriften' then array[{liste}]" in sql
     assert f"select {SPALTEN} from sales.rowboat_mitschriften" in sql
     assert "sales.termin_mitschriften ist fuer rowboat_leser lesbar" in sql
+
+
+def test_verify_mitschriften_ohne_zeilenschutz():
+    sql = " ".join(lesen("verify_rowboat_leser.sql").split())
+    assert "oid = to_regclass('sales.rowboat_mitschriften') and relrowsecurity" in sql

@@ -99,12 +99,17 @@ begin
   raise notice 'verify (admin): % Relationen ohne ueberzaehlige Rechte', anzahl;
 end $$;
 
--- Zeilenzahl fuer den Vergleich unten: saehe die Rolle weniger (Zeilenschutz ohne Regel), hielte der Lauf
--- freigegebene Mitschriften fuer geloescht.
+-- Saehe die Rolle weniger Zeilen als der Admin, hielte der Lauf freigegebene Mitschriften fuer geloescht.
+-- Deshalb kein Zeilenschutz auf der Tabelle (faellt sonst bei leerer Tabelle nicht auf) und unten der
+-- Vergleich der Zeilenzahl.
 select set_config('verify.mitschriften', '', true);
 do $$
 declare n bigint;
 begin
+  if exists (select 1 from pg_class
+              where oid = to_regclass('sales.rowboat_mitschriften') and relrowsecurity) then
+    raise exception 'sales.rowboat_mitschriften hat Zeilenschutz';
+  end if;
   if to_regclass('sales.rowboat_mitschriften') is not null then
     select count(*) into n from sales.rowboat_mitschriften;
     perform set_config('verify.mitschriften', n::text, true);
