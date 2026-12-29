@@ -4,6 +4,9 @@
 letzte Befund eines Laufs (``eintragen``, das macht das Programm) und das Wort des Betreibers (``urteil``). Die Regie
 liest die neuesten Eintraege in ``texte.auftrag_lesen``.
 
+Der Eintrag eines Bildfilms traegt zusaetzlich ``machart``. Ein Folienfilm bekommt ihn nie zu lesen, sonst aenderte
+jeder Bildfilm der Marke, was die Regie der naechsten Folienfilme liest; ein Bildfilm liest alle.
+
 Eintraege einer ``art``, die dieses Modul nicht kennt, ueberliest ``lesen``: Spaetere Quellen bringen eigene mit.
 """
 
@@ -22,6 +25,7 @@ from .lauf import FERTIG, WARTEN_S, ZUSAMMENFUEGEN, Lauf, LaufFehler, sperre
 from .vorgaben import KEINE_ABLAGE, vorgaben
 
 LAUF, URTEIL = "lauf", "urteil"
+BILD = "bild"               # so heisst die Machart des Bildfilms
 SATZ_MAX = 200
 SAETZE_MAX = 3              # so viele Saetze haben offen und lehren, hier und im Befund
 URTEIL_MAX = 500
@@ -81,7 +85,7 @@ def _eintrag(lauf: Lauf, art: str, **felder: object) -> dict:
     leer: dict = dict.fromkeys(FELDER) | {"offen": [], "lehren": []}
     return leer | {"art": art, "zeit": datetime.now().astimezone().isoformat(timespec="seconds"),
                    "lauf": lauf.kennung, "skill": None if daten["skill"] is None else daten["skill"]["name"],
-                   "probe": daten["probe"]} | felder
+                   "probe": daten["probe"]} | felder | ({"machart": BILD} if lauf.daten.machart == BILD else {})
 
 
 def _anhaengen(wurzel: Path, mandant: str, eintrag: dict) -> bool:
@@ -110,13 +114,15 @@ def _anhaengen(wurzel: Path, mandant: str, eintrag: dict) -> bool:
 # --- Lesen ---------------------------------------------------------------------------------------------------------
 
 
-def lesen(mandant: str, skill: str | None, hoechstens: int = 8) -> list[dict]:
+def lesen(mandant: str, skill: str | None, hoechstens: int = 8, *, machart: str = "folien") -> list[dict]:
     """Die neuesten Eintraege dieser Marke zu diesem Skill oder ohne Skill, neueste zuerst; leer ohne Ablage oder
-    Werkbuch. Laesst sich die Datei nicht lesen, ``LaufFehler``."""
+    Werkbuch. Die aus Bildfilmen gibt es nur fuer ``machart`` ``bild``, sonst zaehlen sie auch nicht mit. Laesst sich
+    die Datei nicht lesen, ``LaufFehler``."""
     wurzel = ablage()
     if wurzel is None:
         return []
-    passend = [eintrag for eintrag in _eintraege(_roh(_datei(wurzel, mandant))) if eintrag["skill"] in (None, skill)]
+    passend = [eintrag for eintrag in _eintraege(_roh(_datei(wurzel, mandant)))
+               if eintrag["skill"] in (None, skill) and (machart == BILD or eintrag.get("machart") != BILD)]
     return passend[::-1][:hoechstens]
 
 

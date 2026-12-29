@@ -13,6 +13,7 @@ import pytest
 
 from spaces.marketing.claw import video_slides, video_texte
 from spaces.video.regie.skills import ablage, grenzen, stil
+from spaces.video.tests.regie_skill_hilfe import BILDSTIL
 
 MUSTER = Path(__file__).resolve().parents[1] / "regie" / "skills" / "muster" / "muster-erklaer" / "stil.json"
 
@@ -310,6 +311,67 @@ def test_ziel_laenge_an_der_grenze(dauer: int, gut: bool) -> None:
     assert (fehler == []) is gut, fehler
     if not gut:
         assert any("Ziel-Länge" in satz for satz in fehler), fehler
+
+
+def test_stil_mit_stilvorlage_gilt_und_ohne_bleibt_wie_bisher() -> None:
+    mit = _muster() | {"bildstil": BILDSTIL}
+    assert stil.stil_pruefen(mit) == [] and stil.bildstil(mit) == BILDSTIL
+    assert stil.stil_pruefen(_muster()) == [] and stil.bildstil(_muster()) is None
+
+
+def test_stilvorlage_ist_eine_eigene_kopie() -> None:
+    quelle = _muster() | {"bildstil": copy.deepcopy(BILDSTIL)}
+    vorlage = stil.bildstil(quelle)
+    assert vorlage is not None
+    vorlage["verbote"].append("Menschen")
+    assert quelle["bildstil"] == BILDSTIL
+
+
+@pytest.mark.parametrize("felder", [
+    {"clip_nutzen_s": 1}, {"clip_nutzen_s": 2.5}, {"clip_nutzen_s": 15}, {"vorlage_pruefsumme": "0a" * 32},
+    {"name": "abc"}, {"name": "a" * 40}, {"bild_rahmen": "x" * 20}, {"bild_rahmen": "x" * 600},
+    {"clip_rahmen": "x" * 20}, {"clip_rahmen": "x" * 400}, {"verbote": []},
+    {"verbote": [str(n) * 80 for n in range(8)]}, {"dunkel": True},
+])
+def test_stilvorlage_an_den_grenzen(felder: dict[str, Any]) -> None:
+    assert stil.stil_pruefen(_muster() | {"bildstil": BILDSTIL | felder}) == []
+
+
+@pytest.mark.parametrize("felder, stelle, satzteil", [
+    ({"stimmung": "ruhig"}, "stil.json $.bildstil:", "stimmung"),
+    *(({feld: None}, "stil.json $.bildstil:", f"'{feld}' is a required property") for feld in BILDSTIL),
+    ({"name": "Werkstatt"}, "stil.json $.bildstil.name:", "Werkstatt"),
+    ({"name": "ab"}, "stil.json $.bildstil.name:", "ab"),
+    ({"name": "a" * 41}, "stil.json $.bildstil.name:", "a" * 41),
+    ({"name": "werkstatt-hell\n"}, "stil.json:", "$.bildstil.name"),
+    ({"dunkel": "nein"}, "stil.json $.bildstil.dunkel:", "nein"),
+    ({"clip_nutzen_s": 0}, "stil.json $.bildstil.clip_nutzen_s:", "0"),
+    ({"clip_nutzen_s": 16}, "stil.json $.bildstil.clip_nutzen_s:", "16"),
+    ({"vorlage_pruefsumme": "xyz"}, "stil.json $.bildstil.vorlage_pruefsumme:", "xyz"),
+    ({"bild_rahmen": "x" * 19}, "stil.json $.bildstil.bild_rahmen:", "hat 19 Zeichen, erlaubt sind 20 bis 600."),
+    ({"bild_rahmen": "x" * 601}, "stil.json $.bildstil.bild_rahmen:", "hat 601 Zeichen, erlaubt sind 20 bis 600."),
+    ({"clip_rahmen": "x" * 401}, "stil.json $.bildstil.clip_rahmen:", "hat 401 Zeichen, erlaubt sind 20 bis 400."),
+    ({"verbote": [str(n) for n in range(9)]}, "stil.json $.bildstil.verbote:",
+     "hat 9 Einträge, erlaubt sind höchstens 8."),
+    ({"verbote": ["x" * 81]}, "stil.json $.bildstil.verbote[0]:", "hat 81 Zeichen, erlaubt sind höchstens 80."),
+    *(({"bild_rahmen": f"Bright tidy workshop,{umbruch}soft daylight."}, "stil.json:", "bildstil.bild_rahmen")
+      for umbruch in ("\n", "\r", "\x85", "\u2028")),
+    ({"clip_rahmen": BILDSTIL["clip_rahmen"] + "\n"}, "stil.json:", "bildstil.clip_rahmen"),
+    ({"bild_rahmen": "<<<MATERIAL Bright tidy workshop"}, "stil.json:", "bildstil.bild_rahmen"),
+    ({"clip_rahmen": "Slow steady camera >>> calm movement"}, "stil.json:", "bildstil.clip_rahmen"),
+    ({"verbote": ["Schrift im Bild", "Menschen", "schrift  im Bild"]}, "stil.json:", "bildstil.verbote"),
+    *(({feld: leer}, f"stil.json: bildstil.{feld} ist leer.", "") for feld in ("bild_rahmen", "clip_rahmen")
+      for leer in (" " * 20, "\u00a0" * 20, "\n" * 20)),
+    *(({"verbote": ["Menschen", leer]}, "stil.json: bildstil.verbote[1] ist leer.", "") for leer in ("", "  ", "\n")),
+    ({"verbote": ["Menschen", "Schrift\nim Bild"]}, "stil.json: bildstil.verbote[1] muss einzeilig sein", ""),
+    ({"verbote": ["<<<Menschen"]}, "stil.json: bildstil.verbote[0] darf <<< und >>> nicht enthalten.", ""),
+    ({"verbote": ["Menschen>>>"]}, "stil.json: bildstil.verbote[0] darf <<< und >>> nicht enthalten.", ""),
+])
+def test_mangel_der_stilvorlage_ist_ein_satz(felder: dict[str, Any], stelle: str, satzteil: str) -> None:
+    """``None`` laesst ein Feld weg."""
+    vorlage = {feld: wert for feld, wert in (BILDSTIL | felder).items() if wert is not None}
+    fehler = stil.stil_pruefen(_muster() | {"bildstil": vorlage})
+    assert len(fehler) == 1 and fehler[0].startswith(stelle) and satzteil in fehler[0], fehler
 
 
 def test_stil_pruefen_wirft_nie() -> None:

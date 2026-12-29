@@ -19,6 +19,11 @@ wuerde. Umgekehrt bleibt Probe, was als Probe begann, von der ersten Vorbereitun
 Fachquellen liest ``vorbereiten`` jedes Mal frisch und nur in einer eingetragenen Fassung. Bis zur Aussagenliste
 (``stand["aussagen"]``) gilt die jeweils neue; danach haelt es, sobald eine andere als die der Liste eingetragen ist.
 
+Ein Bildfilm liest den Bestand des Betreibers und legt ihn mit Pruefsummen ab. Von der ersten Vorbereitung an steht er
+fest: Jedes geaenderte, neue oder fehlende Bild haelt den Lauf. Von einem Skill gelten dort Anleitung und Stilvorlage
+(``bildstil``); Bauplan und Aussehen sind fuer Folien und wirken nicht. Seine Bildpruefung muss bestanden sein, laeuft
+hier aber nie.
+
 Alles, was nach aussen geht oder lange dauert, steckt in ``Bausteine``; Tests geben eigene hinein.
 """
 
@@ -31,7 +36,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from spaces.marketing.claw import video_kontext, video_setup, video_slides
@@ -42,15 +47,19 @@ from spaces.rowboat.deploy.headless.auftraege import konzept_lesen
 from spaces.video.regie.skills.ablage import ablage, skills_ordner
 from spaces.video.regie.skills.auftrag import Auftrag
 from spaces.video.regie.skills.bauplan import BauplanFehler, bauplan_fuer
+
+# _ergebnis_lesen ist privat dort; eine zweite Lesart des Ergebnisses koennte anders urteilen als die Sperre
+from spaces.video.regie.skills.bildpruefung import PRUEF_VERSION, WOMIT_SCHLUESSEL, _ergebnis_lesen, womit_berechnen
 from spaces.video.regie.skills.grenzen import ALLGEMEIN, FORMAT_STUFE_1, GESPERRTE_NAMEN, SZENEN_MAX, SZENEN_MIN
 from spaces.video.regie.skills.skill import Skill, SkillFehler, skill_laden, skills
+from spaces.video.regie.skills.stil import bildstil
 
 # Die Namen mit _ sind privat in zuordnung.py; die Bildpruefung vorab muss genauso entscheiden wie ``zuordnen``.
-from spaces.video.regie.skills.zuordnung import (ZuordnungFehler, _muster_passt, _Nutzbar, _nutzbar,
-                                                 _vergleichsform, aussehen_waehlen, ist_probe, nicht_nutzbar,
-                                                 zuordnen, zuordnung_lesen)
+from spaces.video.regie.skills.zuordnung import (Aussehen, Zuordnung, ZuordnungFehler, _muster_passt, _Nutzbar,
+                                                 _nutzbar, _vergleichsform, aussehen_waehlen, ist_probe,
+                                                 nicht_nutzbar, zuordnen, zuordnung_lesen)
 
-from . import fachquellen, probe_prozess
+from . import bestand, fachquellen, probe_prozess
 from .fachquellen import Geprueft
 
 # privat in lauf.py; die Dateien der Bildpruefung liegen im Ordner des Laufs und werden genauso gelesen und geschrieben
@@ -71,6 +80,10 @@ QUELLEN_GEAENDERT = "Eine Fachquelle hat sich seit der Aussagenliste geändert. 
 KONZEPT_NICHT_LESBAR = "Das Konzept ist nicht lesbar. Es muss als Datei im Ordner Konzepte von Rowboat liegen."
 KEINE_ABLAGE = "Die Ablage der Video-Skills ist nicht erreichbar."
 EIGENE_FIGUR = "Die eigene Figur der Marke zeigt dieser Weg noch nicht."
+NUR_ANLEITUNG = "Bildfilm: Vom Skill gelten Anleitung und Stilvorlage, sein Bauplan für Folien nicht."
+BILDPRUEFUNG_NACHHOLEN = ("Ein Bildfilm lässt sie nicht selbst laufen. Leg mit diesem Skill{entwurf} einen Folienfilm "
+                          "dieser Marke an und starte ihn, am billigsten mit --trocken. Danach geht der Bildfilm.")
+BILDPRUEFUNG_DURCHGEFALLEN = "Ändere den Skill oder nenn einen anderen."
 
 # Hinweise der Marketing-API zum Setup (``video_setup.Werte.hinweise``)
 _SETUP_HINWEISE = {
@@ -239,7 +252,9 @@ def vorgaben(lauf: Lauf) -> dict:
     (``name``, ``pruefsumme``), je ``None`` ohne Skill, ``probe`` (geht nie zur Veroeffentlichung), ``bauplan``,
     ``stimme``, ``figur``, ``bild_ordner`` und ``code_ordner`` (``None``: alle, leer: keine), ``firma``,
     ``hinweise``. Nur in einem Lauf mit Fachquellen auch ``fachquellen``: je Quelle ``name``, ``pruefsumme``, ``kopf``,
-    ``geprueft_von`` und ``datum``."""
+    ``geprueft_von`` und ``datum``. Nur im Bildfilm auch ``bestand``: je Bild ``name``, ``zeigt``, ``quelle`` (absoluter
+    Pfad, nie fuer das Modell) und ``pruefsumme``; ``bauplan``, ``aussehen`` und ``figur`` sind dort immer
+    ``None``. Gilt im Bildfilm ein Skill, steht unter ``bildstil`` seine Stilvorlage, wie ``stil.json`` sie nennt."""
     return _abgelegt(lauf, VORGABEN_DATEI)
 
 
@@ -319,6 +334,10 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
     eingaben = _eingabe(lauf, konzept)
 
     # vor Setup und Bildpruefung: Ein untauglicher Auftrag rendert nichts
+    bildfilm = daten.machart == "bild"
+    bilder = [asdict(bild) for bild in bestand.lesen(daten.bestand)] if bildfilm else []
+    if bildfilm and frueher:
+        _bestand_vergleichen(frueher, bilder)
     quellen = bausteine.fachquellen(daten.mandant, daten.fachquellen) if daten.fachquellen else []
     if daten.fachquellen and material_steht:
         _quellen_vergleichen(frueher, quellen)
@@ -329,8 +348,10 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
     if video_setup.SETUP_NICHT_LESBAR in werte.hinweise:
         raise LaufFehler(SETUP_NICHT_LESBAR)
     marke = None if ohne_marke else bausteine.marke(daten.mandant)
-    eigene_figur = werte.figur_quelle == "ablage"
-    neu: dict = {"marke": marke, "stimme": _stimme(daten.stimme, setup), "figur": None if eigene_figur else werte.figur}
+    # Ein Bildfilm zeigt keine Figur: Ob die Marke eine hat oder noch haben darf, haelt ihn nicht und steht nirgends.
+    eigene_figur = werte.figur_quelle == "ablage" and not bildfilm
+    neu: dict = {"marke": marke, "stimme": _stimme(daten.stimme, setup),
+                 "figur": None if eigene_figur or bildfilm else werte.figur}
     if alt is not None:     # schon hier: Ein Lauf, der ohnehin haelt, braucht keine Bildpruefung
         _markenwerte_vergleichen(alt, neu)
 
@@ -340,11 +361,14 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
     foliensatz = werte.foliensatz or None
     standard = werte.skills.get(auftrag.format) or None
     with _als_lauffehler():
-        _bilder_pruefen(lauf, bausteine, auftrag, marke, alt, foliensatz=foliensatz, standard=standard)
-        zuordnung = zuordnen(auftrag, auch_entwurf=daten.auch_entwurf, marke=marke, standard=standard)
-        aussehen = aussehen_waehlen(auftrag, zuordnung, foliensatz_marke=foliensatz, auch_entwurf=daten.auch_entwurf,
-                                    marke=marke)
-        bauplan = None if zuordnung.skill is None else bauplan_fuer(auftrag, zuordnung.skill)
+        if bildfilm:
+            zuordnung = _zuordnen_bildfilm(auftrag, auch_entwurf=daten.auch_entwurf, marke=marke, standard=standard)
+        else:
+            _bilder_pruefen(lauf, bausteine, auftrag, marke, alt, foliensatz=foliensatz, standard=standard)
+            zuordnung = zuordnen(auftrag, auch_entwurf=daten.auch_entwurf, marke=marke, standard=standard)
+        aussehen = Aussehen(None, [], False) if bildfilm else aussehen_waehlen(
+            auftrag, zuordnung, foliensatz_marke=foliensatz, auch_entwurf=daten.auch_entwurf, marke=marke)
+        bauplan = None if bildfilm or zuordnung.skill is None else bauplan_fuer(auftrag, zuordnung.skill)
     if bauplan is not None and eigenes_konzept(lauf):
         _szenenzahl_pruefen(len(bauplan["szenen"]))
     probe = ist_probe(zuordnung, aussehen)
@@ -353,11 +377,14 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
         if json.loads(json.dumps(bauplan)) != alt["bauplan"]:       # durch JSON, damit Tupel und Listen gleich sind
             raise LaufFehler(GEAENDERT)
 
-    hinweise = _setup_hinweise(werte.hinweise)
+    hinweise = _setup_hinweise([code for code in werte.hinweise
+                                if not (bildfilm and code == video_setup.FIGUR_NICHT_MEHR_ERLAUBT)])
     if eigene_figur:
         hinweise.append(EIGENE_FIGUR)
     if zuordnung.skill is None:
         hinweise.append(f"Ohne Video-Skill: {zuordnung.grund.rstrip('.')}.")
+    elif bildfilm:
+        hinweise.append(NUR_ANLEITUNG)
     neu |= {
         "skill": None if zuordnung.skill is None else _kennzeichen(zuordnung.skill) | {
             "stufe": zuordnung.stufe, "grund": zuordnung.grund},
@@ -372,6 +399,10 @@ def vorbereiten(lauf: Lauf, bausteine: Bausteine) -> None:
     }
     if daten.fachquellen:
         neu["fachquellen"] = [_quelle_beschreiben(geprueft) for geprueft in quellen]
+    if bildfilm:
+        neu["bestand"] = bilder
+        if zuordnung.skill is not None:
+            neu["bildstil"] = bildstil(zuordnung.skill.stil)
 
     unterlagen = lauf.lesen_json(MATERIAL_DATEI) if material_steht else None
     if unterlagen is None:
@@ -461,6 +492,60 @@ def _szenenzahl_pruefen(anzahl: int) -> None:
                          "so kann die Regie keins dafür schreiben.")
 
 
+def _ohne_stilvorlage(skill: Skill) -> str:
+    return f"Der Skill {skill.name} hat keine Stilvorlage für den Bildfilm."
+
+
+def _zuordnen_bildfilm(auftrag: Auftrag, *, auch_entwurf: bool, marke: dict | None,
+                       standard: str | None) -> Zuordnung:
+    """``zuordnen`` fuer einen Bildfilm: Der Skill braucht dazu eine Stilvorlage. Ohne sie faellt wie dort nur der
+    Standard weg (Stufe 6), jeder andere beendet den Lauf. Haelt allein die Bildpruefung, sagt der Satz, wie es
+    weitergeht, denn hier laeuft sie nicht."""
+    try:
+        zuordnung = zuordnen(auftrag, auch_entwurf=auch_entwurf, marke=marke, standard=standard)
+    except ZuordnungFehler as ausnahme:
+        weiter = _nach_der_sperre(str(ausnahme), auftrag, auch_entwurf=auch_entwurf, marke=marke)
+        if weiter is None:
+            raise
+        raise LaufFehler(weiter) from ausnahme
+    skill = zuordnung.skill
+    if skill is None or bildstil(skill.stil) is not None:
+        return zuordnung
+    if zuordnung.stufe == 5:
+        return Zuordnung(None, 6, f"Standard-Skill {skill.name} nicht nutzbar: {_ohne_stilvorlage(skill)}")
+    raise LaufFehler(_ohne_stilvorlage(skill))
+
+
+def _nach_der_sperre(satz: str, auftrag: Auftrag, *, auch_entwurf: bool, marke: dict | None) -> str | None:
+    """Der Satz fuer den Betreiber, wenn ``zuordnen`` mit ``satz`` allein an der Bildpruefung eines Skills scheiterte
+    (``satz`` endet dann mit dem ganzen Satz der Sperre, und der nennt den Skill); ``None`` bei jedem anderen
+    Grund."""
+    wurzel = ablage()
+    for skill in [] if wurzel is None else skills(wurzel):
+        n = _nutzbar(skill, mandant=auftrag.mandant, zielformat=auftrag.format, wurzel=wurzel, marke=marke,
+                     auch_entwurf=auch_entwurf)
+        if n.nur_bild and n.satz is not None and satz.endswith(n.satz):
+            if bildstil(skill.stil) is None:    # zuerst: Ohne Vorlage waere die Bildpruefung umsonst
+                return _ohne_stilvorlage(skill)
+            if _durchgefallen(skill, auftrag.mandant, wurzel, marke):
+                return f"{satz} {BILDPRUEFUNG_DURCHGEFALLEN}"
+            entwurf = " und --auch-entwurf" if n.probelauf else ""
+            return f"{satz} {BILDPRUEFUNG_NACHHOLEN.format(entwurf=entwurf)}"
+    return None
+
+
+def _durchgefallen(skill: Skill, mandant: str, wurzel: Path, marke: dict | None) -> bool:
+    """Liegt ein Ergebnis vor, das heute noch gilt und nicht bestanden ist? Dann faende eine neue Bildpruefung
+    dasselbe. Aktuell heisst dasselbe wie in der Sperre; ein fehlendes, unlesbares oder veraltetes zaehlt nicht."""
+    try:
+        daten = _ergebnis_lesen(wurzel, skill.name, mandant)
+        return (isinstance(daten, dict) and daten["bestanden"] is False and daten["version"] == PRUEF_VERSION
+                and daten["pruefsumme"] == skill.pruefsumme
+                and {feld: daten["womit"][feld] for feld in WOMIT_SCHLUESSEL} == womit_berechnen(marke, skill))
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
+
+
 def _bilder_pruefen(lauf: Lauf, bausteine: Bausteine, auftrag: Auftrag, marke: dict | None, alt: dict | None, *,
                     foliensatz: str | None, standard: str | None) -> None:
     """Die Bildpruefung fuer die Skills, die ``zuordnen`` und ``aussehen_waehlen`` gleich nehmen, wenn ihnen nur sie
@@ -537,6 +622,16 @@ def _quellen_vergleichen(frueher: dict, quellen: list[Geprueft]) -> None:
     damals = [(q["name"], q["pruefsumme"]) for q in frueher.get("fachquellen", [])]
     if damals != [(g.quelle.name, g.quelle.pruefsumme) for g in quellen]:
         raise LaufFehler(QUELLEN_GEAENDERT)
+
+
+def _bestand_vergleichen(frueher: dict, bilder: list[dict]) -> None:
+    """Sind es dieselben Bilder mit derselben Beschreibung wie bei der ersten Vorbereitung? Die Reihenfolge zaehlt
+    nicht."""
+    damals, jetzt = ({bild["name"]: bild for bild in stand} for stand in (frueher.get("bestand", []), bilder))
+    anders = [name for name in damals | jetzt if damals.get(name) != jetzt.get(name)]
+    if anders:
+        raise LaufFehler(f"Der Bestand hat sich seit Beginn des Laufs geändert, betroffen: {', '.join(anders)}. Bitte "
+                         "den alten Bestand wiederherstellen oder einen neuen Lauf anlegen.")
 
 
 def _markenwerte_vergleichen(alt: dict, neu: dict) -> None:

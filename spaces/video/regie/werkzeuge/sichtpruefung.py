@@ -224,9 +224,10 @@ def datei_ablegen(inhalt: bytes, ziel: Path) -> None:
     _bei_zugriff_wiederholen(lambda: os.replace(teil, ziel))
 
 
-def bild_zurichten(roh: bytes, ziel: Path) -> str | None:
+def bild_zurichten(roh: bytes, ziel: Path, *, einfarbig_erlaubt: bool = False) -> str | None:
     """Prueft die Form und legt das Bild als JPEG in voller Groesse ab, mittig zugeschnitten; bei einem Mangel ein Satz
-    und keine Datei."""
+    und keine Datei. ``einfarbig_erlaubt`` ist fuer Bilder des Betreibers: Ein fast schwarzes hat er so gewollt, ein
+    erzeugtes ist misslungen."""
     try:
         with Image.open(io.BytesIO(roh)) as offen:
             bild = ImageOps.exif_transpose(offen).convert("RGB")
@@ -237,7 +238,7 @@ def bild_zurichten(roh: bytes, ziel: Path) -> str | None:
         return "Das Bild hat kein Querformat nahe 16:9."
     if breite < BREITE_MIN:
         return f"Das Bild ist schmaler als {BREITE_MIN} Punkte."
-    if np.asarray(bild.convert("L")).std() < STREUUNG_MIN:
+    if not einfarbig_erlaubt and np.asarray(bild.convert("L")).std() < STREUUNG_MIN:
         return "Das Bild ist fast einfarbig."
     strom = io.BytesIO()
     ImageOps.fit(bild, (BILD_BREITE, BILD_HOEHE), Image.Resampling.LANCZOS).save(strom, "JPEG", quality=92)

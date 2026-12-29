@@ -131,6 +131,68 @@ def test_zehn_fachquellen_sind_erlaubt() -> None:
     assert Auftragsdaten(mandant="firma-a", **AUFTRAG, fachquellen=ZEHN).fachquellen == ZEHN
 
 
+BILD: dict[str, Any] = {"mandant": "firma-a", "thema": "Werkbank einrichten", "zielgruppe": "Lehrlinge",
+                        "minuten": 3, "machart": "bild", "bestand": "C:/bestand"}
+
+
+def test_alter_lauf_ohne_machart_laedt_als_folienfilm(lauf: Lauf) -> None:
+    datei = lauf.ordner / "lauf.json"
+    roh = json.loads(datei.read_bytes())
+    assert [roh.pop(feld) for feld in ("machart", "bestand", "steuerung")] == ["folien", None, []]
+    datei.write_text(json.dumps(roh), encoding="utf-8")
+    geladen = Lauf.laden(lauf.ordner)
+    assert (geladen.daten.machart, geladen.daten.bestand, geladen.daten.steuerung) == ("folien", None, ())
+    assert geladen.daten == lauf.daten and geladen.stand() == LEERER_STAND
+
+
+def test_bildfilm_hat_eigene_minuten() -> None:
+    for minuten in (2, 4):
+        assert Auftragsdaten(**BILD | {"minuten": minuten}).minuten == minuten
+    for minuten in (1, 5, 3.0, True, None):
+        with pytest.raises(LaufFehler, match="2 bis 4"):
+            Auftragsdaten(**BILD | {"minuten": minuten})
+    with pytest.raises(LaufFehler, match="3 bis 5"):
+        Auftragsdaten(mandant="firma-a", thema="Werkbank einrichten", zielgruppe="Lehrlinge", minuten=2)
+
+
+KONZEPT = {"konzept_pfad": "konzept.html", "thema": "", "zielgruppe": "", "minuten": None}
+FOLIEN = {"machart": "folien", "bestand": None}
+
+
+@pytest.mark.parametrize(("felder", "satz"), [
+    *(({"machart": wert}, "Die Machart muss folien oder bild sein.") for wert in ("film", "", None, ["bild"])),
+    (KONZEPT, "Ein Bildfilm entsteht aus Thema, Zielgruppe und Minuten, nicht aus einem fertigen Konzept."),
+    ({"mischung": True}, "Ein Bildfilm hat keine Einschübe, die Mischung gibt es nur im Folienfilm."),
+    ({"credits": 5}, "Ein Bildfilm bestellt nichts, seine Bilder kommen aus dem Bestand. Credits gibt es dafür nicht."),
+    ({"bildweg": "mcp"}, "Im Bildfilm sieht der Prüfer keine Bilder, der Bildweg muss kein sein."),
+    ({"foliensatz": "hell"}, "Ein Bildfilm hat keine Folien, einen Foliensatz gibt es nur im Folienfilm."),
+    ({"bestand": None}, "Ein Bildfilm braucht einen Ordner mit seinen Bildern, den Bestand."),
+    *(({"bestand": wert}, "Die Angabe des Bestands ist nicht gültig.") for wert in ("C:/be\nstand", "", "  ", 5)),
+    (FOLIEN | {"bestand": "C:/bestand"}, "Einen Bestand gibt es nur im Bildfilm."),
+    (FOLIEN | {"steuerung": (("ton", "locker"),)}, "Eine Steuerung gibt es nur im Bildfilm."),
+    ({"steuerung": (("tempo", "hoch"),)}, "Das Steuerungsfeld „tempo“ gibt es nicht, erlaubt sind vorwissen, ziel, "
+                                          "ton, anrede, humor, spannung, erzaehlform und belege."),
+    ({"steuerung": (("anrede", "du"), ("ton", "laut"))}, "Das Steuerungsfeld ton hat keinen gültigen Wert, erlaubt "
+                                                         "sind locker, freundlich_sachlich und nuechtern."),
+    ({"steuerung": (("ton", "locker"), ("ton", "locker"))}, "Das Steuerungsfeld ton steht doppelt im Auftrag."),
+    *(({"steuerung": wert}, "Die Steuerung muss eine Liste aus Feld und Wert sein.")
+      for wert in (None, "ton=locker", {"ton": "locker"}, ("ab",), (("ton",),), (("ton", 1),), (("to\nn", "locker"),))),
+])
+def test_unpassende_machart_hat_je_einen_satz(felder: dict, satz: str) -> None:
+    with pytest.raises(LaufFehler) as fehler:
+        Auftragsdaten(**BILD | felder)
+    assert str(fehler.value) == satz
+
+
+def test_bildfilm_uebersteht_schreiben_und_lesen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", bestand="C:/bestand", fachquellen=(QUELLE_1,),
+                        steuerung=(("anrede", "du"), ("ton", "locker")))
+    assert json.loads((lauf.ordner / "lauf.json").read_bytes())["steuerung"] == [["anrede", "du"], ["ton", "locker"]]
+    geladen = Lauf.laden(lauf.ordner)
+    assert geladen.daten.steuerung == (("anrede", "du"), ("ton", "locker")) and geladen.daten == lauf.daten
+    assert geladen.stand() == LEERER_STAND
+
+
 def test_anlegen_weicht_vergebener_kennung_aus(lauf: Lauf, monkeypatch: pytest.MonkeyPatch) -> None:
     werte = iter(["aaaa", "aaaa", "bbbb"])
     monkeypatch.setattr(modul.secrets, "token_hex", lambda _: next(werte))

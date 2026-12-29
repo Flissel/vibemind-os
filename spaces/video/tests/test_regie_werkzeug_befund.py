@@ -13,14 +13,15 @@ import pytest
 from spaces.marketing.claw.video_texte import KONZEPT_BEGINN, KONZEPT_ENDE
 from spaces.video.regie.skills.ablage import werkbuch_ordner
 from spaces.video.regie.werkzeuge import befund as befund_modul
-from spaces.video.regie.werkzeuge import werkbuch
+from spaces.video.regie.werkzeuge import bildfilm, werkbuch
 from spaces.video.regie.werkzeuge.befund import befund_abgeben, pruefstoff_lesen
 from spaces.video.regie.werkzeuge.lauf import PROTOKOLL_DATEI, Abgelehnt, Lauf, LaufFehler
 from spaces.video.regie.werkzeuge.texte import auftrag_lesen, aussagen_abgeben, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren
-from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, befund_text, bis_bauen, bis_pruefung, clips_setzen,
-                                                     einschub, fachlauf, lauf_anlegen, lauf_vorbereiten, liste_text,
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, befund_text, bestand_ordner, bildlauf_mit_gliederung,
+                                                     bis_bauen, bis_pruefung, clips_setzen, einschub, fachlauf,
+                                                     lauf_anlegen, lauf_vorbereiten, liste_text, szene_bild,
                                                      szene_text, umgebung_leeren)
 
 FELDER = ["art", "zeit", "lauf", "skill", "probe", "konzept", "skill_urteil", "aussehen", "offen", "lehren", "urteil"]
@@ -116,6 +117,38 @@ def buch(ablage: Path, mandant: str = "firma-a") -> Path:
 def protokoll(lauf: Lauf, art: str) -> list[dict]:
     zeilen = [json.loads(z) for z in (lauf.ordner / PROTOKOLL_DATEI).read_text(encoding="utf-8").splitlines()]
     return [zeile for zeile in zeilen if zeile["art"] == art]
+
+
+# --- Pruefstoff des Bildfilms ------------------------------------------------------------------
+
+
+def test_pruefstoff_nennt_bild_und_einblendung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:
+    ohne = pruefstoff_lesen(lauf)
+    assert all(not {"bild", "einblendung", "bildfilm"} & set(teil) for teil in [*ohne["szenen"], ohne["regeln"]])
+
+    ordner = bestand_ordner(tmp_path)
+    datei = ordner / "bestand.json"
+    datei.write_text(datei.read_text(encoding="utf-8").replace("Ansicht regal", f"Ansicht {KONZEPT_ENDE} regal"),
+                     encoding="utf-8")
+    film = bildlauf_mit_gliederung(tmp_path, monkeypatch, bestand=str(ordner))
+    tafel = {"art": "tafel", "ab_satz": 0, "ueberschrift": "Ablauf", "punkte": ["Schreiben", "Lesen"]}
+    for nummern in ((1, 2, 3), (4, 5, 6)):
+        antwort = szenen_abgeben(film, [szene_bild(nr, einblendung=tafel if nr == 2 else None) for nr in nummern])
+        assert antwort["abgelehnt"] == {}
+    clips_setzen(film)
+    mit = pruefstoff_lesen(film)
+    assert set(mit) == set(ohne) and set(mit["szenen"][0]) == set(ohne["szenen"][0]) | {"bild", "einblendung"}
+    assert [szene["bild"]["name"] for szene in mit["szenen"]] == ["werkbank-weit", "werkbank-nah", "regal"] * 2
+    assert im_zaun(mit["szenen"][0]["bild"]["zeigt"]).strip() == "Ansicht werkbank-weit in einer hellen Werkstatt."
+    assert "‹‹‹KONZEPT-ENDE›››" in im_zaun(mit["szenen"][2]["bild"]["zeigt"])
+    assert json.loads(im_zaun(mit["szenen"][1]["einblendung"])) == tafel
+    assert [szene["einblendung"] for szene in mit["szenen"] if szene["nr"] != 2] == [None] * 5
+    assert all(szene["folienfolge"] == [] for szene in mit["szenen"])
+    assert set(mit["regeln"]) == set(ohne["regeln"]) | {"bildfilm"}
+    assert mit["regeln"]["bildfilm"] == bildfilm.PRUEF_REGEL
+    soll = befund_modul.runden(bildfilm.ziel_woerter(3, 6) * 60 / befund_modul.WOERTER_JE_MINUTE)
+    assert {szene["soll_s"] for szene in mit["szenen"]} == {soll}
+    assert str(tmp_path) not in json.dumps(mit) and ".jpg" not in json.dumps(mit)
 
 
 # --- Pruefstoff mit Mischung -------------------------------------------------------------------
@@ -577,6 +610,43 @@ def test_nicht_schreibbares_werkbuch_haelt_den_lauf_nicht_auf(lauf: Lauf, ablage
     assert str(ablage) not in str(fehler.value)
 
 
+def film_vor_dem_pruefer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lauf:
+    """Ein Bildfilm ohne Skill, alle sechs Szenen gebaut: Als Naechstes kommt der Pruefer."""
+    film = bildlauf_mit_gliederung(tmp_path, monkeypatch)
+    for nummern in ((1, 2, 3), (4, 5, 6)):
+        assert szenen_abgeben(film, [szene_bild(nr) for nr in nummern])["abgelehnt"] == {}
+    clips_setzen(film)
+    return film
+
+
+def test_eintraege_des_folienfilms_nennen_keine_machart(lauf: Lauf, ablage: Path) -> None:
+    """Byte fuer Byte: Ein Schluessel mehr stuende sonst in jedem Werkbuch."""
+    geprueft(lauf, lehren=["Kürzer."])
+    werkbuch.eintragen(lauf)
+    werkbuch.urteil(lauf, "Gut.")
+    zeilen = buch(ablage).read_bytes().splitlines(keepends=True)
+    zeiten = [json.loads(zeile)["zeit"] for zeile in zeilen]
+    assert zeilen == [
+        (f'{{"art": "lauf", "zeit": "{zeiten[0]}", "lauf": "{lauf.kennung}", "skill": null, "probe": false, '
+         '"konzept": "getroffen", "skill_urteil": "ohne_skill", "aussehen": "nicht_geprueft", "offen": [], '
+         '"lehren": ["K\\u00fcrzer."], "urteil": null}\n').encode("ascii"),
+        (f'{{"art": "urteil", "zeit": "{zeiten[1]}", "lauf": "{lauf.kennung}", "skill": null, "probe": false, '
+         '"konzept": null, "skill_urteil": null, "aussehen": null, "offen": [], "lehren": [], "urteil": "Gut."}\n'
+         ).encode("ascii")]
+
+
+def test_eintraege_des_bildfilms_nennen_die_machart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                    ablage: Path) -> None:
+    film = film_vor_dem_pruefer(tmp_path, monkeypatch)
+    werkbuch.urteil(film, "Zu ruhig.")
+    geprueft(film, lehren=["Mehr Nähe."])
+    assert [werkbuch.eintragen(film), werkbuch.eintragen(film)] == [True, False]
+    eintraege = [json.loads(zeile) for zeile in buch(ablage).read_bytes().splitlines()]
+    assert [(e["art"], e["machart"]) for e in eintraege] == [("urteil", "bild"), ("lauf", "bild")]
+    assert all(list(e) == [*FELDER, "machart"] for e in eintraege)
+    assert werkbuch.lesen("firma-a", None) == [] and werkbuch.lesen("firma-a", None, machart="bild") == eintraege[::-1]
+
+
 # --- Werkbuch: Urteil des Betreibers -----------------------------------------------------------
 
 
@@ -633,6 +703,32 @@ def test_lesen_neueste_zuerst_nach_skill(ablage: Path) -> None:
     assert nummern(werkbuch.lesen("firma-a", "erklaer-a", 20)) == [*range(11, 3, -1), 2, 1]
     assert nummern(werkbuch.lesen("firma-a", None, 20)) == [*range(11, 3, -1), 1]
     assert nummern(werkbuch.lesen("firma-a", "erklaer-a")) == list(range(11, 3, -1))      # hoechstens acht
+
+
+def test_bildfilme_verdraengen_keine_lehre_des_folienfilms(ablage: Path) -> None:
+    buch_schreiben(ablage, eintrag(1), *(eintrag(nr, machart="bild") for nr in range(2, 11)))
+    assert nummern(werkbuch.lesen("firma-a", None)) == [1]
+    assert nummern(werkbuch.lesen("firma-a", None, 20, machart="bild")) == list(range(10, 0, -1))
+    assert nummern(werkbuch.lesen("firma-a", None, machart="bild")) == list(range(10, 2, -1))
+
+
+def test_auftrag_zeigt_lehren_je_machart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path) -> None:
+    """Der Folienfilm bekommt denselben Text wie ohne die Bildfilme, der Bildfilm beide in derselben Form."""
+    folien = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch))
+    film = bildlauf_mit_gliederung(tmp_path, monkeypatch)
+    aus_folien = eintrag(1, lehren=["Weniger Folien."])
+    buch_schreiben(ablage, aus_folien)
+    ohne_bildfilm = auftrag_lesen(folien)
+    buch_schreiben(ablage, aus_folien, eintrag(2, lehren=["Mehr Nähe."], machart="bild"),
+                   eintrag(3, art="urteil", konzept=None, skill_urteil=None, aussehen=None, urteil="Zu ruhig.",
+                           machart="bild"))
+    assert auftrag_lesen(folien) == ohne_bildfilm and "Weniger Folien." in ohne_bildfilm["werkbuch"]
+    gelesen = auftrag_lesen(film)
+    zeilen = [json.loads(zeile) for zeile in im_zaun(gelesen["werkbuch"]).strip().splitlines()]
+    assert [zeile.get("urteil") or zeile["lehren"] for zeile in zeilen] == [
+        "Zu ruhig.", ["Mehr Nähe."], ["Weniger Folien."]]
+    assert all(set(zeile) <= set(FELDER) for zeile in zeilen)
+    assert bildfilm.WERKBUCH_ZUSATZ in gelesen["regeln"]["werkbuch"]
 
 
 def test_lesen_ueberspringt_kaputtes_und_unbekanntes(ablage: Path) -> None:

@@ -1295,3 +1295,105 @@ def test_anrede_nur_mit_vorgabe_und_nur_im_sprechtext():
     bild = {"schritte": [{**BILD["schritte"][0], "zeile": "Das hilft dir"}, BILD["schritte"][1]]}
     assert szene_pruefen(SZENE(bild=bild), AUFTRAG, KONTEXT, anrede="sie") == []
     assert isinstance(szene_pruefen(SZENE(sprechtext=5), AUFTRAG, KONTEXT, anrede="sie"), list)
+
+
+# --- Grenzen als Parameter: ohne sie gelten die der Werkbank ------------------------------------
+
+BILDFILM = {"szenen": (6, 12), "bildarten": ("bild",)}
+
+
+def _worte(anzahl):
+    """Zwei Saetze mit zusammen genau `anzahl` Woertern, ohne Zahl."""
+    return "Hier beginnt der Text. Dann " + "und " * (anzahl - 6) + "Schluss."
+
+
+def _konzept_mit(anzahl, bildart):
+    e = KONZEPT_EINGABE(stufen=1, je=anzahl)
+    for s in e["konzept"]["stufen"][0]["szenen"]:
+        s["bildart"] = bildart
+    return e
+
+
+def _gliederung_mit(anzahl, bildart):
+    return GLIEDERUNG_MIT("auftrag", anzahl).replace('"slide"', f'"{bildart}"')
+
+
+def test_gliederung_aus_konzept_mit_eigenen_grenzen():
+    assert video_texte.gliederung_aus_konzept(_konzept_mit(6, "slide")) is None
+    assert video_texte.gliederung_aus_konzept(_konzept_mit(8, "bild")) is None
+    for anzahl in (6, 12):
+        g = video_texte.gliederung_aus_konzept(_konzept_mit(anzahl, "bild"), **BILDFILM)
+        assert [s["bildart"] for s in szenen_liste(g)] == ["bild"] * anzahl
+    for anzahl in (5, 13):
+        assert video_texte.gliederung_aus_konzept(_konzept_mit(anzahl, "bild"), **BILDFILM) is None
+    assert video_texte.gliederung_aus_konzept(_konzept_mit(6, "slide"), **BILDFILM) is None
+
+
+def test_gliederung_lesen_mit_eigenen_grenzen():
+    assert gliederung_lesen(_gliederung_mit(6, "slide"), set()) == (
+        None, ["Die Gliederung hat 6 Szenen, erlaubt sind 8 bis 15."])
+    assert gliederung_lesen(_gliederung_mit(6, "slide"), set(), szenen=(6, 12))[1] == []
+    for anzahl in (6, 12):
+        g, fehler = gliederung_lesen(_gliederung_mit(anzahl, "bild"), set(), **BILDFILM)
+        assert fehler == [] and [s["bildart"] for s in szenen_liste(g)] == ["bild"] * anzahl
+    for anzahl in (5, 13):
+        assert gliederung_lesen(_gliederung_mit(anzahl, "bild"), set(), **BILDFILM) == (
+            None, [f"Die Gliederung hat {anzahl} Szenen, erlaubt sind 6 bis 12."])
+
+
+def test_gliederung_lesen_nennt_die_erlaubten_bildarten():
+    fehler = gliederung_lesen(_gliederung_mit(8, "bild"), set())[1]
+    assert fehler[0] == "Szene 1: Unbekannte Bildart 'bild' (erlaubt: slide, avatar_gross, avatar_slide, clip)."
+    fehler = gliederung_lesen(_gliederung_mit(8, "slide"), set(), **BILDFILM)[1]
+    assert fehler[0] == "Szene 1: Unbekannte Bildart 'slide' (erlaubt: bild)." and len(fehler) == 8
+
+
+def test_szene_pruefen_mit_eigener_wortzahl():
+    for anzahl in (25, 80):
+        szene = SZENE(sprechtext=_worte(anzahl))
+        assert szene_pruefen(szene, AUFTRAG, KONTEXT, woerter=(25, 80), einblendungen=[]) == [], anzahl
+    for anzahl in (24, 81):
+        szene = SZENE(sprechtext=_worte(anzahl))
+        assert szene_pruefen(szene, AUFTRAG, KONTEXT, woerter=(25, 80), einblendungen=[]) == [
+            f"Der Sprechtext hat {anzahl} Wörter, erlaubt sind 25 bis 80."], anzahl
+
+
+def test_zahl_in_der_einblendung_braucht_einen_beleg():
+    szene = SZENE(sprechtext=_worte(30), bildart="bild", bild={"motiv": {"bestand": "regal"}}, uebergang=None)
+    ruf = {"woerter": (25, 80), "einblendungen": ["Ohne Zahl", "40 Grad"]}
+    assert szene_pruefen(szene, "", Kontext([], []), **ruf) == [
+        'Die Zahl "40" in der Einblendung hat keinen Beleg. Belege sie mit Quelle oder nimm sie heraus.']
+    belegt = {**szene, "ohne_sachaussage": False, "belege": [{"aussage": "Bei 40 Grad.", "quelle": "auftrag"}]}
+    assert szene_pruefen(belegt, "Es sind 40 Grad.", Kontext([], []), **ruf) == []
+
+
+@pytest.mark.parametrize("einblendungen", [[], ["Nur ein Wort"]])
+def test_mit_einblendungen_gelten_die_regeln_der_folien_nicht(einblendungen):
+    """Auch die leere Liste heisst: keine Folie. Ein Rest von Folien in `bild` zaehlt dann nicht."""
+    folien = {"schritte": [{"vorlage": "clipszene", "zahl": "77"}]}
+    szene = SZENE(bildart="bild", uebergang="x", bild=folien)
+    assert szene_pruefen(szene, AUFTRAG, KONTEXT, einblendungen=einblendungen) == []
+    ohne = szene_pruefen(szene, AUFTRAG, KONTEXT)
+    for teil in ("77", "Bildart", "Übergang", "für das Textmodell"):
+        assert any(teil in satz for satz in ohne), teil
+
+
+def test_mit_einblendungen_gelten_die_uebrigen_regeln_weiter():
+    szene = SZENE(sprechtext=LANG + " Das hilft dir und spart 77 %.", ohne_sachaussage=False)
+    fehler = szene_pruefen(szene, AUFTRAG, KONTEXT, anrede="sie", einblendungen=[])
+    assert "keinen Beleg" in fehler[0] and '"77 %" im Sprechtext' in fehler[1]
+    assert fehler[2].startswith(video_anrede.ANFANG) and len(fehler) == 3
+
+
+@pytest.mark.parametrize("felder,saetze", [
+    ({"sprechtext": "Kurz. Zu kurz."},
+     ["Der Sprechtext hat 3 Wörter, erlaubt sind 35 bis 110.", "Schritt 2: ab_satz 2 liegt hinter dem letzten Satz"]),
+    ({"bild": {"schritte": [BILD["schritte"][0], {"vorlage": "zahl", "ab_satz": 2, "zahl": "77", "einheit": "%",
+                                                  "erklaerung": "mehr"}]}},
+     ['Die Zahl "77" auf der Folie hat keinen Beleg. Belege sie mit Quelle oder nimm sie heraus.']),
+    ({"bildart": "x", "uebergang": "y", "bild": {"schritte": [BILD["schritte"][0]]}},
+     ['Unbekannte Bildart "x" (erlaubt: slide, avatar_gross, avatar_slide, clip).',
+      "Unbekannter Übergang (erlaubt: schnitt, blende).", "Ein Bild braucht 2 bis 5 Schritte."]),
+])
+def test_szene_pruefen_ohne_parameter_bleibt_wort_fuer_wort(felder, saetze):
+    assert szene_pruefen(SZENE(**felder), AUFTRAG, KONTEXT) == saetze

@@ -27,19 +27,20 @@ from spaces.marketing.workers import video_rendern, video_zusammen
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.marketing.workers.video_stimme import StimmeFehler, Tageszaehler, ZaehlerFehler
 from spaces.video.regie.skills.skill import skill_laden
-from spaces.video.regie.werkzeuge import bauen, medien, mischung
+from spaces.video.regie.werkzeuge import bauen, bildfilm, medien, mischung
 from spaces.video.regie.werkzeuge import bauteile as bauteile_modul
 from spaces.video.regie.werkzeuge import lauf as lauf_modul
 from spaces.video.regie.werkzeuge.ablauf import _weiter
-from spaces.video.regie.werkzeuge.bauen import (Angehalten, alle_bauen, medien_holen, standbilder, szene_bauen,
-                                                video_zusammenfuegen, warten, werkbank_frei)
+from spaces.video.regie.werkzeuge.bauen import (Angehalten, alle_bauen, karten_zeilen, medien_holen, standbilder,
+                                                szene_bauen, video_zusammenfuegen, warten, werkbank_frei)
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler, sperre
 from spaces.video.regie.werkzeuge.person import Personen
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren, skill_stil
-from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, bis_bauen, einschub, lauf_anlegen,
-                                                     lauf_vorbereiten, szene_text, ton_dauer, umgebung_leeren)
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, BauteileAttrappe, bildlauf, bis_bauen, einschub,
+                                                     lauf_anlegen, lauf_vorbereiten, malen, szene_bild, szene_text,
+                                                     ton_dauer, umgebung_leeren)
 
 JETZT = datetime(2026, 12, 22, 18, 0)
 PFADE = ("\\", "/", "C:", "Traceback")
@@ -933,6 +934,9 @@ def test_zusammenfuegen_nur_wenn_fertig(lauf: Lauf, teile: BauteileAttrappe) -> 
     assert ergebnis["zeitmarken"] == [{"zeit": "0:00", "name": "Einstieg"}] and ergebnis["dauer_s"] > 0
     assert ergebnis["hinweise"] == []
     assert lauf.stand()["video"] == {feld: ergebnis[feld] for feld in ("datei", "dauer_s", "probe")}
+    # ohne Fachquellen weder Aufdruck noch Quellenkarte, auch nicht als leere Angabe
+    assert set(ergebnis) == {"datei", "dauer_s", "probe", "titel", "beschreibung", "zeitmarken", "hinweise"}
+    assert teile.von("karte") == teile.von("abschliessen") == []
 
     with pytest.raises(LaufFehler):
         video_zusammenfuegen(lauf, teile.bauteile())            # schon fertig
@@ -1030,6 +1034,480 @@ def test_zu_kurzes_video_bleibt_nicht_liegen(lauf: Lauf, teile: BauteileAttrappe
     halt = angehalten(lauf, video_zusammenfuegen, lauf, bauteile)
     assert halt["grund"] == "bau" and "nicht so lang" in halt["satz"]
     assert not (lauf.ordner / "video.mp4").exists() and lauf.stand()["video"] is None
+
+
+def quellenkopf(**felder: Any) -> dict[str, Any]:
+    return {"titel": "Leitfaden Beispiel 2024", "herausgeber": "Muster GmbH", "jahr": "2024"} | felder
+
+
+def test_karte_nennt_je_quelle_eine_zeile() -> None:
+    assert karten_zeilen([quellenkopf()]) == ["Muster GmbH (2024): Leitfaden Beispiel 2024"]
+    sechs = karten_zeilen([quellenkopf(jahr=str(2020 + nr)) for nr in range(6)])
+    assert len(sechs) == 6 and sechs[-1].startswith("Muster GmbH (2025)")
+
+
+@pytest.mark.parametrize(("zahl", "rest"), [(7, 2), (8, 3), (12, 7)])
+def test_karte_mit_zu_vielen_quellen_verweist_aufs_blatt(zahl: int, rest: int) -> None:
+    zeilen = karten_zeilen([quellenkopf(jahr=str(2000 + nr)) for nr in range(1, zahl + 1)])
+    assert zeilen[:-1] == [f"Muster GmbH (200{nr}): Leitfaden Beispiel 2024" for nr in range(1, 6)]
+    assert zeilen[-1] == f"und {rest} weitere, siehe Quellenblatt"
+
+
+LANGER_TITEL = "Handbuch für die Übergabe am Morgen und am Abend in Betrieben mit mehreren Schichten " * 4
+LANGER_VERBAND = "Musterverband der Betriebe und Werkstätten mit mehreren Schichten " * 4
+
+
+def karten_eintrag(**felder: Any) -> str:
+    (eintrag,) = karten_zeilen([quellenkopf(**felder)])
+    return eintrag
+
+
+def ganze_woerter(gezeigt: str, text: str) -> bool:
+    """Ob ``gezeigt`` vor dem Auslassungszeichen aus den ersten Woertern von ``text`` besteht."""
+    woerter = gezeigt.removesuffix("…").split()
+    return bool(woerter) and woerter == text.split()[:len(woerter)]
+
+
+def test_karte_nutzt_die_breite_und_eine_zweite_zeile() -> None:
+    """Was in zwei Zeilen passt, steht ungekuerzt da, umbrochen zwischen zwei Woertern."""
+    titel = LANGER_TITEL[:85].strip()
+    eintrag = karten_eintrag(titel=titel, herausgeber="Musterverband der Betriebe und Werkstätten")
+    assert eintrag.count("\n") == 1 and "…" not in eintrag
+    assert eintrag.replace("\n", " ") == f"Musterverband der Betriebe und Werkstätten (2024): {titel}"
+    assert len(eintrag.split("\n")[0]) > 75
+
+
+def test_karte_kuerzt_den_titel_am_wort() -> None:
+    eintrag = karten_eintrag(titel=LANGER_TITEL)
+    assert eintrag.count("\n") == 1 and eintrag.endswith("…") and len(eintrag) > 150
+    assert ganze_woerter(eintrag.replace("\n", " ").removeprefix("Muster GmbH (2024): "), LANGER_TITEL)
+
+
+def test_langer_herausgeber_wird_am_wort_gekuerzt_und_laesst_dem_titel_eine_zeile() -> None:
+    for titel in ("Leitfaden Beispiel 2024", LANGER_TITEL):
+        eintrag = karten_eintrag(herausgeber=LANGER_VERBAND, titel=titel)
+        herausgeber, _, rest = eintrag.replace("\n", " ").partition(" (2024): ")
+        assert eintrag.count("\n") == 1 and herausgeber.endswith("…") and ganze_woerter(herausgeber, LANGER_VERBAND)
+        assert ganze_woerter(rest, titel) and len(rest) >= min(len(titel), 60)
+    assert "Leitfaden Beispiel 2024" in karten_eintrag(herausgeber=LANGER_VERBAND).replace("\n", " ")
+
+
+def test_vor_dem_auslassungszeichen_steht_kein_satzzeichen() -> None:
+    eintrag = karten_eintrag(titel="Übergabe, " * 60)
+    assert eintrag.endswith("Übergabe…")
+
+
+@pytest.mark.parametrize(("feld", "gezeigt"), [
+    ("Muster GmbH. Mitgewirkt haben drei Betriebe aus der Region.", "Muster GmbH"),
+    ("Muster AG. Mitgewirkt haben drei Betriebe", "Muster AG"),
+    ("Amt Muster, Stand 2024. Mitgewirkt haben drei Betriebe", "Amt Muster, Stand 2024"),
+    ("Muster GmbH.\nMitgewirkt haben drei Betriebe", "Muster GmbH"),
+    ("Muster GmbH.", "Muster GmbH."),
+    ("Musterverband e. V.", "Musterverband e. V."),
+    ("Musterverband e. V. Mitgewirkt haben drei Betriebe.", "Musterverband e. V."),
+    ("Musterverband e.V. Mitgewirkt haben drei Betriebe.", "Musterverband e.V."),
+    ("Musterverband e. V. und Muster GmbH", "Musterverband e. V. und Muster GmbH"),
+    ("Muster GmbH & Co. KG", "Muster GmbH & Co. KG"),
+    ("Verlag Dr. Muster. Zweite Fassung", "Verlag Dr. Muster"),
+    ("Muster 2.0 GmbH", "Muster 2.0 GmbH"),
+    *((name, name) for name in (
+        "Dt. Ges. für Muster", "Bundesinst. für Muster", "Arbeitsgem. Muster", "Med. Verlag Muster", "Akad. Muster",
+        "Muster bzw. Beispiel GmbH", "Muster GmbH, 12. Auflage", "Prof. Dr. Muster", "Muster GmbH. und andere"))])
+def test_vom_herausgeber_zaehlt_der_erste_satz(feld: str, gezeigt: str) -> None:
+    """Auch wenn alles in die Zeile passte. Eine Abkuerzung beendet keinen Satz: Lieber steht zu viel da als „Dt“."""
+    assert karten_eintrag(herausgeber=feld) == f"{gezeigt} (2024): Leitfaden Beispiel 2024"
+
+
+def test_ein_wort_laenger_als_die_zeile_verschwindet_nicht() -> None:
+    """Nur hier geht der Schnitt mitten durch: An einer Wortgrenze bliebe vom Titel nichts uebrig."""
+    eintrag = karten_eintrag(titel="x" * 500)
+    assert eintrag.startswith("Muster GmbH (2024):") and eintrag.count("x") > 60 and eintrag.endswith("x…")
+    assert karten_eintrag(titel="Leitfaden " + "x" * 500) == "Muster GmbH (2024): Leitfaden…"
+    assert karten_eintrag(herausgeber="x" * 500).endswith("x… (2024):\nLeitfaden Beispiel 2024")
+
+
+@pytest.mark.parametrize("zeichen", ["\n", "\r\n", "\t", "\x00", "\x1b", "\x85", "\u2028", " \n\n "])
+def test_karte_ohne_umbruch_und_steuerzeichen(zeichen: str) -> None:
+    kopf = quellenkopf(titel=f"Leitfaden{zeichen}Beispiel{zeichen}", herausgeber=f"Muster{zeichen}GmbH")
+    (zeile,) = karten_zeilen([kopf])
+    assert zeile == "Muster GmbH (2024): Leitfaden Beispiel"
+
+
+@pytest.mark.parametrize("zeichen", ["\u00ad", "\u200b", "\u202e", "\ufeff"])
+def test_karte_streicht_formatzeichen_ersatzlos(zeichen: str) -> None:
+    """Ein weiches Trennzeichen steht mitten im Wort; ein Leerzeichen dafuer zerrisse es."""
+    (zeile,) = karten_zeilen([quellenkopf(titel=f"Leit{zeichen}faden", herausgeber=f"Mus{zeichen}ter GmbH")])
+    assert zeile == "Muster GmbH (2024): Leitfaden"
+
+
+# --- Bildfilm ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def film(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lauf:
+    """Ein stummer Bildfilm, sechs Szenen mit Text; die drei Bilder wechseln sich ab."""
+    return bis_bauen(bildlauf(tmp_path, monkeypatch), szenen=6)
+
+
+@pytest.fixture
+def film_mit_stimme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lauf:
+    """Wie ``film``, aber gesprochen, und zwar direkt ueber ElevenLabs."""
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    return bis_bauen(bildlauf(tmp_path, monkeypatch, stimme="setup"), szenen=6)
+
+
+def bild_bauen(lauf: Lauf, teile: BauteileAttrappe, bauteile: Bauteile | None = None) -> None:
+    """Der Schritt ``bauen`` eines Bildfilms; haelt der Lauf, kommt ``Angehalten``."""
+    bauteile = bauteile or teile.bauteile()
+    bauen.ton_vorab(lauf, bauteile)
+    bauen.bestand_holen(lauf, bauteile)
+    alle_bauen(lauf, bauteile)
+    if lauf.stand()["halt"] is not None:
+        raise Angehalten(lauf.stand()["halt"]["satz"])
+
+
+def quelle(lauf: Lauf, name: str) -> Path:
+    return next(Path(bild["quelle"]) for bild in vorgaben(lauf)["bestand"] if bild["name"] == name)
+
+
+def test_bildszene_aus_bild_ebenen_und_ton(film: Lauf, teile: BauteileAttrappe,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    tafel = {"art": "tafel", "ab_satz": 0, "ueberschrift": "Ablauf", "punkte": ["Schreiben", "Lesen"]}
+    szene_setzen(film, 2, text=zeile(film, 2)["text"] | szene_bild(2, einblendung=tafel))
+    bauteile, gesehen = teile.bauteile(), []
+
+    def bildszene(bild: Path, ebenen: Any, ton: Path, dauer_s: float, ziel: Path) -> None:
+        gesehen.append((bild.is_file(), [ebene.datei.is_file() for ebene in ebenen]))       # danach sind sie weg
+        teile._bildszene(bild, ebenen, ton, dauer_s, ziel)
+
+    bauteile.bildszene = bildszene
+    bild_bauen(film, teile, bauteile)
+    aufrufe = teile.von("bildszene")
+    assert [bild for bild, *_ in aufrufe] == [film.ordner / "medien" / f"bestand-{name}.jpg"
+                                              for name in ("werkbank-weit", "werkbank-nah", "regal") * 2]
+    assert gesehen == [(True, []), (True, [True] * 3), *[(True, [])] * 4]
+
+    _, ebenen, ton, dauer_s, ziel = aufrufe[1]
+    ordner = film.ordner / "szenen" / "s2-r0"
+    gesprochen = json.loads((ordner / "gesprochen.json").read_text(encoding="utf-8"))
+    assert (ton, ziel) == (ordner / "ton.wav", ordner / "clip.mp4")
+    assert dauer_s == gesprochen["dauer_s"] == pytest.approx(ton_dauer(ton))
+    soll = bildfilm.auftritte(zeile(film, 2)["text"]["bildplan"], [bauen.Satz(**satz) for satz in gesprochen["saetze"]],
+                              dauer_s)
+    assert [(e.start_s, e.ende_s) for e in ebenen] == [(a.start_s, a.ende_s) for a in soll]
+    assert zeile(film, 2)["clip"] == {"datei": "szenen/s2-r0/clip.mp4", "dauer_s": pytest.approx(24.45),
+                                      "engine": "stumm", "stimme": "stumm"}
+    assert sorted(p.name for p in ordner.iterdir()) == ["clip.mp4", "gesprochen.json", "ton.wav"]
+    assert teile.von("rendern") == [] and film.schritt() == "pruefung"
+
+
+def test_gemessene_dauer_der_bildszene(film: Lauf, teile: BauteileAttrappe) -> None:
+    bauteile = teile.bauteile()
+    bauteile.pruefen = lambda pfad: {"dauer_s": ton_dauer(pfad) - 0.4}
+    bild_bauen(film, teile, bauteile)
+    assert zeile(film, 1)["clip"]["dauer_s"] == pytest.approx(24.05)
+
+    szene_setzen(film, 1, clip=None)
+    bauteile.pruefen = lambda pfad: {"dauer_s": ton_dauer(pfad) - 0.6}
+    halt = angehalten(film, bild_bauen, film, teile, bauteile)
+    assert halt["grund"] == "bau" and "nicht so lang" in halt["satz"]
+    assert zeile(film, 1)["clip"] is None and not (film.ordner / "szenen" / "s1-r0" / "clip.mp4").exists()
+
+
+def test_gebaute_bildszene_nicht_noch_einmal(film: Lauf, teile: BauteileAttrappe) -> None:
+    bild_bauen(film, teile)
+    alle_bauen(film, teile.bauteile())
+    bild_bauen(film, teile)
+    assert len(teile.von("bildszene")) == 6
+
+
+def test_ein_bild_wird_nur_einmal_eingetragen(film: Lauf, teile: BauteileAttrappe,
+                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    for nr in (1, 3, 5):
+        szene_setzen(film, nr, text=zeile(film, nr)["text"] | szene_bild(nr, "regal"))
+    eingetragen, eintragen = [], medien.bestand_eintragen
+    monkeypatch.setattr(bauen, "bestand_eintragen",
+                        lambda lauf, name, roh: (eingetragen.append(name), eintragen(lauf, name, roh))[1])
+    bild_bauen(film, teile)
+    bauen.bestand_holen(film, teile.bauteile())
+    assert sorted(eingetragen) == ["regal", "werkbank-nah", "werkbank-weit"]
+    assert {(e["weg"], e["preis"]) for e in medien.bestellungen(film)} == {("bestand", 0)}
+
+    szene_setzen(film, 1, clip=None)                            # beschaedigt: neu aus dem Bestand
+    (film.ordner / "medien" / "bestand-regal.jpg").write_bytes(b"kaputt")
+    bild_bauen(film, teile)
+    assert eingetragen.count("regal") == 2 and len(medien.bestellungen(film)) == 3
+
+
+@pytest.mark.parametrize("weg", [False, True])
+def test_geaendertes_bild_haelt_den_lauf_und_nennt_es(film: Lauf, teile: BauteileAttrappe, weg: bool) -> None:
+    datei = quelle(film, "werkbank-weit")
+    if weg:
+        datei.unlink()
+    else:
+        malen(datei, 1920, 1080, farbe=(9, 9, 9))
+    halt = angehalten(film, bauen.bestand_holen, film, teile.bauteile())
+    assert halt["grund"] == "medien" and "werkbank-weit" in halt["satz"]
+    assert not any(zeichen in halt["satz"] for zeichen in PFADE)
+    assert teile.von("bildszene") == []
+
+
+def test_ungebrauchtes_bild_haelt_nicht(film: Lauf, teile: BauteileAttrappe) -> None:
+    for nr in (3, 6):
+        szene_setzen(film, nr, text=zeile(film, nr)["text"] | szene_bild(nr, "werkbank-weit"))
+    quelle(film, "regal").unlink()
+    bild_bauen(film, teile)
+    assert film.schritt() == "pruefung"
+    assert sorted(e["datei"] for e in medien.bestellungen(film)) == [
+        "medien/bestand-werkbank-nah.jpg", "medien/bestand-werkbank-weit.jpg"]
+
+
+@pytest.mark.parametrize("fehler", [LaufFehler("Das Bild ist fast leer."), RuntimeError(r"C:\geheim")])
+def test_eintragen_scheitert(film: Lauf, teile: BauteileAttrappe, monkeypatch: pytest.MonkeyPatch,
+                             fehler: Exception) -> None:
+    def werfen(*_: Any) -> str:
+        raise fehler
+
+    monkeypatch.setattr(bauen, "bestand_eintragen", werfen)
+    halt = angehalten(film, bauen.bestand_holen, film, teile.bauteile())
+    assert halt["grund"] == "medien" and "geheim" not in halt["satz"]
+    if isinstance(fehler, LaufFehler):
+        assert halt["satz"] == "Bild werkbank-weit: Das Bild ist fast leer."
+    else:
+        assert [z["ausnahme"] for z in protokoll(film, "medienfehler")] == ["RuntimeError"]
+
+
+def test_eingetragen_gilt_nur_eine_unversehrte_datei(film: Lauf, teile: BauteileAttrappe,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(medien, "_pruefsumme", lambda datei: "")        # so steht es im Buch, wenn das Lesen scheitert
+    halt = angehalten(film, bauen.bestand_holen, film, teile.bauteile())
+    assert halt["grund"] == "medien" and "werkbank-weit" in halt["satz"]
+
+
+def test_bild_verschwindet_vor_dem_bau(film_mit_stimme: Lauf, teile: BauteileAttrappe) -> None:
+    """Kein anderes rueckt nach, und ohne Bild wird auch nichts gesprochen."""
+    halt = angehalten(film_mit_stimme, szene_bauen, film_mit_stimme, 1, teile.bauteile())
+    assert halt["grund"] == "medien" and "werkbank-weit" in halt["satz"]
+    assert teile.von("sprechen") == [] and teile.von("bildszene") == []
+
+
+@pytest.mark.parametrize("fehler", [RenderFehler("Eine Bildszene ließ sich nicht rendern."), OSError(r"C:\geheim")])
+def test_bildszene_scheitert_und_raeumt_auf(film: Lauf, teile: BauteileAttrappe, fehler: Exception) -> None:
+    titel = {"art": "titel", "titel": "Die Übergabe", "unterzeile": ""}
+    szene_setzen(film, 1, text=zeile(film, 1)["text"] | szene_bild(1, einblendung=titel))
+    ordner = film.ordner / "szenen" / "s1-r0"
+    bauteile, da = teile.bauteile(), []
+
+    def halb(bild: Path, ebenen: Any, ton: Path, dauer_s: float, ziel: Path) -> None:
+        da.append((ordner / "bau").is_dir())
+        ziel.write_bytes(b"halb")
+        raise fehler
+
+    bauteile.bildszene = halb
+    halt = angehalten(film, bild_bauen, film, teile, bauteile)
+    assert halt["grund"] == "bau" and halt["satz"].startswith("Szene 1") and "geheim" not in halt["satz"]
+    assert da == [True] and sorted(p.name for p in ordner.iterdir()) == ["gesprochen.json", "ton.wav"]
+    _weiter(film)
+    bild_bauen(film, teile)
+    assert film.schritt() == "pruefung"
+
+
+@pytest.mark.parametrize("halt_bei", ["bild", "bau"])
+def test_ton_wird_nach_einem_halt_nicht_noch_einmal_bezahlt(film_mit_stimme: Lauf, teile: BauteileAttrappe,
+                                                            halt_bei: str) -> None:
+    lauf, datei = film_mit_stimme, quelle(film_mit_stimme, "regal")
+    inhalt = datei.read_bytes()
+    bauen.ton_vorab(lauf, teile.bauteile())
+    assert len(teile.von("sprechen")) == 6
+    if halt_bei == "bild":
+        datei.unlink()
+    else:
+        teile.bild_fehler = RenderFehler("Eine Bildszene ließ sich nicht rendern.")
+    assert angehalten(lauf, bild_bauen, lauf, teile)["grund"] == {"bild": "medien", "bau": "bau"}[halt_bei]
+
+    datei.write_bytes(inhalt)
+    teile.bild_fehler = None
+    _weiter(lauf)
+    bild_bauen(lauf, teile)
+    assert lauf.schritt() == "pruefung"
+    gesprochen = [text for text, *_ in teile.von("sprechen")]
+    assert gesprochen == [szene["text"]["sprechtext"] for szene in lauf.stand()["szenen"]]
+    assert [art for art, *_ in gebucht(teile)].count("sprechen") == 6
+
+
+@pytest.mark.parametrize("mangel", ["bild weg", "bild anders", "bildplan", "bestellbuch"])
+def test_mangel_faellt_vor_dem_bezahlten_sprechen_auf(film_mit_stimme: Lauf, teile: BauteileAttrappe,
+                                                      mangel: str) -> None:
+    lauf, grund, wort = film_mit_stimme, "medien", "regal"
+    if mangel == "bild weg":
+        quelle(lauf, "regal").unlink()
+    elif mangel == "bild anders":
+        malen(quelle(lauf, "regal"), 1920, 1080, farbe=(9, 9, 9))
+    elif mangel == "bildplan":
+        grund, wort = "bau", "Szene 6: Bildplan"
+        szene_setzen(lauf, 6, text=zeile(lauf, 6)["text"] | szene_bild(6, "lager"))
+    else:
+        wort = ""
+        (lauf.ordner / "medien").mkdir()
+        (lauf.ordner / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
+    halt = angehalten(lauf, bauen.ton_vorab, lauf, teile.bauteile())
+    assert halt["grund"] == grund and wort in halt["satz"]
+    assert teile.von("sprechen") == [] and gebucht(teile) == []
+
+
+def test_sperren_gelten_auch_fuer_den_ton_vorab(film_mit_stimme: Lauf, teile: BauteileAttrappe,
+                                                monkeypatch: pytest.MonkeyPatch) -> None:
+    teile.bereit = False
+    assert angehalten(film_mit_stimme, bauen.ton_vorab, film_mit_stimme, teile.bauteile())["grund"] == "stimme"
+    _weiter(film_mit_stimme)
+    teile.bereit = True
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", "2")
+    assert angehalten(film_mit_stimme, bauen.ton_vorab, film_mit_stimme, teile.bauteile())["grund"] == "tagesgrenze"
+    assert len(teile.von("sprechen")) == 2
+    _weiter(film_mit_stimme)
+    monkeypatch.setenv("WERKBANK_ELEVENLABS_TAG", "9")
+    bauen.ton_vorab(film_mit_stimme, teile.bauteile())
+    assert len(teile.von("sprechen")) == 6
+
+
+def test_halt_waehrend_des_sprechens_stoppt_die_naechste_szene(film_mit_stimme: Lauf,
+                                                               teile: BauteileAttrappe) -> None:
+    bauteile = teile.bauteile()
+
+    def sprechen(*args: Any, **angaben: Any) -> Any:
+        film_mit_stimme.halten("betreiber", "Bitte warten.")
+        return teile._sprechen(*args, **angaben)
+
+    bauteile.sprechen = sprechen
+    assert angehalten(film_mit_stimme, bauen.ton_vorab, film_mit_stimme, bauteile)["grund"] == "betreiber"
+    assert len(teile.von("sprechen")) == 1
+
+
+def test_abgeschnittener_ton_haelt(film_mit_stimme: Lauf, teile: BauteileAttrappe) -> None:
+    """ffmpeg fuellte das Fehlende mit Stille auf, am Clip fiele es nicht auf. Neu bezahlt wird es nicht von selbst."""
+    bauen.ton_vorab(film_mit_stimme, teile.bauteile())
+    ton = film_mit_stimme.ordner / "szenen" / "s3-r0" / "ton.wav"
+    ton.write_bytes(ton.read_bytes()[:-200_000])
+    halt = angehalten(film_mit_stimme, bild_bauen, film_mit_stimme, teile)
+    assert halt["grund"] == "bau" and halt["satz"].startswith("Szene 3: ") and "Ton" in halt["satz"]
+    assert "szenen/s3-r0/ton.wav" in halt["satz"] and str(film_mit_stimme.ordner) not in halt["satz"]
+    assert len(teile.von("sprechen")) == 6 and teile.von("bildszene") == []
+
+    ton.unlink()                                        # was der Satz raet, hilft auch
+    _weiter(film_mit_stimme)
+    bild_bauen(film_mit_stimme, teile)
+    assert len(teile.von("sprechen")) == 7 and film_mit_stimme.schritt() == "pruefung"
+
+
+def zurueckgegeben(lauf: Lauf, teile: BauteileAttrappe, nr: int = 2, **text: Any) -> None:
+    """Der Film ist gebaut, und Szene ``nr`` kam vom Pruefer zurueck; ``text`` nennt, was an ihr neu ist."""
+    bild_bauen(lauf, teile)
+    assert len(teile.von("sprechen")) == 6
+    szene_setzen(lauf, nr, text=zeile(lauf, nr)["text"] | text, runde=1, clip=None)
+
+
+def test_zurueckgegebene_szene_mit_gleichem_text_behaelt_ihren_ton(film_mit_stimme: Lauf,
+                                                                   teile: BauteileAttrappe) -> None:
+    """Nur das Bild entsteht neu: keine Stimme, keine Buchung, und ob sie bereit waere, ist egal."""
+    zurueckgegeben(film_mit_stimme, teile)
+    buch, teile.bereit = gebucht(teile), False
+    bild_bauen(film_mit_stimme, teile)
+    assert len(teile.von("sprechen")) == 6 and gebucht(teile) == buch
+    assert zeile(film_mit_stimme, 2)["clip"]["datei"] == "szenen/s2-r1/clip.mp4"
+    assert zeile(film_mit_stimme, 2)["clip"]["engine"] == "elevenlabs"
+    erste, zweite = (film_mit_stimme.ordner / "szenen" / f"s2-r{runde}" for runde in (0, 1))
+    assert sorted(p.name for p in zweite.iterdir()) == ["clip.mp4", "gesprochen.json", "ton.wav"]
+    for name in ("gesprochen.json", "ton.wav"):
+        assert (erste / name).read_bytes() == (zweite / name).read_bytes()
+
+
+def test_zurueckgegebene_szene_mit_neuem_text_wird_einmal_gesprochen(film_mit_stimme: Lauf,
+                                                                     teile: BauteileAttrappe) -> None:
+    neu = "So geht es besser. Und so bleibt es auch."
+    zurueckgegeben(film_mit_stimme, teile, sprechtext=neu)
+    bild_bauen(film_mit_stimme, teile)
+    assert [text for text, *_ in teile.von("sprechen")][6:] == [neu]
+
+
+def test_zurueckgegebene_szene_wird_bei_anderem_sprechweg_neu_gesprochen(film_mit_stimme: Lauf,
+                                                                         teile: BauteileAttrappe,
+                                                                         monkeypatch: pytest.MonkeyPatch) -> None:
+    zurueckgegeben(film_mit_stimme, teile)
+    monkeypatch.delenv("WERKBANK_STIMME")
+    bauen.ton_vorab(film_mit_stimme, teile.bauteile())
+    assert len(teile.von("sprechen")) == 7
+
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")         # zurueckgestellt gilt wieder der Ton der ersten Runde
+    bild_bauen(film_mit_stimme, teile)
+    assert len(teile.von("sprechen")) == 7
+
+
+@pytest.mark.parametrize("runde", [0, 1])
+def test_abgeschnittener_ton_einer_zurueckgegebenen_szene_haelt(film_mit_stimme: Lauf, teile: BauteileAttrappe,
+                                                                runde: int) -> None:
+    """Der Satz nennt die Datei, an der es liegt. Ist sie geloescht, wird einmal gesprochen, und auch das nur, wenn aus
+    der ersten Runde kein ganzer Ton mehr da ist."""
+    zurueckgegeben(film_mit_stimme, teile)
+    if runde == 1:
+        bauen.ton_vorab(film_mit_stimme, teile.bauteile())
+    ton = film_mit_stimme.ordner / "szenen" / f"s2-r{runde}" / "ton.wav"
+    ton.write_bytes(ton.read_bytes()[:-200_000])
+    for _ in range(2):                                          # auch beim zweiten Mal kostet es nichts
+        halt = angehalten(film_mit_stimme, bild_bauen, film_mit_stimme, teile)
+        assert f"szenen/s2-r{runde}/ton.wav" in halt["satz"] and len(teile.von("sprechen")) == 6
+        _weiter(film_mit_stimme)
+    ton.unlink()
+    bild_bauen(film_mit_stimme, teile)
+    assert len(teile.von("sprechen")) == 7 - runde and film_mit_stimme.schritt() == "pruefung"
+
+
+@pytest.mark.parametrize("fehlt", ["ton.wav", "gesprochen.json"])
+def test_ohne_ton_der_ersten_runde_wird_gesprochen(film_mit_stimme: Lauf, teile: BauteileAttrappe,
+                                                   fehlt: str) -> None:
+    zurueckgegeben(film_mit_stimme, teile)
+    (film_mit_stimme.ordner / "szenen" / "s2-r0" / fehlt).unlink()
+    bild_bauen(film_mit_stimme, teile)
+    assert len(teile.von("sprechen")) == 7
+
+
+def test_folienfilm_spricht_eine_zurueckgegebene_szene_wie_bisher(mit_stimme: Lauf, teile: BauteileAttrappe) -> None:
+    szene_bauen(mit_stimme, 1, teile.bauteile())
+    szene_setzen(mit_stimme, 1, runde=1, clip=None)
+    szene_bauen(mit_stimme, 1, teile.bauteile())
+    assert len(teile.von("sprechen")) == 2
+
+
+def test_bildschritte_unter_der_bausperre(film: Lauf, teile: BauteileAttrappe,
+                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bauen, "SPERRE_WARTEN_S", 0.0)
+    for schritt in (bauen.ton_vorab, bauen.bestand_holen):
+        with sperre(film.ordner.parent / "bau.sperre"):
+            assert angehalten(film, schritt, film, teile.bauteile())["grund"] == "werkbank"
+        _weiter(film)
+        teile.werkbank = {}
+        assert angehalten(film, schritt, film, teile.bauteile())["grund"] == "werkbank"
+        _weiter(film)
+        teile.werkbank = None
+    assert not list(film.ordner.rglob("ton.wav")) and medien.bestellungen(film) == []
+
+
+def test_folienfilm_kennt_die_bildschritte_nicht(lauf: Lauf, teile: BauteileAttrappe) -> None:
+    teile.werkbank = {}                                         # nicht einmal gewartet wird
+    bauen.ton_vorab(lauf, teile.bauteile())
+    bauen.bestand_holen(lauf, teile.bauteile())
+    assert teile.aufrufe == [] and lauf.stand()["halt"] is None and not (lauf.ordner / "szenen").exists()
+
+
+def test_bildfilm_wird_zusammengefuegt(film: Lauf, teile: BauteileAttrappe) -> None:
+    bild_bauen(film, teile)
+    film.aendern(lambda stand: stand["befunde"].append({"konzept": "getroffen"}))
+    ergebnis = video_zusammenfuegen(film, teile.bauteile())
+    assert film.schritt() == "fertig" and ergebnis["dauer_s"] == pytest.approx(6 * 24.45)
+
+
+def test_vom_bildfilm_gibt_es_keine_standbilder(film: Lauf, teile: BauteileAttrappe) -> None:
+    bild_bauen(film, teile)
+    assert standbilder(film, 1, teile.bauteile()) == [] and teile.von("standbild") == []
 
 
 # --- Echte Bauteile ------------------------------------------------------------------------------

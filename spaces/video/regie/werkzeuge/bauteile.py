@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 import wave
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +26,8 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.marketing.workers.video_stimme import Gesprochen, Satz, StimmeFehler, Tageszaehler
 from spaces.video.regie.skills.probe import WerkbankRenderer
 
+from . import bildbau
+from .bildbau import Ebene
 from .medien import Quellen
 from .person import Personen
 
@@ -48,7 +50,10 @@ class Bauteile:
     ``zusammenfuegen(clips, ziel, musik, stumm)``; ``standbild(clip, sekunde, ziel)``; ``werkbank()`` ist die Antwort
     des Arbeiters, ``None`` ohne Arbeiter und ``{}``, wenn sie nicht zu lesen ist; ``speicher_frei()`` in Bytes;
     ``quellen`` liefern Bilder und Clips; ``clip_zuschneiden(quelle, ziel, dauer_s)``;
-    ``personen`` liefern die Person der Marke und ihre Lippen-Clips."""
+    ``personen`` liefern die Person der Marke und ihre Lippen-Clips.
+
+    Fuer den Bildfilm: ``bildszene(bild, ebenen, ton, dauer_s, ziel)``; ``karte(zeilen, ziel)`` ist die Quellenkarte als
+    Clip; ``abschliessen(film, karte, ziel)`` haengt sie an und legt den Aufdruck ueber alles."""
 
     sprechen: Callable[..., Gesprochen]
     rendern: Callable[[Path, Path], None]
@@ -65,6 +70,9 @@ class Bauteile:
     quellen: Quellen
     clip_zuschneiden: Callable[[Path, Path, float], None]
     personen: Personen
+    bildszene: Callable[[Path, Sequence[Ebene], Path, float, Path], None]
+    karte: Callable[[Sequence[str], Path], None]
+    abschliessen: Callable[[Path, Path, Path], None]
 
     @classmethod
     def echt(cls) -> Bauteile:
@@ -73,7 +81,8 @@ class Bauteile:
                    standbild=WerkbankRenderer().standbild, zaehler=Tageszaehler(), werkbank=_werkbank_fragen,
                    speicher_frei=lambda: psutil.virtual_memory().available, schlafen=time.sleep, jetzt=datetime.now,
                    stimme_bereit=video_stimme.stimme_bereit, quellen=Quellen.echt(),
-                   clip_zuschneiden=_clip_zuschneiden, personen=Personen.echt())
+                   clip_zuschneiden=_clip_zuschneiden, personen=Personen.echt(),
+                   bildszene=_bildszene, karte=_karte, abschliessen=_abschliessen)
 
 
 def _werkbank_fragen() -> dict | None:
@@ -87,8 +96,8 @@ def _werkbank_fragen() -> dict | None:
     return daten if isinstance(daten, dict) else {}
 
 
-def _ffmpeg(args: list[str], satz: str) -> None:
-    if video_rendern._lauf(args, FFMPEG_ZEITLIMIT_S, None, {**os.environ, "DO_NOT_TRACK": "1"}) != 0:
+def _ffmpeg(args: list[str], satz: str, zeitlimit_s: float = FFMPEG_ZEITLIMIT_S) -> None:
+    if video_rendern._lauf(args, zeitlimit_s, None, {**os.environ, "DO_NOT_TRACK": "1"}) != 0:
         raise RenderFehler(satz)
 
 
@@ -107,6 +116,29 @@ def _clip_zuschneiden(quelle: Path, ziel: Path, dauer_s: float) -> None:
     filter_ort = args.index("-vf") + 1
     args[filter_ort] = f"setpts={faktor:.4f}*PTS,{args[filter_ort]}"
     _ffmpeg(args, "Ein Clip ließ sich nicht zuschneiden.")
+
+
+def _bildszene(bild: Path, ebenen: Sequence[Ebene], ton: Path, dauer_s: float, ziel: Path) -> None:
+    _ffmpeg(bildbau.szene_argumente(bild, ebenen, ton, dauer_s, ziel), "Eine Bildszene ließ sich nicht rendern.")
+
+
+def _karte(zeilen: Sequence[str], ziel: Path) -> None:
+    bild = ziel.with_name(f"{ziel.stem}.karte.png")
+    try:
+        _ffmpeg(bildbau.karte_argumente(bildbau.karte_bild(zeilen, bild), ziel),
+                "Die Quellenkarte ließ sich nicht rendern.")
+    finally:
+        bild.unlink(missing_ok=True)
+
+
+def _abschliessen(film: Path, karte: Path, ziel: Path) -> None:
+    """Kodiert den ganzen Film neu, darum das lange Zeitlimit."""
+    bild = ziel.with_name(f"{ziel.stem}.aufdruck.png")
+    try:
+        _ffmpeg(bildbau.abschluss_argumente(film, karte, bildbau.aufdruck_bild(bild), ziel),
+                "Aufdruck und Quellenkarte ließen sich nicht einsetzen.", VERBINDEN_ZEITLIMIT_S)
+    finally:
+        bild.unlink(missing_ok=True)
 
 
 def _zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None, stumm: bool) -> None:

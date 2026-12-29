@@ -51,7 +51,12 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+from PIL import Image
+
+from spaces.video.regie.werkzeuge import bestand, bildbau
+
 README = Path(__file__).resolve().parents[1] / "regie" / "README.md"
+BILDFILM = README.with_name("BILDFILM.md")          # die Anleitung zum Bildfilm, geprueft mit denselben Regeln
 # Obergrenze der README. Sie traegt nur, was die Anbindung wissen muss; eigene Saetze brauchen die Bildpruefung fuer
 # jeden Skill (Ersatzwerte, Render der Marke allein, die Ausnahme fuer ein leeres Stilblatt), "freigegeben heisst
 # nicht nutzbar", die Liste aus dem Register, der Fehler in Stufe 3 und Transkript und Messung aus dem Katalog. Dazu
@@ -504,6 +509,29 @@ def test_readme_nennt_die_schnittstelle():
 
 def test_readme_hat_hoechstens_zeilen_max_zeilen():
     assert len(_text().splitlines()) <= ZEILEN_MAX
+
+
+def test_anleitung_zum_bildfilm_nennt_nur_vorhandenes():
+    text = BILDFILM.read_text(encoding="utf-8")
+    assert pruefen(text) == []
+    for wort in ("`bestand.json`", "`--machart bild`", "`--steuerung`", "`bildstil`", "`--auch-entwurf`",
+                 "ROWBOAT_WISSEN_ORDNER", "fortsetzen <kennung>", "mindestens drei Bilder", bildbau.AUFDRUCK):
+        assert wort in text, wort
+
+
+def test_beispielliste_der_anleitung_gilt(tmp_path):
+    """Die Liste aus der Anleitung, mit Bildern unter ihren Namen, nimmt das Programm an."""
+    roh = re.search(r"^```json\n(.*?)^```", BILDFILM.read_text(encoding="utf-8"), re.S | re.M)[1]
+    (tmp_path / "bestand.json").write_text(roh, encoding="utf-8")
+    for bild in json.loads(roh)["bilder"]:
+        Image.new("RGB", (1920, 1080), (90, 120, 150)).save(tmp_path / bild["datei"])
+    assert [bild.name for bild in bestand.lesen(str(tmp_path))] == ["werkbank-weit", "werkbank-nah", "regal"]
+
+
+def test_readme_verweist_auf_den_bildfilm():
+    text = _text()
+    for wort in ("BILDFILM.md", "--machart bild", "--bestand ", "--steuerung "):
+        assert wort in text, wort
 
 
 def test_pruefung_nimmt_kein_fremdes_modul_als_attribut():

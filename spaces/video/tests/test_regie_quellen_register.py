@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import ast
 import hashlib
-import io
 import json
 import os
 import subprocess
@@ -25,6 +24,7 @@ from spaces.video.regie.skills.fachquelle import (FELDER, NAME_MAX, ZEICHEN_MAX,
                                                   name_gueltig)
 from spaces.video.regie.skills.quellenregister import (Eintrag, RegisterFehler, eintrag_fuer, eintragen,
                                                        register_lesen, zuruecknehmen)
+from spaces.video.tests.regie_werkzeug_hilfe import _Strom, _terminal
 
 REGIE = Path(__file__).resolve().parents[1] / "regie"
 NAME = "Fachquellen/leitfaden-1.md"
@@ -383,37 +383,6 @@ def test_register_wird_nie_groesser_als_lesbar(datei: Callable[..., Fachquelle],
 
 
 # --- Befehl -----------------------------------------------------------------------------------
-
-
-class _Strom(io.StringIO):
-    """Ein Strom, der ein Terminal sein kann oder nicht."""
-
-    def __init__(self, terminal: bool) -> None:
-        super().__init__()
-        self.terminal = terminal
-
-    def isatty(self) -> bool:
-        return self.terminal
-
-
-def _terminal(monkeypatch: pytest.MonkeyPatch, terminal: bool, antwort: str | None = None,
-              waehrend: Callable[[], object] | None = None) -> tuple[_Strom, list[str]]:
-    """stdin und stdout als (kein) Terminal; ``input`` merkt sich die Frage, ruft ``waehrend`` und gibt ``antwort``."""
-    aus = _Strom(terminal)
-    monkeypatch.setattr(sys, "stdin", _Strom(terminal))
-    monkeypatch.setattr(sys, "stdout", aus)
-    fragen: list[str] = []
-
-    def eingabe(frage: str = "") -> str:
-        fragen.append(frage)
-        if antwort is None:
-            raise AssertionError("hier wird nichts gefragt")
-        if waehrend is not None:
-            waehrend()
-        return antwort
-
-    monkeypatch.setattr("builtins.input", eingabe)
-    return aus, fragen
 
 
 PRUEFEN = ["pruefen", "--mandant", "firma-a", "--datei", NAME, "--geprueft-von", PRUEFER]

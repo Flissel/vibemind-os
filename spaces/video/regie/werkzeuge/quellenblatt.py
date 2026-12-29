@@ -1,8 +1,8 @@
 """Das Quellenblatt eines Laufs mit Fachquellen: ``quellenblatt.md`` fuer die Fachperson, nie fuer das Modell.
 
-Es zeigt je Szene jeden Satz, jeden Text im Bild und das Motiv jedes erzeugten Bildes oder Clips, darunter die Belege,
-jede Zeile mit einem leeren Feld zum Abzeichnen. Welcher Satz zu welchem Beleg gehoert, steht nicht in den Daten; darum
-sind es zwei Tabellen.
+Es zeigt je Szene jeden Satz, jeden Text im Bild und das Motiv jedes erzeugten Bildes oder Clips, im Bildfilm das Bild
+aus dem Bestand, darunter die Belege, jede Zeile mit einem leeren Feld zum Abzeichnen. Welcher Satz zu welchem Beleg
+gehoert, steht nicht in den Daten; darum sind es zwei Tabellen.
 
 Alles aus Quellen, Register und Modell ist fremder Text. Er steht nur in Tabellenzellen und nur durch ``_zelle``: So
 wird aus ihm nie eine Spalte, Zeile, Ueberschrift, ein Verweis oder HTML, und was unsichtbar waere, ist zu sehen.
@@ -20,6 +20,7 @@ from spaces.marketing.claw.video_saetze import saetze
 from spaces.marketing.claw.video_texte import _bild_texte
 from spaces.video.regie.skills.fachquelle import sichtbar
 
+from . import bildfilm
 from .aussagen import LUECKE, nach_nr
 from .lauf import Lauf, LaufFehler
 from .vorgaben import vorgaben
@@ -103,40 +104,52 @@ def _einschub(einschub: dict[str, Any]) -> list[tuple[str, str]]:
     return zeilen
 
 
-def _texte(szene: dict[str, Any]) -> list[tuple[str, str]]:
-    """Was die Szene sagt und zeigt, je mit seinem Platz."""
+def _bildplan(plan: dict[str, Any], zeigt: dict[str, str]) -> list[tuple[str, str]]:
+    """Die Einblendung und das Bild einer Szene im Bildfilm. Was darauf zu sehen ist, sagt nur der Betreiber."""
+    name = plan["motiv"]["bestand"]
+    return [*(("Einblendung", text) for text in bildfilm.einblendung_texte(plan)),
+            ("Bild aus dem Bestand", f"{name}: {zeigt[name]} (vom Betreiber gestellt, bitte fachlich ansehen)")]
+
+
+def _texte(szene: dict[str, Any], zeigt: dict[str, str]) -> list[tuple[str, str]]:
+    """Was die Szene sagt und zeigt, je mit seinem Platz; ``zeigt`` nennt je Bild des Bestands seine Beschreibung."""
     text = szene["text"]
-    return [("Schild", szene["stufe"]), *((str(nr), satz) for nr, satz in enumerate(saetze(text["sprechtext"]), 1)),
+    gesprochen = [(str(nr), satz) for nr, satz in enumerate(saetze(text["sprechtext"]), 1)]
+    if "bildplan" in text:                  # hier steht kein Schild im Bild
+        return gesprochen + _bildplan(text["bildplan"], zeigt)
+    return [("Schild", szene["stufe"]), *gesprochen,
             *((wo, zeile) for schritt in text["bild"]["schritte"] for wo, zeile in _folie(schritt) if zeile.strip()),
             *(zeile for einschub in text.get("mischung") or [] for zeile in _einschub(einschub))]
 
 
-def _szene(szene: dict[str, Any], liste: dict[int, dict[str, Any]]) -> list[str]:
+def _szene(szene: dict[str, Any], liste: dict[int, dict[str, Any]], zeigt: dict[str, str]) -> list[str]:
     kopf = ["", f"## Szene {szene['nr']}", ""]
     if szene["text"] is None:
         return [*kopf, "Diese Szene hat noch keinen Text."]
     nummern = dict.fromkeys(beleg["nr"] for beleg in szene["text"]["belege"])
-    texte = _tabelle(("Satz", "Text", "Fachperson"), ((wo, _zelle(text), "") for wo, text in _texte(szene)))
+    texte = _tabelle(("Satz", "Text", "Fachperson"), ((wo, _zelle(text), "") for wo, text in _texte(szene, zeigt)))
     return [*kopf, *texte, "",
             *(_belege([liste[nr] for nr in nummern]) if nummern else [_OHNE_BELEG])]
 
 
 def _text(lauf: Lauf, stand: dict[str, Any]) -> str:
-    aussagen, szenen = stand["aussagen"]["aussagen"], stand["szenen"]
+    aussagen, szenen, daten = stand["aussagen"]["aussagen"], stand["szenen"], vorgaben(lauf)
+    zeigt = {bild["name"]: bild["zeigt"] for bild in daten.get("bestand", [])}
     verwendet = {beleg["nr"] for szene in szenen if szene["text"] is not None for beleg in szene["text"]["belege"]}
     uebrig = [a for a in aussagen if a["art"] != LUECKE and a["nr"] not in verwendet]
     luecken = [a for a in aussagen if a["art"] == LUECKE]
     angaben = [("Lauf", lauf.kennung, "–")]
-    if stand["gliederung"] is not None:
-        angaben.append(("Titel im Video", _zelle(stand["gliederung"]["titel"]), ""))
+    if stand["gliederung"] is not None:         # im Bild zeigt ihn nur eine Folie, veroeffentlicht wird er immer
+        angaben.append(("Titel der Veröffentlichung (nicht im Bild)" if lauf.daten.machart == "bild"
+                        else "Titel im Video", _zelle(stand["gliederung"]["titel"]), ""))
     liste = nach_nr(stand["aussagen"])
     zeilen = ["# Quellenblatt", "", *_tabelle(("Angabe", "Wert", "Fachperson"), angaben), "",
               f"{_MUSTER}." if stand.get("trocken") else _GEPRUEFT, "",
-              *_quellen(vorgaben(lauf)["fachquellen"]), "", "## Lernziele", "",
+              *_quellen(daten["fachquellen"]), "", "## Lernziele", "",
               *_tabelle(("Nr", "Lernziel", "Fachperson"), ((str(nr), _zelle(ziel), "") for nr, ziel
                                                            in enumerate(stand["aussagen"]["lernziele"], 1))),
               *([] if szenen else ["", "Es gibt noch keine Szenen."]),
-              *(zeile for szene in szenen for zeile in _szene(szene, liste)),
+              *(zeile for szene in szenen for zeile in _szene(szene, liste, zeigt)),
               "", "## Nicht verwendet", "", *(_belege(uebrig) if uebrig else ["Keine."]),
               "", "## Lücken", "",
               *(_tabelle(("Nr", "Aussage", "Fachperson"), ((str(a["nr"]), _zelle(a["aussage"]), "") for a in luecken))

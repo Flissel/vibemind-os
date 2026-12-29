@@ -32,8 +32,8 @@ from spaces.video.tests.regie_skill_hilfe import skill_kopieren
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, QUELLE_1, QUELLTEXTE, BauteileAttrappe, befund_text,
                                                      belege_aus_liste, bis_pruefung, clips_setzen, fachlauf,
                                                      gliederung_text, konzept_text, lauf_anlegen, lauf_vorbereiten,
-                                                     liste_text, mit_mischung, szene_fuer, szene_text,
-                                                     umgebung_leeren)
+                                                     liste_text, mit_mischung, szene_bild, szene_fuer,
+                                                     szene_text, umgebung_leeren)
 
 WURZEL = Path(__file__).resolve().parents[3]
 REGIE = ["auftrag_lesen", "konzept_abgeben", "gliederung_abgeben", "szenen_abgeben"]
@@ -161,7 +161,10 @@ def test_schema_nennt_die_felder_der_abgaben() -> None:
     felder = {w["name"]: w["inputSchema"]["properties"] for w in alle_werkzeuge()}
     assert set(konzept_text()) == set(felder["konzept_abgeben"]["konzept"]["properties"])
     assert set(gliederung_text()) == set(felder["gliederung_abgeben"]["gliederung"]["properties"])
-    assert set(mit_mischung(szene_text(1))) == set(felder["szenen_abgeben"]["szenen"]["items"]["properties"])
+    szene = felder["szenen_abgeben"]["szenen"]["items"]["properties"]
+    assert set(mit_mischung(szene_text(1))) | set(szene_bild(1)) == set(szene)
+    assert szene["bildplan"] == {"type": "object", "description": "Nur im Bildfilm: Form in regeln.formen.szenen aus "
+                                                                  "auftrag_lesen."}
     assert set(liste_text()) == set(felder["aussagen_abgeben"]["liste"]["properties"])
     assert set(FELDER) == set(felder["befund_abgeben"]["befund"]["properties"])
     assert felder["auftrag_lesen"] == felder["pruefstoff_lesen"] == {}

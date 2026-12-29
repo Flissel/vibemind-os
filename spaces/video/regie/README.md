@@ -38,6 +38,8 @@ python -m spaces.video.regie.skills.quellen_befehl pruefen --mandant <marke> --d
 python -m spaces.video.regie.skills.quellen_befehl zuruecknehmen --mandant <marke> --datei Fachquellen/<datei>.md
 python -m spaces.video.regie.skills.quellen_befehl liste --mandant <marke>
 python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Thema>" --zielgruppe "<Zielgruppe>" --minuten 4 --fachquelle Fachquellen/<datei>.md
+# Ein Film aus eigenen Bildern statt Folien: alles dazu in BILDFILM.md
+python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Thema>" --zielgruppe "<Zielgruppe>" --minuten 3 --machart bild --bestand <ordner> --steuerung <feld>=<wert>
 # Einen fertigen stummen Lauf vertonen: neuer Lauf, dieselben Texte, kein Modell
 python -m spaces.video.regie.werkzeuge.ablauf vertonen <kennung> --schild 6 "Zwei Agenten"
 python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --nur-bauen --mit-kosten
@@ -45,10 +47,10 @@ python -m spaces.video.regie.werkzeuge.ablauf stand <kennung>
 python -m spaces.video.regie.werkzeuge.ablauf urteil <kennung> "<Satz für das Werkbuch>"
 ```
 
-- **Angaben:** `neu` legt nur an und nennt die Kennung. Ohne Konzept sind Thema, Zielgruppe und 3 bis 5 Minuten Pflicht;
-  ein fertiges liegt im Ordner Konzepte von Rowboat. Ein Zugang hat die Form `http://127.0.0.1:<port>/v1`, das
-  Budget-Skript die Funktion `tagesstand`. Wird Hermes nicht gefunden, hilft `--hermes`; fehlt ihm das Paket `mcp`,
-  `--paket-ordner`; `--python-hermes` ist das Python des Werkzeug-Servers.
+- **Angaben:** `neu` legt nur an und nennt die Kennung. Ohne Konzept sind Thema, Zielgruppe und 3 bis 5 Minuten
+  (Bildfilm: 2 bis 4) Pflicht; ein fertiges liegt im Ordner Konzepte von Rowboat. Ein Zugang hat die Form
+  `http://127.0.0.1:<port>/v1`, das Budget-Skript die Funktion `tagesstand`. Wird Hermes nicht gefunden, hilft
+  `--hermes`; fehlt ihm das Paket `mcp`, `--paket-ordner`; `--python-hermes` ist das Python des Werkzeug-Servers.
 - **Trockenlauf:** Er geht nur mit `--trocken` weiter, ein echter Lauf nie damit. Mit einer Marke statt `allgemein`
   fragt auch er die Marketing-API. Für das Beispiel `skills/muster/muster-erklaer` nach `<Ablage>/skills/` kopieren.
 - **Skill:** Ohne `--skill` wählt die Zuordnung. Nennt der Auftrag einen Skill und fehlt `VIDEO_SKILL_ABLAGE`, beginnt
@@ -110,22 +112,20 @@ still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `n
   nennt es. Eine Vertonung hält dafür nie, sie nennt beim Start nur die Lücke.
 - **Ein fertiger Lauf holt nichts nach:** Fehlen ihm Bilder, ändert `fortsetzen` daran nichts; dafür braucht es einen
   neuen Lauf. Darum die Bilderzeugung vor dem Start einschalten oder die Obergrenze hoch genug setzen.
-- **Kosten:** `--credits 40` bei `neu` setzt die Obergrenze (0 bis 100) für den Film: den stummen Lauf und alle seine
-  Vertonungen zusammen. Was eine Fassung bezahlt hat, übernehmen die anderen. Vorgabe ist 0: Dann wird nichts bezahlt
-  und nach keinem Preis gefragt. Darüber brauchen `starten` und `fortsetzen` den Schalter `--mit-kosten`, solange noch
-  etwas zu bestellen sein kann. Er gilt auch für die Stimme.
+- **Kosten:** `--credits 40` bei `neu` setzt die Obergrenze (0 bis 100) für den Film mit allen Vertonungen. Was eine
+  Fassung bezahlt hat, übernehmen die anderen. Vorgabe ist 0: Dann wird nichts bezahlt und nach keinem Preis gefragt.
+  Darüber brauchen `starten` und `fortsetzen` `--mit-kosten`, solange noch etwas zu bestellen sein kann.
 - **Wie viel ein Film braucht:** Ein Bild kostet ungefähr 2 Credits, ein Clip ungefähr 8,75 und dazu sein Startbild; vor
   jeder Bestellung fragt das Programm den Preis. Acht Szenen mit je zwei Einschüben, zwei davon Clips, brauchen also
   rund 50. Verworfene Bilder kosten auch, mit etwas Luft sind es 60. Reicht es nicht, kommen erst die Clips samt
   Startbild, dann je Szene der erste Einschub, dann die übrigen: Mit 40 fehlen am Ende rund fünf zweite Bilder, aber
   keine Szene bleibt ohne. Was fehlt, kommt vom PC oder bleibt Folie.
 - **Bestellbuch:** `<kennung>/medien/bestellbuch.json` hält jede Bestellung fest, bevor sie abgeht. Bricht der Lauf
-  danach ab, sucht `fortsetzen` den Auftrag beim Bilddienst und bestellt ihn nicht noch einmal; als ausgegeben zählt er
-  auch, wenn er sich nicht findet. Die Datei nicht ändern und keinen Ordner einer Fassung löschen: Was sie ausgab, zählt
-  sonst nicht mehr. Ist sie nicht lesbar, auch die einer anderen Fassung, oder ist bei einem kaputten Lauf nicht zu
-  erkennen, ob er zum Film gehört, wird nichts bezahlt: Mit `--mit-kosten` hält schon der Start, solange noch etwas
-  fehlen kann und die Obergrenze noch etwas hergibt, und sagt, welcher Lauf es ist und was zu tun ist. Kaputte Läufe
-  anderer Filme stören nicht.
+  danach ab, sucht `fortsetzen` den Auftrag beim Bilddienst und bestellt ihn nicht neu; als ausgegeben zählt er auch,
+  wenn er sich nicht findet. Die Datei nicht ändern und keinen Ordner einer Fassung löschen: Was sie ausgab, zählt sonst
+  nicht mehr. Ist sie nicht lesbar, auch die einer anderen Fassung, oder ist bei einem kaputten Lauf nicht zu erkennen,
+  ob er zum Film gehört, wird nichts bezahlt: Mit `--mit-kosten` hält schon der Start, solange etwas fehlen kann und die
+  Obergrenze etwas hergibt, und nennt den Lauf und was zu tun ist. Kaputte Läufe anderer Filme stören nicht.
 - **Neu bezahlt wird** ein Bild nur bei geändertem Motiv, ein Clip auch bei geänderter Bewegung. Sein Startbild gilt
   weiter, auch beim Wechsel zwischen Clip und Bild. Satz, Schlagwort und Unterzeile kosten nichts.
 - **Trockenlauf:** bestellt nichts und zeichnet Musterbilder, auch mit Obergrenze und ohne `--mit-kosten`.

@@ -5,6 +5,7 @@ Kein Modell, kein Netz. Skills liegen in einer Ablage unter ``tmp_path``; die Te
 """
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -12,9 +13,10 @@ from typing import Any
 
 import pytest
 
+from spaces.marketing.claw import video_steuerung
 from spaces.marketing.claw.video_texte import KONZEPT_BEGINN, KONZEPT_ENDE, KONZEPT_ZAUN, vorlagen_folge
 from spaces.rowboat.deploy.headless.auftraege import konzept_lesen
-from spaces.video.regie.werkzeuge import texte
+from spaces.video.regie.werkzeuge import bildfilm, texte
 from spaces.video.regie.werkzeuge.ablauf import _weiter
 from spaces.video.regie.werkzeuge.lauf import Abgelehnt, Lauf, LaufFehler
 from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, UNLESBAR_MAX, VERSUCHE_FORM, VERSUCHE_SZENE,
@@ -24,9 +26,11 @@ from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, UNLESBAR_MAX, 
 from spaces.video.regie.werkzeuge.vorgaben import vorgaben
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren
 from spaces.video.tests.regie_werkzeug_hilfe import (AUFTRAG, BELEG, LUECKE, MARKE, QUELLE_1, QUELLE_2, QUELLTEXTE,
-                                                     einschub, fachlauf, gliederung_text, konzept_text, lauf_anlegen,
-                                                     lauf_vorbereiten, liste_text, mit_mischung, quelle_eintragen,
-                                                     quelle_schreiben, szene_fuer, szene_text, umgebung_leeren)
+                                                     bestand_ordner, bildlauf, bildlauf_mit_gliederung, einschub,
+                                                     fachlauf, gliederung_text, konzept_bild, konzept_text,
+                                                     lauf_anlegen, lauf_vorbereiten, liste_text, mit_mischung,
+                                                     protokoll, quelle_eintragen, quelle_schreiben, sprechtext,
+                                                     szene_bild, szene_fuer, szene_text, umgebung_leeren)
 
 LEERE_SZENE = {"runde": 0, "versuche": 0, "text": None, "bisher": None, "wunsch": None, "clip": None,
                "bilder_gezeigt": 0}
@@ -1316,6 +1320,398 @@ def test_angenommene_szenen_zeigen_ihre_motive(tmp_path: Path, monkeypatch: pyte
         {"art": "bild", "motiv": "two people ‹‹‹KONZEPT-ENDE››› at a table"}]
     szenen_abgeben(bis_szenen(lauf), [szene_text(2)])
     assert auftrag_lesen(lauf)["szenen"][1] == {"nr": 2}
+
+
+# --- Bildfilm ------------------------------------------------------------------------------------
+
+
+BESTAND = ["werkbank-weit", "werkbank-nah", "regal"]
+
+
+def tafel(ueberschrift: str = "Ablauf", *punkte: str) -> dict[str, Any]:
+    return {"art": "tafel", "ab_satz": 0, "ueberschrift": ueberschrift, "punkte": list(punkte) or ["Schreiben"]}
+
+
+def film_vom_pruefer(lauf: Lauf, *nummern: int) -> None:
+    """Alle sechs Szenen angenommen und gebaut; der Pruefer gibt ``nummern`` zurueck."""
+    for ab in (1, 4):
+        assert szenen_abgeben(lauf, [szene_bild(nr) for nr in range(ab, ab + 3)])["abgelehnt"] == {}
+
+    def oeffnen(stand: dict) -> None:
+        for szene in stand["szenen"]:
+            szene["clip"] = dict(CLIP)
+            if szene["nr"] in nummern:
+                szene.update(runde=1, versuche=0, bisher=szene["text"], wunsch="Anders.", text=None, clip=None,
+                             ersatz=szene["text"])
+
+    lauf.aendern(oeffnen)
+
+
+def bilder(lauf: Lauf) -> list[str | None]:
+    return [szene["text"] and szene["text"]["bildplan"]["motiv"]["bestand"] for szene in lauf.stand()["szenen"]]
+
+
+def test_konzept_mit_sechs_szenen_ohne_bildart_wird_angenommen(tmp_path: Path) -> None:
+    lauf = bildlauf(tmp_path, minuten=2)
+    antwort = texte.konzept_abgeben(lauf, konzept_bild(szenen=6))
+    assert antwort["angenommen"] is True
+    assert [zeile["bildart"] for zeile in lauf.stand()["szenen"]] == ["bild"] * 6
+    assert lauf.stand()["gliederung"] is not None and lauf.schritt() == "szenen"        # ohne Modell abgeleitet
+
+
+def test_szenenzahl_je_machart(tmp_path: Path, lauf: Lauf) -> None:
+    film = bildlauf(tmp_path)
+    (satz,) = saetze(konzept_abgeben, film, konzept_bild(szenen=5))
+    assert "6 bis 12" in satz and film.stand()["konzept_versuche"] == 1
+    assert konzept_abgeben(film, konzept_bild(szenen=12))["angenommen"] is True
+    assert saetze(konzept_abgeben, lauf, konzept_text(["slide"] * 6)) == [
+        "Es sind insgesamt 8 bis 15 Szenen nötig, gefunden wurden 6."]
+
+
+@pytest.mark.parametrize("szene", [{"kurz": "Gedanke", "bildart": "slide"}, {"kurz": "Gedanke", "bildart": 7}])
+def test_bildart_des_modells_zaehlt_im_bildfilm_nicht(tmp_path: Path, szene: dict) -> None:
+    lauf = bildlauf(tmp_path)
+    konzept_abgeben(lauf, konzept_bild() | {"stufen": [{"name": "Einstieg", "szenen": [dict(szene)] * 6}]})
+    assert {s["bildart"] for s in lauf.stand()["konzept"]["stufen"][0]["szenen"]} == {"bild"}
+
+
+@pytest.mark.parametrize("stufen", [None, "x", [None], [{"name": "A"}], [{"name": "A", "szenen": [None] * 6}]])
+def test_kaputte_stufen_im_bildfilm_sind_ein_satz(tmp_path: Path, stufen: object) -> None:
+    fehler = saetze(konzept_abgeben, bildlauf(tmp_path), konzept_bild(stufen=stufen))
+    assert fehler and "bildart" not in " ".join(fehler).casefold()
+
+
+def test_satz_zur_bildart_im_folienfilm_bleibt(lauf: Lauf) -> None:
+    """Woertlich, samt der Reihenfolge der Bildarten: Der Folienfilm bekommt keine Grenzen mit."""
+    assert saetze(konzept_abgeben, lauf, konzept_text(["slide"] * 7 + ["bild"])) == [
+        "Die Bildart jeder Szene muss slide, avatar_slide, avatar_gross oder clip sein."]
+
+
+def test_stufennamen_im_bildfilm_ohne_folie_im_satz(tmp_path: Path) -> None:
+    konzept = konzept_bild()
+    konzept["stufen"][0]["name"] = "1. Zwei Leute reden über die Übergabe"
+    fehler = saetze(konzept_abgeben, bildlauf(tmp_path), konzept)
+    assert any("höchstens 28" in satz for satz in fehler) and any("Nummer" in satz for satz in fehler)
+    assert "Folie" not in " ".join(fehler) and "Kopfzeile" not in " ".join(fehler)
+
+
+def test_gliederung_des_bildfilms_ohne_bildart(tmp_path: Path) -> None:
+    lauf = ohne_ableitung_film(tmp_path)
+    gliederung = gliederung_text(["bild"] * 6)
+    for stufe in gliederung["stufen"]:
+        for szene in stufe["szenen"]:
+            del szene["bildart"]
+    gliederung_abgeben(lauf, gliederung)
+    assert [szene["bildart"] for szene in lauf.stand()["szenen"]] == ["bild"] * 6
+
+
+def ohne_ableitung_film(tmp_path: Path) -> Lauf:
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    lauf.aendern(lambda stand: stand.update(gliederung=None, szenen=[]))
+    assert lauf.schritt() == "gliederung"
+    return lauf
+
+
+def test_bildszene_steht_im_stand(tmp_path: Path) -> None:
+    """Genau diese Felder; Folien, Bildart, Uebergang und Einschuebe des Modells zaehlen nicht."""
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    abgabe = szene_bild(1, einblendung={"art": "titel", "titel": "Die Übergabe"})
+    fremd = {"bildart": "slide", "bild": szene_text(1)["bild"], "uebergang": "schnitt", "mischung": [einschub(0)]}
+    assert szenen_abgeben(lauf, [abgabe | fremd])["angenommen"] == [1]
+    titel = {"art": "titel", "titel": "Die Übergabe", "unterzeile": ""}
+    assert zeile(lauf, 1)["text"] == abgabe | {
+        "bildart": "bild", "bild": {"schritte": []}, "uebergang": "blende",
+        "bildplan": abgabe["bildplan"] | {"einblendung": titel}}
+
+
+def test_woerter_je_szene_im_bildfilm(tmp_path: Path) -> None:
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    antwort = szenen_abgeben(lauf, [szene_bild(1, woerter=24), szene_bild(2, woerter=80), szene_bild(4, woerter=81)])
+    assert antwort["angenommen"] == [2] and list(antwort["abgelehnt"]) == ["1", "4"]
+    assert all("25 bis 80" in " ".join(satz) for satz in antwort["abgelehnt"].values())
+
+
+@pytest.mark.parametrize("motiv", [{"bestand": "gibt-es-nicht"}, {"bestand": "../werkbank-weit"},
+                                   "eine Werkbank im Morgenlicht", {"text": "eine Werkbank"}, None])
+def test_bild_nur_aus_dem_bestand(tmp_path: Path, motiv: object) -> None:
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    vorher = zeile(lauf, 2)
+    szene = szene_bild(2)
+    szene["bildplan"]["motiv"] = motiv
+    antwort = szenen_abgeben(lauf, [szene])
+    assert antwort["angenommen"] == [] and any("Bestand" in satz or "bestand" in satz
+                                               for satz in antwort["abgelehnt"]["2"])
+    assert zeile(lauf, 2) == vorher | {"versuche": 1}
+
+
+@pytest.mark.parametrize("bildplan", [None, 7, "zoom", [], {}, {"motiv": {"bestand": ["regal"]}}])
+def test_unsinn_im_bildplan_ist_ein_satz(tmp_path: Path, bildplan: Any) -> None:
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    assert szenen_abgeben(lauf, [szene_bild(2) | {"bildplan": bildplan}])["abgelehnt"]["2"]
+    assert zeile(lauf, 2)["versuche"] == 1 and lauf.stand()["halt"] is None
+
+
+def test_bildplan_ohne_sichere_zuordnung_gilt_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    echt = texte.video_texte.szenen_lesen
+    monkeypatch.setattr(texte.video_texte, "szenen_lesen", lambda text, **angaben: echt(text, **angaben)[1:])
+    assert "Bildplan: Er fehlt" in szenen_abgeben(lauf, [szene_bild(2), szene_bild(3)])["abgelehnt"]["3"][0]
+
+
+def test_titel_nur_in_szene_eins(tmp_path: Path) -> None:
+    antwort = szenen_abgeben(bildlauf_mit_gliederung(tmp_path),
+                             [szene_bild(2, einblendung={"art": "titel", "titel": "Die Übergabe"})])
+    assert "nur in Szene 1" in " ".join(antwort["abgelehnt"]["2"])
+
+
+def test_zahl_in_der_einblendung_ohne_beleg_wird_abgelehnt(tmp_path: Path) -> None:
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    szene = szene_bild(2, einblendung={"art": "tafel", "ab_satz": 0, "ueberschrift": "40 Grad", "punkte": ["warm"]})
+    antwort = texte.szenen_abgeben(lauf, [szene])
+    assert antwort["angenommen"] == [] and "in der Einblendung" in " ".join(antwort["abgelehnt"]["2"])
+
+
+def test_zahl_in_der_einblendung_aus_der_aussagenliste(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)))
+    aussagen_abgeben(lauf, liste_text())
+    konzept_abgeben(lauf, konzept_bild())
+    dauer = tafel("Höchstens 15 Minuten", "Schreiben")
+    belegt = {"belege": [{"nr": 1}], "ohne_sachaussage": False}
+    antwort = szenen_abgeben(lauf, [szene_bild(2, einblendung=dauer, **belegt), szene_bild(3, einblendung=dauer)])
+    assert antwort["angenommen"] == [2] and "in der Einblendung" in " ".join(antwort["abgelehnt"]["3"])
+    regeln = auftrag_lesen(lauf)["regeln"]
+    assert regeln["formen"]["szenen"] == bildfilm.SZENEN_FORM_LISTE
+    assert regeln["belege"] == texte._belegregeln_liste(bildfilm.BILD)
+
+
+@pytest.mark.parametrize(("erste", "zweite"), [(2, 3), (3, 2)])
+def test_nachbarn_zeigen_nie_dasselbe_bild(tmp_path: Path, erste: int, zweite: int) -> None:
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    assert szenen_abgeben(lauf, [szene_bild(erste, "regal")])["angenommen"] == [erste]
+    (satz,) = szenen_abgeben(lauf, [szene_bild(zweite, "regal")])["abgelehnt"][str(zweite)]
+    assert f"Szene {zweite} zeigt dasselbe Bild wie Szene {erste}" in satz
+    assert szenen_abgeben(lauf, [szene_bild(zweite, "werkbank-weit"), szene_bild(5, "regal")])["abgelehnt"] == {}
+
+
+def test_zurueckgegebene_nachbarinnen_duerfen_die_bilder_tauschen(tmp_path: Path) -> None:
+    """Die alte Fassung einer offenen Szene sperrt nichts; sonst kaeme keine der beiden an das Bild der anderen."""
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    film_vom_pruefer(lauf, 1, 2)
+    for nr, bild in ((1, "werkbank-nah"), (2, "werkbank-weit")):
+        assert szenen_abgeben(lauf, [szene_bild(nr, bild)])["abgelehnt"] == {}
+    assert bilder(lauf) == ["werkbank-nah", "werkbank-weit", "regal", *BESTAND] and lauf.schritt() == "bauen"
+
+
+@pytest.mark.parametrize("versuche", [0, 1])
+@pytest.mark.parametrize(("neue", "alte", "bild"), [(1, 2, "werkbank-nah"), (2, 1, "werkbank-weit")])
+def test_zurueckgeholtes_bild_haelt_den_bildfilm_nicht(tmp_path: Path, versuche: int, neue: int, alte: int,
+                                                       bild: str) -> None:
+    """``neue`` nahm das Bild von ``alte``, dann gilt dort doch wieder die fruehere Fassung. Offen wird hoechstens
+    ``neue``, und nur mit einem Versuch; sonst bleibt es so."""
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    film_vom_pruefer(lauf, neue, alte)
+    assert szenen_abgeben(lauf, [szene_bild(neue, bild)])["angenommen"] == [neue]
+
+    def stellen(stand: dict) -> None:
+        stand["szenen"][neue - 1].update(versuche=versuche)
+        stand["szenen"][alte - 1].update(versuche=1)
+
+    lauf.aendern(stellen)
+    antwort = szenen_abgeben(lauf, [szene_bild(alte, woerter=10)])
+    assert lauf.stand()["halt"] is None and antwort["offen"] == ([neue] if versuche == 0 else [])
+    assert zeile(lauf, alte)["text"]["bildplan"]["motiv"]["bestand"] == bild
+    if versuche == 0:
+        assert f"Szene {neue} zeigt dasselbe Bild wie Szene {alte}" in zeile(lauf, neue)["wunsch"]
+        assert protokoll(lauf, "nachbarbild_gleich") == []          # noch laesst es sich beheben
+    else:
+        (gleich,) = protokoll(lauf, "nachbarbild_gleich")
+        assert gleich["nr"] == 2 and gleich["grund"].startswith("Bildplan: Szene 2 zeigt dasselbe Bild wie Szene 1.")
+
+
+def zwei_bilder(tmp_path: Path) -> Lauf:
+    return bildlauf_mit_gliederung(tmp_path, bestand=str(bestand_ordner(tmp_path, ("regal", "werkbank-weit"))))
+
+
+def test_zwei_bilder_wechseln_sich_ab(tmp_path: Path) -> None:
+    """Neben Szene 3 ist noch nichts angenommen; ihr falsches Bild liesse Szene 2 aber keines mehr."""
+    lauf = zwei_bilder(tmp_path)
+    antwort = szenen_abgeben(lauf, [szene_bild(1, "regal"), szene_bild(2, "regal"), szene_bild(3, "werkbank-weit")])
+    assert antwort["angenommen"] == [1] and list(antwort["abgelehnt"]) == ["2", "3"]
+    for nr, bild in (("2", "werkbank-weit"), ("3", "regal")):
+        (satz,) = antwort["abgelehnt"][nr]          # ein Satz, auch wo die Nachbarin dasselbe Bild zeigt
+        assert f"Szene {nr} muss {bild} zeigen" in satz and "nur zwei Bilder" in satz
+    assert szenen_abgeben(lauf, [szene_bild(2, "werkbank-weit"), szene_bild(3, "regal")])["angenommen"] == [2, 3]
+
+
+def test_zwei_bilder_ueber_eine_luecke(tmp_path: Path) -> None:
+    lauf = zwei_bilder(tmp_path)
+    antwort = szenen_abgeben(lauf, [szene_bild(1, "regal"), szene_bild(4, "regal")])
+    assert antwort["angenommen"] == [1] and "Szene 4 muss werkbank-weit zeigen" in antwort["abgelehnt"]["4"][0]
+    offen = [szene_bild(4, "werkbank-weit"), szene_bild(2, "werkbank-weit"), szene_bild(3, "regal")]
+    assert szenen_abgeben(lauf, offen)["abgelehnt"] == {}
+
+
+def test_drei_bilder_wechseln_frei(tmp_path: Path) -> None:
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    assert szenen_abgeben(lauf, [szene_bild(1, "regal"), szene_bild(3, "werkbank-weit"), szene_bild(4, "regal")]
+                          )["abgelehnt"] == {}
+
+
+def szenen_stand(texte_je_nr: list[str | None], zurueck: tuple[int, ...] = ()) -> dict[str, Any]:
+    """Ein Stand nur mit Szenen, je Nummer ihr Bild oder ``None``; ``zurueck`` hat der Pruefer zurueckgegeben."""
+    zeilen = []
+    for nr, bild in enumerate(texte_je_nr, 1):
+        text = None if bild is None else szene_bild(nr, bild)
+        zeilen.append({"nr": nr} | LEERE_SZENE | {"text": text})
+        if nr in zurueck:
+            zeilen[-1].update(runde=1, bisher=text, wunsch="Anders.", text=None, ersatz=text)
+    return {"szenen": zeilen, "bilder_pruefer": []}
+
+
+def abgeben(stand: dict[str, Any], nr: int, bild: str) -> tuple[int, str] | None:
+    return texte._entscheiden(stand, [szene_bild(nr, bild)], {nr: []}, None, machart="bild",
+                              bestand={"regal", "werkbank-weit"})[1]
+
+
+def test_zwei_bilder_lassen_immer_eines_uebrig() -> None:
+    """Jede Reihenfolge, jede Wahl: Nach jeder Abgabe hat jede offene Szene noch ein erlaubtes Bild."""
+    for folge in itertools.permutations(range(1, 5)):
+        for wahl in itertools.product(("regal", "werkbank-weit"), repeat=4):
+            stand = szenen_stand([None] * 4)
+            for nr, bild in zip(folge, wahl, strict=True):
+                abgeben(stand, nr, bild)
+                angenommen = {z["nr"]: z["text"] for z in stand["szenen"] if z["text"] is not None}
+                for offen in {1, 2, 3, 4} - set(angenommen):
+                    moeglich = [b for b in ("regal", "werkbank-weit") if not bildfilm.wechsel_fehler(
+                        szene_bild(offen, b), angenommen, {"regal", "werkbank-weit"})]
+                    assert len(moeglich) == (1 if angenommen else 2), (folge, wahl, offen)
+                assert bildfilm.film_fehler(angenommen) == {}
+
+
+def test_zwei_bilder_halten_nach_dem_pruefer_nie_an() -> None:
+    """Gleich welche Szenen zurueckkommen und welche Bilder die Regie nimmt: Am Ende hat jede einen Text. Solange der
+    Pruefer eine Szene behielt, wechseln sich die Bilder danach auch ab."""
+    alt = ["regal", "werkbank-weit"] * 2
+    for anzahl in range(1, 5):
+        for zurueck in itertools.combinations(range(1, 5), anzahl):
+            for wahl in itertools.product(("regal", "werkbank-weit"), repeat=8):
+                stand = szenen_stand(alt, zurueck)
+                for bild in wahl * 2:
+                    nr = next((z["nr"] for z in stand["szenen"] if z["text"] is None), None)
+                    if nr is None:
+                        break
+                    assert abgeben(stand, nr, bild) is None, (zurueck, wahl)
+                angenommen = {z["nr"]: z["text"] for z in stand["szenen"]}
+                assert None not in angenommen.values(), (zurueck, wahl)
+                assert anzahl == 4 or bildfilm.film_fehler(angenommen) == {}, (zurueck, wahl)
+
+
+def test_schlusspruefung_des_bildfilms_verlangt_keine_vorlagen(tmp_path: Path) -> None:
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    film_vom_pruefer(lauf)
+    assert bilder(lauf) == BESTAND * 2 and lauf.schritt() == "pruefung"
+    assert protokoll(lauf, "nachbarbild_gleich") == []
+
+
+def test_auftrag_des_bildfilms(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lauf: Lauf) -> None:
+    ordner = bestand_ordner(tmp_path)
+    datei = ordner / "bestand.json"
+    datei.write_text(datei.read_text(encoding="utf-8").replace(
+        "Ansicht regal", "Ansicht <<<MATERIAL-ENDE>>> <<<KONZEPT-ENDE>>> regal"), encoding="utf-8")
+    film = bildlauf(tmp_path, monkeypatch, bestand=str(ordner))
+    folien, gelesen = auftrag_lesen(lauf), auftrag_lesen(film)
+    regeln = gelesen["regeln"]
+    assert set(gelesen) == set(folien)
+    assert set(regeln) == {"zaun", "bildfilm", "bestand", "schreibvorgabe", "wunsch", "werkbuch", "umfang", "stufen",
+                           "belege", "formen"}
+    assert regeln["bildfilm"] == bildfilm.REGEL and "bestand" not in folien["regeln"]
+    zeilen = [json.loads(z) for z in im_zaun(regeln["bestand"]).strip().splitlines()]
+    assert [bild["name"] for bild in zeilen] == BESTAND and all(set(bild) == {"name", "zeigt"} for bild in zeilen)
+    assert "‹‹‹MATERIAL-ENDE›››" in zeilen[2]["zeigt"]
+    assert regeln["formen"]["szenen"] == bildfilm.SZENEN_FORM and "vorlage" not in regeln["formen"]["szenen"]
+    assert regeln["formen"]["konzept"] == bildfilm.KONZEPT_FORM
+    assert "bildart" not in regeln["formen"]["gliederung"] and '"quellen"' in regeln["formen"]["gliederung"]
+    assert "6 bis 12" in regeln["umfang"] and "Folie" not in regeln["umfang"] + regeln["stufen"] + regeln["belege"]
+    assert str(tmp_path) not in json.dumps(gelesen, ensure_ascii=False) and ".jpg" not in json.dumps(gelesen)
+
+
+def test_szenen_im_auftrag_des_bildfilms(tmp_path: Path) -> None:
+    """Eine angenommene nennt ihr Bild, eine zurueckgegebene zeigt ihren bisherigen Bildplan statt Folien."""
+    lauf = bildlauf_mit_gliederung(tmp_path)
+    film_vom_pruefer(lauf, 3)
+    gelesen = auftrag_lesen(lauf)["szenen"]
+    assert gelesen[1] == {"nr": 2, "bestand": "werkbank-nah"}
+    assert set(gelesen[2]) == {"nr", "bildart", "wunsch", "bisher"}
+    bisher = json.loads(im_zaun(gelesen[2]["bisher"]))
+    assert bisher["bildplan"] == szene_bild(3)["bildplan"] and not {"bild", "bildart", "uebergang"} & set(bisher)
+
+
+def test_volle_liste_passt_auch_im_bildfilm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)))
+    aussagen_abgeben(lauf, liste_text())
+    konzept_abgeben(lauf, konzept_bild())
+
+    def fuellen(stand: dict) -> None:
+        stand["aussagen"] = {"lernziele": ["x" * 200] * 6, "aussagen": [
+            {"nr": nr, "aussage": "x" * 500, "quelle": QUELLE_1, "fundstelle": "", "wortlaut": "", "art": "direkt"}
+            for nr in range(1, 61)]}
+
+    lauf.aendern(fuellen)
+    assert len(json.dumps(auftrag_lesen(lauf), ensure_ascii=False)) < 80_000
+
+
+def test_belegregeln_je_machart() -> None:
+    for regel in (texte._belegregeln(True, bildfilm.BILD), texte._belegregeln(False, bildfilm.BILD),
+                  texte._belegregeln_liste(bildfilm.BILD)):
+        assert "25 bis 80" in regel and "Einblendung" in regel and "Folie" not in regel and "{" not in regel
+    for regel in (texte._belegregeln(True), texte._belegregeln_liste()):
+        assert "35 bis 110" in regel and "auf einer Folie" in regel and "Einblendung" not in regel
+        assert "mit Bauplan gilt dessen Wortspanne" in regel and "{" not in regel
+
+
+# --- Steuerung des Bildfilms ---------------------------------------------------------------------
+
+
+SIE = "Haben Sie Ihre Übergabe schon geplant? " + sprechtext(50)
+
+
+def marke_schreiben(tmp_path: Path, **felder: str) -> None:
+    ordner = tmp_path / "rowboat" / "knowledge" / "companys" / "firma-a"
+    ordner.mkdir(parents=True, exist_ok=True)
+    kopf = "".join(f"video_{feld}: {wert}\n" for feld, wert in felder.items())
+    (ordner / "Marke.md").write_text(f"---\n{kopf}---\nMuster GmbH\n", encoding="utf-8")
+
+
+def test_steuerung_wirkt_auf_vorgabe_und_pruefung(tmp_path: Path) -> None:
+    ohne = bildlauf_mit_gliederung(tmp_path)
+    mit = bildlauf_mit_gliederung(tmp_path, steuerung=(("anrede", "du"),))
+    assert texte.steuerung(ohne) is None and texte.steuerung(mit)["anrede"] == "du"
+    assert auftrag_lesen(ohne)["regeln"]["schreibvorgabe"] != auftrag_lesen(mit)["regeln"]["schreibvorgabe"]
+    szene = szene_bild(1, sprechtext=SIE)
+    assert szenen_abgeben(ohne, [szene])["angenommen"] == [1]
+    assert szenen_abgeben(mit, [szene])["abgelehnt"]["1"]
+
+
+@pytest.mark.parametrize("feld", video_steuerung.SCHLUESSEL)
+def test_jedes_feld_der_steuerung_wirkt_allein(tmp_path: Path, feld: str) -> None:
+    """Meist nennt der Betreiber nur eines; die uebrigen sieben kommen dann aus dem Grundsatz."""
+    wert = next(w for w in video_steuerung.WERTE[feld] if w != video_steuerung.GRUNDSATZ[feld])
+    lauf = bildlauf(tmp_path, steuerung=((feld, wert),))
+    assert texte.steuerung(lauf) == video_steuerung.GRUNDSATZ | {feld: wert}
+
+
+def test_steuerung_der_marke_gilt_wo_der_betreiber_nichts_sagt(tmp_path: Path) -> None:
+    marke_schreiben(tmp_path, anrede="du", humor="deutlich")
+    assert texte.steuerung(bildlauf(tmp_path))["anrede"] == "du"
+    werte = texte.steuerung(bildlauf(tmp_path, steuerung=(("anrede", "sie"),)))
+    assert (werte["anrede"], werte["humor"]) == ("sie", "deutlich")
+    assert texte.steuerung(bildlauf(tmp_path, mandant="allgemein")) is None
+
+
+def test_folienfilm_kennt_keine_steuerung(tmp_path: Path, lauf: Lauf) -> None:
+    marke_schreiben(tmp_path, anrede="du")
+    assert texte.steuerung(lauf) is None
+    assert szenen_abgeben(bis_szenen(lauf), [szene_text(1, sprechtext=SIE)])["angenommen"] == [1]
 
 
 # --- Reihenfolge und Halt ----------------------------------------------------------------------

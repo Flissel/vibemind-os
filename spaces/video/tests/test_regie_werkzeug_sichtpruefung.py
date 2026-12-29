@@ -100,6 +100,20 @@ def test_schlechte_form_ist_ein_satz_und_keine_datei(tmp_path: Path, roh: bytes,
     assert list(tmp_path.iterdir()) == []
 
 
+def test_einfarbiges_geht_nur_wenn_es_erlaubt_ist(tmp_path: Path) -> None:
+    dunkel, ziel = als_bytes(Image.new("RGB", (1920, 1080), (6, 7, 8))), tmp_path / "bild.jpg"
+    assert "einfarbig" in bild_zurichten(dunkel, ziel) and not ziel.exists()
+    assert bild_zurichten(dunkel, ziel, einfarbig_erlaubt=True) is None and ziel.is_file()
+
+
+@pytest.mark.parametrize(("roh", "wort"), [
+    (b"kein Bild", "lesbar"), (als_bytes(bild(1, 1279, 720)), "1280"), (als_bytes(bild(1, 1376, 1376)), "Querformat")],
+    ids=["text", "schmal", "quadrat"])
+def test_auch_wo_einfarbiges_erlaubt_ist_gilt_die_form(tmp_path: Path, roh: bytes, wort: str) -> None:
+    assert wort in bild_zurichten(roh, tmp_path / "bild.jpg", einfarbig_erlaubt=True)
+    assert list(tmp_path.iterdir()) == []
+
+
 def gedreht(marke: int, art: int, wert: bytes) -> bytes:
     """Ein sonst gutes Bild mit Drehung in den EXIF-Daten und dahinter einer kaputten Angabe."""
     felder = struct.pack("<HHIHH", 0x0112, 3, 1, 6, 0) + struct.pack("<HHI", marke, art, 1) + wert

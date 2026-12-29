@@ -9,6 +9,7 @@ import dataclasses
 import json
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +25,10 @@ from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler
 from spaces.video.regie.werkzeuge.vorgaben import (GEAENDERT, QUELLEN_GEAENDERT, Bausteine, aussehen_des_laufs,
                                                    eigenes_konzept, eingabe, material, material_erneuern,
                                                    skill_des_laufs, vorbereiten, vorgaben)
-from spaces.video.tests.regie_skill_hilfe import bild_bestanden, freigabe_eintragen, skill_kopieren
-from spaces.video.tests.regie_werkzeug_hilfe import (AUFTRAG, QUELLE_1, QUELLE_2, QUELLEN_KOPF, QUELLTEXTE, fachlauf,
-                                                     lauf_anlegen, lauf_vorbereiten, quelle_eintragen,
-                                                     quelle_schreiben)
+from spaces.video.tests.regie_skill_hilfe import BILDSTIL, bild_bestanden, freigabe_eintragen, skill_kopieren
+from spaces.video.tests.regie_werkzeug_hilfe import (AUFTRAG, QUELLE_1, QUELLE_2, QUELLEN_KOPF, QUELLTEXTE,
+                                                     bestand_ordner, bildlauf, fachlauf, lauf_anlegen,
+                                                     lauf_vorbereiten, malen, quelle_eintragen, quelle_schreiben)
 
 FREI = "freigegeben"
 MARKE = {"akzent": "#1F6FEB", "schrift_anzeige": "manrope", "schrift_text": "manrope", "logo": "", "grund_art": "hell"}
@@ -935,6 +936,288 @@ def test_aussagenliste_ohne_fruehere_vorgaben_haelt(tmp_path: Path, monkeypatch:
     with pytest.raises(LaufFehler) as fehler:
         lauf_vorbereiten(lauf)
     assert str(fehler.value) == QUELLEN_GEAENDERT
+
+
+# --- Bildfilm --------------------------------------------------------------------------------
+
+
+def _liste_aendern(ordner: Path, aendern: Callable[[list[dict]], object]) -> None:
+    datei = ordner / "bestand.json"
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    aendern(daten["bilder"])
+    datei.write_text(json.dumps(daten), encoding="utf-8")
+
+
+def test_bildfilm_kennt_keine_figur(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Er zeigt keine: Eine andere oder nicht mehr freigegebene Figur der Marke haelt ihn nicht und steht nirgends."""
+    lauf = bildlauf(tmp_path, monkeypatch)
+    setup = SETUP | {"ohne_figur": False, "figur": FIGUR}
+    vorbereiten(lauf, Attrappe(setup=setup).bausteine())
+    assert vorgaben(lauf)["figur"] is None
+    gliederung_annehmen(lauf)
+    eigene = setup | {"figur": FIGUR | {"quelle": "ablage", "fassung": "0123456789abcdef"}}
+    for anders in (eigene, SETUP | {"hinweise": ["figur_nicht_mehr_erlaubt"]}):
+        vorbereiten(lauf, Attrappe(setup=anders).bausteine())
+        assert vorgaben(lauf)["figur"] is None and not any("Figur" in satz for satz in vorgaben(lauf)["hinweise"])
+
+
+def test_bildfilm_haelt_seinen_bestand_fest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folien = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch))
+    lauf = bildlauf(tmp_path, monkeypatch)
+    daten = vorgaben(lauf)
+    assert set(daten) == set(vorgaben(folien)) | {"bestand"} and "bestand" not in vorgaben(folien)
+    assert [bild["name"] for bild in daten["bestand"]] == ["werkbank-weit", "werkbank-nah", "regal"]
+    assert all(set(bild) == {"name", "zeigt", "quelle", "pruefsumme"} for bild in daten["bestand"])
+    assert Path(daten["bestand"][2]["quelle"]) == tmp_path / "bestand" / "regal.jpg"
+    assert daten["bauplan"] is None and daten["aussehen"] is None
+
+    vorher = _dateien(lauf)
+    lauf_vorbereiten(lauf)                              # nichts geaendert: der Lauf geht weiter
+    gliederung_annehmen(lauf)
+    lauf_vorbereiten(lauf)
+    assert _dateien(lauf) == vorher
+
+
+@pytest.mark.parametrize("bild_fuer", [("firma-a",), OHNE_BILD])
+def test_im_bildfilm_wirkt_kein_bauplan_und_nichts_wird_gerendert(tmp_path: Path, ablage: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch,
+                                                                  bild_fuer: tuple[str, ...]) -> None:
+    """Bauplan und Bildpruefung eines Skills gelten seinen Folien; im Folienfilm wirkt beides."""
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, bild_fuer=bild_fuer, marke=MARKE)
+    attrappe = Attrappe(ablage, setup=SETUP | {"skills": {"erklaervideo": "erklaer-a"}})
+    lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)))
+    vorbereiten(lauf, attrappe.bausteine())
+    assert attrappe.proben() == []
+    assert vorgaben(lauf)["bauplan"] is None and vorgaben(lauf)["aussehen"] is None
+
+    folien = lauf_anlegen(tmp_path, monkeypatch)
+    vorbereiten(folien, attrappe.bausteine())
+    assert vorgaben(folien)["bauplan"]["skill"] == vorgaben(folien)["aussehen"]["name"] == "erklaer-a"
+
+
+def _bildfilm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **felder: Any) -> Lauf:
+    return lauf_anlegen(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)), **felder)
+
+
+NUR_ANLEITUNG = "Bildfilm: Vom Skill gelten Anleitung und Stilvorlage, sein Bauplan für Folien nicht."
+AUSWEG = (" Ein Bildfilm lässt sie nicht selbst laufen. Leg mit diesem Skill einen Folienfilm dieser Marke an und "
+          "starte ihn, am billigsten mit --trocken. Danach geht der Bildfilm.")
+SPERRE = "Skill erklaer-a: Bildprüfung fehlt für Marke firma-a." + AUSWEG
+
+
+def test_bildfilm_nimmt_anleitung_und_stilvorlage_des_skills(tmp_path: Path, ablage: Path,
+                                                             monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, marke=MARKE, bildstil=BILDSTIL)
+    lauf, attrappe = _bildfilm(tmp_path, monkeypatch, skill="erklaer-a"), Attrappe(ablage)
+    vorbereiten(lauf, attrappe.bausteine())
+    daten = vorgaben(lauf)
+    assert daten["skill"]["name"] == "erklaer-a" and daten["bildstil"] == BILDSTIL
+    assert daten["bauplan"] is None and daten["aussehen"] is None and daten["probe"] is False
+    assert attrappe.proben() == [] and daten["hinweise"] == [NUR_ANLEITUNG]
+    skill = skill_des_laufs(lauf)
+    assert skill is not None and "# Muster" in skill.anleitung
+
+    vorher = _dateien(lauf)
+    gliederung_annehmen(lauf)
+    vorbereiten(lauf, attrappe.bausteine())             # nichts geaendert: der Lauf geht weiter
+    assert _dateien(lauf) == vorher
+
+
+@pytest.mark.parametrize(("felder", "zuordnung"), [
+    ({"skill": "erklaer-a"}, {}), ({"art": "art-a"}, {}),
+    ({}, {"muster": [{"muster": "*", "skill": "erklaer-a", "mandanten": ["firma-a"]}], "standard": {}})])
+@pytest.mark.parametrize("bild_fuer", [("firma-a",), OHNE_BILD])
+def test_genannter_skill_ohne_stilvorlage_haelt_den_bildfilm(tmp_path: Path, ablage: Path,
+                                                             monkeypatch: pytest.MonkeyPatch, felder: dict,
+                                                             zuordnung: dict, bild_fuer: tuple[str, ...]) -> None:
+    """Auch ohne Bildpruefung: Sonst holte der Betreiber sie nach und erfuehre erst dann, dass die Vorlage fehlt."""
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, art="art-a", bild_fuer=bild_fuer, marke=MARKE)
+    if zuordnung:
+        zuordnung_ablegen(ablage, **zuordnung)
+    lauf, attrappe = _bildfilm(tmp_path, monkeypatch, **felder), Attrappe(ablage)
+    with pytest.raises(LaufFehler) as fehler:
+        vorbereiten(lauf, attrappe.bausteine())
+    assert str(fehler.value) == "Der Skill erklaer-a hat keine Stilvorlage für den Bildfilm."
+    assert attrappe.proben() == [] and not (lauf.ordner / "vorgaben.json").exists()
+
+
+def test_standard_ohne_stilvorlage_gilt_im_bildfilm_nicht(tmp_path: Path, ablage: Path,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    """Den Standard hat fuer diesen Film niemand gewaehlt: Er faellt weg wie einer, der nicht nutzbar ist."""
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", marke=MARKE)
+    lauf = _bildfilm(tmp_path, monkeypatch, auch_entwurf=True)
+    vorbereiten(lauf, Attrappe(ablage, setup=SETUP | {"skills": {"erklaervideo": "erklaer-a"}}).bausteine())
+    daten = vorgaben(lauf)
+    assert daten["skill"] is None and "bildstil" not in daten and daten["probe"] is False
+    assert daten["hinweise"] == ["Ohne Video-Skill: Standard-Skill erklaer-a nicht nutzbar: Der Skill erklaer-a hat "
+                                 "keine Stilvorlage für den Bildfilm."]
+
+
+def test_standard_mit_stilvorlage_gilt_im_bildfilm(tmp_path: Path, ablage: Path,
+                                                   monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, marke=MARKE, bildstil=BILDSTIL)
+    lauf = _bildfilm(tmp_path, monkeypatch)
+    vorbereiten(lauf, Attrappe(ablage, setup=SETUP | {"skills": {"erklaervideo": "erklaer-a"}}).bausteine())
+    assert vorgaben(lauf)["skill"]["stufe"] == 5 and vorgaben(lauf)["bildstil"] == BILDSTIL
+
+
+@pytest.mark.parametrize(("felder", "anfang"), [
+    ({"skill": "erklaer-a"}, "Der Auftrag nennt Skill erklaer-a, er ist nicht nutzbar: "),
+    ({"art": "art-a"}, "Skill erklaer-a der Marke firma-a passt zur Art art-a, ist für diese Marke gesperrt: ")])
+def test_sperre_der_bildpruefung_bleibt_im_bildfilm(tmp_path: Path, ablage: Path, monkeypatch: pytest.MonkeyPatch,
+                                                    felder: dict, anfang: str) -> None:
+    """Der Weg aus dem Satz traegt: Der Folienfilm laesst sie laufen, danach geht der Bildfilm."""
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, art="art-a", bild_fuer=OHNE_BILD,
+                   bildstil=BILDSTIL)
+    lauf, attrappe = _bildfilm(tmp_path, monkeypatch, **felder), Attrappe(ablage)
+    with pytest.raises(LaufFehler) as fehler:
+        vorbereiten(lauf, attrappe.bausteine())
+    assert str(fehler.value) == anfang + SPERRE and attrappe.proben() == []
+
+    vorbereiten(lauf_anlegen(tmp_path, monkeypatch, skill="erklaer-a"), attrappe.bausteine())
+    assert _geprobt(attrappe) == ["erklaer-a"]
+    vorbereiten(lauf, attrappe.bausteine())
+    assert vorgaben(lauf)["bildstil"] == BILDSTIL
+
+
+def _satz_der_sperre(tmp_path: Path, ablage: Path, monkeypatch: pytest.MonkeyPatch, **felder: Any) -> str:
+    """Der Satz, mit dem ein Bildfilm mit dem genannten Skill ``erklaer-a`` haelt, ohne den Anfang von
+    ``zuordnen``."""
+    attrappe = Attrappe(ablage)
+    with pytest.raises(LaufFehler) as fehler:
+        vorbereiten(_bildfilm(tmp_path, monkeypatch, skill="erklaer-a", **felder), attrappe.bausteine())
+    anfang = "Der Auftrag nennt Skill erklaer-a, er ist nicht nutzbar: "
+    assert str(fehler.value).startswith(anfang) and attrappe.proben() == []
+    return str(fehler.value).removeprefix(anfang)
+
+
+def _durchgefallen(ablage: Path) -> None:
+    datei = ablage / "bildpruefung" / "erklaer-a" / "firma-a" / "ergebnis.json"
+    daten = json.loads(datei.read_text(encoding="utf-8"))
+    daten |= {"bestanden": False, "fehler": ["Probe-Folie zahl-v1: Text läuft über."]}
+    datei.write_text(json.dumps(daten), encoding="utf-8")
+
+
+def test_durchgefallene_bildpruefung_schickt_nicht_im_kreis(tmp_path: Path, ablage: Path,
+                                                            monkeypatch: pytest.MonkeyPatch) -> None:
+    """Der Folienfilm scheiterte am selben Befund, jedes Mal nach bis zu 145 Renders."""
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, marke=MARKE, bildstil=BILDSTIL)
+    _durchgefallen(ablage)
+    assert _satz_der_sperre(tmp_path, ablage, monkeypatch) == (
+        "Skill erklaer-a: Bildprüfung für Marke firma-a nicht bestanden: Probe-Folie zahl-v1: Text läuft über. "
+        "Ändere den Skill oder nenn einen anderen.")
+
+
+def test_veraltete_bildpruefung_nennt_den_ausweg_auch_nach_einem_durchfall(tmp_path: Path, ablage: Path,
+                                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    """Der alte Befund sagt ueber den geaenderten Skill oder andere Werte der Marke nichts mehr."""
+    ordner = skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, bildstil=BILDSTIL,
+                            marke=MARKE | {"akzent": "#0B7A4B"})
+    _durchgefallen(ablage)
+    veraltet = "Skill erklaer-a: Bildprüfung für Marke firma-a ist veraltet "
+    assert _satz_der_sperre(tmp_path, ablage, monkeypatch) == (
+        veraltet + "(die Werte der Marke wurden seither geändert)." + AUSWEG)
+
+    bild_bestanden(ordner, mandanten=("firma-a",), marke=MARKE)
+    _durchgefallen(ablage)
+    datei = ordner / "SKILL.md"
+    datei.write_text(datei.read_text(encoding="utf-8") + "\nKurze Sätze.\n", encoding="utf-8", newline="\n")
+    bild_bestanden(ordner, mandanten=("allgemein",))    # die Freigabe verlangt eine Marke mit gueltigem Ergebnis
+    freigabe_eintragen(ablage, "erklaer-a", "firma-a")
+    assert _satz_der_sperre(tmp_path, ablage, monkeypatch) == (
+        veraltet + "(der Skill wurde seit der Probe geändert)." + AUSWEG)
+
+
+def test_ausweg_nennt_beim_entwurf_den_schalter(tmp_path: Path, ablage: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ohne ihn hielte auch der Folienfilm, an der fehlenden Freigabe."""
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", bild_fuer=OHNE_BILD, bildstil=BILDSTIL)
+    assert _satz_der_sperre(tmp_path, ablage, monkeypatch, auch_entwurf=True) == SPERRE.replace(
+        "mit diesem Skill", "mit diesem Skill und --auch-entwurf")
+
+
+def test_anderes_hindernis_behaelt_im_bildfilm_seinen_satz(tmp_path: Path, ablage: Path,
+                                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-b", stand=FREI, bildstil=BILDSTIL)
+    with pytest.raises(LaufFehler) as fehler:
+        vorbereiten(_bildfilm(tmp_path, monkeypatch, skill="erklaer-a"), Attrappe(ablage).bausteine())
+    assert str(fehler.value) == ("Der Auftrag nennt Skill erklaer-a, er ist nicht nutzbar: Skill erklaer-a gehört "
+                                 "einem anderen Mandanten.")
+
+
+def test_folienfilm_merkt_von_der_stilvorlage_nichts(tmp_path: Path, ablage: Path,
+                                                     monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bis auf die Pruefsumme des Skills, die sich mit seinem Inhalt aendert, bleibt jedes Byte."""
+    abgelegt = []
+    for vorlage in (None, BILDSTIL):
+        skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand=FREI, marke=MARKE, bildstil=vorlage)
+        lauf = lauf_anlegen(tmp_path, monkeypatch, skill="erklaer-a")
+        vorbereiten(lauf, Attrappe(ablage).bausteine())
+        summe = skill_laden(ablage / "skills" / "erklaer-a").pruefsumme
+        abgelegt.append((summe, (lauf.ordner / "vorgaben.json").read_text(encoding="utf-8").replace(summe, "SUMME")))
+    (ohne, vorgaben_ohne), (mit, vorgaben_mit) = abgelegt
+    assert ohne != mit and vorgaben_ohne == vorgaben_mit and "bildstil" not in vorgaben_mit
+
+
+def test_untauglicher_bestand_haelt_vor_allem_anderen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ordner = bestand_ordner(tmp_path)
+    malen(ordner / "regal.jpg", 800, 450)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", bestand=str(ordner))
+    attrappe = Attrappe()
+    with pytest.raises(LaufFehler, match="^Bild regal: "):
+        vorbereiten(lauf, attrappe.bausteine())
+    assert attrappe.aufrufe == []
+    assert not (lauf.ordner / "vorgaben.json").exists() and not (lauf.ordner / "material.json").exists()
+
+
+def _anderes_bild(ordner: Path) -> None:
+    malen(ordner / "regal.jpg", 1920, 1080, farbe=(9, 9, 9))
+
+
+def _anderes_zeigt(ordner: Path) -> None:
+    _liste_aendern(ordner, lambda bilder: bilder[2].update(zeigt="Ein leeres Regal."))
+
+
+def _bild_dazu(ordner: Path) -> None:
+    _liste_aendern(ordner, lambda bilder: bilder.append(bilder[0] | {"name": "fenster"}))
+
+
+def _bild_weg(ordner: Path) -> None:
+    _liste_aendern(ordner, lambda bilder: bilder.pop())
+
+
+@pytest.mark.parametrize("begonnen", [False, True])
+@pytest.mark.parametrize(("aendern", "name"), [(_anderes_bild, "regal"), (_anderes_zeigt, "regal"),
+                                               (_bild_dazu, "fenster"), (_bild_weg, "regal")])
+def test_geaenderter_bestand_haelt_und_nennt_das_bild(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                      aendern: Callable[[Path], None], name: str,
+                                                      begonnen: bool) -> None:
+    """Von der ersten Vorbereitung an, nicht erst ab der Gliederung."""
+    lauf = bildlauf(tmp_path, monkeypatch)
+    if begonnen:
+        gliederung_annehmen(lauf)
+    vorher = _dateien(lauf)
+    aendern(tmp_path / "bestand")
+    for _ in range(2):                                  # der zweite Start haelt genauso
+        with pytest.raises(LaufFehler) as fehler:
+            lauf_vorbereiten(lauf)
+        assert str(fehler.value) == (f"Der Bestand hat sich seit Beginn des Laufs geändert, betroffen: {name}. Bitte "
+                                     "den alten Bestand wiederherstellen oder einen neuen Lauf anlegen.")
+    assert _dateien(lauf) == vorher
+    bestand_ordner(tmp_path)                            # wiederhergestellt geht es weiter
+    lauf_vorbereiten(lauf)
+    assert _dateien(lauf) == vorher
+
+
+@pytest.mark.parametrize("begonnen", [False, True])
+def test_andere_reihenfolge_im_bestand_haelt_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   begonnen: bool) -> None:
+    lauf = bildlauf(tmp_path, monkeypatch)
+    if begonnen:
+        gliederung_annehmen(lauf)
+    vorher = vorgaben(lauf)["bestand"]
+    _liste_aendern(tmp_path / "bestand", lambda bilder: bilder.reverse())
+    lauf_vorbereiten(lauf)
+    assert sorted(vorgaben(lauf)["bestand"], key=str) == sorted(vorher, key=str)
 
 
 # --- Bildpruefung im eigenen Prozess ---------------------------------------------------------

@@ -29,8 +29,9 @@ from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, auftrag_lesen,
                                                 szenen_abgeben)
 from spaces.video.regie.werkzeuge.vorgaben import VORGABEN_DATEI, Bausteine, vorgaben
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, QUELLE_1, BauteileAttrappe, befund_text, belege_aus_liste,
-                                                     bis_pruefung, einschub, fachlauf, konzept_text, lauf_anlegen,
-                                                     lauf_vorbereiten, liste_text, szene_text, umgebung_leeren)
+                                                     bestand_ordner, bis_pruefung, einschub, fachlauf, konzept_bild,
+                                                     konzept_text, lauf_anlegen, lauf_vorbereiten, liste_text,
+                                                     szene_bild, szene_text, umgebung_leeren)
 
 OHNE_AUSSAGE = "Diese Szene soll keine Sachaussage enthalten. Bitte prüfen."
 
@@ -498,3 +499,62 @@ def test_ablauf_ohne_kennzeichen_ohne_blatt(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(quellenblatt, "_text", lambda *_: pytest.fail("Dieser Lauf hat kein Quellenblatt."))
     assert los(lauf, teile, melden=saetze_.append) == FERTIG
     assert not lauf.pfad(QUELLENBLATT).exists() and not any("Quellenblatt" in satz for satz in saetze_)
+
+
+# --- Bildfilm ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def bildfilm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lauf:
+    """Alle Szenen eines Bildfilms mit Fachquellen, darin jede Art von Einblendung."""
+    lauf = fachlauf(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)))
+    aussagen_abgeben(lauf, liste_text())
+    konzept_abgeben(lauf, konzept_bild())
+    einblendungen = {1: {"art": "titel", "titel": "Die Übergabe", "unterzeile": "kurz und klar"},
+                     2: {"art": "wortreihe", "ab_satz": 0, "woerter": ["Schreiben", "Lesen"]},
+                     3: {"art": "tafel", "ab_satz": 1, "ueberschrift": "Ablauf", "punkte": ["Fragen", "Antworten"]}}
+    szenen = [szene_bild(nr, einblendung=einblendungen.get(nr)) for nr in range(1, 7)]
+    for ab in range(0, len(szenen), SZENEN_JE_ABGABE):
+        assert szenen_abgeben(lauf, szenen[ab:ab + SZENEN_JE_ABGABE])["abgelehnt"] == {}
+    return lauf
+
+
+def szene_im_blatt(lauf: Lauf, nr: int) -> str:
+    schreiben(lauf)
+    return lauf.pfad(QUELLENBLATT).read_text(encoding="utf-8").split(f"## Szene {nr}\n")[1].split("\n## ")[0]
+
+
+@pytest.mark.parametrize(("nr", "texte", "bild"), [
+    (1, ["Die Übergabe", "kurz und klar"], "werkbank-weit"), (2, ["Schreiben", "Lesen"], "werkbank-nah"),
+    (3, ["Ablauf", "Fragen", "Antworten"], "regal"), (4, [], "werkbank-weit")])
+def test_bildfilm_nennt_einblendung_und_bild(bildfilm: Lauf, nr: int, texte: list[str], bild: str) -> None:
+    szene = szene_im_blatt(bildfilm, nr)
+    assert [zeile for zeile in szene.split("\n") if zeile.startswith("| Einblendung ")] == [
+        f"| Einblendung | {text} |  |" for text in texte]
+    assert (f"| Bild aus dem Bestand | {bild}: Ansicht {bild} in einer hellen Werkstatt. "
+            "(vom Betreiber gestellt, bitte fachlich ansehen) |  |\n") in szene
+    assert "| Schild |" not in szene and "| Folie |" not in szene       # beides gibt es in diesem Film nicht
+
+
+def test_bildfilm_nennt_den_titel_der_veroeffentlichung(bildfilm: Lauf) -> None:
+    """Den Titel der Gliederung zeigt nur eine Folie. Im Bildfilm wird er erst die Ueberschrift der Veroeffentlichung;
+    was als Titel im Bild steht, ist eine Einblendung."""
+    bildfilm.aendern(lambda stand: stand["gliederung"].update(titel="Die <b>Übergabe</b> | kurz"))
+    schreiben(bildfilm)
+    kopf = bildfilm.pfad(QUELLENBLATT).read_text(encoding="utf-8").split("\n## ")[0]
+    assert ("| Titel der Veröffentlichung (nicht im Bild) | Die &lt;b&gt;Übergabe&lt;/b&gt; &#124; kurz |  |") in kopf
+    assert "Titel im Video" not in kopf
+    assert f"| Lauf | {bildfilm.kennung} | – |" in kopf
+
+
+def test_beschreibung_und_einblendung_bauen_das_blatt_nicht_um(bildfilm: Lauf) -> None:
+    daten = bildfilm.lesen_json(VORGABEN_DATEI)
+    for bild in daten["bestand"]:
+        bild["zeigt"] = "ein <b>Regal</b> | [mehr](https://firma-a.example)"
+    bildfilm.schreiben_json(VORGABEN_DATEI, daten)
+    bildfilm.aendern(lambda stand: stand["szenen"][1]["text"]["bildplan"]["einblendung"].update(
+        woerter=["a | b", "<i>c</i>"]))
+    szene = szene_im_blatt(bildfilm, 2)
+    assert "<b>" not in szene and "<i>" not in szene and r"\[mehr\](https\://" in szene
+    zeilen = [zeile for zeile in szene.split("\n") if zeile.startswith(("| Einblendung ", "| Bild aus dem Bestand "))]
+    assert len(zeilen) == 3 and all(zeile.count("|") == 4 for zeile in zeilen)

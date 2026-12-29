@@ -21,11 +21,12 @@ from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.stilblatt import stilblatt_pruefen
 from spaces.video.regie.werkzeuge import bauen
 from spaces.video.regie.werkzeuge import person as person_modul
-from spaces.video.regie.werkzeuge.bauen import Angehalten, alle_bauen, szene_bauen, video_zusammenfuegen
+from spaces.video.regie.werkzeuge.bauen import (Angehalten, alle_bauen, bestand_holen, szene_bauen, ton_vorab,
+                                                video_zusammenfuegen)
 from spaces.video.regie.werkzeuge.lauf import ZUSAMMENFUEGEN, Lauf, LaufFehler
 from spaces.video.regie.werkzeuge.person import PERSON_DATEI, Personen
 from spaces.video.regie.werkzeuge.vorgaben import EIGENE_FIGUR, vorgaben
-from spaces.video.tests.regie_werkzeug_hilfe import (MANDANT, BauteileAttrappe, PersonenAttrappe, bis_bauen,
+from spaces.video.tests.regie_werkzeug_hilfe import (MANDANT, BauteileAttrappe, PersonenAttrappe, bildlauf, bis_bauen,
                                                      lauf_anlegen, lauf_vorbereiten, umgebung_leeren)
 
 ADRESSE = "http://127.0.0.1:59991"
@@ -401,3 +402,22 @@ def test_hinweis_steht_im_fertigen_video(lauf: Lauf, teile: BauteileAttrappe, an
     alle_bauen(lauf, teile.bauteile())
     monkeypatch.setattr(Lauf, "schritt", lambda _: ZUSAMMENFUEGEN)
     assert video_zusammenfuegen(lauf, teile.bauteile())["hinweise"] == [werkbank_arbeiter.SATZ_LIPPEN_AUSGEFALLEN]
+
+
+# --- Bildfilm ------------------------------------------------------------------------------------
+
+
+def test_bildfilm_fragt_nie_nach_der_person(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe,
+                                            an: None) -> None:
+    """Er zeigt sie nicht: Weder ihre fehlende Freigabe noch die stehende Lippen-Laufzeit haelt ihn."""
+    film = bildlauf(tmp_path, monkeypatch, stimme="setup")
+    film.schreiben_json("vorgaben.json", vorgaben(film) | {"hinweise": [EIGENE_FIGUR]})
+    bis_bauen(film, szenen=6)
+    teile.personen.felder, teile.personen.laeuft = {"grund": lippen.PERSON_NICHT_BEREIT}, False
+    ton_vorab(film, teile.bauteile())
+    bestand_holen(film, teile.bauteile())
+    alle_bauen(film, teile.bauteile())
+    film.aendern(lambda stand: stand["befunde"].append({"konzept": "getroffen"}))
+    video_zusammenfuegen(film, teile.bauteile())
+    assert film.schritt() == "fertig" and len(teile.von("sprechen")) == 6
+    assert teile.personen.aufrufe == [] and not (film.ordner / PERSON_DATEI).exists()

@@ -729,6 +729,54 @@
         }
       }
     },
+    "bildstil": {
+      "description": "Freiwillig: Stilvorlage für Filme aus Bildern statt Folien. Im Zweifel weglassen.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "bild_rahmen",
+        "clip_rahmen",
+        "verbote",
+        "dunkel"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{2,39}$"
+        },
+        "bild_rahmen": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 600
+        },
+        "clip_rahmen": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 400
+        },
+        "verbote": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "maxLength": 80
+          }
+        },
+        "dunkel": {
+          "type": "boolean"
+        },
+        "clip_nutzen_s": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 15
+        },
+        "vorlage_pruefsumme": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
     "nicht_uebertragbar": {
       "type": "array",
       "maxItems": 20,

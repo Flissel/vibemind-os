@@ -37,15 +37,15 @@ from spaces.video.regie.probe.hermes_heim import zugang_pruefen
 from spaces.video.regie.probe.lauf import Abrufen, Starten, _budget_laden
 from spaces.video.regie.skills.ablage import ABLAGE_VAR, ablage
 from spaces.video.regie.skills.freigabe import anzeige
-from spaces.video.regie.skills.grenzen import SZENEN_MAX, SZENEN_MIN
 
 from . import bericht, medien, quellenblatt, sichtpruefung, trocken, vertonen, werkbuch
-from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, medien_holen,
-                    video_zusammenfuegen, warten, werkbank_frei)
+from .bauen import (SATZ_BELEGT, SPEICHER_MIN, WARTEN_S, WARTEN_TAKT_S, Angehalten, alle_bauen, bestand_holen,
+                    medien_holen, ton_vorab, video_zusammenfuegen, warten, werkbank_frei)
 from .bauteile import Bauteile
+from .bildfilm import grenzen
 from .lauf import (ARBEIT_VAR, AUSSAGEN, BAUEN, BILDWEGE, CREDITS_MAX, DECKEL_AUSSAGEN, FERTIG, GLIEDERUNG,
-                   HALT_KONZEPT, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN, Auftragsdaten, Lauf, LaufFehler, arbeit_wurzel,
-                   deckel, sperre)
+                   HALT_KONZEPT, MACHARTEN, PRUEFUNG, STIMMEN, ZUSAMMENFUEGEN, Auftragsdaten, Lauf, LaufFehler,
+                   arbeit_wurzel, deckel, sperre)
 from .sitzung import SATZ_LAEUFT_NOCH, HermesSitzung, Sitzung, laufende, verbrauch
 from .texte import KONZEPT_SEITE, _seite_lesen, gliederung_ableiten, konzept_freigeben
 from .vorgaben import Bausteine, material_erneuern, vorbereiten, vorgaben
@@ -120,7 +120,11 @@ def fahren(lauf: Lauf, sitzung: SitzungStarten, bausteine: Bausteine, bauteile: 
         if schritt == BAUEN:
             quellenblatt.schreiben(lauf)        # lesbar, bevor etwas bestellt oder gerendert ist
             with contextlib.suppress(Angehalten):
-                medien_holen(lauf, bauteile, mit_kosten=mit_kosten and not trockenlauf)
+                if lauf.daten.machart == "bild":        # erst der Ton: Nach ihm richtet sich, wie lang ein Bild steht
+                    ton_vorab(lauf, bauteile)
+                    bestand_holen(lauf, bauteile)
+                else:
+                    medien_holen(lauf, bauteile, mit_kosten=mit_kosten and not trockenlauf)
                 alle_bauen(lauf, bauteile)
         elif schritt == ZUSAMMENFUEGEN:
             with contextlib.suppress(Angehalten):       # der Halt steht im Stand
@@ -174,7 +178,8 @@ def _probe_im_bauplatz(lauf: Lauf, probe: Callable[..., str | None], t: Bauteile
 
 def _szenenzahl(lauf: Lauf, stand: dict[str, Any]) -> int:
     bauplan = vorgaben(lauf)["bauplan"]
-    return len(stand["szenen"]) or (SZENEN_MAX if bauplan is None else len(bauplan["szenen"]))
+    hoechstens = grenzen(lauf.daten.machart).szenen[1]
+    return len(stand["szenen"]) or (hoechstens if bauplan is None else len(bauplan["szenen"]))
 
 
 def _konto(lauf: Lauf, rolle: str) -> str:
@@ -282,6 +287,13 @@ def _weiter(lauf: Lauf, plus: int | None = None) -> None:
 # --- Befehle -------------------------------------------------------------------------------------------------------
 
 
+def _steuerung_lesen(angabe: str) -> tuple[str, str]:
+    feld, gleich, wert = angabe.partition("=")
+    if not gleich:
+        raise LaufFehler("--steuerung braucht die Form feld=wert.")
+    return feld.strip(), wert.strip()
+
+
 def _neu(args: argparse.Namespace, melden: Melden) -> int:
     felder = {feld.name: getattr(args, feld.name) for feld in dataclasses.fields(Auftragsdaten)}
     if felder["konzept_pfad"]:
@@ -290,10 +302,18 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
         felder["konzept_pfad"] = os.path.abspath(felder["konzept_pfad"])
         if not os.path.isfile(felder["konzept_pfad"]):
             raise LaufFehler("Die Konzeptdatei gibt es nicht.")
+    if felder["machart"] == "bild":
+        felder["mischung"] = False          # die Vorgabe des Schalters gilt dem Folienfilm
+        if felder["bestand"] is not None:
+            if not os.path.isdir(felder["bestand"]):
+                raise LaufFehler("Den Ordner des Bestands gibt es nicht.")
+            felder["bestand"] = os.path.abspath(felder["bestand"])
+    felder["steuerung"] = tuple(_steuerung_lesen(angabe) for angabe in felder["steuerung"])
     lauf = Lauf.anlegen(Auftragsdaten(**felder))
+    szenen_min, szenen_max = grenzen(lauf.daten.machart).szenen
     melden(f"Angelegt: {lauf.kennung}")
     melden(f"Ordner: {lauf.ordner}")
-    melden(f"Kosten: höchstens {deckel('regie', SZENEN_MAX)} Aufrufe der Regie und {deckel('pruefer', SZENEN_MAX)} des "
+    melden(f"Kosten: höchstens {deckel('regie', szenen_max)} Aufrufe der Regie und {deckel('pruefer', szenen_max)} des "
            "Prüfers.")
     if lauf.daten.fachquellen:
         melden(f"Dazu höchstens {DECKEL_AUSSAGEN} Aufrufe für die Aussagenliste.")
@@ -302,7 +322,8 @@ def _neu(args: argparse.Namespace, melden: Melden) -> int:
                + ("Der Lauf geht dann nur mit --mit-kosten." if lauf.daten.credits
                   else "Es wird nichts Bezahltes bestellt."))
     if lauf.daten.stimme == "setup":
-        melden(f"Mit Stimme: {SZENEN_MIN} bis {SZENEN_MAX} Szenen werden gesprochen, nachgebesserte noch einmal. Über "
+        nochmal = "nur mit neuem Text noch einmal" if lauf.daten.machart == "bild" else "noch einmal"
+        melden(f"Mit Stimme: {szenen_min} bis {szenen_max} Szenen werden gesprochen, nachgebesserte {nochmal}. Über "
                f"ElevenLabs kostet das. Die Tagesgrenze liegt bei {video_stimme.tagesgrenze()} Szenen.")
     schalter = " --mit-kosten" if lauf.daten.credits or lauf.daten.stimme == "setup" else ""
     melden(f"Es läuft noch nichts. Weiter mit: starten {lauf.kennung}{schalter}")
@@ -607,6 +628,11 @@ def _parser() -> argparse.ArgumentParser:
     for name in ("skill", "art", "foliensatz"):
         neu.add_argument(f"--{name}")
     neu.add_argument("--auch-entwurf", action="store_true", help="auch nicht freigegebene Skills; ergibt eine Probe")
+    neu.add_argument("--machart", choices=MACHARTEN, default="folien",
+                     help="folien oder bild, ein Film aus eigenen Bildern mit Einblendungen")
+    neu.add_argument("--bestand", metavar="ORDNER", help="Ordner mit den Bildern eines Bildfilms")
+    neu.add_argument("--steuerung", action="append", default=[], metavar="FELD=WERT",
+                     help="Ton oder Aufbau eines Bildfilms anders als bei der Marke, mehrfach erlaubt")
     neu.add_argument("--stimme", choices=STIMMEN, default="stumm")
     neu.add_argument("--bildweg", choices=BILDWEGE, default="kein")
     neu.add_argument("--halt-nach-konzept", action="store_true")

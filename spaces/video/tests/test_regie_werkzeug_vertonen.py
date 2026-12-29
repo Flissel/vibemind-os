@@ -21,10 +21,10 @@ from spaces.video.regie.werkzeuge.lauf import FERTIG, Lauf
 from spaces.video.regie.werkzeuge.sitzung import Sitzung
 from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, aussagen_abgeben, konzept_abgeben, szenen_abgeben
 from spaces.video.regie.werkzeuge.vorgaben import QUELLEN_GEAENDERT, Bausteine, vorgaben
-from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, QUELLE_2, QUELLTEXTE, BauteileAttrappe, befund_text,
-                                                     belege_aus_liste, fachlauf, konzept_text, lauf_anlegen, liste_text,
-                                                     mit_mischung, quelle_eintragen, quelle_schreiben, szene_text,
-                                                     umgebung_leeren)
+from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, QUELLE_2, QUELLTEXTE, BauteileAttrappe, Rollen,
+                                                     befund_text, belege_aus_liste, bestand_ordner, fachlauf,
+                                                     konzept_text, lauf_anlegen, liste_text, mit_mischung,
+                                                     quelle_eintragen, quelle_schreiben, szene_text, umgebung_leeren)
 
 
 @pytest.fixture(autouse=True)
@@ -458,3 +458,38 @@ def test_ohne_kennzeichen_keine_liste_und_kein_blatt(stumm: Lauf, teile: Bauteil
     assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
     assert "aussagen" not in neu.stand() and "fachquellen" not in vorgaben(neu)
     assert not (neu.ordner / "quellenblatt.md").exists()
+
+
+# --- Bildfilm ------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def stummer_bildfilm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> Lauf:
+    """Ein fertiger stummer Bildfilm mit Fachquellen und Steuerung; die Zaehlung der Bauteile beginnt danach neu."""
+    lauf = fachlauf(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)),
+                    steuerung=(("ton", "nuechtern"),))
+    assert fahren(lauf, Rollen([{2: "Bitte klarer."}]), bausteine(), teile.bauteile()) == FERTIG, lauf.stand()["halt"]
+    teile.aufrufe.clear()
+    return lauf
+
+
+def test_vertonter_bildfilm_nimmt_bilder_und_bildplan_mit(stummer_bildfilm: Lauf, teile: BauteileAttrappe,
+                                                          capsys: pytest.CaptureFixture[str]) -> None:
+    vorher, alt = dateien(stummer_bildfilm), stummer_bildfilm.stand()
+    neu = vertont(teile, stummer_bildfilm)
+    assert (neu.daten.machart, neu.daten.bestand, neu.daten.steuerung) == (
+        "bild", stummer_bildfilm.daten.bestand, stummer_bildfilm.daten.steuerung)
+    assert vorgaben(neu)["bestand"] == vorgaben(stummer_bildfilm)["bestand"]
+    assert medien.bestellungen(neu) == medien.bestellungen(stummer_bildfilm) != []
+    assert teile.aufrufe == []
+
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0, capsys.readouterr().out
+    stand = neu.stand()
+    assert [s["text"]["bildplan"] for s in stand["szenen"]] == [s["text"]["bildplan"] for s in alt["szenen"]]
+    assert [aufruf[0] for aufruf in teile.von("sprechen")] == [s["text"]["sprechtext"] for s in alt["szenen"]]
+    assert len(teile.von("bildszene")) == 6 and teile.von("rendern") == [] and teile.quellen.aufrufe == []
+    assert len(teile.von("karte")) == len(teile.von("abschliessen")) == 1
+    assert stand["video"]["karte_s"] == 5.0 and stand["video"]["aufdruck"] == alt["video"]["aufdruck"]
+    text = (neu.ordner / "bericht.md").read_text(encoding="utf-8")
+    assert "- Machart: Bildfilm. 3 Bilder aus dem Bestand, nichts bestellt.\n" in text and "(Chatterbox)" in text
+    assert dateien(stummer_bildfilm) == vorher

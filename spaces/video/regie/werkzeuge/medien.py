@@ -18,6 +18,10 @@ erzeugt. Bezahltes traegt dann ``war_bestanden`` und wird nie nachgekauft. ``hin
 nicht weiterging. Ein Bild hat ``VERSUCHE_MAX`` Versuche, ein Clip einen. Ein Bild haengt nur am Motiv: Ein Clip mit
 anderer Bewegung oder ein Bild statt des Clips nimmt das vorhandene (``gehoert_zu``).
 
+Ein Bildfilm zeigt Bilder aus dem Bestand des Betreibers. Sie stehen im selben Buch, je Name ein Eintrag mit dem Weg
+``bestand`` und Preis 0 (``bestand_eintragen``). Beschafft wird so ein Bild nie, und fuer die Einschuebe eines
+Folienfilms zaehlt es nicht: Sein Schluessel haengt am Namen, nicht an einem Motiv.
+
 Ein stummer Lauf und alle seine Vertonungen sind Fassungen eines Films. Jede hat ihr Buch, aber Obergrenze und bezahlte
 Versuche gelten fuer den Film: Vor dem Bezahlen zaehlt ein Lauf die Buecher aller Fassungen, denselben Auftrag einmal,
 und uebernimmt, was eine andere schon hat. Zu welchem Film ein Buch gehoert, sagt sein Feld ``film``, die Kennung des
@@ -53,7 +57,7 @@ from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.bildpruefung import BILD_BREITE, BILD_HOEHE
 
-from . import mischung, sichtpruefung
+from . import bestand, mischung, sichtpruefung
 from .lauf import (_KENNUNG, BAUEN, FERTIG, PRUEFUNG, VERTONT_VON, ZUSAMMENFUEGEN, Lauf, LaufFehler,
                    _bei_zugriff_wiederholen)
 from .sichtpruefung import Augen, PruefungFehlt
@@ -69,7 +73,8 @@ LADEVERSUCHE_MAX = 3                # so oft wird je Durchgang geladen, und so v
 BESTELLT, BESTANDEN, DURCHGEFALLEN = "bestellt", "bestanden", "durchgefallen"
 GESCHEITERT, NICHT_BESTELLT = "gescheitert", "nicht_bestellt"
 ZUSTAENDE = (BESTELLT, BESTANDEN, DURCHGEFALLEN, GESCHEITERT, NICHT_BESTELLT)
-WEGE = ("bezahlt", "lokal", "muster")
+BESTAND = "bestand"
+WEGE = ("bezahlt", "lokal", "muster", BESTAND)
 
 BILD_MODELL = "nano_banana_2"
 NAME_IN_DER_LISTE = {BILD_MODELL: "nano_banana_pro"}    # so fuehrt die Auftragsliste die Bilder (gemessen 24.12.2026)
@@ -121,6 +126,7 @@ SATZ_WEG = "Die Datei ist nicht mehr da."
 SATZ_NOCH_NICHT = "Dafür wurde noch nichts beschafft."
 SATZ_NUR_BEZAHLT = "Clips gibt es nur bezahlt."
 SATZ_ZU_VIELE = f"Im Video gibt es höchstens {mischung.CLIPS_MAX} Clips."
+SATZ_BESTAND_NAME = "Ein Bild des Bestands hat keinen gültigen Namen."
 
 
 # --- Quellen -------------------------------------------------------------------------------------------------------
@@ -764,7 +770,8 @@ class _Beschaffung:
             if mangel is not None:
                 return [mangel]
             andere = [self.lauf.pfad(e["datei"]) for e in self.buch["bestellungen"]     # von einem Motiv gilt nur eines
-                      if e["art"] == "bild" and e["zustand"] == BESTANDEN and not gehoert_zu(e, m.einschub)]
+                      if e["art"] == "bild" and e["zustand"] == BESTANDEN and not gehoert_zu(e, m.einschub)
+                      and e["weg"] != BESTAND]          # sonst kostete ein aehnliches Bild einen zweiten Versuch
             return sichtpruefung.bild_maengel(ziel, m.einschub["motiv"], andere, self.q.augen)
 
     def _pruefen(self, m: _Motiv, eintrag: dict, roh: bytes) -> None:
@@ -976,7 +983,8 @@ def vor_dem_bau(lauf: Lauf, *, bezahlt: bool) -> tuple[bool, bool]:
     if any(zeile["clip"] is not None for zeile in stand["szenen"]):
         return False, False
     if stand.get(VERTONT_VON) is None and (any(zeile["runde"] for zeile in stand["szenen"])
-                                           or any(e["zustand"] == BESTANDEN for e in bestellungen(lauf))):
+                                           or any(e["zustand"] == BESTANDEN and e["weg"] != BESTAND
+                                                  for e in bestellungen(lauf))):
         return False, False
     if lauf.schritt() != BAUEN:
         return True, True
@@ -1020,8 +1028,56 @@ def startbild(lauf: Lauf, motiv: str) -> str | None:
     return None if eintrag is None else eintrag["datei"]
 
 
+# --- Bestand -------------------------------------------------------------------------------------------------------
+
+
+def bestand_schluessel(name: str) -> str:
+    """Das ``motiv`` eines Bildes aus dem Bestand; mit dem eines Einschubs faellt es nie zusammen, das kommt aus einer
+    JSON-Liste."""
+    return hashlib.sha256(f"bestand\n{name}".encode()).hexdigest()[:16]
+
+
+def bestand_eintragen(lauf: Lauf, name: str, roh: bytes) -> str:
+    """Legt ein Bild des Bestands zugerichtet ab, traegt es ein und gibt seine Datei zurueck; der Aufrufer haelt die
+    Bausperre. Ein frueherer Eintrag zu diesem Namen wird ersetzt. ``LaufFehler``, wenn das Bild nicht taugt; geprueft
+    wird nur die Form, was es zeigt, verantwortet der Betreiber."""
+    if bestand.NAME.fullmatch(name) is None:            # aus dem Namen wird gleich ein Dateiname
+        raise LaufFehler(SATZ_BESTAND_NAME)
+    buch = _buch_lesen(lauf)
+    datei, motiv = f"{MEDIEN_ORDNER}/bestand-{name}.jpg", bestand_schluessel(name)
+    ziel = lauf.pfad(datei)
+    with _ablage():
+        lauf.pfad(MEDIEN_ORDNER).mkdir(exist_ok=True)
+        mangel = sichtpruefung.bild_zurichten(roh, ziel, einfarbig_erlaubt=True)
+    if mangel is not None:
+        raise LaufFehler(mangel)
+    eintrag = {"motiv": motiv, "art": "bild", "weg": BESTAND, "zustand": BESTANDEN, "preis": 0, "nummer": None,
+               "zeit": datetime.now(UTC).isoformat(timespec="seconds"), "prompt": "", "modell": "", "grund": "",
+               "ladeversuche": 0, "pruefsumme": _pruefsumme(ziel), "datei": datei}
+    alter = next((e for e in buch["bestellungen"] if e["weg"] == BESTAND and e["motiv"] == motiv), None)
+    if alter is None:
+        buch["bestellungen"].append(eintrag)
+    else:
+        alter.update(eintrag)
+    lauf.schreiben_json(BUCH_DATEI, buch | {"film": _film_von(lauf, buch)})
+    return datei
+
+
+def bestand_datei(lauf: Lauf, name: str) -> str | None:
+    """Die Datei zu einem eingetragenen Bild des Bestands; ``None``, wenn es keines gibt oder sie nicht mehr die
+    abgelegte ist."""
+    motiv = bestand_schluessel(name)
+    return next((e["datei"] for e in _buch_lesen(lauf)["bestellungen"]
+                 if e["weg"] == BESTAND and e["motiv"] == motiv and e["zustand"] == BESTANDEN
+                 and _unversehrt(lauf, e)), None)
+
+
+# --- Zahlen fuer den Bericht ---------------------------------------------------------------------------------------
+
+
 def bestellungen(lauf: Lauf) -> list[dict]:
-    """Alle Versuche aus dem Bestellbuch, ausser denen, die sicher nie abgingen."""
+    """Alle Eintraege des Bestellbuchs, ausser den Versuchen, die sicher nie abgingen. Im Bildfilm sind das die Bilder
+    aus dem Bestand, die niemand bestellt hat (``weg`` ``bestand``)."""
     return [eintrag for eintrag in _buch_lesen(lauf)["bestellungen"] if eintrag["zustand"] != NICHT_BESTELLT]
 
 
@@ -1036,7 +1092,8 @@ def zusammenfassung(lauf: Lauf) -> dict:
     je Einschub ohne sein Medium ein Satz mit Szene, Schlagwort und Grund; ``je_motiv`` sind dieselben nach
     ``motiv_schluessel``. Ob das Video ein Medium auch zeigt, steht nur im gebauten Plan."""
     buch = _buch_lesen(lauf)
-    zahlen = {"bild": dict.fromkeys(WEGE, 0), "clip": dict.fromkeys(WEGE, 0)}
+    wege = [weg for weg in WEGE if weg != BESTAND]          # gezaehlt werden Einschuebe, die sind nie aus dem Bestand
+    zahlen = {"bild": dict.fromkeys(wege, 0), "clip": dict.fromkeys(wege, 0)}
     entfallen: dict[str, str] = {}
     for m in _motive(lauf.stand()):
         eintrag = _verwendet(lauf, buch, m)

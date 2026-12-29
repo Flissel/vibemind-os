@@ -379,8 +379,12 @@ def steuerung_fehler(roh) -> list[str]:
     return f
 
 
-def _video_fehler(v) -> list[str]:
-    """Alle Saetze von ``checkVideoKonzept`` in fester Reihenfolge (Teil des Vertrags mit dem Fork)."""
+def _video_fehler(v, *, minuten: tuple[int, int] = (3, 5), szenen: tuple[int, int] = (8, 15),
+                  bildarten: tuple[str, ...] = BILDARTEN) -> list[str]:
+    """Alle Saetze von ``checkVideoKonzept`` in fester Reihenfolge (Teil des Vertrags mit dem Fork).
+
+    Der Vertrag gilt fuer die Vorgaben. ``minuten`` und ``szenen`` (Spannen mit beiden Enden) und ``bildarten`` nennt
+    nur, wer ein Konzept mit anderen Grenzen prueft; die Saetze tragen dann dessen Zahlen und Namen."""
     if not isinstance(v, dict):
         return ["Das Videokonzept fehlt oder ist kein Objekt."]
     unendlich = float("inf")
@@ -391,10 +395,10 @@ def _video_fehler(v) -> list[str]:
         f.append("Die Zielgruppe fehlt.")
     elif utf16_laenge(v["zielgruppe"]) > 300:
         f.append("Die Zielgruppe darf h\u00f6chstens 300 Zeichen lang sein.")
-    minuten = v.get("minuten")
-    if not _ist_zahl(minuten) or not 3 <= minuten <= 5:
-        f.append("Die L\u00e4nge muss zwischen 3 und 5 Minuten liegen.")
-    elif not (isinstance(minuten, int) or minuten.is_integer()):
+    dauer = v.get("minuten")
+    if not _ist_zahl(dauer) or not minuten[0] <= dauer <= minuten[1]:
+        f.append(f"Die L\u00e4nge muss zwischen {minuten[0]} und {minuten[1]} Minuten liegen.")
+    elif not (isinstance(dauer, int) or dauer.is_integer()):
         f.append("Die L\u00e4nge muss eine ganze Zahl von Minuten sein.")
     if not _text_laenge(v.get("hook"), 1, unendlich):
         f.append("Der Hook fehlt.")
@@ -434,18 +438,19 @@ def _video_fehler(v) -> list[str]:
             if not isinstance(kurz, str) or utf16_laenge(kurz) > 300:
                 kurz_ok = False
             bildart = sz.get("bildart")
-            if not isinstance(bildart, str) or bildart not in BILDARTEN:
+            if not isinstance(bildart, str) or bildart not in bildarten:
                 bildart_ok = False
             if "notiz" in sz and not isinstance(sz["notiz"], str):
                 notiz_ok = False
     if not stufen_ok:
         f.append("Jede Stufe braucht einen Namen und eine Liste von Szenen.")
-    if szenen_gesamt < 8 or szenen_gesamt > 15:
-        f.append(f"Es sind insgesamt 8 bis 15 Szenen n\u00f6tig, gefunden wurden {szenen_gesamt}.")
+    if szenen_gesamt < szenen[0] or szenen_gesamt > szenen[1]:
+        f.append(f"Es sind insgesamt {szenen[0]} bis {szenen[1]} Szenen n\u00f6tig, gefunden wurden {szenen_gesamt}.")
     if not kurz_ok:
         f.append("Jede Szene braucht eine Kurzbeschreibung mit h\u00f6chstens 300 Zeichen.")
     if not bildart_ok:
-        f.append("Die Bildart jeder Szene muss slide, avatar_slide, avatar_gross oder clip sein.")
+        namen = " oder ".join(filter(None, (", ".join(bildarten[:-1]), bildarten[-1])))
+        f.append(f"Die Bildart jeder Szene muss {namen} sein.")
     if not notiz_ok:
         f.append("Eine Notiz muss ein Text sein.")
     return f

@@ -8,6 +8,9 @@ Szene einmal zurueck, damit auch das Nachbessern mitlaeuft.
 In einem Lauf mit Fachquellen gibt es dazu je Quelle eine Musteraussage mit einer echten Stelle aus der Datei, und jede
 Szene nennt eine davon als Beleg.
 
+Ein Bildfilm hat so wenige Szenen, wie er haben darf. Seine Bilder nimmt er der Reihe nach aus dem Bestand, und die
+Einblendungen wechseln so, dass jede Art einmal gezeichnet wird, auch keine.
+
 Gesprochen wird dabei nie: Ein Lauf mit Stimme ist ein ``LaufFehler``.
 """
 
@@ -30,7 +33,7 @@ from spaces.marketing.claw import video_bild, video_code, video_texte
 from spaces.marketing.claw.video_kontext import Kontext
 from spaces.video.regie.skills.grenzen import SZENEN_MIN
 
-from . import mischung, server
+from . import bildfilm, mischung, server
 from .aussagen import WORTLAUT_MAX, WORTLAUT_MIN, normal, stellen_in
 from .befund import NACHBESSERN, NICHT_GEPRUEFT, OHNE_SKILL
 from .heim import _umgebung  # privat dort: Der Server soll genau das sehen, was er auch von Hermes bekommt
@@ -63,6 +66,17 @@ MUSTER: dict[str, dict[str, Any]] = {
 _FOLGEN = (("titel", "stichpunkte"), ("zahl", "vergleich"), ("zitat", "titel"))
 _WOERTER = ("dieser Mustersatz steht nur zur Probe da damit der Ablauf einmal ganz durchläuft und jede Folie ihre Zeit "
             "bekommt").split()
+
+# Im Bildfilm gibt es keine Folien. Die Wortreihe steht in dieser Reihenfolge in jedem Satz ab zehn Woertern.
+_WOERTER_BILD = ("dieser Mustersatz steht nur zur Probe da damit der Ablauf einmal ganz durchläuft und jedes Bild "
+                 "seine Zeit bekommt").split()
+_TITEL_BILD = {"art": "titel", "titel": MUSTER["titel"]["zeile"], "unterzeile": MUSTER["titel"]["unterzeile"]}
+# nach dem Titel im Wechsel, ab Szene 2
+_EINBLENDUNGEN: tuple[dict[str, Any] | None, ...] = (
+    {"art": "wortreihe", "ab_satz": 0, "woerter": ["Mustersatz", "Probe", "Ablauf"]},
+    {"art": "tafel", "ab_satz": 0, "ueberschrift": MUSTER["stichpunkte"]["ueberschrift"],
+     "punkte": MUSTER["stichpunkte"]["punkte"]}, None)
+_SAETZE_BILD = 4                    # einer fuer die Ueberschrift der Tafel, je einer fuer ihre Punkte
 
 
 # --- Werkzeug-Server ---------------------------------------------------------------------------------------------------
@@ -131,12 +145,12 @@ def _ablehnung(daten: dict[str, Any]) -> str | None:
 # --- Mustertexte -------------------------------------------------------------------------------------------------------
 
 
-def _sprechtext(woerter: int, saetze: int) -> str:
-    """``saetze`` Saetze mit zusammen genau ``woerter`` Woertern."""
+def _sprechtext(woerter: int, saetze: int, muster: list[str] = _WOERTER) -> str:
+    """``saetze`` Saetze mit zusammen genau ``woerter`` Woertern, jeder vom Anfang des Musters."""
     fertig = []
     for i in range(saetze):
         anzahl = woerter // saetze + (1 if i < woerter % saetze else 0)
-        satz = " ".join(_WOERTER[n % len(_WOERTER)] for n in range(anzahl))
+        satz = " ".join(muster[n % len(muster)] for n in range(anzahl))
         fertig.append(satz[0].upper() + satz[1:] + ".")
     return " ".join(fertig)
 
@@ -221,6 +235,17 @@ def _szene(nr: int, bildart: str, platz: dict[str, Any] | None, ziel: int, daten
             "aendert_text": True}
 
 
+def _bildszene(nr: int, ziel: int, bestand: list[dict[str, Any]], aussage: int | None = None) -> dict[str, Any]:
+    """Wie ``_szene`` fuer den Bildfilm. Das Bild folgt allein aus der Nummer: So zeigen zwei Nachbarinnen nie
+    dasselbe, zwei Bilder wechseln sich streng ab, und eine zurueckgegebene Szene behaelt ihres."""
+    einblendung = _TITEL_BILD if nr == 1 else _EINBLENDUNGEN[(nr - 2) % len(_EINBLENDUNGEN)]
+    return {"nr": nr, "sprechtext": _sprechtext(ziel, _SAETZE_BILD, _WOERTER_BILD),
+            "belege": [] if aussage is None else [{"nr": aussage}], "ohne_sachaussage": aussage is None,
+            "aendert_text": True,
+            "bildplan": {"motiv": {"bestand": bestand[(nr - 1) % len(bestand)]["name"]},
+                         "bewegung": bildfilm.BEWEGUNGEN[0], "einblendung": einblendung}}
+
+
 def _einschuebe(szene: dict[str, Any], *, mit_figur: bool, clip: bool) -> list[dict[str, Any]]:
     """Das erste Muster, das die Regeln erlauben: ab Satz 0 ein Clip, wenn er darf, sonst ein Bild, danach ein bis zwei
     weitere Einschuebe mit Folien dazwischen. In jeder zweiten Szene ist einer davon die Figur, gern der letzte."""
@@ -246,12 +271,15 @@ def _einschub(nr: int, ab: int, art: str) -> dict[str, Any]:
             "motiv": f"an empty workshop table in soft daylight, sample {nr}-{ab}"} | bewegung
 
 
-def _aufbau(bauplan: dict[str, Any] | None, **felder: Any) -> dict[str, Any]:
-    """Eine Stufe mit so vielen Szenen und den Bildarten, die der Bauplan verlangt."""
-    arten = ["slide"] * SZENEN_MIN if bauplan is None else [platz["bildart"] for platz in bauplan["szenen"]]
-    return {"hook": "Hier steht später der erste Satz.", "stufen": [
-        {"name": "Mustertext", "szenen": [{"kurz": "Mustertext ohne Aussage", "bildart": art} for art in arten]}]
-        } | felder
+def _aufbau(bauplan: dict[str, Any] | None, machart: str, **felder: Any) -> dict[str, Any]:
+    """Eine Stufe mit so vielen Szenen und den Bildarten, die der Bauplan verlangt. Im Bildfilm setzt die Bildart das
+    Programm."""
+    if machart == "bild":
+        szenen = [{"kurz": "Mustertext ohne Aussage"} for _ in range(bildfilm.grenzen(machart).szenen[0])]
+    else:
+        arten = ["slide"] * SZENEN_MIN if bauplan is None else [platz["bildart"] for platz in bauplan["szenen"]]
+        szenen = [{"kurz": "Mustertext ohne Aussage", "bildart": art} for art in arten]
+    return {"hook": "Hier steht später der erste Satz.", "stufen": [{"name": "Mustertext", "szenen": szenen}]} | felder
 
 
 # --- Rollen ------------------------------------------------------------------------------------------------------------
@@ -276,6 +304,7 @@ def sitzung(lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
 
 
 def _regie(lauf: Lauf, kind: _Server, max_turns: int) -> None:
+    machart = lauf.daten.machart
     while kind.aufrufe + 2 <= max_turns:            # eine Runde ist Lesen und Abgeben
         auftrag = kind.rufen("auftrag_lesen")
         bauplan, eingaben = auftrag["bauplan"], eingabe(lauf)
@@ -284,18 +313,24 @@ def _regie(lauf: Lauf, kind: _Server, max_turns: int) -> None:
             return                                  # das Konzept schreibt auch im echten Lauf eine neue Sitzung
         if auftrag["schritt"] == KONZEPT:
             kind.rufen("konzept_abgeben", konzept=_aufbau(
-                bauplan, thema=eingaben["thema"], kernaussage="Hier steht später die Kernaussage.",
+                bauplan, machart, thema=eingaben["thema"], kernaussage="Hier steht später die Kernaussage.",
                 abschluss="Hier steht später der Abschluss."))
         elif auftrag["schritt"] == GLIEDERUNG:      # das Konzept des Betreibers passt nicht zum Bauplan
-            kind.rufen("gliederung_abgeben", gliederung=_aufbau(bauplan, titel=eingaben["thema"], fehlt=[]))
+            kind.rufen("gliederung_abgeben", gliederung=_aufbau(bauplan, machart, titel=eingaben["thema"], fehlt=[]))
         elif auftrag["schritt"] == SZENEN:
             plaetze = {} if bauplan is None else {platz["nr"]: platz for platz in bauplan["szenen"]}
-            ziel = video_texte.ziel_woerter(eingaben, len(auftrag["szenen"])) or video_texte.WOERTER_MIN
+            anzahl = len(auftrag["szenen"])
+            ziel = (bildfilm.ziel_woerter(lauf.daten.minuten, anzahl) if machart == "bild"
+                    else video_texte.ziel_woerter(eingaben, anzahl) or video_texte.WOERTER_MIN)
             offen = [szene for szene in auftrag["szenen"] if "bildart" in szene][:SZENEN_JE_ABGABE]
             daten = vorgaben(lauf)
             aussagen = len(lauf.stand()["aussagen"]["aussagen"]) if lauf.daten.fachquellen else 0
-            szenen = [_szene(szene["nr"], szene["bildart"], plaetze.get(szene["nr"]), ziel, daten,
-                             (szene["nr"] - 1) % aussagen + 1 if aussagen else None) for szene in offen]
+            szenen = []
+            for szene in offen:
+                nr = szene["nr"]
+                aussage = (nr - 1) % aussagen + 1 if aussagen else None
+                szenen.append(_bildszene(nr, ziel, daten["bestand"], aussage) if machart == "bild"
+                              else _szene(nr, szene["bildart"], plaetze.get(nr), ziel, daten, aussage))
             if lauf.daten.mischung:
                 erlaubt = clip_szenen(daten)
                 mit_clip = (range(1, len(auftrag["szenen"]) + 1) if erlaubt is None else erlaubt)[:mischung.CLIPS_MAX]

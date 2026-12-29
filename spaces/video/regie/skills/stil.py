@@ -11,8 +11,11 @@ Jeder Fehler ist ein Satz. Saetze des Schemas lauten ``stil.json <pfad>: <meldun
 
 from __future__ import annotations
 
+import copy
 import json
 import re
+import unicodedata
+from collections.abc import Mapping
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
@@ -93,6 +96,12 @@ def stil_pruefen(stil: object) -> list[str]:
     return _stil_regeln(stil) + bauplan_pruefen(stil["bauplan"])
 
 
+def bildstil(stil: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Die Stilvorlage fuer den Bildfilm aus einem geprueften ``stil`` als eigene Kopie; ``None``, wenn er keine
+    traegt."""
+    return copy.deepcopy(stil.get("bildstil"))
+
+
 def _muster_fehler(knoten: dict, wert: object, pfad: str, schema: dict) -> list[str]:
     """Das Schema prueft ``pattern`` mit ``re.search``; dort passt ``$`` auch vor einem Zeilenumbruch am Ende.
     Hier muss jeder Text mit Muster es ganz erfuellen (``fullmatch``), weil Dateinamen und CSS daraus entstehen."""
@@ -135,6 +144,24 @@ def _stil_regeln(stil: dict) -> list[str]:
     for stelle in stil["bewegtbild"]["stellen"]["wert"]:
         if stelle["rolle"] not in rollen:
             fehler.append(f"stil.json: die Bewegtbild-Stelle {stelle['rolle']} kommt im Bauplan nicht vor.")
+    vorlage = bildstil(stil)
+    return fehler if vorlage is None else fehler + _bildstil_regeln(vorlage)
+
+
+def _bildstil_regeln(vorlage: dict[str, Any]) -> list[str]:
+    fehler: list[str] = []
+    texte = {stelle: vorlage[stelle] for stelle in ("bild_rahmen", "clip_rahmen")}
+    texte |= {f"verbote[{i}]": verbot for i, verbot in enumerate(vorlage["verbote"])}
+    for stelle, text in texte.items():                                                       # R5
+        if not text.strip():
+            fehler.append(f"stil.json: bildstil.{stelle} ist leer.")
+        elif any(unicodedata.category(z) in ("Cc", "Zl", "Zp") for z in text):
+            fehler.append(f"stil.json: bildstil.{stelle} muss einzeilig sein, ohne Umbrüche und Steuerzeichen.")
+        if "<<<" in text or ">>>" in text:      # so beginnen und enden die Zaeune um fremden Text
+            fehler.append(f"stil.json: bildstil.{stelle} darf <<< und >>> nicht enthalten.")
+    verbote = [" ".join(verbot.split()).casefold() for verbot in vorlage["verbote"] if verbot.strip()]      # R6
+    if len(set(verbote)) < len(verbote):
+        fehler.append("stil.json: bildstil.verbote nennt einen Eintrag doppelt.")
     return fehler
 
 

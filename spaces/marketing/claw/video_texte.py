@@ -388,10 +388,12 @@ def _kopfzahlen_pruefen(felder: list[tuple[str, str]], belegtexte: list[str] | N
 
 
 def gliederung_lesen(text: str, geholt: set[str], belegtexte: list[str] | None = None,
-                     konzept_erlaubt: bool = False) -> tuple[dict | None, list[str]]:
+                     konzept_erlaubt: bool = False, *, szenen: tuple[int, int] = (SZENEN_MIN, SZENEN_MAX),
+                     bildarten: tuple[str, ...] = BILDARTEN) -> tuple[dict | None, list[str]]:
     """Gliederung aus der Modellantwort. (Gliederung, []) oder (None, Fehlersaetze). `geholt` = Namen der
     Dokumente im Kontext; als Quelle ist ausserdem "auftrag" erlaubt, und "konzept" nur bei `konzept_erlaubt` (der Auftrag hat ein Konzept). `belegtexte` = Auftragstext und Texte der
-    geholten Dokumente; Zahlen in Titel, Hook und Stufennamen muessen dort stehen (ohne Texte: jede Zahl fehlt)."""
+    geholten Dokumente; Zahlen in Titel, Hook und Stufennamen muessen dort stehen (ohne Texte: jede Zahl fehlt).
+    `szenen` (kleinste und groesste Anzahl) und `bildarten` nennt nur, wer andere Grenzen hat als die Werkbank."""
     roh = _json(text)
     if not isinstance(roh, dict):
         return None, ["Die Antwort war kein JSON-Objekt."]
@@ -411,15 +413,15 @@ def gliederung_lesen(text: str, geholt: set[str], belegtexte: list[str] | None =
         if not name or not isinstance(szenen_roh, list):
             fehler.append(f"Stufe {i}: Name oder Szenen fehlen.")
             continue
-        szenen = []
+        gelesen = []
         for s in szenen_roh:
             anzahl += 1
             if not isinstance(s, dict) or not _text(s.get("kurz")):
                 fehler.append(f"Szene {anzahl}: Jede Szene ist ein Objekt mit einem nicht leeren `kurz`.")
                 continue
-            if s.get("bildart") not in BILDARTEN:
+            if s.get("bildart") not in bildarten:
                 fehler.append(f"Szene {anzahl}: Unbekannte Bildart {s.get('bildart')!r} "
-                              f"(erlaubt: {', '.join(BILDARTEN)}).")
+                              f"(erlaubt: {', '.join(bildarten)}).")
             roh_quellen = s.get("quellen", [])
             if not isinstance(roh_quellen, list):
                 fehler.append(f"Szene {anzahl}: `quellen` ist eine Liste von Quellennamen.")
@@ -433,10 +435,10 @@ def gliederung_lesen(text: str, geholt: set[str], belegtexte: list[str] | None =
                                   f"geholt. Erlaubt sind \"{AUFTRAG}\" und die gelieferten Dokumentnamen.")
                 else:
                     quellen.append(q)
-            szenen.append({"kurz": _text(s["kurz"]), "bildart": s.get("bildart"), "quellen": quellen})
-        stufen.append({"name": name, "szenen": szenen})
-    if not SZENEN_MIN <= anzahl <= SZENEN_MAX:
-        fehler.append(f"Die Gliederung hat {anzahl} Szenen, erlaubt sind {SZENEN_MIN} bis {SZENEN_MAX}.")
+            gelesen.append({"kurz": _text(s["kurz"]), "bildart": s.get("bildart"), "quellen": quellen})
+        stufen.append({"name": name, "szenen": gelesen})
+    if not szenen[0] <= anzahl <= szenen[1]:
+        fehler.append(f"Die Gliederung hat {anzahl} Szenen, erlaubt sind {szenen[0]} bis {szenen[1]}.")
     fehlt_roh = roh.get("fehlt", [])
     if not isinstance(fehlt_roh, list):
         fehler.append("`fehlt` ist eine Liste von Sätzen.")
@@ -471,11 +473,13 @@ def _rein(wert: object) -> str:
     return _STEUER.sub("", _text(wert)).strip()
 
 
-def gliederung_aus_konzept(eingabe: dict) -> dict | None:
+def gliederung_aus_konzept(eingabe: dict, *, szenen: tuple[int, int] = (SZENEN_MIN, SZENEN_MAX),
+                           bildarten: tuple[str, ...] = BILDARTEN) -> dict | None:
     """Die erste Gliederung eins zu eins aus `eingabe["konzept"]` (kein Modell): Titel = Thema, Hook, Stufen und
     Szenen (`kurz`, `bildart`) in der Reihenfolge des Konzepts, jede Szene mit der Quelle "konzept". None, wenn das
     Konzept fehlt oder nicht verwertbar ist (Thema/Hook leer, Stufe ohne Namen, Szene ohne `kurz` oder mit
-    unbekannter Bildart, Szenenzahl ausserhalb der Grenzen) - dann gilt der Weg ueber das Modell."""
+    unbekannter Bildart, Szenenzahl ausserhalb der Grenzen) - dann gilt der Weg ueber das Modell.
+    `szenen` und `bildarten` wie in `gliederung_lesen`."""
     konzept = eingabe.get("konzept") if isinstance(eingabe, dict) else None
     if not isinstance(konzept, dict):
         return None
@@ -491,14 +495,14 @@ def gliederung_aus_konzept(eingabe: dict) -> dict | None:
         szenen_roh = st.get("szenen") if isinstance(st, dict) else None
         if not name or not isinstance(szenen_roh, list):
             return None
-        szenen = []
+        gelesen = []
         for s in szenen_roh:
-            if not isinstance(s, dict) or not _norm(s.get("kurz")) or s.get("bildart") not in BILDARTEN:
+            if not isinstance(s, dict) or not _norm(s.get("kurz")) or s.get("bildart") not in bildarten:
                 return None
-            szenen.append({"kurz": _norm(s["kurz"]), "bildart": s["bildart"], "quellen": [KONZEPT]})
-        anzahl += len(szenen)
-        stufen.append({"name": name, "szenen": szenen})
-    if not SZENEN_MIN <= anzahl <= SZENEN_MAX:
+            gelesen.append({"kurz": _norm(s["kurz"]), "bildart": s["bildart"], "quellen": [KONZEPT]})
+        anzahl += len(gelesen)
+        stufen.append({"name": name, "szenen": gelesen})
+    if not szenen[0] <= anzahl <= szenen[1]:
         return None
     return {"titel": titel, "hook": hook, "stufen": stufen, "fehlt": []}
 
@@ -804,7 +808,9 @@ def _listen_fehler(platz: int, beleg: dict, aussagen: Mapping[int, dict]) -> lis
 
 def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext: str = "",
                   format: str | None = None, figur_gross: bool | None = None,
-                  anrede: str | None = None, aussagen: Mapping[int, dict] | None = None) -> list[str]:
+                  anrede: str | None = None, aussagen: Mapping[int, dict] | None = None, *,
+                  woerter: tuple[int, int] = (WOERTER_MIN, WOERTER_MAX),
+                  einblendungen: list[str] | None = None) -> list[str]:
     """Mechanische Pruefung einer Szene; leer = darf ans Text-Tor. Wirft bei keiner Form der Modellantwort.
     `format` und `figur_gross` (Nachbesserung 22.12.2026) gehen an video_slides.bild_pruefen: hochkant mit grosser
     Figur verlangt es kuerzere Stichpunkte. Ohne Angabe gelten das Format der Szene (video_slides.format_von) und
@@ -812,7 +818,9 @@ def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext:
     `anrede` (du oder sie, aus der Video-Steuerung) prueft dazu die Anrede im Sprechtext; None prueft sie nicht.
     `aussagen` ist die gepruefte Aussagenliste der Regie ({nr: {aussage, quelle, art}}): Dann ist nur sie eine Quelle,
     und jeder Beleg nennt mit `nr` eine ihrer belegten Aussagen (Regel 9 statt Regel 1). Die Zahlen einer solchen
-    Aussage hat schon die Annahme der Liste mit der Quelle verglichen, Regel 4 entfaellt fuer sie."""
+    Aussage hat schon die Annahme der Liste mit der Quelle verglichen, Regel 4 entfaellt fuer sie.
+    `woerter` ist die kleinste und groesste Wortzahl. `einblendungen` (auch die leere Liste) nennt alle Texte im Bild
+    einer Szene ohne Folien: Regel 3 prueft dann sie, und Regel 6 entfaellt, den Bildplan prueft der Aufrufer."""
     if not isinstance(szene, dict):
         return ["Die Szene ist kein Objekt."]
     if format is None:
@@ -846,11 +854,13 @@ def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext:
         was = "eine Quelle" if aussagen is None else "die nr einer Aussage aus der Liste"
         fehler.append(f"Die Szene hat keinen Beleg. Nenne für jede Sachaussage {was} oder lass die Aussage "
                       "weg und setze ohne_sachaussage auf true.")
-    # Regel 3: jede Zahl im Sprechtext und auf der Folie steht in der Aussage eines Belegs
+    # Regel 3: jede Zahl im Sprechtext und im Bild (Folie oder Einblendung) steht in der Aussage eines Belegs
     belegt = [z for b in belege for z in _zahlen(b.get("aussage"))]
     rat = ("Belege sie mit Quelle oder nimm sie heraus." if aussagen is None else
            "Nenne in belege die nr einer Aussage aus der Liste, in der sie steht, oder nimm sie heraus.")
-    for ort, texte in (("im Sprechtext", [sprech]), ("auf der Folie", _bild_texte(szene.get("bild")))):
+    im_bild = (("auf der Folie", _bild_texte(szene.get("bild"))) if einblendungen is None else
+               ("in der Einblendung", einblendungen))
+    for ort, texte in (("im Sprechtext", [sprech]), im_bild):
         for zahl, einheit in dict.fromkeys(z for t in texte for z in _zahlen(t)):
             if not any(z == zahl and (not einheit or e == einheit) for z, e in belegt):
                 fehler.append(f"Die Zahl \"{_zahl_text((zahl, einheit))}\" {ort} hat keinen Beleg. {rat}")
@@ -866,21 +876,22 @@ def szene_pruefen(szene: dict, auftragstext: str, kontext: Kontext, konzepttext:
                 fehler.append(f"Die Zahl \"{_zahl_text((zahl, einheit))}\" aus dem Beleg steht nicht in der Quelle "
                               f"\"{_material_name(q)}\". Nimm nur Zahlen mit Einheit, die dort wörtlich stehen.")
     # Regel 5: Wortzahl und Satzzahl
-    woerter, anzahl = len(sprech.split()), len(saetze(sprech))
-    if not WOERTER_MIN <= woerter <= WOERTER_MAX:
-        fehler.append(f"Der Sprechtext hat {woerter} Wörter, erlaubt sind {WOERTER_MIN} bis {WOERTER_MAX}.")
+    wortzahl, anzahl = len(sprech.split()), len(saetze(sprech))
+    if not woerter[0] <= wortzahl <= woerter[1]:
+        fehler.append(f"Der Sprechtext hat {wortzahl} Wörter, erlaubt sind {woerter[0]} bis {woerter[1]}.")
     if not SAETZE_MIN <= anzahl <= SAETZE_MAX:
         fehler.append(f"Der Sprechtext hat {anzahl} Sätze, erlaubt sind {SAETZE_MIN} bis {SAETZE_MAX}.")
-    # Regel 6: Bildart, Uebergang und Bildplan
-    if szene.get("bildart") not in BILDARTEN:
-        fehler.append(f"Unbekannte Bildart \"{_kurz(szene.get('bildart'))}\" (erlaubt: {', '.join(BILDARTEN)}).")
-    if szene.get("uebergang") not in UEBERGAENGE:
-        fehler.append(f"Unbekannter Übergang (erlaubt: {', '.join(UEBERGAENGE)}).")
-    try:
-        fehler += video_slides.bild_pruefen(szene.get("bild"), anzahl, format, bool(figur_gross))
-    except Exception:  # noqa: BLE001 - Muell im Bildplan ist ein Fehlersatz, kein Absturz
-        fehler.append("Der Bildplan ist nicht lesbar: `bild` ist {\"schritte\": [...]} mit Objekten je Schritt.")
-    fehler += _vollbild_fehler(szene.get("bild"))
+    # Regel 6: Bildart, Uebergang und Bildplan der Folien
+    if einblendungen is None:
+        if szene.get("bildart") not in BILDARTEN:
+            fehler.append(f"Unbekannte Bildart \"{_kurz(szene.get('bildart'))}\" (erlaubt: {', '.join(BILDARTEN)}).")
+        if szene.get("uebergang") not in UEBERGAENGE:
+            fehler.append(f"Unbekannter Übergang (erlaubt: {', '.join(UEBERGAENGE)}).")
+        try:
+            fehler += video_slides.bild_pruefen(szene.get("bild"), anzahl, format, bool(figur_gross))
+        except Exception:  # noqa: BLE001 - Muell im Bildplan ist ein Fehlersatz, kein Absturz
+            fehler.append("Der Bildplan ist nicht lesbar: `bild` ist {\"schritte\": [...]} mit Objekten je Schritt.")
+        fehler += _vollbild_fehler(szene.get("bild"))
     # Regel 7 (N4): die Grenzen der API fuer Belege - sonst 422 beim Abgeben und kein sichtbarer Grund
     fehler += belege_grenzen(belege)
     # Regel 8: die Anrede der Video-Vorgabe

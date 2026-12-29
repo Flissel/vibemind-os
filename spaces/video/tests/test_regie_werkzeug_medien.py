@@ -6,6 +6,7 @@ mit. Sie prueft bei jeder Bestellung, dass sie schon mit Preis im Bestellbuch st
 from __future__ import annotations
 
 import functools
+import hashlib
 import http.client
 import io
 import json
@@ -25,13 +26,14 @@ from PIL import Image
 from spaces.marketing.claw import bild_comfy
 from spaces.marketing.workers import higgsfield_cli as hf
 from spaces.marketing.workers.video_rendern import RenderFehler
-from spaces.video.regie.werkzeuge import medien, sichtpruefung
+from spaces.video.regie.werkzeuge import bericht, medien, sichtpruefung
 from spaces.video.regie.werkzeuge.lauf import Lauf, LaufFehler
 from spaces.video.regie.werkzeuge.medien import (BUCH_DATEI, Quellen, ausgegeben, beschaffen, fertige,
                                                  film_ausgegeben, kann_kosten, kopieren, startbild, zusammenfassung)
 from spaces.video.regie.werkzeuge.mischung import motiv_schluessel
 from spaces.video.regie.werkzeuge.sichtpruefung import Augen, PruefungFehlt
-from spaces.video.tests.regie_werkzeug_hilfe import einschub, lauf_anlegen
+from spaces.video.tests.regie_werkzeug_hilfe import (bildlauf, einschub, lauf_anlegen, lauf_vorbereiten, szene_bild,
+                                                      szene_text, umgebung_leeren)
 
 BILD_PREIS, CLIP_PREIS = 2.0, 8.75
 GLATT: tuple[BaseException | None, bool] = (None, True)
@@ -1380,6 +1382,205 @@ def test_trocken_nur_muster(neu: Any) -> None:
     assert bericht["bilder"]["muster"] == 2 and bericht["clips"]["muster"] == 1 and bericht["credits"] == 0
     beschaffen(lauf, welt.quellen(), mit_kosten=True)
     assert len(welt.aufrufe) == 4
+
+
+# --- Bilder aus dem Bestand ----------------------------------------------------------------------
+
+
+REGAL = "medien/bestand-regal.jpg"
+
+
+def ohne_bestand(lauf: Lauf) -> list[dict]:
+    return [eintrag for eintrag in buch(lauf) if eintrag["weg"] != medien.BESTAND]
+
+
+def dunkles_bild() -> bytes:
+    """Fast schwarz und ohne Zeichnung, wie eine Werkstatt bei Nacht."""
+    strom = io.BytesIO()
+    Image.linear_gradient("L").point(lambda wert: wert // 32).resize((1920, 1080)).convert("RGB").save(strom, "JPEG")
+    return strom.getvalue()
+
+
+def test_bestand_steht_mit_pruefsumme_im_buch_und_kostet_nichts(tmp_path: Path) -> None:
+    lauf = bildlauf(tmp_path)
+    assert medien.bestand_datei(lauf, "regal") is None
+    datei = medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    (eintrag,) = medien.bestellungen(lauf)
+    zeit = datetime.fromisoformat(eintrag.pop("zeit"))
+    assert zeit.utcoffset() == timedelta(0) and abs(datetime.now(UTC) - zeit) < timedelta(minutes=5)
+    assert datei == REGAL and eintrag == {
+        "motiv": hashlib.sha256(b"bestand\nregal").hexdigest()[:16], "art": "bild", "weg": "bestand",
+        "zustand": "bestanden", "preis": 0, "nummer": None, "prompt": "", "modell": "", "grund": "", "ladeversuche": 0,
+        "pruefsumme": hashlib.sha256(lauf.pfad(datei).read_bytes()).hexdigest(), "datei": REGAL}
+    with Image.open(lauf.pfad(datei)) as fertig:
+        assert (fertig.format, fertig.size) == ("JPEG", (1920, 1080))
+    assert ausgegeben(lauf) == film_ausgegeben(lauf) == 0 and medien.bestand_datei(lauf, "regal") == datei
+    assert medien.bestand_datei(lauf, "werkbank-nah") is None
+    assert lauf.lesen_json(BUCH_DATEI)["version"] == 1 and film_im_buch(lauf) == lauf.kennung
+
+
+def test_bestand_zweimal_eingetragen_ist_ein_eintrag_je_name(tmp_path: Path) -> None:
+    lauf = bildlauf(tmp_path)
+    for name in ("regal", "werkbank-nah", "regal"):
+        medien.bestand_eintragen(lauf, name, bild_bytes(1, 1920, 1080))
+    assert [eintrag["datei"] for eintrag in buch(lauf)] == [REGAL, "medien/bestand-werkbank-nah.jpg"]
+
+
+@pytest.mark.parametrize("inhalt", [None, b"", bild_bytes(2, 1920, 1080)], ids=["geloescht", "leer", "anderes Bild"])
+def test_verlorenes_bestandsbild_wird_neu_eingetragen(tmp_path: Path, inhalt: bytes | None) -> None:
+    lauf = bildlauf(tmp_path)
+    datei = lauf.pfad(medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080)))
+    vorher = datei.read_bytes()
+    datei.unlink() if inhalt is None else datei.write_bytes(inhalt)
+    assert medien.bestand_datei(lauf, "regal") is None
+    assert medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080)) == REGAL
+    assert datei.read_bytes() == vorher and medien.bestand_datei(lauf, "regal") == REGAL
+    (eintrag,) = buch(lauf)
+    assert eintrag["pruefsumme"] == hashlib.sha256(vorher).hexdigest()
+
+
+@pytest.mark.parametrize(("roh", "wort"), [(bild_bytes(1, 1000, 1000), "Querformat"), (b"kein Bild", "lesbar")],
+                         ids=["quadrat", "text"])
+def test_untaugliches_bestandsbild_kommt_nicht_ins_buch(tmp_path: Path, roh: bytes, wort: str) -> None:
+    lauf = bildlauf(tmp_path)
+    with pytest.raises(LaufFehler, match=wort):
+        medien.bestand_eintragen(lauf, "regal", roh)
+    assert medien.bestellungen(lauf) == [] and medien.bestand_datei(lauf, "regal") is None
+    assert not lauf.pfad(REGAL).exists()
+
+
+@pytest.mark.parametrize("name", ["", "../x", "C:\\x", "a/b", "Regal", "regal\n", "-regal", "a" * 41])
+def test_ungueltiger_name_wird_nie_ein_dateiname(tmp_path: Path, name: str) -> None:
+    lauf = bildlauf(tmp_path)
+    with pytest.raises(LaufFehler) as fehler:
+        medien.bestand_eintragen(lauf, name, bild_bytes(1, 1920, 1080))
+    assert str(fehler.value) == medien.SATZ_BESTAND_NAME
+    assert not (lauf.ordner / "medien").exists() and medien.bestand_datei(lauf, name) is None
+
+
+def test_kaputtes_buch_haelt_auch_den_bestand(tmp_path: Path) -> None:
+    lauf = bildlauf(tmp_path)
+    medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    lauf.pfad(BUCH_DATEI).write_text("{}", encoding="utf-8")
+    with pytest.raises(LaufFehler, match="Bestellbuch"):
+        medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    assert lauf.pfad(BUCH_DATEI).read_text(encoding="utf-8") == "{}"
+
+
+def test_dunkles_bild_geht_aus_dem_bestand_aber_nicht_bezahlt(tmp_path: Path, neu: Any) -> None:
+    lauf = bildlauf(tmp_path)
+    assert medien.bestand_eintragen(lauf, "regal", dunkles_bild()) == medien.bestand_datei(lauf, "regal") == REGAL
+    lauf, welt = neu(2, [bild("a")])
+    welt.lokal_an, quellen = False, welt.quellen()
+    quellen.laden = lambda *_: dunkles_bild()
+    beschaffen(lauf, quellen, mit_kosten=True)
+    assert zustaende(lauf) == [("bild", "bezahlt", "durchgefallen")] and "einfarbig" in buch(lauf)[0]["grund"]
+
+
+def test_bestand_aendert_beim_beschaffen_nichts(neu: Any) -> None:
+    """Auch wenn ein bestelltes Bild dem aus dem Bestand gleicht: Dieser Film zeigt es nicht, ein zweites kostet."""
+    szenen = [clip("a"), bild("b")], [bild("c")]
+    ergebnisse = []
+    for mit_bestand in (False, True):
+        lauf, welt = neu(40, *szenen)
+        if mit_bestand:
+            medien.bestand_eintragen(lauf, "regal", bild_bytes(1001))       # das erste, das die ``Welt`` liefert
+        beschaffen(lauf, welt.quellen(), mit_kosten=True)
+        ergebnisse.append((welt.aufrufe, welt.bestellt, ohne_bestand(lauf), zusammenfassung(lauf), fertige(lauf),
+                           ausgegeben(lauf), film_ausgegeben(lauf)))
+    assert ergebnisse[0] == ergebnisse[1] and len(welt.bestellt) == 4
+    assert medien.bestand_datei(lauf, "regal") == REGAL
+
+
+def test_verlorenes_bestandsbild_loest_im_folienfilm_nichts_aus(neu: Any) -> None:
+    lauf, welt = neu(40, [bild("a")])
+    medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    eintrag, = buch(lauf)
+    lauf.pfad(REGAL).unlink()
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert buch(lauf)[0] == eintrag and zustaende(lauf)[1:] == [("bild", "bezahlt", "bestanden")]
+    welt.aufrufe.clear()
+    szenen_setzen(lauf, [bild("a")])
+    beschaffen(lauf, welt.quellen(), mit_kosten=True)
+    assert welt.aufrufe == [] and buch(lauf)[0] == eintrag
+
+
+@pytest.mark.parametrize("mit_bestand", [False, True])
+def test_bestand_gilt_vor_dem_bau_nicht_als_medium_des_films(neu: Any, monkeypatch: pytest.MonkeyPatch,
+                                                             mit_bestand: bool) -> None:
+    lauf, _ = neu(40, [bild("a")])
+    lauf.aendern(lambda stand: stand["szenen"][0].update(runde=0))
+    if mit_bestand:
+        medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    monkeypatch.setattr(Lauf, "schritt", lambda _: "bauen")
+    assert medien.vor_dem_bau(lauf, bezahlt=True) == (True, True) and kann_kosten(lauf) is True
+
+
+def test_kopieren_nimmt_den_bestand_mit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    quelle = bildlauf(tmp_path, monkeypatch)
+    medien.bestand_eintragen(quelle, "regal", bild_bytes(1, 1920, 1080))
+    neu = Lauf.anlegen(replace(quelle.daten, stimme="setup"))
+    kopieren(quelle, neu)
+    assert buch(neu) == buch(quelle) and medien.bestand_datei(neu, "regal") == REGAL
+    assert film_im_buch(neu) == quelle.kennung and film_ausgegeben(neu) == 0
+
+
+def test_andere_fassung_holt_sich_den_bestand_nicht(neu: Any) -> None:
+    stumm, welt = neu(40, [bild("a")])
+    besorgen(welt, stumm)
+    fassung = vertonung(stumm, [bild("a")], [bild("b")])
+    medien.bestand_eintragen(stumm, "regal", bild_bytes(1, 1920, 1080))
+    besorgen(welt, fassung)
+    assert zustaende(fassung) == [("bild", "bezahlt", "bestanden")] * 2
+    assert film_ausgegeben(fassung) == film_ausgegeben(stumm) == 2 * BILD_PREIS
+
+
+def fertig_gebaut(lauf: Lauf, text: dict[str, Any], **felder: Any) -> None:
+    """Eine Szene mit Clip, ein Befund und das Video: Es fehlt nur noch der Bericht."""
+    clip = {"datei": "szenen/s1-r0/clip.mp4", "dauer_s": 20.0, "engine": "stumm", "stimme": "stumm"} | felder
+    befund = {"konzept": "getroffen", "skill": "ohne_skill", "aussehen": "nicht_geprueft", "offen": []}
+    lauf.aendern(lambda stand: stand.update(szenen=[{"nr": 1, "runde": 0, "text": text, "clip": clip}],
+                                            befunde=[befund]))
+    lauf.schreiben_json("video.json", {"datei": "video.mp4", "dauer_s": 20.0, "probe": False, "hinweise": []})
+
+
+def test_zusammenfassung_und_bericht_eines_bildfilms(tmp_path: Path) -> None:
+    lauf = bildlauf(tmp_path)
+    medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    fertig_gebaut(lauf, szene_bild(1, "regal"))
+    auskunft = zusammenfassung(lauf)
+    assert auskunft["credits"] == auskunft["film"] == 0 and auskunft["entfallen"] == []
+    bericht.schreiben(lauf)
+    assert "unbekannter Herkunft" not in lauf.pfad(bericht.BERICHT_TEXT).read_text(encoding="utf-8")
+
+
+def test_bericht_nennt_die_machart_nur_im_bildfilm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gezaehlt wird, was der Film zeigt: Drei Bilder liegen im Bestand, ``regal`` kommt nicht vor."""
+    umgebung_leeren(tmp_path, monkeypatch)
+    lauf = bildlauf(tmp_path, monkeypatch)
+    fertig_gebaut(lauf, szene_bild(1))
+    lauf.aendern(lambda stand: stand["szenen"].extend(
+        stand["szenen"][0] | {"nr": nr, "text": szene_bild(nr, name)}
+        for nr, name in ((2, "werkbank-nah"), (3, "werkbank-weit"))))
+    bericht.schreiben(lauf)
+    kopf = lauf.pfad(bericht.BERICHT_TEXT).read_text(encoding="utf-8").split("\n## ")[0]
+    assert "- Machart: Bildfilm. 2 Bilder aus dem Bestand, nichts bestellt.\n" in kopf + "\n"
+
+    folien = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch))
+    fertig_gebaut(folien, szene_text(1))
+    bericht.schreiben(folien)
+    assert "Machart" not in folien.pfad(bericht.BERICHT_TEXT).read_text(encoding="utf-8")
+
+
+def test_bericht_nennt_die_herkunft_aus_dem_bestand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    umgebung_leeren(tmp_path, monkeypatch)
+    lauf = lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, mischung=True))
+    medien.bestand_eintragen(lauf, "regal", bild_bytes(1, 1920, 1080))
+    fertig_gebaut(lauf, szene_text(1), bild={"schritte": [{"vorlage": "bildszene", "ab_satz": 0, "datei": REGAL}]})
+    bericht.schreiben(lauf)
+    text = lauf.pfad(bericht.BERICHT_TEXT).read_text(encoding="utf-8")
+    assert "- Bilder: 1 aus dem Bestand\n" in text and "unbekannter Herkunft" not in text
+    assert "Bezahlt, aber nicht im Video" not in text
 
 
 # --- echte Quellen, ohne dass etwas hinausgeht ---------------------------------------------------

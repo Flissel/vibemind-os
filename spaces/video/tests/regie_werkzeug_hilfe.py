@@ -1,5 +1,6 @@
 """Testhilfe (kein Test): ein Lauf der Video-Regie in einem Arbeitsordner unter ``tmp_path``, auf Wunsch vorbereitet,
-Konzept, Gliederung und Szenen, wie das Modell sie abgibt, und Bauteile, die nichts sprechen und nichts rendern.
+Konzept, Gliederung und Szenen, wie das Modell sie abgibt, Bauteile, die nichts sprechen und nichts rendern, und was die
+Tests zum Ablauf und die Abnahmen teilen: Fixtures, beide Rollen und die Befehle.
 
 Nur fuer Tests; kein Produktmodul importiert diese Datei.
 """
@@ -8,28 +9,39 @@ from __future__ import annotations
 import copy
 import dataclasses
 import io
+import json
 import random
 import shutil
+import sys
 import wave
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
-from spaces.marketing.workers.video_stimme import Gesprochen, Tageszaehler
+from spaces.marketing.workers import video_rendern
+from spaces.marketing.workers.video_stimme import ZIEL_RATE, Gesprochen, Tageszaehler
+from spaces.video.regie.skills import quellen_befehl
 from spaces.video.regie.skills.ablage import ABLAGE_VAR
 from spaces.video.regie.skills.fachquelle import lesen
 from spaces.video.regie.skills.quellenregister import eintragen
+from spaces.video.regie.werkzeuge import server, sitzung, trocken
+from spaces.video.regie.werkzeuge.ablauf import Sitzung, fahren, main
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
-from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Auftragsdaten, Lauf
+from spaces.video.regie.werkzeuge.bildbau import KARTE_S, Ebene
+from spaces.video.regie.werkzeuge.befund import befund_abgeben
+from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, Abgelehnt, Auftragsdaten, Lauf
 from spaces.video.regie.werkzeuge.medien import Quellen
 from spaces.video.regie.werkzeuge.person import Personen
+from spaces.video.regie.werkzeuge.quellenblatt import QUELLENBLATT
 from spaces.video.regie.werkzeuge.sichtpruefung import Augen, PruefungFehlt
-from spaces.video.regie.werkzeuge.texte import SZENEN_JE_ABGABE, konzept_abgeben, szenen_abgeben
+from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, aussagen_abgeben, konzept_abgeben,
+                                                szenen_abgeben)
 from spaces.video.regie.werkzeuge.vorgaben import Bausteine, vorbereiten, vorgaben
 
 MANDANT = "firma-a"
@@ -143,6 +155,46 @@ def belege_aus_liste(lauf: Lauf, szene: dict[str, Any]) -> dict[str, Any]:
     return szene | {"belege": [{"nr": 2}]} if lauf.daten.fachquellen and szene["belege"] else szene
 
 
+# --- Bildfilm ------------------------------------------------------------------------------------
+
+
+def malen(ziel: Path, breite: int, hoehe: int, farbe: tuple[int, int, int] = (90, 120, 150)) -> None:
+    """Ein Bild in ``farbe`` mit einem hellen und einem dunklen Feld: Ein einfarbiges legt ``bild_zurichten`` nicht
+    ab. Die Endung von ``ziel`` bestimmt das Format."""
+    bild = Image.new("RGB", (breite, hoehe), farbe)
+    stift = ImageDraw.Draw(bild)
+    stift.rectangle((0, 0, breite // 4, hoehe // 2), fill=(245, 245, 245))
+    stift.rectangle((breite * 3 // 4, hoehe // 2, breite, hoehe), fill=(10, 10, 10))
+    bild.save(ziel)
+
+
+def bestand_ordner(tmp_path: Path, namen: tuple[str, ...] = ("werkbank-weit", "werkbank-nah", "regal")) -> Path:
+    """Ein gueltiger Bestand unter ``tmp_path/bestand``: je Name ein Bild 1920x1080 in eigener Farbe und die Liste."""
+    ordner = tmp_path / "bestand"
+    ordner.mkdir(exist_ok=True)
+    for i, name in enumerate(namen):
+        malen(ordner / f"{name}.jpg", 1920, 1080, farbe=(60 + 70 * i % 180, 130, 200 - 50 * i % 180))
+    bilder = [{"name": name, "datei": f"{name}.jpg", "zeigt": f"Ansicht {name} in einer hellen Werkstatt."}
+              for name in namen]
+    (ordner / "bestand.json").write_text(json.dumps({"version": 1, "bilder": bilder}, ensure_ascii=False),
+                                         encoding="utf-8")
+    return ordner
+
+
+def bildlauf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch | None = None, **felder: Any) -> Lauf:
+    """Ein vorbereiteter Bildfilm, ohne eigenen ``bestand`` mit dem aus ``bestand_ordner``.
+
+    Mit ``monkeypatch`` zeigt ``VIDEO_REGIE_ARBEIT`` danach auf den Arbeitsordner (noetig fuer ``Lauf.laden`` und die
+    Befehle), und die uebrige Umgebung ist die des Tests. Ohne gilt nur hier eine leere Umgebung, danach die alte."""
+    if monkeypatch is None:
+        with pytest.MonkeyPatch.context() as eigen:
+            umgebung_leeren(tmp_path, eigen)
+            return bildlauf(tmp_path, eigen, **felder)
+    if "bestand" not in felder:
+        felder["bestand"] = str(bestand_ordner(tmp_path))
+    return lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, machart="bild", **felder))
+
+
 # --- Texte, wie das Modell sie abgibt ----------------------------------------------------------
 
 _FOLIEN: dict[str, dict[str, Any]] = {
@@ -210,6 +262,32 @@ def gliederung_text(bildarten: list[str] | None = None, **felder: Any) -> dict[s
     return {"titel": "Die Übergabe", "hook": konzept["hook"], "stufen": stufen, "fehlt": []} | felder
 
 
+def konzept_bild(szenen: int = 6, **felder: Any) -> dict[str, Any]:
+    """Ein Konzept fuer den Bildfilm, wie die Regie es abgibt: Die Szenen nennen keine Bildart."""
+    konzept = konzept_text(["bild"] * szenen)
+    for stufe in konzept["stufen"]:
+        stufe["szenen"] = [{"kurz": szene["kurz"]} for szene in stufe["szenen"]]
+    return konzept | felder
+
+
+def szene_bild(nr: int, bild: str | None = None, einblendung: dict[str, Any] | None = None, *, woerter: int = 60,
+               **felder: Any) -> dict[str, Any]:
+    """Eine gueltige Szene des Bildfilms, wie die Regie sie abgibt. Ohne ``bild`` wechseln die Bilder aus
+    ``bestand_ordner`` mit der Nummer, Nachbarinnen zeigen also nie dasselbe."""
+    name = ("werkbank-weit", "werkbank-nah", "regal")[(nr - 1) % 3] if bild is None else bild
+    return {"nr": nr, "sprechtext": sprechtext(woerter), "belege": [], "ohne_sachaussage": True, "aendert_text": True,
+            "bildplan": {"motiv": {"bestand": name}, "bewegung": "zoom", "einblendung": einblendung}} | felder
+
+
+def bildlauf_mit_gliederung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch | None = None, szenen: int = 6,
+                            **felder: Any) -> Lauf:
+    """``bildlauf``, das Konzept ist angenommen: Als Naechstes kommen die Szenen."""
+    lauf = bildlauf(tmp_path, monkeypatch, **felder)
+    konzept_abgeben(lauf, konzept_bild(szenen))
+    assert lauf.schritt() == "szenen"
+    return lauf
+
+
 # --- Pruefen -------------------------------------------------------------------------------------
 
 
@@ -252,11 +330,16 @@ def befund_text(lauf: Lauf, nachbessern: dict[int, str] | None = None, **felder:
 
 def bis_bauen(lauf: Lauf, szenen: int = 8, einschuebe: dict[int, list[dict[str, Any]]] | None = None) -> Lauf:
     """Konzept und alle Szenen angenommen (ohne Skill, eigenes Konzept): Als Naechstes wird gebaut. In einem Lauf mit
-    Mischung nennt ``einschuebe`` je Nummer eigene, sonst sind es die aus ``mit_mischung``."""
+    Mischung nennt ``einschuebe`` je Nummer eigene, sonst sind es die aus ``mit_mischung``. In einem Bildfilm sind es
+    die aus ``szene_bild``."""
+    bildfilm = lauf.daten.machart == "bild"
+
     def szene(nr: int) -> dict[str, Any]:
+        if bildfilm:
+            return szene_bild(nr)
         return mit_mischung(szene_text(nr), *(einschuebe or {}).get(nr, ())) if lauf.daten.mischung else szene_text(nr)
 
-    konzept_abgeben(lauf, konzept_text(["slide"] * szenen))
+    konzept_abgeben(lauf, konzept_bild(szenen) if bildfilm else konzept_text(["slide"] * szenen))
     for ab in range(1, szenen + 1, SZENEN_JE_ABGABE):
         antwort = szenen_abgeben(lauf, [szene(nr) for nr in range(ab, min(ab + SZENEN_JE_ABGABE, szenen + 1))])
         assert antwort["abgelehnt"] == {}
@@ -407,6 +490,8 @@ class BauteileAttrappe:
     quellen: QuellenAttrappe = dataclasses.field(default_factory=QuellenAttrappe)
     zuschnitt_fehler: Exception | None = None
     personen: PersonenAttrappe = dataclasses.field(default_factory=PersonenAttrappe)
+    bild_fehler: Exception | None = None
+    abschluss_fehler: Exception | None = None
 
     def bauteile(self) -> Bauteile:
         return Bauteile(sprechen=self._sprechen, rendern=self._rendern, normalisieren=self._normalisieren,
@@ -414,7 +499,8 @@ class BauteileAttrappe:
                         standbild=self._standbild, zaehler=Tageszaehler(self.ordner), werkbank=lambda: self.werkbank,
                         speicher_frei=lambda: self.speicher, schlafen=self._schlafen, jetzt=lambda: self.uhr,
                         stimme_bereit=lambda: self.bereit, quellen=self.quellen.quellen(),
-                        clip_zuschneiden=self._clip_zuschneiden, personen=self.personen.personen())
+                        clip_zuschneiden=self._clip_zuschneiden, personen=self.personen.personen(),
+                        bildszene=self._bildszene, karte=self._karte, abschliessen=self._abschliessen)
 
     def von(self, name: str) -> list[tuple]:
         return [aufruf[1:] for aufruf in self.aufrufe if aufruf[0] == name]
@@ -447,6 +533,28 @@ class BauteileAttrappe:
 
     def _zusammenfuegen(self, clips: list[Path], ziel: Path, musik: Path | None, stumm: bool) -> None:
         self.aufrufe.append(("zusammenfuegen", clips, ziel, musik, stumm))
+        self._aneinander(clips, ziel)
+
+    def _bildszene(self, bild: Path, ebenen: Sequence[Ebene], ton: Path, dauer_s: float, ziel: Path) -> None:
+        self.aufrufe.append(("bildszene", bild, list(ebenen), ton, dauer_s, ziel))
+        if self.bild_fehler is not None:
+            raise self.bild_fehler
+        shutil.copyfile(ton, ziel)
+
+    def _karte(self, zeilen: Sequence[str], ziel: Path) -> None:
+        self.aufrufe.append(("karte", list(zeilen), ziel))
+        with wave.open(str(ziel), "wb") as karte:
+            karte.setparams((1, 2, ZIEL_RATE, 0, "NONE", "not compressed"))
+            karte.writeframes(bytes(2 * round(KARTE_S * ZIEL_RATE)))
+
+    def _abschliessen(self, film: Path, karte: Path, ziel: Path) -> None:
+        self.aufrufe.append(("abschliessen", film, karte, ziel))
+        if self.abschluss_fehler is not None:
+            raise self.abschluss_fehler
+        self._aneinander([film, karte], ziel)
+
+    @staticmethod
+    def _aneinander(clips: list[Path], ziel: Path) -> None:
         with wave.open(str(ziel), "wb") as video:
             for i, clip in enumerate(clips):
                 with wave.open(str(clip), "rb") as teil:
@@ -461,3 +569,179 @@ class BauteileAttrappe:
     def _schlafen(self, sekunden: float) -> None:
         self.aufrufe.append(("schlafen", sekunden))
         self.uhr += timedelta(seconds=sekunden)
+
+
+# --- Ablauf --------------------------------------------------------------------------------------
+
+# derselbe Auftrag, wie ihn der Betreiber beim Befehl ``neu`` angibt
+AUFTRAG_ANGABEN = ["--thema", AUFTRAG["thema"], "--zielgruppe", AUFTRAG["zielgruppe"], "--minuten",
+                   str(AUFTRAG["minuten"])]
+
+
+@pytest.fixture(autouse=True)
+def _nichts_vom_rechner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    umgebung_leeren(tmp_path, monkeypatch)
+    monkeypatch.delenv("WERKBANK_ELEVENLABS_TAG", raising=False)
+    monkeypatch.setattr(video_rendern, "WERKBANK", tmp_path / "werkbank")
+    monkeypatch.setattr(sitzung, "LESEN_PAUSEN_S", (0.0, 0.0))
+
+
+@pytest.fixture
+def teile(tmp_path: Path) -> BauteileAttrappe:
+    return BauteileAttrappe(tmp_path / "zaehler")
+
+
+@pytest.fixture
+def ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    ort = tmp_path / "ablage"
+    ort.mkdir()
+    monkeypatch.setenv("VIDEO_SKILL_ABLAGE", str(ort))
+    return ort
+
+
+@pytest.fixture
+def im_prozess(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Der Trockenlauf spricht mit demselben Server-Code, aber ohne Kindprozess: Der braucht je Start Sekunden."""
+    class ImProzess(trocken._Server):
+        def __init__(self, lauf: Lauf, rolle: str) -> None:
+            self.dienst, self.aufrufe = server.dienst_fuer(lauf, rolle), 0
+
+        def __exit__(self, *_: object) -> None:
+            pass
+
+        def _fragen(self, anfrage: dict[str, Any]) -> dict[str, Any]:
+            return json.loads(json.dumps(server.handle_message(anfrage, self.dienst)))
+
+    monkeypatch.setattr(trocken, "_Server", ImProzess)
+
+
+def bausteine(probe: Callable[..., str | None] | None = None) -> Bausteine:
+    def keine_probe(*_: Any) -> str | None:
+        raise AssertionError("In diesem Test gehört keine Bildprüfung zum Lauf.")
+
+    kontext = Kontext([Dokument("Marke.md", "Wir liefern 12 Schichten.", "marke")], [])
+    return Bausteine(setup_holen=lambda _: None, marke=lambda _: dict(MARKE), kontext=lambda *_, **__: kontext,
+                     probe=probe or keine_probe)
+
+
+class Rollen:
+    """Spielt beide Rollen im selben Prozess mit den echten Abgaben. ``zurueck`` nennt je Befund die Szenen zum
+    Nachbessern, danach ist alles gut. ``liste`` ist eine Aussagenliste, die nicht gilt: Sie kommt wieder, bis der Lauf
+    haelt."""
+
+    def __init__(self, zurueck: list[dict[int, str]] | None = None, aufrufe: int = 3,
+                 einschuebe: dict[int, list[dict[str, Any]]] | None = None,
+                 liste: dict[str, Any] | None = None) -> None:
+        self.zurueck, self.aufrufe, self.einschuebe = list(zurueck or []), aufrufe, einschuebe or {}
+        self.liste = liste
+        self.sitzungen: list[tuple[str, int]] = []
+
+    def __call__(self, lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
+        self.sitzungen.append((rolle, max_turns))
+        if rolle == "pruefer":
+            befund_abgeben(lauf, befund_text(lauf, self.zurueck.pop(0) if self.zurueck else None))
+            return Sitzung(self.aufrufe, "", None)
+        if lauf.schritt() == "aussagen":        # mehr darf diese Sitzung nicht
+            if self.liste is None:
+                aussagen_abgeben(lauf, liste_text())
+            while self.liste is not None and lauf.stand()["halt"] is None:
+                with pytest.raises(Abgelehnt):
+                    aussagen_abgeben(lauf, self.liste)
+            return Sitzung(self.aufrufe, "", None)
+        if lauf.schritt() == "konzept":
+            konzept_abgeben(lauf, konzept_bild() if lauf.daten.machart == "bild" else konzept_text())
+        while lauf.schritt() == "szenen":
+            offen = [szene["nr"] for szene in lauf.stand()["szenen"] if szene["text"] is None]
+            szenen = [self._szene(lauf, nr) for nr in offen[:SZENEN_JE_ABGABE]]
+            assert szenen_abgeben(lauf, szenen)["abgelehnt"] == {}
+        return Sitzung(self.aufrufe, "", None)
+
+    def _szene(self, lauf: Lauf, nr: int) -> dict[str, Any]:
+        """In einem Lauf mit Mischung zwei Bilder oder ``einschuebe``; nachgebessert hat das zweite ein neues Motiv.
+        In einem Lauf mit Fachquellen nennen die Belege nur die Nummer ihrer Aussage."""
+        if lauf.daten.machart == "bild":
+            return szene_bild(nr)
+        szene = belege_aus_liste(lauf, szene_text(nr))
+        if not lauf.daten.mischung:
+            return szene
+        szene = mit_mischung(szene, *self.einschuebe.get(nr, []))
+        if lauf.stand()["szenen"][nr - 1]["runde"]:
+            szene["mischung"][-1]["motiv"] = f"a window at dusk, scene {nr}"
+        return szene
+
+
+def los(lauf: Lauf, teile: BauteileAttrappe, rolle: Any = None, **angaben: Any) -> str:
+    return fahren(lauf, rolle or Rollen(), bausteine(), teile.bauteile(), **angaben)
+
+
+def befehl(teile: BauteileAttrappe, *argumente: str, **mehr: Any) -> int:
+    return main(list(argumente), bausteine=bausteine(), bauteile=teile.bauteile(), **mehr)
+
+
+def protokoll(lauf: Lauf, art: str) -> list[dict[str, Any]]:
+    zeilen = map(json.loads, (lauf.ordner / "protokoll.jsonl").read_text(encoding="utf-8").splitlines())
+    return [zeile for zeile in zeilen if zeile["art"] == art]
+
+
+class _Strom(io.StringIO):
+    """Ein Strom, der ein Terminal sein kann oder nicht."""
+
+    def __init__(self, terminal: bool) -> None:
+        super().__init__()
+        self.terminal = terminal
+
+    def isatty(self) -> bool:
+        return self.terminal
+
+
+def _terminal(monkeypatch: pytest.MonkeyPatch, terminal: bool, antwort: str | None = None,
+              waehrend: Callable[[], object] | None = None) -> tuple[_Strom, list[str]]:
+    """stdin und stdout als (kein) Terminal; ``input`` merkt sich die Frage, ruft ``waehrend`` und gibt ``antwort``."""
+    aus = _Strom(terminal)
+    monkeypatch.setattr(sys, "stdin", _Strom(terminal))
+    monkeypatch.setattr(sys, "stdout", aus)
+    fragen: list[str] = []
+
+    def eingabe(frage: str = "") -> str:
+        fragen.append(frage)
+        if antwort is None:
+            raise AssertionError("hier wird nichts gefragt")
+        if waehrend is not None:
+            waehrend()
+        return antwort
+
+    monkeypatch.setattr("builtins.input", eingabe)
+    return aus, fragen
+
+
+@pytest.fixture
+def eingetragen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path) -> Path:
+    """Zwei Fachquellen der Marke, vom Betreiber am Terminal eingetragen; ``tmp_path`` mit Ablage und Arbeitsordner."""
+    arbeit = tmp_path / "arbeit"
+    arbeit.mkdir()
+    monkeypatch.setenv(ARBEIT_VAR, str(arbeit))
+    for name, text in QUELLTEXTE.items():
+        quelle_schreiben(tmp_path, name, text)
+        with monkeypatch.context() as am_terminal:
+            _terminal(am_terminal, True, "ja")
+            assert quellen_befehl.main(["pruefen", "--mandant", MANDANT, "--datei", name, "--geprueft-von",
+                                        "Muster Prüfer"]) == 0
+    return tmp_path
+
+
+def angelegt(eingetragen: Path, *quellen: str, schalter: tuple[str, ...] = ()) -> Lauf:
+    """Ein Lauf, wie ihn der Befehl ``neu`` anlegt."""
+    vorher = set((eingetragen / "arbeit").iterdir())
+    genannt = [teil for quelle in quellen for teil in ("--fachquelle", quelle)]
+    assert befehl(BauteileAttrappe(eingetragen), "neu", "--mandant", MANDANT, *AUFTRAG_ANGABEN, *genannt,
+                  *schalter) == 0
+    (ordner,) = set((eingetragen / "arbeit").iterdir()) - vorher
+    return Lauf.laden(ordner)
+
+
+def blatt(lauf: Lauf) -> str:
+    return lauf.pfad(QUELLENBLATT).read_text(encoding="utf-8")
+
+
+def werkzeuge(lauf: Lauf) -> list[str]:
+    return [zeile["werkzeug"] for zeile in protokoll(lauf, "werkzeug")]

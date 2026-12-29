@@ -188,6 +188,45 @@ def test_feindliche_eingaben_werfen_nie():
             assert kl.video_pruefen(daten) is None or isinstance(kl.video_pruefen(daten), str)
 
 
+# --- Grenzen als Parameter: die Vorgaben sind der Vertrag mit dem Fork, andere Aufrufer nennen eigene ------
+
+def _stufen(anzahl: int, bildart: str = "slide") -> list[dict]:
+    return [{"name": "Einstieg", "szenen": [{"kurz": f"Szene {i}", "bildart": bildart} for i in range(anzahl)]}]
+
+
+def test_vorgaben_ergeben_die_heutigen_saetze():
+    konzept = _gueltiges_video(minuten=2)
+    assert kl._video_fehler(konzept) == ["Die Länge muss zwischen 3 und 5 Minuten liegen."]
+    assert kl._video_fehler(konzept, minuten=(2, 4)) == []
+    assert kl._video_fehler(_gueltiges_video(stufen=_stufen(7, "foto"))) == [
+        "Es sind insgesamt 8 bis 15 Szenen nötig, gefunden wurden 7.",
+        "Die Bildart jeder Szene muss slide, avatar_slide, avatar_gross oder clip sein."]
+
+
+def test_minuten_als_parameter():
+    assert kl._video_fehler(_gueltiges_video(minuten=4), minuten=(2, 4)) == []
+    for minuten in (1, 5, True, None):
+        assert kl._video_fehler(_gueltiges_video(minuten=minuten), minuten=(2, 4)) == [
+            "Die Länge muss zwischen 2 und 4 Minuten liegen."], minuten
+    assert kl._video_fehler(_gueltiges_video(minuten=2.5), minuten=(2, 4)) == [
+        "Die Länge muss eine ganze Zahl von Minuten sein."]
+
+
+def test_szenenzahl_als_parameter():
+    for anzahl in (6, 12):
+        assert kl._video_fehler(_gueltiges_video(stufen=_stufen(anzahl)), szenen=(6, 12)) == [], anzahl
+    for anzahl in (5, 13):
+        assert kl._video_fehler(_gueltiges_video(stufen=_stufen(anzahl)), szenen=(6, 12)) == [
+            f"Es sind insgesamt 6 bis 12 Szenen nötig, gefunden wurden {anzahl}."], anzahl
+
+
+def test_bildarten_als_parameter():
+    assert kl._video_fehler(_gueltiges_video(stufen=_stufen(8, "bild")), bildarten=("bild",)) == []
+    assert kl._video_fehler(_gueltiges_video(), bildarten=("bild",)) == ["Die Bildart jeder Szene muss bild sein."]
+    assert kl._video_fehler(_gueltiges_video(stufen=_stufen(8, "bild"))) == [
+        "Die Bildart jeder Szene muss slide, avatar_slide, avatar_gross oder clip sein."]
+
+
 # --- Vendoring: eine Datei, nur Standardbibliothek, keine Ein-/Ausgabe ------------------------------------
 
 def test_modul_ist_rein_und_vendorbar():

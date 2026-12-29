@@ -3,7 +3,7 @@
 Je Szene ein Ordner ``szenen/s<nr>-r<runde>/``: ``ton.wav`` und ``gesprochen.json`` (der Ton und seine Satzzeiten),
 ``clip.mp4`` und spaeter die Standbilder. Der Ton entsteht zuerst und bleibt: Scheitert danach etwas, wird er beim
 Fortsetzen wiederverwendet, solange Sprechtext, Stimme und Sprechweg gleich sind, also nichts zweimal gesprochen und
-gezaehlt. ``bau/`` liegt nur nach einem gescheiterten Bau noch da.
+gezaehlt. ``bau/`` liegt nur nach einem gescheiterten Bau noch da; beim Bildfilm ist es auch dann weggeraeumt.
 
 Die Seite entsteht wie in ``video_rendern.szene_rendern`` (gleiche Dateien, ohne Skill Byte fuer Byte gleich), nur
 kommt das HTML aus ``huelle.szene_html``. Clip-Folien kann dieser Weg nicht.
@@ -12,9 +12,18 @@ In einem Lauf mit Mischung liegen Bilder, Clips und die grosse Figur ueber den F
 ``medien_holen`` beschafft sie vor dem Bauen; was beim Bauen fehlt, faellt weg, und die Folie laeuft weiter. Der
 gebaute Plan steht als ``bild`` beim Clip im Stand.
 
+Ein Bildfilm hat keine Seite: Seine Szene ist ein Bild aus dem Bestand mit durchsichtigen Ebenen (``bildbau``). Erst
+spricht ``ton_vorab`` alle offenen Szenen, dann legt ``bestand_holen`` ihre Bilder in den Lauf, dann wird gebaut. Was
+sich ohne Ton pruefen laesst, prueft ``ton_vorab`` vorher. Fehlt ein Bild oder ist es ein anderes, haelt der Lauf. Gibt
+der Pruefer eine Szene zurueck und ihr Sprechtext bleibt gleich, wird sie nicht noch einmal gesprochen.
+
 Ist die Figur der Marke eine Person (``person``), bewegt sie in der gesprochenen Szene die Lippen, wo sie gross ist.
 Antwortet die Laufzeit nicht, haelt der Lauf vor dem Sprechen; ist der Ton schon da oder scheitert ein Lauf, steht dort
 ihr Standbild, und ``lippen`` beim Clip im Stand sagt es. Von ihr bleibt nach dem Bauen nur der fertige Clip.
+
+Ein Film aus Fachquellen bekommt am Ende den Aufdruck und die Quellenkarte, in beiden Macharten. Ohne Aufdruck heisst
+er nur ``zusammen.mp4`` und liegt nur so lange da, bis der letzte Durchgang fertig oder gescheitert ist; nach einem
+harten Absturz bleibt er liegen, bis der Lauf fortgesetzt wird.
 
 Dieser Weg wartet auf die Werkbank: Gebaut wird nur, wenn sie nichts tut und genug Speicher frei ist, und immer nur
 eine Szene zur Zeit ueber alle Laeufe (``bau.sperre``). Geht es nicht weiter, haelt der Lauf an, und der Aufrufer
@@ -30,13 +39,18 @@ import itertools
 import json
 import math
 import os
+import re
 import shutil
+import unicodedata
 import uuid
+import wave
+from bisect import bisect_left
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from spaces.marketing.claw import video_bild, video_code, video_mund, video_slides, video_texte
 from spaces.marketing.claw.video_saetze import saetze
@@ -48,9 +62,13 @@ from spaces.marketing.workers.werkbank_arbeiter import (SATZ_LIPPEN_AUSGEFALLEN,
                                                         an_wortgrenze)
 from spaces.video.regie.skills.huelle import marke_mit_skill, szene_html
 from spaces.video.regie.skills.skill import Skill, SkillFehler
+from spaces.video.regie.werkzeuge import bestand, bildfilm
 from spaces.video.regie.werkzeuge.bauteile import Bauteile, stille_sprechen
-from spaces.video.regie.werkzeuge.lauf import ZUSAMMENFUEGEN, Lauf, LaufFehler, arbeit_wurzel, sperre
-from spaces.video.regie.werkzeuge.medien import MEDIEN_ORDNER, beschaffen, fertige, startbild
+from spaces.video.regie.werkzeuge.bildbau import AUFDRUCK, KARTE_S, ebenen, karten_umbruch
+from spaces.video.regie.werkzeuge.lauf import (_STEUERZEICHEN, ZUSAMMENFUEGEN, Lauf, LaufFehler, arbeit_wurzel,
+                                               sperre)
+from spaces.video.regie.werkzeuge.medien import (MEDIEN_ORDNER, beschaffen, bestand_datei, bestand_eintragen, fertige,
+                                                 startbild)
 from spaces.video.regie.werkzeuge.mischung import mischen
 from spaces.video.regie.werkzeuge.person import (RAHMEN_FELDER, SATZ_LIPPEN, lippen_bereit, pause_merken,
                                                  person_des_laufs)
@@ -68,6 +86,13 @@ SPERRE_WARTEN_S = 1800.0
 STANDBILDER_MAX = 3
 ENGINE_NAMEN = {"elevenlabs": "ElevenLabs", "chatterbox": "Chatterbox"}
 LIPPEN_SAETZE = {"ausfaelle": SATZ_LIPPEN_AUSGEFALLEN, "gekappt": SATZ_LIPPEN_GEKAPPT}     # Zaehler von lippen.Lippen
+ZWISCHEN, KARTE = "zusammen.mp4", "quellenkarte.mp4"      # der Film noch ohne Aufdruck, die Quellenkarte als Clip
+KARTE_EINTRAEGE_MAX, KARTE_EINTRAG_ZEILEN = 6, 2
+# Nach diesen Wortenden und nach kurzen Woertern beendet ein Punkt im Herausgeber keinen Satz, ausser es ist eine
+# Rechtsform. Was fehlt, kuerzt den Namen falsch; was zu viel ist, laesst ihn nur laenger
+KARTE_ABKUERZUNGEN = ("akad", "bibl", "dipl", "ehem", "europ", "evtl", "gem", "gesellsch", "hrsg", "inkl", "inst",
+                      "prof", "techn", "univ", "verb", "verw", "wiss")
+KARTE_RECHTSFORMEN = frozenset({"ag", "eg", "gbr", "kg", "mbh", "ohg", "se", "ug"})
 VOR_ENDE_S = 0.25           # so weit vor dem Ende eines Bildschritts: alles steht da, die Blende (0,2 s) kommt erst
 
 # An jeder Grenze eines Schritts, der das ganze Bild fuellt: wie die Blende am Rand einer Szene, nur auf und wieder zu.
@@ -87,6 +112,10 @@ SATZ_TAGESGRENZE = ("Heute sind schon {n} Szenen gesprochen, mehr erlaubt die Ta
 
 SATZ_MEDIEN = ("Die Bilder und Clips ließen sich nicht beschaffen. Versuch es noch einmal, bestellt wird dabei nichts "
                "doppelt. Bleibt es dabei, leg den Lauf mit --nur-folien neu an.")
+SATZ_BESTAND = "Die Bilder des Bestands ließen sich nicht in den Lauf legen. Der Lauf lässt sich später fortsetzen."
+SATZ_BILD_FEHLT = "Bild {name} liegt nicht unversehrt im Lauf. Beim Fortsetzen kommt es neu aus dem Bestand."
+SATZ_TON_KURZ = ("Der abgelegte Ton ist kürzer als der gesprochene. Noch einmal gesprochen wird erst, wenn "
+                 "{ordner}/ton.wav im Ordner des Laufs gelöscht ist.")
 
 
 class Angehalten(LaufFehler):
@@ -147,6 +176,29 @@ def _halten(lauf: Lauf, grund: str, satz: str) -> Angehalten:
 
 
 @contextlib.contextmanager
+def _bauhalt(lauf: Lauf, nr: int) -> Iterator[None]:
+    """Jeder Fehler darin haelt den Lauf mit einem Satz zu Szene ``nr`` an."""
+    try:
+        yield
+    except Angehalten:
+        raise
+    except Exception as fehler:  # noqa: BLE001
+        raise _halten(lauf, "bau", _bausatz(lauf, nr, fehler)) from None
+
+
+@contextlib.contextmanager
+def _medienhalt(lauf: Lauf, satz: str) -> Iterator[None]:
+    """Jeder Fehler darin haelt den Lauf an, ein ``LaufFehler`` mit seinem Text, ein fremder mit ``satz``."""
+    try:
+        yield
+    except LaufFehler as fehler:
+        raise _halten(lauf, "medien", str(fehler)) from None
+    except Exception as fehler:  # noqa: BLE001
+        lauf.protokoll("medienfehler", ausnahme=type(fehler).__name__)
+        raise _halten(lauf, "medien", satz) from None
+
+
+@contextlib.contextmanager
 def _bauplatz(lauf: Lauf, t: Bauteile) -> Iterator[None]:
     """Nur ein Lauf baut, und nur, wenn der Rechner frei ist; sonst haelt der Lauf an."""
     with contextlib.ExitStack() as offen:
@@ -201,15 +253,20 @@ def _ton_ablegen(lauf: Lauf, ordner: str, schluessel: str, gesprochen: Gesproche
     return Gesprochen(gesprochen.saetze, gesprochen.engine, False, wav, gesprochen.dauer_s)
 
 
-def _ton(lauf: Lauf, zeile: dict, stimme: str, t: Bauteile, *, mit_lippen: bool = False) -> Gesprochen:
-    """Der Ton der Szene, der abgelegte oder ein neuer. Stumme Laeufe beruehren weder Zaehler noch Dienst.
-    ``mit_lippen``: neu gesprochen wird nur, wenn die Lippen-Laufzeit bereit ist."""
-    text = zeile["text"]["sprechtext"]
+def _sprechweg(lauf: Lauf, text: str, stimme: str) -> tuple[str, str]:
+    """Der Weg, auf dem dieser Lauf jetzt spricht, und der Schluessel, unter dem der Ton dazu liegt."""
     if lauf.daten.stimme == "stumm":
         weg = "stumm"
     else:
         weg = "direkt" if video_stimme.direkt_elevenlabs() else "dienst"
-    schluessel = hashlib.sha256(json.dumps([text, stimme, weg]).encode("ascii")).hexdigest()
+    return weg, hashlib.sha256(json.dumps([text, stimme, weg]).encode("ascii")).hexdigest()
+
+
+def _ton(lauf: Lauf, zeile: dict, stimme: str, t: Bauteile, *, mit_lippen: bool = False) -> Gesprochen:
+    """Der Ton der Szene, der abgelegte oder ein neuer. Stumme Laeufe beruehren weder Zaehler noch Dienst.
+    ``mit_lippen``: neu gesprochen wird nur, wenn die Lippen-Laufzeit bereit ist."""
+    text = zeile["text"]["sprechtext"]
+    weg, schluessel = _sprechweg(lauf, text, stimme)
     ordner = _szenenordner(zeile)
     vorhanden = _ton_lesen(lauf, zeile, schluessel)
     if vorhanden is not None:
@@ -287,13 +344,8 @@ def medien_holen(lauf: Lauf, t: Bauteile, *, mit_kosten: bool) -> None:
         return
     with _bauplatz(lauf, t):
         _nicht_angehalten(lauf)
-        try:
+        with _medienhalt(lauf, SATZ_MEDIEN):
             beschaffen(lauf, t.quellen, mit_kosten=mit_kosten)
-        except LaufFehler as fehler:
-            raise _halten(lauf, "medien", str(fehler)) from None
-        except Exception as fehler:  # noqa: BLE001
-            lauf.protokoll("medienfehler", ausnahme=type(fehler).__name__)
-            raise _halten(lauf, "medien", SATZ_MEDIEN) from None
 
 
 def _medium_ablegen(schritt: video_slides.Schritt, i: int, quelle: Path, ordner: Path, t: Bauteile) -> None:
@@ -401,6 +453,11 @@ def _clip(szene: dict, gesprochen: Gesprochen, marke: dict, ordner: Path, ziel: 
         video_rendern._spiegel_entfernen(spiegel)
     if not ziel.is_file():
         raise RenderFehler("Der Clip ließ sich nicht normalisieren.")
+    return _clip_messen(ziel, gesprochen, t)
+
+
+def _clip_messen(ziel: Path, gesprochen: Gesprochen, t: Bauteile) -> float:
+    """Die gemessene Dauer des Clips; passt sie nicht zum Ton, bleibt er nicht liegen."""
     dauer_s = t.pruefen(ziel)["dauer_s"]
     if abs(dauer_s - gesprochen.dauer_s) > DAUER_TOLERANZ_S:
         ziel.unlink()
@@ -421,6 +478,140 @@ def _rahmen(stand: dict, zeile: dict, daten: dict, person: dict) -> dict:
             "figur": daten["figur"], "figur_name": "",
             "figur_gross": zeile["nr"] in (min(nummern), max(nummern)) or zeile["bildart"] == "avatar_gross",
             **{name: person[name] for name in RAHMEN_FELDER if name in person}}
+
+
+# --- Bildfilm ------------------------------------------------------------------------------------------------------
+
+
+def _bildplan_pruefen(zeile: dict, daten: dict) -> None:
+    fehler = bildfilm.bildplan_fehler(zeile["text"] | {"nr": zeile["nr"]}, [bild["name"] for bild in daten["bestand"]])
+    if fehler:
+        raise RenderFehler(fehler[0])
+
+
+def _bildname(zeile: dict) -> str:
+    return zeile["text"]["bildplan"]["motiv"]["bestand"]
+
+
+def _offene_bildszenen(lauf: Lauf, daten: dict) -> list[dict]:
+    """Die Zeilen mit Text und ohne Clip; gilt ein Bildplan nicht, haelt der Lauf an."""
+    offen = [zeile for zeile in _nicht_angehalten(lauf)["szenen"]
+             if zeile["text"] is not None and _clip_datei(lauf, zeile) is None]
+    for zeile in offen:
+        with _bauhalt(lauf, zeile["nr"]):
+            _bildplan_pruefen(zeile, daten)
+    return offen
+
+
+def _einzutragen(lauf: Lauf, offen: list[dict], daten: dict) -> list[dict]:
+    """Die Bilder dieser Szenen, je einmal, die noch nicht unversehrt im Lauf liegen."""
+    bilder = {bild["name"]: bild for bild in daten["bestand"]}
+    return [bilder[name] for name in dict.fromkeys(map(_bildname, offen)) if bestand_datei(lauf, name) is None]
+
+
+def _ton_uebernehmen(lauf: Lauf, zeile: dict, stimme: str) -> None:
+    """Gab der Pruefer die Szene zurueck und ihr Sprechtext blieb, gilt der Ton der Runde davor weiter. Ist der
+    abgeschnitten, haelt der Lauf wie bei jedem anderen, statt ihn zu uebernehmen oder neu zu bezahlen."""
+    if zeile["runde"] == 0:
+        return
+    _, schluessel = _sprechweg(lauf, zeile["text"]["sprechtext"], stimme)
+    if _ton_lesen(lauf, zeile, schluessel) is not None:
+        return
+    erste = zeile | {"runde": zeile["runde"] - 1}
+    davor = _ton_lesen(lauf, erste, schluessel)
+    if davor is None:
+        return
+    _ton_messen(davor, erste)
+    ordner = _szenenordner(zeile)
+    kopie = lauf.pfad(ordner, "stimme.wav")
+    kopie.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(davor.wav, kopie)
+    _ton_ablegen(lauf, ordner, schluessel, Gesprochen(davor.saetze, davor.engine, False, kopie, davor.dauer_s))
+
+
+def _ganzer_ton(lauf: Lauf, zeile: dict, stimme: str, t: Bauteile) -> Gesprochen:
+    """Wie ``_ton``, auch mit dem Ton der Runde davor, und gemessen."""
+    _ton_uebernehmen(lauf, zeile, stimme)
+    gesprochen = _ton(lauf, zeile, stimme, t)
+    _ton_messen(gesprochen, zeile)
+    return gesprochen
+
+
+def _ton_messen(gesprochen: Gesprochen, zeile: dict) -> None:
+    """``RenderFehler``, wenn die Datei kuerzer ist als der Ton: ``bildszene`` fuellt sie mit Stille auf, dem Clip saehe
+    man es nicht an."""
+    try:
+        with wave.open(str(gesprochen.wav), "rb") as ton:       # gelesen, denn der Kopf nennt auch, was fehlt
+            dauer_s = (len(ton.readframes(ton.getnframes()))
+                       / (ton.getnchannels() * ton.getsampwidth() * ton.getframerate()))
+    except (wave.Error, EOFError):
+        dauer_s = 0.0
+    if gesprochen.dauer_s - dauer_s > DAUER_TOLERANZ_S:
+        raise RenderFehler(SATZ_TON_KURZ.format(ordner=_szenenordner(zeile)))
+
+
+def ton_vorab(lauf: Lauf, t: Bauteile) -> None:
+    """Spricht im Bildfilm jede Szene mit Text und ohne Clip, bevor ein Bild geholt oder gebaut wird; abgelegter Ton
+    bleibt. Bildplaene und Bilder prueft es vor dem ersten Satz: Was daran fehlt, soll keinen Ton kosten. Geht es
+    nicht, wie ``szene_bauen``."""
+    if lauf.daten.machart != "bild":
+        return
+    with _bauplatz(lauf, t):
+        daten = vorgaben(lauf)
+        offen = _offene_bildszenen(lauf, daten)
+        with _medienhalt(lauf, SATZ_BESTAND):
+            for bild in _einzutragen(lauf, offen, daten):
+                bestand.roh(bild)
+        for zeile in offen:
+            with _bauhalt(lauf, zeile["nr"]):
+                _ganzer_ton(lauf, _zeile(_nicht_angehalten(lauf), zeile["nr"]), daten["stimme"], t)
+
+
+def bestand_holen(lauf: Lauf, t: Bauteile) -> None:
+    """Legt im Bildfilm die Bilder der offenen Szenen in den Lauf, die dort noch nicht unversehrt liegen. Fehlt eines
+    oder ist es nicht mehr das vom Anfang, haelt der Lauf an, und der Satz nennt es."""
+    if lauf.daten.machart != "bild":
+        return
+    with _bauplatz(lauf, t):
+        daten = vorgaben(lauf)
+        offen = _offene_bildszenen(lauf, daten)
+        with _medienhalt(lauf, SATZ_BESTAND):
+            for bild in _einzutragen(lauf, offen, daten):
+                _eintragen(lauf, bild)
+
+
+def _eintragen(lauf: Lauf, bild: dict) -> None:
+    name, inhalt = bild["name"], bestand.roh(bild)
+    try:
+        bestand_eintragen(lauf, name, inhalt)
+    except LaufFehler as fehler:
+        raise LaufFehler(f"Bild {name}: {fehler}") from fehler
+    if bestand_datei(lauf, name) is None:
+        raise LaufFehler(SATZ_BILD_FEHLT.format(name=name))
+
+
+def _bild_bauen(lauf: Lauf, zeile: dict, t: Bauteile) -> dict:
+    """Wie ``_bauen`` fuer eine Szene des Bildfilms: ihr Bild, die Ebenen ihrer Einblendung und der Ton."""
+    daten = vorgaben(lauf)
+    _bildplan_pruefen(zeile, daten)
+    plan, datei = zeile["text"]["bildplan"], bestand_datei(lauf, _bildname(zeile))
+    if datei is None:
+        raise _halten(lauf, "medien", SATZ_BILD_FEHLT.format(name=_bildname(zeile)))
+    bild, gesprochen = lauf.pfad(datei), _ganzer_ton(lauf, zeile, daten["stimme"], t)
+    ordner = _szenenordner(zeile)
+    bau, ziel = lauf.pfad(ordner, "bau"), lauf.pfad(ordner, "clip.mp4")
+    ziel.unlink(missing_ok=True)
+    shutil.rmtree(bau, ignore_errors=True)
+    try:
+        auftritte = bildfilm.auftritte(plan, gesprochen.saetze, gesprochen.dauer_s)
+        t.bildszene(bild, ebenen(plan, bild, auftritte, bau), gesprochen.wav, gesprochen.dauer_s, ziel)
+        dauer_s = _clip_messen(ziel, gesprochen, t)
+    except BaseException:                       # ffmpeg laesst eine halbe Datei liegen
+        ziel.unlink(missing_ok=True)
+        raise
+    finally:
+        shutil.rmtree(bau, ignore_errors=True)
+    return {"datei": f"{ordner}/clip.mp4", "dauer_s": dauer_s, "engine": gesprochen.engine, "stimme": daten["stimme"]}
 
 
 # --- Szenen --------------------------------------------------------------------------------------------------------
@@ -465,6 +656,10 @@ def _szene_pruefen(szene: dict, daten: dict) -> None:
 
 
 def _person(lauf: Lauf, t: Bauteile) -> dict:
+    """Die Person der Marke. Ein Bildfilm zeigt keine Figur und fragt nicht nach ihr: Ihre fehlende Freigabe haelt nur
+    einen Film an, in dem sie vorkommt."""
+    if lauf.daten.machart == "bild":
+        return {}
     try:
         return person_des_laufs(lauf, t.personen)
     except LaufFehler as fehler:
@@ -473,6 +668,8 @@ def _person(lauf: Lauf, t: Bauteile) -> dict:
 
 def _bauen(lauf: Lauf, stand: dict, zeile: dict, t: Bauteile) -> dict:
     """Ton und Clip einer Szene; gibt den Eintrag ``clip`` fuer den Stand zurueck."""
+    if lauf.daten.machart == "bild":
+        return _bild_bauen(lauf, zeile, t)
     daten, aussehen = vorgaben(lauf), aussehen_des_laufs(lauf)
     szene = copy.deepcopy(zeile["text"]) | {"nr": zeile["nr"], "variante": 0}
     _szene_pruefen(szene, daten)
@@ -556,12 +753,8 @@ def szene_bauen(lauf: Lauf, nr: int, t: Bauteile) -> dict:
         zeile = _zeile(stand, nr)
         if _clip_datei(lauf, zeile) is not None:
             return _gebaut(nr, zeile["clip"])
-        try:
+        with _bauhalt(lauf, nr):
             clip = _bauen(lauf, stand, zeile, t)
-        except Angehalten:
-            raise
-        except Exception as fehler:  # noqa: BLE001
-            raise _halten(lauf, "bau", _bausatz(lauf, nr, fehler)) from None
         _clip_setzen(lauf, nr, clip)
         lauf.protokoll("szene_gebaut", nr=nr, runde=zeile["runde"], dauer_s=clip["dauer_s"], engine=clip["engine"])
     return _gebaut(nr, clip)
@@ -634,6 +827,93 @@ def _verbinden(lauf: Lauf, clips: list[Path], ziel: Path, soll_s: float, t: Baut
     return dauer_s
 
 
+def _karten_text(text: str) -> str:
+    """Einzeilig. Formatzeichen wie das weiche Trennzeichen stehen mitten im Wort und fallen weg, andere Steuerzeichen
+    und Umbrueche werden ein Leerzeichen."""
+    arten = ((z, unicodedata.category(z)) for z in text)
+    return " ".join("".join(" " if art in _STEUERZEICHEN else z for z, art in arten if art != "Cf").split())
+
+
+def _erster_satz(text: str) -> str:
+    """``text`` bis zum ersten Punkt, nach dem ein Leerzeichen und ein Grossbuchstabe stehen, ohne ihn; gibt es keinen,
+    ganz. Eine Abkuerzung und eine Ordnungszahl beenden keinen Satz; bei „e. V.“ gehoert der Punkt zum Namen."""
+    for ende in re.finditer(r"\. ", text):
+        davor = text[:ende.start()]
+        if not text[ende.end()].isupper():
+            continue
+        if re.search(r"\be\. ?V$", davor):
+            return f"{davor}."
+        wort = davor.rpartition(" ")[2].lstrip("(„\"").lower()
+        if wort in KARTE_RECHTSFORMEN or (len(wort) > 3 and "." not in wort
+                                          and not wort.endswith(KARTE_ABKUERZUNGEN)):
+            return davor
+    return text
+
+
+def _kuerzen(text: str, passt: Callable[[str], bool]) -> str:
+    """So viele ganze Woerter, wie passen, und ein Auslassungszeichen. Nur wenn schon das erste allein zu lang ist, geht
+    der Schnitt mitten hinein: Sonst bliebe nichts uebrig."""
+    if passt(text):
+        return text
+    woerter = text.split()
+    am_wort = [" ".join(woerter[:n]).rstrip(" ,;:.&(/–-") + "…" for n in range(1, len(woerter))]
+    im_wort = [woerter[0][:n] + "…" for n in range(1, len(woerter[0]))]
+    for fassungen in (am_wort, im_wort):            # jede laenger als die davor: Was nicht passt, steht hinten
+        passend = bisect_left(fassungen, True, key=lambda fassung: not passt(fassung))
+        if passend:
+            return fassungen[passend - 1]
+    return "…"
+
+
+def _karten_eintrag(quelle: Mapping[str, Any]) -> str:
+    """Herausgeber, Jahr und Titel in hoechstens zwei Zeilen. Reicht das nicht, bekommt der Herausgeber mit dem Jahr nur
+    die erste, damit er den Titel nicht verdraengt."""
+    herausgeber, titel = _erster_satz(_karten_text(quelle["herausgeber"])), _karten_text(quelle["titel"])
+
+    def kopf(name: str) -> str:
+        return f"{name} ({quelle['jahr']}):"
+
+    def passt(name: str, dahinter: str) -> bool:
+        return len(karten_umbruch(f"{kopf(name)} {dahinter}")) <= KARTE_EINTRAG_ZEILEN
+
+    if not passt(herausgeber, titel):
+        herausgeber = _kuerzen(herausgeber, lambda name: len(karten_umbruch(kopf(name))) == 1)
+        titel = _kuerzen(titel, lambda gekuerzt: passt(herausgeber, gekuerzt))
+    return "\n".join(karten_umbruch(f"{kopf(herausgeber)} {titel}"))
+
+
+def karten_zeilen(quellen: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Die Eintraege der Quellenkarte, je Quelle einer mit hoechstens einem Umbruch. ``quellen`` sind die Koepfe der
+    Fachquellen (``titel``, ``herausgeber``, ``jahr``); sind es zu viele, nennt der letzte Eintrag, wie viele fehlen."""
+    if len(quellen) <= KARTE_EINTRAEGE_MAX:
+        return [_karten_eintrag(quelle) for quelle in quellen]
+    einzeln = KARTE_EINTRAEGE_MAX - 1
+    return [*map(_karten_eintrag, quellen[:einzeln]), f"und {len(quellen) - einzeln} weitere, siehe Quellenblatt"]
+
+
+def _mit_aufdruck(lauf: Lauf, clips: list[Path], ziel: Path, soll_s: float, quellen: Sequence[Mapping[str, Any]],
+                  t: Bauteile) -> float:
+    """Wie ``_verbinden``, dazu Quellenkarte und Aufdruck. Unter ``ziel`` liegt nie ein Film ohne Aufdruck, auch keiner
+    von einem frueheren Start, und nach einem Fehler gar keiner."""
+    zwischen, karte = lauf.pfad(ZWISCHEN), lauf.pfad(KARTE)
+    try:
+        with contextlib.ExitStack() as danach:          # raeumt jede der beiden weg, auch wenn es bei einer scheitert
+            danach.callback(zwischen.unlink, missing_ok=True)
+            danach.callback(karte.unlink, missing_ok=True)
+            ziel.unlink(missing_ok=True)
+            film_s = _verbinden(lauf, clips, zwischen, soll_s, t)
+            t.karte(karten_zeilen(quellen), karte)
+            t.abschliessen(zwischen, karte, ziel)
+            dauer_s = t.pruefen(ziel)["dauer_s"]
+            # Gemessen am verbundenen Film: Der Spielraum aller Szenen zusammen waere laenger als die Karte
+            if abs(dauer_s - film_s - KARTE_S) > DAUER_TOLERANZ_S:
+                raise RenderFehler("Mit der Quellenkarte stimmt seine Länge nicht.")
+    except BaseException:                               # ffmpeg laesst eine halbe Datei liegen
+        ziel.unlink(missing_ok=True)
+        raise
+    return dauer_s
+
+
 def _stimmen_hinweise(szenen: list[dict]) -> list[str]:
     """Ein Satz, wenn nicht alle Clips dieselbe Engine haben: Das hoert man im fertigen Video."""
     je_engine = Counter(szene["clip"]["engine"] for szene in szenen).most_common()
@@ -652,8 +932,9 @@ def _lippen_hinweise(szenen: list[dict]) -> list[str]:
 
 def video_zusammenfuegen(lauf: Lauf, t: Bauteile) -> dict:
     """Verbindet die Clips aller Szenen zum Video, wenn das der naechste Schritt ist, und legt ``video.json`` ab
-    (Datei, Dauer, ``probe``, der Kopf fuer die Veroeffentlichung und ``hinweise``). Geht es nicht, wie
-    ``szene_bauen``."""
+    (Datei, Dauer, ``probe``, der Kopf fuer die Veroeffentlichung und ``hinweise``). Aus Fachquellen kommen Aufdruck und
+    Quellenkarte dazu, ``dauer_s`` zaehlt die Karte mit, und ``karte_s`` und ``aufdruck`` nennen beides. Geht es nicht,
+    wie ``szene_bauen``."""
     _nicht_angehalten(lauf)
     if lauf.schritt() != ZUSAMMENFUEGEN:
         raise LaufFehler("Das Video ist entweder schon fertig, oder es fehlen noch Szenen oder ihre Prüfung.")
@@ -666,15 +947,21 @@ def video_zusammenfuegen(lauf: Lauf, t: Bauteile) -> dict:
         _person(lauf, t)                        # sie kann ihre Freigabe seit der letzten Szene verloren haben
         dauern = [{"dauer_s": szene["clip"]["dauer_s"]} for szene in stand["szenen"]]
         name = "probe-video.mp4" if daten["probe"] else "video.mp4"
+        dateien, soll_s = [clip for _, clip in clips if clip is not None], sum(szene["dauer_s"] for szene in dauern)
         try:
-            dauer_s = _verbinden(lauf, [clip for _, clip in clips if clip is not None], lauf.pfad(name),
-                                 sum(szene["dauer_s"] for szene in dauern), t)
+            if lauf.daten.fachquellen:
+                dauer_s = _mit_aufdruck(lauf, dateien, lauf.pfad(name), soll_s,
+                                        [quelle["kopf"] for quelle in daten["fachquellen"]], t)
+            else:
+                dauer_s = _verbinden(lauf, dateien, lauf.pfad(name), soll_s, t)
         except (ZusammenFehler, RenderFehler) as fehler:
             raise _halten(lauf, "bau", f"{video_zusammen.SATZ_VIDEO} {fehler.grund}") from None
         except Exception as fehler:  # noqa: BLE001
             lauf.protokoll("baufehler", ausnahme=type(fehler).__name__)
             raise _halten(lauf, "bau", video_zusammen.SATZ_VIDEO) from None
         video = {"datei": name, "dauer_s": dauer_s, "probe": daten["probe"]}
+        if lauf.daten.fachquellen:
+            video |= {"karte_s": KARTE_S, "aufdruck": AUFDRUCK}
         ergebnis = video | video_texte.kopf(stand["gliederung"], dauern) | {
             "hinweise": _stimmen_hinweise(stand["szenen"]) + _lippen_hinweise(stand["szenen"])}
         lauf.schreiben_json("video.json", ergebnis)

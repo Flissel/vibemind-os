@@ -12,44 +12,19 @@ from typing import Any
 import pytest
 
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
-from spaces.video.regie.skills import quellen_befehl
 from spaces.video.regie.skills.fachquelle import lesen
 from spaces.video.regie.werkzeuge import aussagen, trocken
 from spaces.video.regie.werkzeuge.ablauf import HALT
-from spaces.video.regie.werkzeuge.lauf import ARBEIT_VAR, FERTIG, Lauf, LaufFehler
+from spaces.video.regie.werkzeuge.lauf import FERTIG, LaufFehler
 from spaces.video.regie.werkzeuge.quellenblatt import QUELLENBLATT
 from spaces.video.tests.regie_skill_hilfe import skill_kopieren
 from spaces.video.tests.regie_werkzeug_hilfe import (MANDANT, MARKE, QUELLE_1, QUELLE_2, QUELLTEXTE, BauteileAttrappe,
-                                                     liste_text, quelle_schreiben)
-from spaces.video.tests.test_regie_quellen_register import _terminal
-from spaces.video.tests.test_regie_werkzeug_ablauf import (AUFTRAG, Rollen, _nichts_vom_rechner, ablage, befehl,
-                                                           im_prozess, los, protokoll, teile)
+                                                     Rollen, _nichts_vom_rechner, ablage, angelegt, befehl, blatt,
+                                                     eingetragen, im_prozess, liste_text, los, quelle_schreiben, teile,
+                                                     werkzeuge)
 
-__all__ = ["_nichts_vom_rechner", "ablage", "im_prozess", "teile"]      # Fixtures, pytest findet sie ueber den Namen
-
-
-@pytest.fixture
-def eingetragen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path) -> Path:
-    """Zwei Fachquellen der Marke, vom Betreiber am Terminal eingetragen; ``tmp_path`` mit Ablage und Arbeitsordner."""
-    arbeit = tmp_path / "arbeit"
-    arbeit.mkdir()
-    monkeypatch.setenv(ARBEIT_VAR, str(arbeit))
-    for name, text in QUELLTEXTE.items():
-        quelle_schreiben(tmp_path, name, text)
-        with monkeypatch.context() as am_terminal:
-            _terminal(am_terminal, True, "ja")
-            assert quellen_befehl.main(["pruefen", "--mandant", MANDANT, "--datei", name, "--geprueft-von",
-                                        "Muster Prüfer"]) == 0
-    return tmp_path
-
-
-def angelegt(eingetragen: Path, *quellen: str, schalter: tuple[str, ...] = ()) -> Lauf:
-    """Ein Lauf, wie ihn der Befehl ``neu`` anlegt."""
-    vorher = set((eingetragen / "arbeit").iterdir())
-    genannt = [teil for quelle in quellen for teil in ("--fachquelle", quelle)]
-    assert befehl(BauteileAttrappe(eingetragen), "neu", "--mandant", MANDANT, *AUFTRAG, *genannt, *schalter) == 0
-    (ordner,) = set((eingetragen / "arbeit").iterdir()) - vorher
-    return Lauf.laden(ordner)
+# Fixtures, pytest findet sie ueber den Namen
+__all__ = ["_nichts_vom_rechner", "ablage", "eingetragen", "im_prozess", "teile"]
 
 
 def mit_fehler(nr: int, feld: str, wert: str) -> dict[str, Any]:
@@ -57,14 +32,6 @@ def mit_fehler(nr: int, feld: str, wert: str) -> dict[str, Any]:
     liste = liste_text()
     liste["aussagen"][nr - 1][feld] = wert
     return liste
-
-
-def blatt(lauf: Lauf) -> str:
-    return lauf.pfad(QUELLENBLATT).read_text(encoding="utf-8")
-
-
-def werkzeuge(lauf: Lauf) -> list[str]:
-    return [zeile["werkzeug"] for zeile in protokoll(lauf, "werkzeug")]
 
 
 # --- Ein Lauf mit Rollen -------------------------------------------------------------------------
@@ -82,6 +49,7 @@ def test_vom_eintrag_bis_zum_quellenblatt(eingetragen: Path, teile: BauteileAttr
     text = blatt(lauf)
     assert "Der Betrieb plant 12 Schichten je Woche." in text and "Muster Prüfer" in text
     assert "Mustertexte" not in text
+    assert len(teile.von("karte")) == len(teile.von("abschliessen")) == 1 and stand["video"]["karte_s"] == 5.0
 
 
 @pytest.mark.parametrize(("feld", "wert"), [("fundstelle", "Kapitel 9"),
@@ -117,6 +85,7 @@ def test_trockenlauf_mit_fachquellen(eingetragen: Path, teile: BauteileAttrappe,
     assert werkzeuge(lauf)[:2] == ["auftrag_lesen", "aussagen_abgeben"]
     assert werkzeuge(lauf).count("aussagen_abgeben") == 1
     assert "Mustertexte, keine Prüfung möglich." in blatt(lauf) and "Maschinell geprüft" not in blatt(lauf)
+    assert len(teile.von("karte")) == len(teile.von("abschliessen")) == 1 and stand["video"]["karte_s"] == 5.0
 
 
 @pytest.mark.usefixtures("im_prozess")
@@ -135,6 +104,7 @@ def test_trockenlauf_ohne_fachquellen_kennt_keine_liste(eingetragen: Path, teile
     assert all(szene["text"]["belege"] == [] and szene["text"]["ohne_sachaussage"] is True
                for szene in lauf.stand()["szenen"])
     assert not lauf.pfad(QUELLENBLATT).exists()
+    assert teile.von("karte") == teile.von("abschliessen") == [] and "karte_s" not in lauf.stand()["video"]
 
 
 # --- Musterliste ---------------------------------------------------------------------------------

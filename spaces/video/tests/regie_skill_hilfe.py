@@ -44,6 +44,12 @@ def pruefsumme_der_dateien(ordner: Path) -> str:
     return pruefsumme_berechnen(texte)
 
 
+# Eine gueltige Stilvorlage fuer ``stil.json`` (``bildstil``), nur mit den Pflichtfeldern
+BILDSTIL: dict[str, Any] = {
+    "name": "werkstatt-hell", "bild_rahmen": "Bright tidy workshop, soft daylight, 35mm lens. No text.",
+    "clip_rahmen": "Slow steady camera, calm movement, no text appears.", "verbote": ["Schrift im Bild"],
+    "dunkel": False}
+
 # Die Marken, fuer die Tests der Tasks 5 bis 7 Skills zuordnen; fuer sie schreibt ``skill_kopieren`` ohne weitere
 # Angabe ein bestandenes Ergebnis. Ein Test, der die Sperre je Marke prueft, nennt seine Marken selbst.
 PRUEF_MARKEN = ("allgemein", "firma-a", "firma-b", "firma-c", "musterfirma")
@@ -139,10 +145,12 @@ def freigabe_eintragen(ablage: Path, name: str, mandant: str, pruefsumme: str | 
 
 def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand: str = "entwurf",
                    art: str | None = None, akzent: str | None = None, grund: str | None = None,
-                   bild: bool = True, bild_fuer: tuple[str, ...] = PRUEF_MARKEN, marke: dict | None = None) -> Path:
+                   bild: bool = True, bild_fuer: tuple[str, ...] = PRUEF_MARKEN, marke: dict | None = None,
+                   bildstil: dict | None = None) -> Path:
     """Kopiert die vier Dateien von ``MUSTER_SKILL`` nach ``<ablage>/skills/<name>/`` und passt an: ``name`` im Kopf
     von ``SKILL.md``; ``mandant`` und ``stand`` in ``herkunft.json``; ``art`` (``fuehrt_zu.art``), ``akzent`` und
-    ``grund`` (``aussehen.akzent`` und ``aussehen.grund``) in ``stil.json``, wenn angegeben. Mit ``bild`` ein
+    ``grund`` (``aussehen.akzent`` und ``aussehen.grund``) und die Stilvorlage ``bildstil`` in ``stil.json``, wenn
+    angegeben. Mit ``bild`` ein
     bestandenes Ergebnis der Bildpruefung mit der Pruefsumme der Kopie je Marke in ``bild_fuer`` unter
     ``<ablage>/bildpruefung/<name>/<mandant>/`` (``bild_bestanden``, mit den Werten ``marke`` fuer jede Marke ausser
     ``allgemein``). ``stand="freigegeben"`` heisst seit Task 14: ``herkunft.json`` bleibt ``entwurf`` und zuletzt,
@@ -165,6 +173,8 @@ def skill_kopieren(ablage: Path, name: str, *, mandant: str = "allgemein", stand
         stil["aussehen"]["akzent"]["wert"] = akzent
     if grund is not None:
         stil["aussehen"]["grund"]["wert"] = grund
+    if bildstil is not None:
+        stil["bildstil"] = bildstil
     _json_schreiben(ziel / "stil.json", stil)
 
     herkunft = _json_lesen(MUSTER_SKILL / "herkunft.json")

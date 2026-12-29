@@ -23,11 +23,15 @@ from .vorgaben import material, vorgaben
 BERICHT_TEXT, BERICHT_DATEN = "bericht.md", "bericht.json"
 WORTLAUT = "Der Wortlaut ist nicht deterministisch, Aufbau und Aussehen kommen aus dem Skill."
 WORTLAUT_OHNE_SKILL = "Der Wortlaut ist nicht deterministisch, und ohne Skill ist es auch der Aufbau nicht."
+# Im Bildfilm gilt kein Bauplan: Mit Skill ist der Aufbau so offen wie ohne.
+WORTLAUT_BILDFILM_OHNE_SKILL = "Wortlaut und Aufbau sind nicht deterministisch."
+WORTLAUT_BILDFILM = f"{WORTLAUT_BILDFILM_OHNE_SKILL} Vom Skill kommt nur die Anleitung, Aufbau und Aussehen nicht."
 
 _SCHRITTE = {AUSSAGEN: "Aussagenliste", KONZEPT: "Schreiben", GLIEDERUNG: "Schreiben", SZENEN: "Schreiben",
              BAUEN: "Bauen", PRUEFUNG: "Prüfen", ZUSAMMENFUEGEN: "Zusammenfügen"}
 _ANTEILE = {"bildszene": "Bilder", "clipszene": "Clips", "avatar": "Figur"}         # alles andere sind Folien
-_HERKUNFT = {"bezahlt": "bezahlt", "lokal": "am PC erzeugt", "muster": "Muster"}
+_HERKUNFT = {"bezahlt": "bezahlt", "lokal": "am PC erzeugt", "muster": "Muster",
+             medien.BESTAND: "aus dem Bestand"}
 _URTEILE = {NICHT_GEPRUEFT: "nicht geprüft", OHNE_SKILL: "ohne Skill"}
 
 
@@ -70,7 +74,8 @@ def _dauer_je_schritt(lauf: Lauf) -> dict[str, float]:
 
 
 def _anteile(lauf: Lauf, stand: dict[str, Any], dauer_s: float) -> dict[str, float] | None:
-    """Sekunden je Art, zusammen genau die Dauer des Videos; ``None``, wenn die Satzzeiten einer Szene fehlen."""
+    """Sekunden je Art, zusammen genau ``dauer_s``, die Dauer des Videos ohne Quellenkarte; ``None``, wenn die
+    Satzzeiten einer Szene fehlen."""
     sekunden = dict.fromkeys(("Folien", *_ANTEILE.values()), 0.0)
     for szene in stand["szenen"]:
         gesprochen = _ton_lesen(lauf, szene)
@@ -170,6 +175,17 @@ def _mischung_text(mischung: dict[str, Any], vertont: bool) -> list[str]:
     return ["", "## Mischung", "", *([mischung["sperre"], ""] if mischung["sperre"] else []), *zeilen]
 
 
+# --- Bildfilm ------------------------------------------------------------------------------------------------------
+
+
+def _bildfilm(lauf: Lauf, stand: dict[str, Any]) -> dict[str, Any]:
+    """Machart und Zahl der verschiedenen Bilder, die der Film zeigt; leer im Folienfilm."""
+    if lauf.daten.machart != "bild":
+        return {}
+    return {"machart": "bild",
+            "bilder_bestand": len({szene["text"]["bildplan"]["motiv"]["bestand"] for szene in stand["szenen"]})}
+
+
 # --- Bericht -------------------------------------------------------------------------------------------------------
 
 
@@ -184,12 +200,12 @@ def _daten(lauf: Lauf) -> dict[str, Any]:
         "vertont_von": stand.get(VERTONT_VON),
         "skill": vorgabe["skill"],
         "befund": {feld: befund[feld] for feld in ("konzept", "skill", "aussehen", "offen")},
-        "mischung": _mischung(lauf, stand, video["dauer_s"]),
+        "mischung": _mischung(lauf, stand, video["dauer_s"] - video.get("karte_s", 0.0)),
         "nachgebessert": [szene["nr"] for szene in stand["szenen"] if szene["runde"] == 1],
         "szenen": len(stand["szenen"]), "aufrufe": stand["aufrufe"], "dauer_je_schritt": _dauer_je_schritt(lauf),
         "stimme": "stumm" if lauf.daten.stimme == "stumm" else f"{vorgabe['stimme']} ({', '.join(sorted(engines))})",
         "hinweise": list(dict.fromkeys(vorgabe["hinweise"] + material(lauf).hinweise + video["hinweise"])),
-    }
+    } | _bildfilm(lauf, stand)
 
 
 def _zeit(sekunden: float) -> str:
@@ -211,12 +227,18 @@ def _text(daten: dict[str, Any]) -> str:
     kopf += [f"- Datei: {video['datei']}", f"- Dauer: {_zeit(video['dauer_s'])}, {daten['szenen']} Szenen",
              f"- Probe: {'ja, nicht zum Veröffentlichen' if video['probe'] else 'nein'}",
              f"- Lauf: {daten['lauf']}, Marke {daten['marke']}"]
+    if "machart" in daten:
+        kopf.append(f"- Machart: Bildfilm. {daten['bilder_bestand']} Bilder aus dem Bestand, nichts bestellt.")
+    if "aufdruck" in video:
+        kopf.append(f"- Aufdruck: „{video['aufdruck']}“, am Ende {_zahl(video['karte_s'])} Sekunden Quellenkarte")
     if daten["vertont_von"] is not None:
         kopf.append(f"- Vertonte Fassung von Lauf {daten['vertont_von']}: Texte und Befund stammen von dort")
+    mit, ohne = ((WORTLAUT_BILDFILM, WORTLAUT_BILDFILM_OHNE_SKILL) if "machart" in daten
+                 else (WORTLAUT, WORTLAUT_OHNE_SKILL))
     if skill is None:
-        wahl = ["Kein Video-Skill.", "", WORTLAUT_OHNE_SKILL]
+        wahl = ["Kein Video-Skill.", "", ohne]
     else:
-        wahl = [f"{skill['name']}, Stufe {skill['stufe']} der Zuordnung: {skill['grund']}", "", WORTLAUT]
+        wahl = [f"{skill['name']}, Stufe {skill['stufe']} der Zuordnung: {skill['grund']}", "", mit]
     urteil = [f"- {name}: {_URTEILE.get(befund[feld], befund[feld])}"
               for name, feld in (("Konzept", "konzept"), ("Video-Skill", "skill"), ("Aussehen", "aussehen"))]
     if daten["nachgebessert"]:

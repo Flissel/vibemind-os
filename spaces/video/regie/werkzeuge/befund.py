@@ -24,10 +24,13 @@ from spaces.marketing.claw.video_texte import KONZEPT_ZAUN, _json_zeile, _vorlag
 from spaces.video.regie.katalog.messen import _sauber
 from spaces.video.regie.skills.grenzen import WOERTER_JE_MINUTE, runden
 
+from . import bildfilm
 from .bauen import STANDBILDER_MAX, gezeigt
 from .lauf import PRUEFUNG, Abgelehnt, Lauf
-from .texte import halt_pruefen, im_zaun, versuche_verbraucht
-from .vorgaben import eingabe, skill_des_laufs, vorgaben
+
+# privat in texte.py; so rechnet der Pruefer mit genau dem Laengenziel, das die Regie bekam
+from .texte import _ziel_woerter, halt_pruefen, im_zaun, versuche_verbraucht
+from .vorgaben import skill_des_laufs, vorgaben
 from .werkbuch import SAETZE_MAX
 
 VERSUCHE_BEFUND = 3
@@ -93,11 +96,22 @@ def _einschuebe(zeile: dict) -> dict[str, str]:
                                                for e in zeile["text"]["mischung"]], True))}
 
 
+def _bild(zeile: dict, zeigt: dict[str, str]) -> dict:
+    """``bild`` und ``einblendung`` einer gebauten Szene des Bildfilms, sonst nichts. ``zeigt``: je Bild des Bestands
+    seine Beschreibung."""
+    if "bildplan" not in zeile["text"]:
+        return {}
+    plan = zeile["text"]["bildplan"]
+    name, einblendung = plan["motiv"]["bestand"], plan["einblendung"]
+    return {"bild": {"name": name, "zeigt": im_zaun(zeigt[name])},
+            "einblendung": None if einblendung is None else im_zaun(_json_zeile(einblendung, True))}
+
+
 def _soll_dauern(lauf: Lauf, daten: dict, anzahl: int) -> dict[int, int]:
     """Je Nummer die geplanten Sekunden: aus dem Bauplan, ohne ihn aus dem Laengenziel, das auch die Regie bekam."""
     if daten["bauplan"] is not None:
         return {platz["nr"]: platz["dauer_s"] for platz in daten["bauplan"]["szenen"]}
-    woerter = video_texte.ziel_woerter(eingabe(lauf), anzahl)
+    woerter = _ziel_woerter(lauf)
     if woerter is None:
         return {}
     return dict.fromkeys(range(1, anzahl + 1), runden(woerter * 60 / WOERTER_JE_MINUTE))
@@ -113,10 +127,11 @@ def _bilder_regel(bilder: bool) -> str:
 def pruefstoff_lesen(lauf: Lauf) -> dict:
     """Alles, was der Pruefer braucht, in einem Aufruf, ohne Pfade und ohne die Stimme. ``bilder`` ist die Hoechstzahl
     je Szene oder ``KEINE_BILDER``. ``LaufFehler``, wenn der Skill des Laufs nicht mehr derselbe ist."""
-    stand = lauf.stand()
+    stand, im_bildfilm = lauf.stand(), lauf.daten.machart == "bild"
     _bereit(lauf, stand)
     skill, daten, bilder = skill_des_laufs(lauf), vorgaben(lauf), lauf.daten.bildweg == "mcp"
     soll = _soll_dauern(lauf, daten, len(stand["szenen"]))
+    zeigt = {bild["name"]: bild["zeigt"] for bild in daten.get("bestand", [])}
     befunde = [{feld: wert for feld, wert in befund.items() if feld != "fassungen"} for befund in stand["befunde"]]
     return {
         "konzept": _vorlage_text(stand["konzept"]),         # traegt seinen Zaun selbst
@@ -127,12 +142,16 @@ def pruefstoff_lesen(lauf: Lauf) -> dict:
                     "folien": im_zaun(_json_zeile([_folie(s) for s in zeile["text"]["bild"]["schritte"]], True)),
                     "soll_s": soll.get(zeile["nr"]), "ist_s": round(zeile["clip"]["dauer_s"], 1),
                     "woerter": len(zeile["text"]["sprechtext"].split())} | _einschuebe(zeile)
+                   | _bild(zeile, zeigt)
                    for zeile in stand["szenen"]],
         "befunde": im_zaun(_json_zeile(befunde, True)) if befunde else None,
         "bilder": STANDBILDER_MAX if bilder else KEINE_BILDER,
-        "regeln": {"zaun": KONZEPT_ZAUN, "bilder": _bilder_regel(bilder), "umfang": UMFANG, "zahlen": ZAHLEN_REGEL,
-                   "form": BEFUND_FORM} | ({"einschuebe": EINSCHUEBE_REGEL} if lauf.daten.mischung else {})
-                  | ({"fachquellen": FACHQUELLEN_REGEL} if lauf.daten.fachquellen else {}),
+        "regeln": {"zaun": KONZEPT_ZAUN,
+                   "bilder": bildfilm.PRUEF_BILDER_REGEL if im_bildfilm else _bilder_regel(bilder),
+                   "umfang": UMFANG, "zahlen": ZAHLEN_REGEL, "form": BEFUND_FORM}
+                  | ({"einschuebe": EINSCHUEBE_REGEL} if lauf.daten.mischung else {})
+                  | ({"fachquellen": FACHQUELLEN_REGEL} if lauf.daten.fachquellen else {})
+                  | ({"bildfilm": bildfilm.PRUEF_REGEL} if im_bildfilm else {}),
         "naechstes": "Prüfe jede Szene und gib dann genau einen Befund mit befund_abgeben ab.",
     }
 

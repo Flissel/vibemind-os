@@ -20,136 +20,34 @@ import yaml
 
 from spaces.marketing.claw import video_slides
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
-from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.probe import lauf as probe_lauf
 from spaces.video.regie.skills.ablage import werkbuch_ordner
-from spaces.video.regie.werkzeuge import ablauf, medien, mischung, server, sichtpruefung, sitzung, trocken
+from spaces.video.regie.werkzeuge import ablauf, bauen, bildbau, medien, mischung, sichtpruefung, sitzung, trocken
 from spaces.video.regie.werkzeuge import bericht as bericht_modul
 from spaces.video.regie.werkzeuge.ablauf import HALT, Sitzung, deckel, fahren, main
+from spaces.video.regie.werkzeuge.bauteile import Bauteile
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
 from spaces.video.regie.werkzeuge.lauf import (DECKEL_AUSSAGEN, FERTIG, HALT_KONZEPT, Abgelehnt, Lauf, LaufFehler,
                                                sperre)
-from spaces.video.regie.werkzeuge.texte import (SZENEN_JE_ABGABE, aussagen_abgeben, konzept_abgeben, konzept_html,
-                                                szenen_abgeben)
-from spaces.video.regie.werkzeuge.vorgaben import WURZEL, Bausteine, vorbereiten, vorgaben
-from spaces.video.tests.regie_skill_hilfe import bild_bestanden, skill_kopieren
-from spaces.video.tests.regie_werkzeug_hilfe import (LUECKE, MARKE, QUELLE_1, QUELLE_2, BauteileAttrappe, befund_text,
-                                                     belege_aus_liste, bis_pruefung, einschub, fachlauf, konzept_text,
-                                                     lauf_anlegen, liste_text, mit_mischung, szene_text,
-                                                     umgebung_leeren)
+from spaces.video.regie.werkzeuge.texte import aussagen_abgeben, konzept_abgeben, konzept_html
+from spaces.video.regie.werkzeuge.vorgaben import WURZEL, vorbereiten, vorgaben
+from spaces.video.tests.regie_skill_hilfe import BILDSTIL, bild_bestanden, skill_kopieren
+from spaces.video.tests.regie_werkzeug_hilfe import (AUFTRAG_ANGABEN as AUFTRAG, LUECKE, MARKE, QUELLE_1, QUELLE_2,
+                                                     BauteileAttrappe, Rollen, _nichts_vom_rechner, ablage, bausteine,
+                                                     befehl, befund_text, bestand_ordner, bildlauf, bis_bauen,
+                                                     bis_pruefung, einschub, fachlauf, im_prozess, konzept_text,
+                                                     lauf_anlegen, liste_text, los, malen, protokoll, teile)
+
+# Fixtures, pytest findet sie ueber den Namen
+__all__ = ["_nichts_vom_rechner", "ablage", "im_prozess", "teile"]
 
 ZUGANG_REGIE, ZUGANG_PRUEFER = "http://127.0.0.1:8156/v1", "http://127.0.0.1:8157/v1"
-AUFTRAG = ["--thema", "Wie eine Übergabe gelingt", "--zielgruppe", "Teams im Schichtbetrieb", "--minuten", "3"]
-
-
-@pytest.fixture(autouse=True)
-def _nichts_vom_rechner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    umgebung_leeren(tmp_path, monkeypatch)
-    monkeypatch.delenv("WERKBANK_ELEVENLABS_TAG", raising=False)
-    monkeypatch.setattr(video_rendern, "WERKBANK", tmp_path / "werkbank")
-    monkeypatch.setattr(sitzung, "LESEN_PAUSEN_S", (0.0, 0.0))
 
 
 @pytest.fixture
 def lauf(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lauf:
     return lauf_anlegen(tmp_path, monkeypatch)
-
-
-@pytest.fixture
-def teile(tmp_path: Path) -> BauteileAttrappe:
-    return BauteileAttrappe(tmp_path / "zaehler")
-
-
-@pytest.fixture
-def ablage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    ort = tmp_path / "ablage"
-    ort.mkdir()
-    monkeypatch.setenv("VIDEO_SKILL_ABLAGE", str(ort))
-    return ort
-
-
-@pytest.fixture
-def im_prozess(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Der Trockenlauf spricht mit demselben Server-Code, aber ohne Kindprozess: Der braucht je Start Sekunden."""
-    class ImProzess(trocken._Server):
-        def __init__(self, lauf: Lauf, rolle: str) -> None:
-            self.dienst, self.aufrufe = server.dienst_fuer(lauf, rolle), 0
-
-        def __exit__(self, *_: object) -> None:
-            pass
-
-        def _fragen(self, anfrage: dict[str, Any]) -> dict[str, Any]:
-            return json.loads(json.dumps(server.handle_message(anfrage, self.dienst)))
-
-    monkeypatch.setattr(trocken, "_Server", ImProzess)
-
-
-def bausteine(probe: Callable[..., str | None] | None = None) -> Bausteine:
-    def keine_probe(*_: Any) -> str | None:
-        raise AssertionError("In diesem Test gehört keine Bildprüfung zum Lauf.")
-
-    kontext = Kontext([Dokument("Marke.md", "Wir liefern 12 Schichten.", "marke")], [])
-    return Bausteine(setup_holen=lambda _: None, marke=lambda _: dict(MARKE), kontext=lambda *_, **__: kontext,
-                     probe=probe or keine_probe)
-
-
-class Rollen:
-    """Spielt beide Rollen im selben Prozess mit den echten Abgaben. ``zurueck`` nennt je Befund die Szenen zum
-    Nachbessern, danach ist alles gut. ``liste`` ist eine Aussagenliste, die nicht gilt: Sie kommt wieder, bis der Lauf
-    haelt."""
-
-    def __init__(self, zurueck: list[dict[int, str]] | None = None, aufrufe: int = 3,
-                 einschuebe: dict[int, list[dict[str, Any]]] | None = None,
-                 liste: dict[str, Any] | None = None) -> None:
-        self.zurueck, self.aufrufe, self.einschuebe = list(zurueck or []), aufrufe, einschuebe or {}
-        self.liste = liste
-        self.sitzungen: list[tuple[str, int]] = []
-
-    def __call__(self, lauf: Lauf, rolle: str, max_turns: int) -> Sitzung:
-        self.sitzungen.append((rolle, max_turns))
-        if rolle == "pruefer":
-            befund_abgeben(lauf, befund_text(lauf, self.zurueck.pop(0) if self.zurueck else None))
-            return Sitzung(self.aufrufe, "", None)
-        if lauf.schritt() == "aussagen":        # mehr darf diese Sitzung nicht
-            if self.liste is None:
-                aussagen_abgeben(lauf, liste_text())
-            while self.liste is not None and lauf.stand()["halt"] is None:
-                with pytest.raises(Abgelehnt):
-                    aussagen_abgeben(lauf, self.liste)
-            return Sitzung(self.aufrufe, "", None)
-        if lauf.schritt() == "konzept":
-            konzept_abgeben(lauf, konzept_text())
-        while lauf.schritt() == "szenen":
-            offen = [szene["nr"] for szene in lauf.stand()["szenen"] if szene["text"] is None]
-            szenen = [self._szene(lauf, nr) for nr in offen[:SZENEN_JE_ABGABE]]
-            assert szenen_abgeben(lauf, szenen)["abgelehnt"] == {}
-        return Sitzung(self.aufrufe, "", None)
-
-
-    def _szene(self, lauf: Lauf, nr: int) -> dict[str, Any]:
-        """In einem Lauf mit Mischung zwei Bilder oder ``einschuebe``; nachgebessert hat das zweite ein neues Motiv.
-        In einem Lauf mit Fachquellen nennen die Belege nur die Nummer ihrer Aussage."""
-        szene = belege_aus_liste(lauf, szene_text(nr))
-        if not lauf.daten.mischung:
-            return szene
-        szene = mit_mischung(szene, *self.einschuebe.get(nr, []))
-        if lauf.stand()["szenen"][nr - 1]["runde"]:
-            szene["mischung"][-1]["motiv"] = f"a window at dusk, scene {nr}"
-        return szene
-
-
-def los(lauf: Lauf, teile: BauteileAttrappe, rolle: Any = None, **angaben: Any) -> str:
-    return fahren(lauf, rolle or Rollen(), bausteine(), teile.bauteile(), **angaben)
-
-
-def befehl(teile: BauteileAttrappe, *argumente: str, **mehr: Any) -> int:
-    return main(list(argumente), bausteine=bausteine(), bauteile=teile.bauteile(), **mehr)
-
-
-def protokoll(lauf: Lauf, art: str) -> list[dict[str, Any]]:
-    zeilen = map(json.loads, (lauf.ordner / "protokoll.jsonl").read_text(encoding="utf-8").splitlines())
-    return [zeile for zeile in zeilen if zeile["art"] == art]
 
 
 def bericht(lauf: Lauf) -> tuple[str, dict[str, Any]]:
@@ -254,6 +152,116 @@ def test_trocken_mit_mischung(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, a
     arten = [e["art"] for szene in szenen for e in szene["text"]["mischung"]]
     assert "bild" in arten and 1 <= arten.count("clip") <= 2
     assert 0.3 * len(szenen) <= arten.count("figur") <= 0.5 * len(szenen) if mit_figur else "figur" not in arten
+
+
+# --- Bildfilm --------------------------------------------------------------------------------------------------------
+
+
+def ton_merken(monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> None:
+    """Haengt je stumm gesprochener Szene ``("ton", nr)`` an ``teile.aufrufe``."""
+    sprechen = bauen.stille_sprechen
+
+    def merken(text: str, ordner: Path) -> Any:
+        teile.aufrufe.append(("ton", int(ordner.name[1:].partition("-")[0])))
+        return sprechen(text, ordner)
+
+    monkeypatch.setattr(bauen, "stille_sprechen", merken)
+
+
+def test_erst_der_ton_aller_szenen_dann_die_bilder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   teile: BauteileAttrappe) -> None:
+    lauf = bis_bauen(bildlauf(tmp_path, monkeypatch), szenen=6)
+    ton_merken(monkeypatch, teile)
+    eintragen = medien.bestand_eintragen
+    monkeypatch.setattr(bauen, "bestand_eintragen", lambda lauf, name, roh: (
+        teile.aufrufe.append(("eintragen", name)), eintragen(lauf, name, roh))[1])
+    assert los(lauf, teile) == FERTIG
+    arten = [aufruf[0] for aufruf in teile.aufrufe if aufruf[0] in ("ton", "eintragen", "bildszene")]
+    assert arten == ["ton"] * 6 + ["eintragen"] * 3 + ["bildszene"] * 6
+    assert {e["weg"] for e in medien.bestellungen(lauf)} == {"bestand"}
+    assert teile.quellen.aufrufe == [] and teile.von("rendern") == []
+
+
+def test_bildfilm_geht_durch_dieselben_schritte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                teile: BauteileAttrappe) -> None:
+    """Der Pruefer gibt Szene 2 zurueck: Nur sie wird neu gebaut. Ihr Sprechtext bleibt, also auch ihr Ton."""
+    lauf = bildlauf(tmp_path, monkeypatch)
+    ton_merken(monkeypatch, teile)
+    assert los(lauf, teile, Rollen([{2: "Bitte klarer."}])) == FERTIG, lauf.stand()["halt"]
+    assert [zeile["schritt"] for zeile in protokoll(lauf, "schritt")] == [
+        "konzept", "bauen", "pruefung", "szenen", "bauen", "pruefung", "zusammenfuegen"]
+    assert [nr for nr, in teile.von("ton")] == [1, 2, 3, 4, 5, 6]
+    assert [ziel.parent.name for *_, ziel in teile.von("bildszene")] == [
+        *(f"s{nr}-r0" for nr in range(1, 7)), "s2-r1"]
+    assert (lauf.ordner / "bericht.md").is_file()
+
+
+@pytest.mark.parametrize(("neuer_text", "gesprochen"), [(False, 6), (True, 7)])
+def test_nachgebessert_kostet_die_stimme_nur_neuer_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                        teile: BauteileAttrappe, neuer_text: bool,
+                                                        gesprochen: int) -> None:
+    """Der ganze Weg mit bezahlter Stimme, von der Rueckgabe bis zum fertigen Film."""
+    class Schreibt(Rollen):
+        def _szene(self, lauf: Lauf, nr: int) -> dict[str, Any]:
+            szene = super()._szene(lauf, nr)
+            if neuer_text and lauf.stand()["szenen"][nr - 1]["runde"]:
+                szene["sprechtext"] = "Jetzt " + szene["sprechtext"][0].lower() + szene["sprechtext"][1:]
+            return szene
+
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    lauf = bildlauf(tmp_path, monkeypatch, stimme="setup")
+    assert los(lauf, teile, Schreibt([{2: "Bitte klarer."}]), mit_kosten=True) == FERTIG, lauf.stand()["halt"]
+    assert len(teile.von("sprechen")) == gesprochen and len(teile.von("bildszene")) == 7
+
+
+def test_halt_beim_bild_und_fortsetzen_bezahlt_keinen_ton_zweimal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                  teile: BauteileAttrappe) -> None:
+    """Das Bild wird erst anders, als schon alles gesprochen ist."""
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    lauf = bildlauf(tmp_path, monkeypatch, stimme="setup")
+    datei = Path(vorgaben(lauf)["bestand"][0]["quelle"])
+    inhalt, bauteile = datei.read_bytes(), teile.bauteile()
+    sprechen = bauteile.sprechen
+
+    def dann_anders(*args: Any, **angaben: Any) -> Any:
+        if len(teile.von("sprechen")) == 5:
+            malen(datei, 1920, 1080, farbe=(9, 9, 9))
+        return sprechen(*args, **angaben)
+
+    bauteile.sprechen = dann_anders
+    assert fahren(lauf, Rollen(), bausteine(), bauteile, mit_kosten=True) == HALT
+    halt = lauf.stand()["halt"]
+    assert halt["grund"] == "medien" and "werkbank-weit" in halt["satz"] and teile.von("bildszene") == []
+
+    datei.write_bytes(inhalt)
+    ablauf._weiter(lauf)
+    teile.bild_fehler = RenderFehler("Eine Bildszene ließ sich nicht rendern.")
+    assert los(lauf, teile, mit_kosten=True) == HALT and lauf.stand()["halt"]["grund"] == "bau"
+    ablauf._weiter(lauf)
+    teile.bild_fehler = None
+    assert los(lauf, teile, mit_kosten=True) == FERTIG
+    assert len(teile.von("sprechen")) == 6
+
+
+def test_folienfilm_ruft_die_schritte_des_bildfilms_nicht(lauf: Lauf, teile: BauteileAttrappe,
+                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    def nie(*_: Any) -> None:
+        raise AssertionError("Das gibt es nur im Bildfilm.")
+
+    monkeypatch.setattr(ablauf, "ton_vorab", nie)
+    monkeypatch.setattr(ablauf, "bestand_holen", nie)
+    ton_merken(monkeypatch, teile)
+    assert los(lauf, teile) == FERTIG
+    arten = [aufruf[0] for aufruf in teile.aufrufe if aufruf[0] in ("ton", "rendern", "bildszene")]
+    assert arten == ["ton", "rendern"] * 8
+
+
+def test_gesprochener_bildfilm_braucht_den_schalter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                    teile: BauteileAttrappe,
+                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)), stimme="setup")
+    assert starten_lassen(teile, tmp_path, lauf) == (1, 0)
+    assert "--mit-kosten" in capsys.readouterr().out and teile.von("sprechen") == []
 
 
 # --- Mischung --------------------------------------------------------------------------------------------------------
@@ -874,6 +882,17 @@ def test_deckel(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: Bauteile
     assert f"fortsetzen {voll.kennung} --deckel-plus" in halt["satz"]
     ablauf._weiter(voll)                                        # fortsetzen setzt den Deckel nicht zurueck
     assert los(voll, teile, rollen) == HALT and rollen.sitzungen == []
+
+
+def test_deckel_folgt_der_machart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Solange noch keine Szene feststeht, zaehlt die groesste Szenenzahl der Machart, wie ``neu`` sie nennt."""
+    for machart, felder, szenen in (("folien", {}, 15), ("bild", {"bestand": "C:/bestand"}, 12)):
+        lauf = lauf_anlegen(tmp_path, monkeypatch, machart=machart, **felder)
+        lauf.schreiben_json("vorgaben.json", {"bauplan": None})
+        stand = lauf.stand()
+        assert ablauf._szenenzahl(lauf, stand) == szenen
+        assert ablauf._grenze(lauf, stand, "regie") == deckel("regie", szenen)
+        assert ablauf._szenenzahl(lauf, stand | {"szenen": [{"nr": nr} for nr in range(1, 8)]}) == 7
 
 
 def test_liste_hat_ihr_eigenes_konto(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe) -> None:
@@ -1689,6 +1708,196 @@ def test_strg_c_beendet_den_echten_baum(lauf: Lauf, teile: BauteileAttrappe, tmp
     assert stand["aufrufe"]["regie"] == 2 and "sitzung_offen" not in stand
 
 
+# --- Aufdruck und Quellenkarte ---------------------------------------------------------------------------------------
+
+ENDE = ("zusammenfuegen", "karte", "abschliessen")
+ENDE_DATEIEN = ("video.mp4", "probe-video.mp4", "zusammen.mp4", "quellenkarte.mp4")
+
+
+def am_ende(teile: BauteileAttrappe) -> list[str]:
+    return [aufruf[0] for aufruf in teile.aufrufe if aufruf[0] in ENDE]
+
+
+def dateien_am_ende(lauf: Lauf) -> list[str]:
+    return [name for name in ENDE_DATEIEN if lauf.pfad(name).exists()]
+
+
+def szenen_dauer(lauf: Lauf) -> float:
+    return sum(szene["clip"]["dauer_s"] for szene in lauf.stand()["szenen"])
+
+
+def am_zusammenfuegen(lauf: Lauf, teile: BauteileAttrappe, bauteile: Bauteile | None = None) -> dict[str, Any]:
+    """Texte, Clips und Befund stehen; nur der letzte Schritt laeuft, mit ``bauteile`` oder der Attrappe."""
+    aussagen_abgeben(lauf, liste_text())
+    bis_pruefung(lauf)
+    lauf.aendern(lambda stand: [szene.update(clip=None) for szene in stand["szenen"]])
+    bauen.alle_bauen(lauf, teile.bauteile())
+    befund_abgeben(lauf, befund_text(lauf))
+    return bauen.video_zusammenfuegen(lauf, bauteile or teile.bauteile())
+
+
+def test_film_aus_fachquellen_wird_nur_mit_aufdruck_fertig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                           teile: BauteileAttrappe) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    teile.abschluss_fehler = RenderFehler("kaputt")
+    assert los(lauf, teile) == HALT
+    assert lauf.stand()["video"] is None and lauf.stand()["halt"]["grund"] == "bau"
+    assert dateien_am_ende(lauf) == [] and lauf.lesen_json("video.json") is None
+    teile.abschluss_fehler = None
+    ablauf._weiter(lauf)
+    assert los(lauf, teile) == FERTIG
+    video = lauf.lesen_json("video.json")
+    assert video["aufdruck"] == bildbau.AUFDRUCK and video["karte_s"] == 5.0
+    assert am_ende(teile)[-3:] == list(ENDE)
+    assert dateien_am_ende(lauf) == ["video.mp4"]
+    assert video["dauer_s"] == pytest.approx(szenen_dauer(lauf) + 5)
+    assert lauf.stand()["video"] == {feld: video[feld] for feld in ("datei", "dauer_s", "probe", "karte_s", "aufdruck")}
+
+    zusammen, karte = lauf.pfad("zusammen.mp4"), lauf.pfad("quellenkarte.mp4")
+    assert teile.von("zusammenfuegen")[-1][1] == zusammen
+    assert teile.von("karte")[-1] == (["Muster GmbH (2024): Leitfaden Beispiel 2024"] * 2, karte)
+    assert teile.von("abschliessen")[-1] == (zusammen, karte, lauf.pfad("video.mp4"))
+
+
+def test_bildfilm_aus_fachquellen_traegt_aufdruck_und_karte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                            teile: BauteileAttrappe) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)))
+    assert los(lauf, teile) == FERTIG, lauf.stand()["halt"]
+    assert am_ende(teile) == list(ENDE) and dateien_am_ende(lauf) == ["video.mp4"]
+    assert lauf.stand()["video"]["aufdruck"] == bildbau.AUFDRUCK
+
+
+@pytest.mark.parametrize("machart", ["folien", "bild"])
+def test_ohne_fachquellen_kein_abschluss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe,
+                                         machart: str) -> None:
+    lauf = bildlauf(tmp_path, monkeypatch) if machart == "bild" else lauf_anlegen(tmp_path, monkeypatch)
+    assert los(lauf, teile) == FERTIG, lauf.stand()["halt"]
+    assert am_ende(teile) == ["zusammenfuegen"] and teile.von("zusammenfuegen")[0][1] == lauf.pfad("video.mp4")
+    assert set(lauf.stand()["video"]) == {"datei", "dauer_s", "probe"} and dateien_am_ende(lauf) == ["video.mp4"]
+    assert "Aufdruck" not in bericht(lauf)[0] and "Quellenkarte" not in bericht(lauf)[0]
+
+
+def test_musik_liegt_nicht_unter_der_karte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                           teile: BauteileAttrappe) -> None:
+    musik = tmp_path / "musik" / "firma-a.mp3"
+    musik.parent.mkdir()
+    musik.write_bytes(b"Musik")
+    monkeypatch.setenv("WERKBANK_STIMME", "elevenlabs")
+    lauf = fachlauf(tmp_path, monkeypatch, stimme="setup")
+    monkeypatch.setenv("MARKETING_VIDEO_MUSIK_ORDNER", str(musik.parent))
+    assert los(lauf, teile, mit_kosten=True) == FERTIG, lauf.stand()["halt"]
+    assert am_ende(teile) == list(ENDE)
+    ((_, _, bett, stumm),) = teile.von("zusammenfuegen")
+    assert (bett, stumm) == (musik, False)
+    assert all(musik not in aufruf for name in ENDE[1:] for aufruf in teile.von(name))
+
+
+def test_probe_aus_fachquellen_traegt_den_aufdruck(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   teile: BauteileAttrappe) -> None:
+    lauf = fachlauf(tmp_path, monkeypatch)
+    lauf.schreiben_json("vorgaben.json", vorgaben(lauf) | {"probe": True})
+    video = am_zusammenfuegen(lauf, teile)
+    assert video["datei"] == "probe-video.mp4" and video["aufdruck"] == bildbau.AUFDRUCK
+    assert teile.von("abschliessen")[0][2] == lauf.pfad("probe-video.mp4")
+    assert dateien_am_ende(lauf) == ["probe-video.mp4"]
+
+
+@pytest.mark.parametrize("stelle", ["zusammenfuegen", "karte", "abschliessen", "pruefen"])
+@pytest.mark.parametrize("fehler", [RenderFehler("Das ging nicht."), OSError("Platte voll"), KeyboardInterrupt()],
+                         ids=["render", "fremd", "abbruch"])
+def test_nach_einem_fehler_liegt_kein_film_da(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                              teile: BauteileAttrappe, stelle: str, fehler: BaseException) -> None:
+    """ffmpeg laesst eine halbe Datei liegen."""
+    lauf, bauteile = fachlauf(tmp_path, monkeypatch), teile.bauteile()
+    if stelle == "pruefen":
+        messen = bauteile.pruefen
+
+        def pruefen(pfad: Path) -> dict[str, Any]:
+            if pfad.name == "video.mp4":
+                raise fehler
+            return messen(pfad)
+
+        bauteile.pruefen = pruefen
+    else:
+        def halb(*argumente: Any) -> None:
+            argumente[-1 if stelle != "zusammenfuegen" else 1].write_bytes(b"halb")
+            raise fehler
+
+        setattr(bauteile, stelle, halb)
+    erwartet = KeyboardInterrupt if isinstance(fehler, KeyboardInterrupt) else bauen.Angehalten
+    with pytest.raises(erwartet):
+        am_zusammenfuegen(lauf, teile, bauteile)
+    assert dateien_am_ende(lauf) == []
+    assert lauf.stand()["video"] is None and lauf.lesen_json("video.json") is None
+    if erwartet is bauen.Angehalten:
+        halt = lauf.stand()["halt"]
+        assert halt["grund"] == "bau" and "Platte" not in halt["satz"]
+
+
+def test_film_ohne_karte_bleibt_nicht_liegen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                             teile: BauteileAttrappe) -> None:
+    """Bei acht Szenen ist der Spielraum beim Verbinden vier Sekunden; eine fehlende Karte faellt trotzdem auf, auch
+    wenn die Szenen zusammen etwas laenger sind als gemeldet."""
+    lauf, bauteile = fachlauf(tmp_path, monkeypatch), teile.bauteile()
+    bauteile.abschliessen = lambda film, karte, ziel: teile._aneinander([film], ziel)
+    messen = bauteile.pruefen
+    bauteile.pruefen = lambda pfad: {
+        "dauer_s": messen(pfad)["dauer_s"] + (3 if pfad.name in ("zusammen.mp4", "video.mp4") else 0)}
+    with pytest.raises(bauen.Angehalten, match="Quellenkarte"):
+        am_zusammenfuegen(lauf, teile, bauteile)
+    assert dateien_am_ende(lauf) == [] and lauf.stand()["video"] is None
+
+
+def test_reste_eines_absturzes_zaehlen_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                             teile: BauteileAttrappe) -> None:
+    """Beim Verbinden liegt kein alter Film mehr unter dem Namen des Videos, und die Zwischendateien sind neu."""
+    lauf, bauteile = fachlauf(tmp_path, monkeypatch), teile.bauteile()
+    for name in ENDE_DATEIEN[0], *ENDE_DATEIEN[2:]:
+        lauf.pfad(name).write_bytes(b"alt")
+    verbinden, gesehen = bauteile.zusammenfuegen, []
+
+    def zusammenfuegen(*argumente: Any) -> None:
+        gesehen.append(lauf.pfad("video.mp4").exists())
+        verbinden(*argumente)
+
+    bauteile.zusammenfuegen = zusammenfuegen
+    video = am_zusammenfuegen(lauf, teile, bauteile)
+    assert gesehen == [False] and dateien_am_ende(lauf) == ["video.mp4"]
+    assert video["dauer_s"] == pytest.approx(szenen_dauer(lauf) + 5)
+
+
+def test_stand_nennt_das_video_erst_nach_dem_letzten_durchgang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               teile: BauteileAttrappe) -> None:
+    lauf, bauteile = fachlauf(tmp_path, monkeypatch), teile.bauteile()
+    abschliessen, gesehen = bauteile.abschliessen, []
+
+    def merken(film: Path, karte: Path, ziel: Path) -> None:
+        gesehen.append((lauf.stand()["video"], lauf.lesen_json("video.json"), ziel.exists()))
+        abschliessen(film, karte, ziel)
+
+    bauteile.abschliessen = merken
+    am_zusammenfuegen(lauf, teile, bauteile)
+    assert gesehen == [(None, None, False)] and lauf.stand()["video"] is not None
+
+
+def test_bericht_nennt_aufdruck_und_karte(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                          teile: BauteileAttrappe) -> None:
+    """Die Anteile gelten den Szenen: Mit Karte sind es dieselben Sekunden wie ohne."""
+    lauf = fachlauf(tmp_path, monkeypatch, mischung=True)
+    assert los(lauf, teile) == FERTIG, lauf.stand()["halt"]
+    text, daten = bericht(lauf)
+    assert text.count(f"\n- Aufdruck: „{bildbau.AUFDRUCK}“, am Ende 5 Sekunden Quellenkarte\n") == 1
+    mit_karte = daten["mischung"]["anteile"]
+    assert sum(mit_karte.values()) == pytest.approx(round(szenen_dauer(lauf), 1))
+
+    video = lauf.lesen_json("video.json")
+    ohne = {feld: wert for feld, wert in video.items() if feld not in ("karte_s", "aufdruck")}
+    lauf.schreiben_json("video.json", ohne | {"dauer_s": video["dauer_s"] - 5})
+    bericht_modul.schreiben(lauf)
+    text, daten = bericht(lauf)
+    assert daten["mischung"]["anteile"] == mit_karte and "Aufdruck" not in text and "Quellenkarte" not in text
+
+
 # --- Bericht, Stimme und Befehle -------------------------------------------------------------------------------------
 
 
@@ -1754,6 +1963,23 @@ def test_satz_zum_wortlaut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, abla
     text, daten = bericht(lauf)
     assert "Der Wortlaut ist nicht deterministisch, Aufbau und Aussehen kommen aus dem Skill." in text
     assert f"Stufe {daten['skill']['stufe']}" in text
+
+
+@pytest.mark.usefixtures("im_prozess")
+@pytest.mark.parametrize(("skill", "satz"), [
+    ("erklaer-a", "Wortlaut und Aufbau sind nicht deterministisch. Vom Skill kommt nur die Anleitung, Aufbau und "
+                  "Aussehen nicht."),
+    (None, "Wortlaut und Aufbau sind nicht deterministisch.")])
+def test_satz_zum_wortlaut_im_bildfilm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ablage: Path,
+                                       teile: BauteileAttrappe, skill: str | None, satz: str) -> None:
+    """Der Bauplan eines Skills gilt hier nie: Der Aufbau ist mit Skill so offen wie ohne."""
+    skill_kopieren(ablage, "erklaer-a", mandant="firma-a", stand="freigegeben", marke=MARKE, bildstil=BILDSTIL)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, skill=skill, machart="bild", bestand=str(bestand_ordner(tmp_path)))
+    assert los(lauf, teile, trocken.sitzung, trockenlauf=True) == FERTIG, lauf.stand()["halt"]
+    text, daten = bericht(lauf)
+    assert (daten["skill"] and daten["skill"]["name"]) == skill
+    abschnitt = text.split("## Skill\n\n")[1].split("\n\n## ")[0]
+    assert abschnitt.split("\n\n")[1:] == [satz]
 
 
 def test_stimme_nennt_kosten_und_braucht_den_schalter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -1865,6 +2091,52 @@ def test_neu_mit_fachquellen(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path
                             (["--mandant", "firma-a", *AUFTRAG, "--fachquelle", QUELLE_1], "doppelt")):
         assert neu(teile, *argumente, "--fachquelle", QUELLE_1) == 1
         assert wort in capsys.readouterr().out
+    assert set(lauf.ordner.parent.iterdir()) == vorher
+
+
+def test_neu_legt_einen_bildfilm_an(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "bestand").mkdir()
+    monkeypatch.chdir(tmp_path)
+    bild = ["--mandant", "firma-a", *AUFTRAG[:-1], "2", "--machart", "bild"]
+
+    def angelegt(*argumente: str) -> tuple[Lauf, list[str]]:
+        vorher = set(lauf.ordner.parent.iterdir())
+        assert neu(teile, *bild, "--bestand", "bestand", *argumente) == 0
+        (ordner,) = set(lauf.ordner.parent.iterdir()) - vorher
+        return Lauf.laden(ordner), capsys.readouterr().out.replace(ordner.name, "X").splitlines()
+
+    kosten = f"Kosten: höchstens {deckel('regie', 12)} Aufrufe der Regie und {deckel('pruefer', 12)} des Prüfers."
+    film, zeilen = angelegt()
+    assert (film.daten.machart, film.daten.mischung, film.daten.credits, film.daten.minuten) == ("bild", False, 0, 2)
+    assert film.daten.bestand == str(tmp_path / "bestand") and film.daten.steuerung == ()
+    assert zeilen == ["Angelegt: X", f"Ordner: {lauf.ordner.parent / 'X'}", kosten,
+                      "Es läuft noch nichts. Weiter mit: starten X"]
+    assert angelegt("--nur-folien")[0].daten == film.daten
+
+    film, zeilen = angelegt("--steuerung", "anrede=du", "--steuerung", "ton=locker", "--stimme", "setup")
+    assert film.daten.steuerung == (("anrede", "du"), ("ton", "locker"))
+    assert any(zeile.startswith("Mit Stimme: 6 bis 12 Szenen werden gesprochen, nachgebesserte nur mit neuem Text noch "
+                                "einmal. Über ElevenLabs") for zeile in zeilen)
+    assert angelegt()[0].daten.steuerung == ()          # die Vorgabe des Schalters sammelt nichts an
+
+    vorher = set(lauf.ordner.parent.iterdir())
+    (tmp_path / "datei").write_text("", encoding="utf-8")
+    da = ["--bestand", "bestand"]
+    for argumente, satz in (([*da, "--credits", "5"], "Ein Bildfilm bestellt nichts"),
+                            ([*da, "--foliensatz", "hell"], "einen Foliensatz gibt es nur im Folienfilm."),
+                            (["--bestand", "fehlt"], "Den Ordner des Bestands gibt es nicht."),
+                            (["--bestand", "datei"], "Den Ordner des Bestands gibt es nicht."),
+                            (["--bestand", ""], "Den Ordner des Bestands gibt es nicht."),
+                            ([], "Ein Bildfilm braucht einen Ordner"),
+                            ([*da, "--steuerung", "ton"], "--steuerung braucht die Form feld=wert."),
+                            ([*da, "--steuerung", "ton=laut"], "Das Steuerungsfeld ton ")):
+        assert neu(teile, *bild, *argumente) == 1, argumente
+        ausgabe = capsys.readouterr().out
+        assert satz in ausgabe and str(tmp_path) not in ausgabe
+    assert neu(teile, "--mandant", "firma-a", *AUFTRAG, *da) == 1
+    assert "nur im Bildfilm" in capsys.readouterr().out
+    assert neu(teile, "--mandant", "firma-a", *AUFTRAG, "--machart", "film") == 2
     assert set(lauf.ordner.parent.iterdir()) == vorher
 
 
