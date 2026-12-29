@@ -16,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "geschaeftsdaten"))
 import mitschriften as mod  # noqa: E402
 from geschaeftsdaten_fake import FakeQuelle, mitschrift  # noqa: E402
 from mitschriften import abgleich  # noqa: E402
-from wissens_spiegel import _windows_tauglich, konfliktname  # noqa: E402
+from wissens_spiegel import (Eintrag, ZuVieleLoeschungen, _windows_tauglich, abgleich_planen,  # noqa: E402
+                             konfliktname, loeschgrenze_pruefen)
 
 NULL = dict.fromkeys(("geschrieben", "verschoben", "entfernt", "unveraendert", "zurueckgestellt", "abweichung"), 0)
 BEGINN = datetime(2026, 12, 28, 13, 0, tzinfo=timezone.utc)
@@ -237,6 +238,11 @@ def test_geschuetzte_zeichen_bleiben_lesbar():
     ("///", "2026-12-28 Termin.md"),
     ("  ", "2026-12-28 Termin.md"),
     ("..\\..\\weg", "2026-12-28 weg.md"),
+    ("Angebot ... Rückfragen", "2026-12-28 Angebot … Rückfragen.md"),
+    ("Teil 1..2", "2026-12-28 Teil 1…2.md"),
+    ("a.<>.b", "2026-12-28 a…b.md"),
+    ("...", "2026-12-28 Termin.md"),
+    (".profil Stand 1.2 ...", "2026-12-28 profil Stand 1.2.md"),
 ])
 def test_dateiname(tmp_path, titel, name):
     wissen = _wissen(tmp_path)
@@ -249,7 +255,7 @@ def test_lange_titel_und_arten_passen_auf_beide_seiten(tmp_path, zeichen):
     eintraege = [_m(n, titel=zeichen * 300, art=zeichen * 300) for n in (1, 2)]
     # gleiche ersten acht Zeichen: dann steht die ganze Kennung im Namen
     eintraege.append(mitschrift(id="00000002-0000-4000-8000-000000000009", titel=zeichen * 300, art=zeichen * 300))
-    pfade = [f"{p}.md" for p in mod._pfade(eintraege, {}).values()]
+    pfade = [f"{p}.md" for p in mod._pfade(eintraege, mod._wunschpfade(eintraege, _wissen(tmp_path)), {}).values()]
     assert len({p.casefold() for p in pfade}) == 3
     for pfad in pfade:
         assert _windows_tauglich(pfad)
@@ -261,7 +267,7 @@ def test_lange_titel_und_arten_passen_auf_beide_seiten(tmp_path, zeichen):
 @pytest.mark.parametrize("art,ordner", [
     ("Anmerkungen", "Anmerkungen (Art)"), ("ANMERKUNGEN", "ANMERKUNGEN (Art)"), (" Anmerkungen. ", "Anmerkungen (Art)"),
     ("/Anmerkungen/", "Anmerkungen (Art)"), ("Anmerkungen/Kurse", "Anmerkungen Kurse"), ("..", "Ohne Art"),
-    ("", "Ohne Art"), ("aux", "aux_"),
+    ("", "Ohne Art"), ("aux", "aux_"), (".Kurse", "Kurse"), ("Kurse .. alt", "Kurse … alt"),
 ])
 def test_ordner_der_art(tmp_path, art, ordner):
     wissen = _wissen(tmp_path)
@@ -409,23 +415,23 @@ def test_anmerkungen_werden_nicht_einmal_gelesen(tmp_path, monkeypatch):
     # Sogar mit kopiertem Kopf einer Mitschrift: der Ordner gehoert dem Menschen.
     geschuetzt = [_ablegen(wissen, rel, _eigen(1, "meine Gedanken")) for rel in (
         "Mitschriften/Anmerkungen/2026-12-28 Kurs (00000001).md", "Mitschriften/Anmerkungen/tief/x.md",
-        "_konflikte/2026-12-29/Mitschriften/Anmerkungen/x.md")]
+        "_konflikte/2026-12-29/Mitschriften/Anmerkungen/x.md", "Notizen/mitschriften/anmerkungen/x.md")]
     rest = _ablegen(wissen, "Mitschriften/Anmerkungen/.x.md.gd.tmp", "x")
-    echt = mod._lesen
+    echt = mod._anfang
     gelesen: list[str] = []
-    monkeypatch.setattr(mod, "_lesen", lambda p: gelesen.append(p.as_posix()) or echt(p))
+    monkeypatch.setattr(mod, "_anfang", lambda p: gelesen.append(p.as_posix()) or echt(p))
     abgleich([_m(art="Kundentermine")], wissen)
     abgleich([_m(art="Anmerkungen")], wissen)
     abgleich([], wissen)
     assert all(p.read_text() == _eigen(1, "meine Gedanken") for p in geschuetzt) and rest.is_file()
     assert gelesen and not any("/Anmerkungen/" in p for p in gelesen)
-    assert len(_dateien(wissen)) == 4
+    assert len(_dateien(wissen)) == 5
 
 
 def test_eigene_notiz_des_menschen_neben_den_mitschriften_bleibt(tmp_path):
     wissen = _wissen(tmp_path)
     notiz = _ablegen(wissen, "Mitschriften/Kurse/Meine Liste.md", f"---\nmitschrift: {_id(1)}\n---\n\nx\n")
-    anderswo = _ablegen(wissen, "Notizen/Kopie.md", _eigen(9))
+    anderswo = _ablegen(wissen, "Notizen/Kopie.md", f"Abschrift\n\n{_eigen(9)}")
     abgleich([_m()], wissen)
     abgleich([], wissen)
     assert _dateien(wissen) == ["Mitschriften/Kurse/Meine Liste.md", "Notizen/Kopie.md"]
@@ -498,11 +504,15 @@ def test_ohne_gitignore_keine_notiz_aber_loeschen(tmp_path, monkeypatch, wie, ca
     abgleich([_m(1), _m(2, "Zweite"), _m(3, "Dritte"), _m(4, "Vierte")], wissen)
     (wissen / ".gitignore").write_bytes(b"\xff\xfe" if wie == "UnicodeDecodeError" else b"node_modules/\n")
     if wie == "OSError":
-        monkeypatch.setattr(mod, "gitignore_pflegen", lambda w: (_ for _ in ()).throw(PermissionError("geheim")))
+        monkeypatch.setattr(mod, "gitignore_pflegen", lambda w, **k: (_ for _ in ()).throw(PermissionError("geheim")))
     vorher = _text(wissen, EINS)
     # 1 geaendert, 2 zieht um, 3 geloescht, 4 gleich, 5 neu
     neu = [_m(1, inhalt=VOLL), _m(2, "Zweite", art="Neu"), _m(4, "Vierte"), _m(5, "Fünfte")]
-    assert abgleich(neu, wissen) == _z(entfernt=1, unveraendert=1, zurueckgestellt=3, abweichung=1)
+    alles = {r: (wissen / r).read_bytes() for r in (*_dateien(wissen), ".gitignore")}
+    erwartet = _z(entfernt=1, unveraendert=1, zurueckgestellt=3, abweichung=1)
+    assert abgleich(neu, wissen, trocken=True) == erwartet  # die Probe meldet es wie der echte Lauf
+    assert {r: (wissen / r).read_bytes() for r in (*_dateien(wissen), ".gitignore")} == alles
+    assert abgleich(neu, wissen) == erwartet
     assert _dateien(wissen) == sorted([EINS, "Mitschriften/Kurse/2026-12-28 Vierte.md", "Mitschriften/Kurse/2026-12-28 Zweite.md"])
     assert _text(wissen, EINS) == vorher and "geheim" not in caplog.text
 
@@ -585,6 +595,139 @@ def test_verknuepfungen_werden_nie_verfolgt(tmp_path, wo):
     z = abgleich([_m()], wissen)
     assert z == (_z(geschrieben=1) if wo == "_konflikte" else _z(abweichung=1))
     assert ziel.read_bytes() == inhalt.encode("utf-8") and _dateien(draussen) == ["Kurse/2026-12-28 Kurs, erste Stunde.md"]
+
+
+# --- Schreibweisen der Ordner, herausgezogene und leicht veraenderte Notizen --------------------------
+
+def _ziele(monkeypatch, wissen: Path) -> list[str]:
+    """Pfade, wie der Lauf sie schreibt (die Platte unter Windows zeigt Gross-/Kleinschreibung nicht)."""
+    echt, ziele = mod._schreiben_atomar, []
+
+    def schreiben(ziel, inhalt):
+        ziele.append(ziel.relative_to(wissen).as_posix())
+        echt(ziel, inhalt)
+
+    monkeypatch.setattr(mod, "_schreiben_atomar", schreiben)
+    return ziele
+
+
+def test_ordner_behaelt_seine_schreibweise_auch_wenn_er_leer_war(tmp_path, monkeypatch):
+    wissen = _wissen(tmp_path)
+    ziele = _ziele(monkeypatch, wissen)
+    for art in ("kurse", "Zwischen", "Kurse"):
+        abgleich([_m(art=art)], wissen)
+    assert [z.split("/")[1] for z in ziele] == ["kurse", "Zwischen", "kurse"]
+    assert 'art: "Kurse"' in _text(wissen, ziele[-1])
+
+
+def test_innerhalb_eines_laufs_gilt_eine_schreibweise(tmp_path, monkeypatch):
+    wissen = _wissen(tmp_path)
+    ziele = _ziele(monkeypatch, wissen)
+    abgleich([_m(1, "A", art="kurse"), _m(2, "B", art="KURSE"), _m(3, "C", art="Kurse")], wissen)
+    assert len({z.split("/")[1] for z in ziele}) == 1 and len(ziele) == 3
+
+
+def test_herausgezogene_notiz_einer_geloeschten_mitschrift_verschwindet(tmp_path):
+    wissen = _wissen(tmp_path)
+    for rel in ("Notizen/tief/x.md", "x.md", "People/x (Konflikt 2026-12-28 10-00).md", "mitschriften2/x.MD"):
+        _ablegen(wissen, rel, _eigen(1))
+    assert abgleich([], wissen, trocken=True) == _z(entfernt=4)
+    assert abgleich([], wissen) == _z(entfernt=4)
+    assert _dateien(wissen) == []
+
+
+def test_herausgezogene_notiz_einer_freigegebenen_mitschrift_zaehlt_nirgends(tmp_path):
+    wissen = _wissen(tmp_path)
+    draussen = [_ablegen(wissen, rel, _eigen(1)) for rel in ("Notizen/x.md", "Projects/x.md")]
+    assert abgleich([_m()], wissen) == _z(geschrieben=1)
+    assert abgleich([_m()], wissen) == _z(unveraendert=1)
+    assert all(p.read_text() == _eigen(1) for p in draussen)
+
+
+def test_herausgezogene_notiz_in_einem_ordner_des_pc_wird_gemeldet(tmp_path, caplog):
+    wissen = _wissen(tmp_path)
+    rels = ("Projects/Haus/x.md", "companys/Muster/x.md", "Topics/x (Konflikt 2026-12-28 10-00).md")
+    for rel in rels:
+        _ablegen(wissen, rel, _eigen(1))
+    assert abgleich([], wissen) == _z(abweichung=3)
+    assert _dateien(wissen) == sorted(rels)
+    assert "00000001" in caplog.text and "Haus" not in caplog.text and "Muster" not in caplog.text
+
+
+def test_ausserhalb_ohne_gueltigen_schluessel_nur_melden(tmp_path):
+    wissen = _wissen(tmp_path)
+    vorlage = _ablegen(wissen, "Notizen/Vorlage.md", "---\nerzeugt_von: rowboat-mitschriften\n---\n")
+    assert abgleich([], wissen) == _z(abweichung=1) and vorlage.is_file()
+
+
+def test_ordner_mit_punkt_und_verknuepfungen_bleiben_ungelesen(tmp_path):
+    wissen, draussen = _wissen(tmp_path), tmp_path / "draussen"
+    versteckt = _ablegen(wissen, ".git/x.md", _eigen(1))
+    tief = _ablegen(wissen, "Notizen/.trash/x.md", _eigen(1))
+    fremd = _ablegen(draussen, "x.md", _eigen(1))
+    _verknuepfen(wissen / "Verweis", draussen)
+    _verknuepfen(wissen / "Verweis.md", fremd)
+    assert abgleich([], wissen) == NULL
+    assert versteckt.is_file() and tief.is_file() and fremd.is_file()
+
+
+@pytest.mark.parametrize("aendern", [
+    lambda t: "\ufeff" + t, lambda t: "\n\n" + t, lambda t: "\ufeff\r\n" + t.replace("\n", "\r\n"),
+    lambda t: t.replace(": rowboat-mitschriften", ': "rowboat-mitschriften"').replace(_id(1), f"'{_id(1)}'"),
+    lambda t: t.replace(": rowboat-mitschriften", ":   'rowboat-mitschriften'  ").replace(_id(1), f'"{_id(1)}"'),
+])
+def test_leicht_veraenderter_eigener_kopf_bleibt_eigen(tmp_path, aendern):
+    wissen = _wissen(tmp_path)
+    abgleich([_m()], wissen)
+    soll = _text(wissen, EINS)
+    _ablegen(wissen, EINS, aendern(soll))
+    assert abgleich([_m()], wissen) == _z(geschrieben=1) and _text(wissen, EINS) == soll
+    _ablegen(wissen, EINS, aendern(soll))
+    _ablegen(wissen, "Notizen/x.MD", aendern(soll))
+    assert abgleich([], wissen) == _z(entfernt=2) and _dateien(wissen) == []
+
+
+@pytest.mark.parametrize("wert", ["rowboat-mitschriften x", "xrowboat-mitschriften", "Rowboat-Mitschriften", '"rowboat-mitschriften',
+                                  "'rowboat-mitschriften\"", '""rowboat-mitschriften""', '" rowboat-mitschriften"', "rowboat-mitschriften # x"])
+def test_nur_der_genaue_wert_gilt_als_eigen(tmp_path, wert):
+    wissen = _wissen(tmp_path)
+    for rel in (EINS, "Notizen/x.md"):
+        _ablegen(wissen, rel, f"---\nerzeugt_von: {wert}\nschluessel: {_id(1)}\n---\n")
+    assert abgleich([], wissen) == NULL and len(_dateien(wissen)) == 2
+
+
+def test_unlesbare_datei_zaehlt_als_abweichung(tmp_path, monkeypatch, caplog):
+    wissen = _wissen(tmp_path)
+    for rel in ("Mitschriften/Kurse/zu.md", "Notizen/zu.md", "Mitschriften/Kurse/weg.md"):
+        _ablegen(wissen, rel, _eigen(1))
+    echt = open
+
+    def oeffnen(pfad, *a, **k):
+        if Path(pfad).name in ("zu.md", "weg.md"):
+            raise (PermissionError if Path(pfad).name == "zu.md" else FileNotFoundError)(f"geheim {pfad}")
+        return echt(pfad, *a, **k)
+
+    monkeypatch.setattr("builtins.open", oeffnen)
+    assert abgleich([], wissen) == _z(abweichung=2)  # was inzwischen weg ist, zaehlt nicht
+    assert "PermissionError" in caplog.text and "geheim" not in caplog.text
+
+
+def test_handgriff_loest_die_loeschgrenze_des_spiegels():
+    """README: Haelt der Spiegel bei zu vielen Loeschungen an, genuegt es, den Ordner auch am PC zu leeren."""
+    e, neu = Eintrag("a", 0.0), Eintrag("b", 0.0)
+    rest = {f"Notizen/{n}.md": e for n in range(400)} | {"Mitschriften/Anmerkungen/x.md": e}
+    weg = {f"Mitschriften/Kurse/{n}.md": e for n in range(25)}
+    bleibt = {f"Mitschriften/Kurse/b{n}.md": e for n in range(30)}
+    zuletzt = {**rest, **weg, **bleibt}
+    # Zentrale: 25 geloescht, 30 bleiben, eine davon neu ausgewertet, eine kam nach dem Anhalten dazu.
+    vm = {**rest, **bleibt, "Mitschriften/Kurse/b0.md": neu, "Mitschriften/Kurse/neu.md": neu}
+    with pytest.raises(ZuVieleLoeschungen):
+        loeschgrenze_pruefen(abgleich_planen(zuletzt, vm, zuletzt), len(zuletzt))
+    # Der Stand (`zuletzt`) ist wegen des Anhaltens noch der alte.
+    aktionen = abgleich_planen(rest, vm, zuletzt)
+    loeschgrenze_pruefen(aktionen, len(vm))
+    assert {a.art for a in aktionen} == {"nach_pc"}
+    assert {a.pfad for a in aktionen} == set(vm) - set(rest)
 
 
 # --- main -------------------------------------------------------------------------------------------

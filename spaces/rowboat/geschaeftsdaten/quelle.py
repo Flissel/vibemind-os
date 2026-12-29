@@ -14,11 +14,13 @@ import subprocess
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Literal, Protocol
+from zoneinfo import ZoneInfo
 
 SCHEMA_MUSTER = re.compile(r"^sales(_[a-z][a-z0-9_]{0,30})?$")
 UUID_MUSTER = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 TEST_SCHEMA = "sales_test"
 ZEITLIMIT_S = 120
+BERLIN = ZoneInfo("Europe/Berlin")
 
 
 @dataclass(frozen=True)
@@ -182,12 +184,16 @@ def _post_mail(z: dict) -> PostMail:
 def _mitschrift(z: dict) -> Mitschrift:
     # Die Spalten sind alle Pflicht. Eine unlesbare Zeile wirft: still uebergangen saehe sie fuer den Lauf wie
     # eine geloeschte Mitschrift aus.
-    m = Mitschrift(id=z["id"], titel=z["titel"], beginn=_zeit(z["beginn"]), art=z["art"], inhalt=z["inhalt"],
-                   handbuch=z["handbuch"])
-    if not (isinstance(m.id, str) and UUID_MUSTER.fullmatch(m.id) and isinstance(m.titel, str)
-            and isinstance(m.art, str) and isinstance(m.inhalt, dict) and isinstance(m.handbuch, bool)):
+    kennung, titel, art, inhalt, handbuch = (z[s] for s in ("id", "titel", "art", "inhalt", "handbuch"))
+    if not (isinstance(kennung, str) and UUID_MUSTER.fullmatch(kennung) and isinstance(titel, str)
+            and isinstance(art, str) and isinstance(inhalt, dict) and isinstance(handbuch, bool)):
         raise ValueError("Mitschrift unlesbar")
-    return m
+    try:
+        beginn = _zeit(z["beginn"])
+        beginn.astimezone(timezone.utc), beginn.astimezone(BERLIN)  # am Rand des Kalenders laeuft das ueber
+    except (ValueError, OverflowError):
+        raise DbFehler(f"Mitschrift {kennung[:8]}: Beginn ausserhalb des Kalenders") from None
+    return Mitschrift(id=kennung, titel=titel, beginn=beginn, art=art, inhalt=inhalt, handbuch=handbuch)
 
 
 def _objekt_oder_none(roh: Any) -> dict | None:

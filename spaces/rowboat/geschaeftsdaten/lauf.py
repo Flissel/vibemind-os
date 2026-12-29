@@ -304,17 +304,19 @@ def _firma_soll(firma: Path, marke: str, gruppe: list[_Gelesen], inhalte: dict[s
     return soll, gesperrt, uebersprungen, abgesagt
 
 
-def gitignore_pflegen(wissen: Path) -> str:
+def gitignore_pflegen(wissen: Path, *, trocken: bool = False) -> str:
     """Haelt `GI_ZEILEN` (Personendaten) per `knowledge/.gitignore` aus Rowboats Versionsgeschichte
     (isomorphic-git `add`/`statusMatrix` beachten .gitignore fuer noch nicht verfolgte Dateien).
     Legt die Datei an, wenn sie fehlt, oder erneuert nur den eigenen Block. Eine fremde Datei (ohne
-    eigenen Block) oder ein Symlink wird nie angefasst. Ergebnis: angelegt, aktuell, ergaenzt, fremd."""
+    eigenen Block) oder ein Symlink wird nie angefasst. Ergebnis: angelegt, aktuell, ergaenzt, fremd.
+    `trocken` liest nur und liefert dasselbe Ergebnis."""
     pfad = wissen / ".gitignore"
     block = "\n".join((GI_ANFANG, *GI_ZEILEN, GI_ENDE)) + "\n"
     if pfad.is_symlink():
         return "fremd"
     if not pfad.exists():
-        _atomar(pfad, block)
+        if not trocken:
+            _atomar(pfad, block)
         return "angelegt"
     text = pfad.read_text(encoding="utf-8")
     kopf = GI_ANFANG.split(" (")[0]
@@ -325,13 +327,15 @@ def gitignore_pflegen(wissen: Path) -> str:
     if e < 0:
         # Endmarke fehlt: nichts abschneiden (dahinter koennen fremde Zeilen stehen), frischen Block anhaengen.
         log.warning(".gitignore: Endmarke des eigenen Blocks fehlt, neuer Block angehaengt")
-        _atomar(pfad, text + ("" if text.endswith("\n") or not text else "\n") + block)
+        if not trocken:
+            _atomar(pfad, text + ("" if text.endswith("\n") or not text else "\n") + block)
         return "ergaenzt"
     e += len(GI_ENDE) + (1 if text[e + len(GI_ENDE):e + len(GI_ENDE) + 1] == "\n" else 0)
     neu = text[:a] + block + text[e:]
     if neu == text:
         return "aktuell"
-    _atomar(pfad, neu)
+    if not trocken:
+        _atomar(pfad, neu)
     return "ergaenzt"
 
 

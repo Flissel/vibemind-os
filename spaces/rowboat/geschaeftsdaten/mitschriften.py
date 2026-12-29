@@ -3,8 +3,9 @@
 Quelle ist allein `sales.rowboat_mitschriften`; was dort fehlt, verschwindet auch hier. Ziel ist
 `Mitschriften/<Art>/<JJJJ-MM-TT> <Titel>.md`.
 
-- Eigene Dateien sind nur solche mit `erzeugt_von: rowboat-mitschriften` im Kopf. Alles andere wird nie
-  ueberschrieben, verschoben oder entfernt; vor jedem Schreiben und Entfernen wird der Kopf erneut gelesen.
+- Eigene Dateien sind nur solche mit `erzeugt_von: rowboat-mitschriften` im Kopf, auch wenn sie jemand in einen
+  anderen Ordner gezogen hat (dort wird nur entfernt, nie geaendert). Alles andere wird nie ueberschrieben,
+  verschoben oder entfernt; vor jedem Schreiben und Entfernen wird der Kopf erneut gelesen.
   `Mitschriften/Anmerkungen/` gehoert dem Menschen und wird nicht einmal gelesen. Symlinks werden nie verfolgt.
 - Reihenfolge: entfernen (ohne Obergrenze, Datenschutz zuerst), `.gitignore` pflegen, umziehen (hoechstens
   fuenf je Lauf, denn jeder Umzug ist fuer den Wissens-Spiegel eine Loeschung), schreiben. Ohne gepflegte
@@ -25,24 +26,24 @@ import logging
 import os
 import re
 import sys
+import unicodedata
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 _HIER = Path(__file__).resolve().parent
 for _ordner in (_HIER.parents[2], _HIER.parent / "scripts", _HIER):  # Repo-Wurzel, wissens_spiegel, Module
     if str(_ordner) not in sys.path:
         sys.path.insert(0, str(_ordner))
 
-from ablage import TMP_ENDUNG, _kopf, _lesen, _loeschen, _pfad, _schreiben_atomar  # noqa: E402
+from ablage import KOPF_MAX, TMP_ENDUNG, _kopf, _lesen, _loeschen, _pfad, _schreiben_atomar  # noqa: E402
 from laeden import env_werte  # noqa: E402
 from lauf import gitignore_pflegen  # noqa: E402
 from namen import MAIL_MUSTER, dateistamm, eindeutig  # noqa: E402
-from quelle import DbFehler, Mitschrift, PsqlQuelle  # noqa: E402
+from quelle import BERLIN, UUID_MUSTER, DbFehler, Mitschrift, PsqlQuelle  # noqa: E402
 from sperre import SPERRE_STANDARD, sperre  # noqa: E402
 from termine import _einzeilig  # noqa: E402
-from wissens_spiegel import KONFLIKTE, ist_konfliktdatei  # noqa: E402
+from wissens_spiegel import KONFLIKTE, besitzer, ist_konfliktdatei  # noqa: E402
 
 ERZEUGT_VON = "rowboat-mitschriften"
 SCHALTER = "ROWBOAT_MITSCHRIFTEN"
@@ -56,10 +57,11 @@ MAX_TITEL = 200
 MAX_ART = 50
 MAX_STAMM = 80
 MAX_STAMM_BYTES = 160
-BERLIN = ZoneInfo("Europe/Berlin")
 _ZAEHLER = ("geschrieben", "verschoben", "entfernt", "unveraendert", "zurueckgestellt", "abweichung")
 _ZUERST = datetime.min.replace(tzinfo=timezone.utc)
-_NOTIZ = re.compile(r"\.md(\.\d+)?$")
+_NOTIZ = re.compile(r"\.md(\.\d+)?$", re.IGNORECASE)
+_NOTIZ_DRAUSSEN = re.compile(r"\.md$", re.IGNORECASE)
+_PUNKTE = re.compile(r"\.{2,}")
 # Zeichen, die YAML oder UTF-8 nicht tragen (Zeilenumbrueche macht `_einzeilig` zu Leerzeichen).
 _UNDRUCKBAR = re.compile("[^\t\n\r\x20-\x7e\x85\xa0-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 _ENTITAET = re.compile(r"&(?=#?\w+;)")  # `&#91;&#91;` wuerde im Editor zu `[[`
@@ -118,7 +120,7 @@ def notiz(m: Mitschrift) -> str:
             # JSON-Zeichenketten sind gueltiges YAML in Anfuehrungszeichen.
             f"art: {json.dumps(_wert(m.art, MAX_TITEL), ensure_ascii=False)}",
             f"titel: {json.dumps(_wert(m.titel, MAX_TITEL) or 'Termin', ensure_ascii=False)}",
-            f"datum: {beginn:%Y-%m-%d}", f'uhrzeit: "{beginn:%H:%M}"', *(["handbuch: ja"] if m.handbuch else []), "---"]
+            f"datum: {beginn.date().isoformat()}", f'uhrzeit: "{beginn:%H:%M}"', *(["handbuch: ja"] if m.handbuch else []), "---"]
 
     def punkte(feld: str) -> str:
         return "\n".join(p for p in map(_punkt, _liste(m.inhalt.get(feld))) if p)
@@ -147,23 +149,42 @@ def notiz(m: Mitschrift) -> str:
 def _stamm(roh: str, ersatz: str, max_len: int) -> str:
     # Klammern wie im Text der Notiz (kein `[[...]]` im Namen); Adressen fallen in Namen ganz weg.
     s = dateistamm(_einzeilig(MAIL_MUSTER.sub(" ", _UNDRUCKBAR.sub(" ", roh))), ersatz, max_len)
+    s = _PUNKTE.sub("…", s)  # Rowboat oeffnet keinen Pfad, in dem irgendwo `..` steht
     return s.encode("utf-8")[:MAX_STAMM_BYTES].decode("utf-8", errors="ignore").rstrip(" .") or ersatz
 
 
-def _wunschpfad(m: Mitschrift) -> str:
-    """Pfad ohne Endung und ohne Zusatz bei gleichem Namen."""
-    ordner = _stamm(m.art, "Ohne Art", MAX_ART)
-    if ordner.casefold() == ANMERKUNGEN.casefold():
-        ordner += " (Art)"
-    return f"{ORDNER}/{ordner}/{m.beginn.astimezone(BERLIN):%Y-%m-%d} {_stamm(m.titel, 'Termin', MAX_STAMM)}"
+def _wunschpfade(zeilen: list[Mitschrift], wissen: Path) -> dict[str, str]:
+    """Kennung -> Pfad ohne Endung und ohne Zusatz bei gleichem Namen.
+
+    Ein Ordner behaelt seine vorhandene Schreibweise, auch wenn er leer ist: `Kurse/` neben `kurse/` waere am
+    PC derselbe Ordner, und der Wissens-Spiegel uebergeht solche Pfade."""
+    wurzel = wissen / ORDNER
+    ordner: dict[str, str] = {}
+    if wurzel.is_dir() and not wurzel.is_symlink():
+        for p in sorted(wurzel.iterdir()):
+            if p.is_dir() and not p.is_symlink():
+                ordner.setdefault(_gleich(p.name), p.name)
+    wuensche = {}
+    for m in zeilen:
+        art = _stamm(m.art, "Ohne Art", MAX_ART)
+        if _gleich(art) == _gleich(ANMERKUNGEN):
+            art += " (Art)"
+        art = ordner.setdefault(_gleich(art), art)
+        tag = m.beginn.astimezone(BERLIN).date().isoformat()
+        wuensche[m.id] = f"{ORDNER}/{art}/{tag} {_stamm(m.titel, 'Termin', MAX_STAMM)}"
+    return wuensche
 
 
-def _pfade(zeilen: list[Mitschrift], liegt: dict[str, str]) -> dict[str, str]:
+def _gleich(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _pfade(zeilen: list[Mitschrift], wuensche: dict[str, str], liegt: dict[str, str]) -> dict[str, str]:
     """Kennung -> eindeutiger Pfad ohne Endung. Bei gleichem Namen behaelt ihn, wer schon so auf der Platte
     liegt (`liegt`), sonst der frueheste Beginn; alle weiteren bekommen ihre Kennung dazu."""
     eintraege = []
     for m in zeilen:
-        wunsch = _wunschpfad(m)
+        wunsch = wuensche[m.id]
         hat_ihn = liegt.get(m.id, "").casefold() == f"{wunsch}.md".casefold()
         eintraege.append((m.id, wunsch, _ZUERST if hat_ihn else m.beginn))
     return eindeutig(eintraege)
@@ -171,56 +192,78 @@ def _pfade(zeilen: list[Mitschrift], liegt: dict[str, str]) -> dict[str, str]:
 
 # --- Bestand ----------------------------------------------------------------------------------------
 
-def _eigener(pfad: Path) -> str | None:
-    """Schluessel einer eigenen Datei (leer, wenn er im Kopf fehlt), sonst None."""
-    daten = _lesen(pfad)
-    kopf = _kopf(daten) if daten is not None else None
-    if not kopf or kopf.get("erzeugt_von") != ERZEUGT_VON:
+def _anfang(pfad: Path) -> bytes | None:
+    """Der Anfang einer Datei, so viel wie fuer den Kopf noetig; None, wenn es keine gewoehnliche Datei ist."""
+    if pfad.is_symlink() or not pfad.is_file():
         return None
-    return kopf.get("schluessel", "")
+    try:
+        with open(pfad, "rb") as f:
+            return f.read(KOPF_MAX)
+    except FileNotFoundError:  # inzwischen weg
+        return None
 
 
-def _bestand(wissen: Path, z: dict[str, int], trocken: bool) -> dict[str, str]:
-    """Eigene Dateien (Pfad ab knowledge/ -> Schluessel) unter `Mitschriften/` und `_konflikte/`, jeweils ohne
-    `Mitschriften/Anmerkungen/`. Raeumt dabei Zwischendateien eines abgebrochenen Laufs weg."""
+def _ohne_anfuehrung(wert: str) -> str:
+    return wert[1:-1] if len(wert) >= 2 and wert[0] == wert[-1] and wert[0] in "\"'" else wert
+
+
+def _eigener(pfad: Path) -> str | None:
+    """Schluessel einer eigenen Datei (leer, wenn er im Kopf fehlt), sonst None. Wirft OSError, wenn sie nicht
+    lesbar ist. BOM, Leerzeilen davor und Anfuehrungszeichen um den Wert (Spuren anderer Programme) machen
+    eine Notiz nicht fremd; der Wert von `erzeugt_von` muss genau stimmen."""
+    daten = _anfang(pfad)
+    if daten is None:
+        return None
+    kopf = _kopf(daten.removeprefix(b"\xef\xbb\xbf").lstrip(b" \t\r\n"))
+    if not kopf or _ohne_anfuehrung(kopf.get("erzeugt_von", "")) != ERZEUGT_VON:
+        return None
+    return _ohne_anfuehrung(kopf.get("schluessel", ""))
+
+
+def _bestand(wissen: Path, z: dict[str, int], trocken: bool) -> tuple[dict[str, str], dict[str, str]]:
+    """Eigene Dateien (Pfad ab knowledge/ -> Schluessel): die unter `Mitschriften/` und `_konflikte/`, und die,
+    die jemand von dort in andere Ordner gezogen hat. Ohne jedes `Mitschriften/Anmerkungen/`. Raeumt dabei
+    Zwischendateien eines abgebrochenen Laufs weg."""
     def fehler(e: OSError) -> None:
-        log.warning("Ordner oder Zwischendatei nicht zugaenglich (%s)", type(e).__name__)
+        log.warning("Datei oder Ordner nicht zugaenglich (%s)", type(e).__name__)
         z["abweichung"] += 1
 
-    dateien: dict[str, str] = {}
-    for oben in (ORDNER, KONFLIKTE):
-        if (wissen / oben).is_symlink():
-            continue
-        for ort, ordner, namen in os.walk(wissen / oben, followlinks=False,
-                                          onerror=lambda e: None if isinstance(e, FileNotFoundError) else fehler(e)):
-            basis = Path(ort)
-            gesperrt = ANMERKUNGEN.casefold() if basis.name.casefold() == ORDNER.casefold() else None
-            ordner[:] = sorted(o for o in ordner if o.casefold() != gesperrt and not (basis / o).is_symlink())
-            for name in namen:
-                pfad = basis / name
-                if oben == ORDNER and name.startswith(".") and name.endswith(TMP_ENDUNG) and not pfad.is_symlink():
-                    if not trocken:
-                        try:
-                            _loeschen(pfad)
-                        except OSError as e:
-                            fehler(e)
-                elif _NOTIZ.search(name):
+    drinnen: dict[str, str] = {}
+    draussen: dict[str, str] = {}
+    for ort, ordner, namen in os.walk(wissen, followlinks=False, onerror=fehler):
+        basis = Path(ort)
+        teile = basis.relative_to(wissen).parts
+        eigener_bereich = bool(teile) and teile[0] in (ORDNER, KONFLIKTE)
+        in_mitschriften = bool(teile) and _gleich(teile[-1]) == _gleich(ORDNER)
+        ordner[:] = sorted(
+            o for o in ordner
+            if not (in_mitschriften and _gleich(o) == _gleich(ANMERKUNGEN))
+            and (eigener_bereich or not o.startswith(".")) and not (basis / o).is_symlink())
+        for name in namen:
+            pfad = basis / name
+            try:
+                if teile[:1] == (ORDNER,) and name.startswith(".") and name.endswith(TMP_ENDUNG):
+                    if not trocken and not pfad.is_symlink():
+                        _loeschen(pfad)
+                elif (_NOTIZ if eigener_bereich else _NOTIZ_DRAUSSEN).search(name):
                     schluessel = _eigener(pfad)
                     if schluessel is not None:
-                        dateien[pfad.relative_to(wissen).as_posix()] = schluessel
-    return dateien
+                        (drinnen if eigener_bereich else draussen)[pfad.relative_to(wissen).as_posix()] = schluessel
+            except OSError as e:
+                fehler(e)
+    return drinnen, draussen
 
 
-def _hauptdateien(zeilen: list[Mitschrift], dateien: dict[str, str]) -> dict[str, str]:
+def _hauptdateien(wuensche: dict[str, str], dateien: dict[str, str]) -> dict[str, str]:
     """Kennung -> die eine Datei, die bleibt: am liebsten am richtigen Ort, zuletzt eine Kopie in `_konflikte/`."""
     je_schluessel: dict[str, list[str]] = {}
     for rel, schluessel in dateien.items():
         je_schluessel.setdefault(schluessel, []).append(rel)
     haupt: dict[str, str] = {}
-    for m in zeilen:
-        wunsch = _wunschpfad(m).casefold()
-        if m.id in je_schluessel:
-            haupt[m.id] = min(je_schluessel[m.id], key=lambda r: (
+    for k, pfad in wuensche.items():
+        wunsch = pfad.casefold()
+        if k in je_schluessel:
+            haupt[k] = min(je_schluessel[k], key=lambda r: (
                 not r.startswith(f"{ORDNER}/"), r.casefold() != f"{wunsch}.md", ist_konfliktdatei(r),
                 not r.casefold().startswith(wunsch), r))
     return haupt
@@ -228,10 +271,10 @@ def _hauptdateien(zeilen: list[Mitschrift], dateien: dict[str, str]) -> dict[str
 
 # --- Abgleich ---------------------------------------------------------------------------------------
 
-def _versionsgeschichte_zu(wissen: Path) -> bool:
+def _versionsgeschichte_zu(wissen: Path, trocken: bool) -> bool:
     """True, wenn `.gitignore` die Mitschriften aus Rowboats Versionsgeschichte heraushaelt."""
     try:
-        if gitignore_pflegen(wissen) != "fremd":
+        if gitignore_pflegen(wissen, trocken=trocken) != "fremd":
             return True
         log.warning(".gitignore im Wissensordner ist fremd, keine Mitschrift geschrieben (Abhilfe im README)")
     except (OSError, ValueError) as e:
@@ -261,8 +304,9 @@ def abgleich(zeilen: list[Mitschrift], wissen: Path, *, trocken: bool = False, u
     """Bringt die Notizen unter `wissen` (= knowledge/) auf den Stand von `zeilen`. `trocken` zaehlt nur."""
     z = dict.fromkeys(_ZAEHLER, 0)
     soll = {m.id: m for m in zeilen}
-    dateien = _bestand(wissen, z, trocken)
-    haupt = _hauptdateien(zeilen, dateien)
+    dateien, draussen = _bestand(wissen, z, trocken)
+    wuensche = _wunschpfade(zeilen, wissen)
+    haupt = _hauptdateien(wuensche, dateien)
 
     def entfernen(rel: str, schluessel: str) -> bool:
         if trocken:
@@ -301,14 +345,26 @@ def abgleich(zeilen: list[Mitschrift], wissen: Path, *, trocken: bool = False, u
         if entfernen(rel, schluessel):
             z["entfernt"] += 1
             del dateien[rel]
+    for rel, schluessel in sorted(draussen.items()):
+        if schluessel in soll:
+            continue
+        # Aus einem Ordner des PC spielte der Spiegel die Datei sofort zurueck. Ohne gueltige Kennung ist nicht
+        # sicher, dass es eine Mitschrift ist.
+        gueltig = bool(UUID_MUSTER.fullmatch(schluessel))
+        if gueltig and besitzer(rel) == "vm":
+            z["entfernt"] += entfernen(rel, schluessel)
+        else:
+            log.warning("Mitschrift %s: Notiz ausserhalb des eigenen Ordners bitte von Hand loeschen (README)",
+                        schluessel[:8] if gueltig else "ohne Kennung")
+            z["abweichung"] += 1
 
-    schreiben_erlaubt = trocken or _versionsgeschichte_zu(wissen)
+    schreiben_erlaubt = _versionsgeschichte_zu(wissen, trocken)
     if not schreiben_erlaubt:
         z["abweichung"] += 1
 
     liegt = {k: rel for k, rel in haupt.items() if rel.startswith(f"{ORDNER}/")}
     belegt = {rel.casefold(): k for rel, k in dateien.items()}
-    ziel = {k: f"{p}.md" for k, p in _pfade(zeilen, liegt).items()}
+    ziel = {k: f"{p}.md" for k, p in _pfade(zeilen, wuensche, liegt).items()}
     # Nur andere Gross-/Kleinschreibung: am PC derselbe Pfad, deshalb bleibt der vorhandene Name.
     ziel |= {k: rel for k, rel in liegt.items() if rel.casefold() == ziel[k].casefold()}
 

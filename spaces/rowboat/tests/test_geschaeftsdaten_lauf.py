@@ -809,3 +809,15 @@ def test_gitignore_alter_block_wird_ersetzt_nicht_verdoppelt(tmp_path):
     assert "companys/*/Termine/\n" in text and "Post/\n" in text
     assert text.startswith("meins/\n") and text.endswith("auch-meins/\n")
     assert _lauf(_quelle(), wissen).gitignore == "aktuell"
+
+
+def test_gitignore_trocken_sagt_dasselbe_und_schreibt_nichts(tmp_path):
+    wissen = _wissen(tmp_path)
+    gi = wissen / ".gitignore"
+    pflegen = lauf_mod.gitignore_pflegen
+    assert pflegen(wissen, trocken=True) == "angelegt" and not gi.exists()
+    for text in ("node_modules/\n", lauf_mod.GI_ANFANG + "\n" + lauf_mod.GI_ENDE + "\n", lauf_mod.GI_ANFANG + "\n", GI_BLOCK):
+        gi.write_text(text, encoding="utf-8", newline="")
+        probe = pflegen(wissen, trocken=True)
+        assert gi.read_text(encoding="utf-8") == text
+        assert pflegen(wissen) == probe

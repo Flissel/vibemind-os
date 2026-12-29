@@ -245,3 +245,11 @@ def test_mitschriften_ohne_tabelle_wirft():
     q = PsqlQuelle(C, laeufer=Laeufer("", rc=3, stderr='relation "sales.rowboat_mitschriften" does not exist'))
     with pytest.raises(DbFehler):
         q.mitschriften()
+
+
+@pytest.mark.parametrize("beginn", ["9999-12-31T23:30:00+00:00", "0001-01-01T00:00:00+02:00", "infinity", "-infinity",
+                                    "10000-01-01T00:00:00+00:00", "0044-03-15T12:00:00+00:00 BC"])
+def test_mitschrift_mit_beginn_ausserhalb_des_kalenders_nennt_die_ursache(beginn):
+    q = PsqlQuelle(C, laeufer=Laeufer(json.dumps([_mitschrift_zeile(titel="Geheim", beginn=beginn)])))
+    with pytest.raises(DbFehler, match=r"^Mitschrift bbbbbbbb: Beginn ausserhalb des Kalenders$"):
+        q.mitschriften()

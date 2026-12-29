@@ -100,17 +100,27 @@ Mitschriften aus `sales.rowboat_mitschriften` und schreibt sie als Notizen nach
 denselben Namen, bekommt die spätere ihre Kennung dazu: `… (1a2b3c4d).md`.
 
 **Schalter:** `ROWBOAT_MITSCHRIFTEN=an` in `~/sales-claw/.env`. Ohne ihn liest und ändert der Lauf nichts, auch
-nicht mit `--trocken`.
+nicht mit `--trocken`. Die Probe zählt sonst wie der echte Lauf und meldet auch eine fremde `.gitignore`.
 
 **Was der Lauf anfasst:** nur Dateien mit `erzeugt_von: rowboat-mitschriften` im Kopf. Änderungen von Hand setzt
 er zurück. Steht am Ziel eine andere Datei, bleibt sie, die Mitschrift fehlt dort und der Lauf endet mit Exit 1.
 `Mitschriften/Anmerkungen/` gehört dem Betreiber und wird nie gelesen; eine Art dieses Namens landet in
 `Anmerkungen (Art)/`.
 
+**Herausgezogene Notizen:** Verschiebt jemand eine Mitschrift aus `Mitschriften/` in einen anderen Ordner, lässt der
+Lauf sie dort in Ruhe und legt die Notiz am alten Ort neu an. Ist die Mitschrift nicht mehr freigegeben:
+
+- In Ordnern, die der Zentrale gehören, entfernt er auch diese Kopie.
+- In Ordnern, die dem PC gehören (etwa `Projects/`), meldet er sie nur (Exit 1). Löschen muss man sie am PC, sonst
+  spielt der Wissens-Spiegel sie zurück.
+- In `Mitschriften/Anmerkungen/` bleibt sie unbemerkt liegen. Auf Löschwunsch dort von Hand nachsehen.
+
+Außerhalb von `Mitschriften/` hält Rowboats Versionsgeschichte die Notiz fest, auch nach dem Löschen.
+
 **Reihenfolge:**
 
 1. Entfernen, ohne Obergrenze: Notizen, deren Mitschrift nicht mehr freigegeben ist, dazu eigene Doppel und die
-   Kopien des Wissens-Spiegels (`… (Konflikt …).md` und unter `_konflikte/`).
+   Kopien des Wissens-Spiegels (`… (Konflikt …).md` und unter `_konflikte/`), dazu herausgezogene Notizen.
 2. `Mitschriften/` in `knowledge/.gitignore` eintragen, in jeder Tiefe. Gelingt das nicht, schreibt der Lauf
    nichts und endet mit Exit 1; entfernt hat er trotzdem.
 3. Höchstens fünf Umzüge (neue Art, neuer Titel); der Rest folgt im nächsten Lauf.
@@ -123,6 +133,14 @@ Zeilen ans Ende setzen; der nächste Lauf füllt den Block:
 # rowboat-geschaeftsdaten: Anfang
 # rowboat-geschaeftsdaten: Ende
 ```
+
+**Der Wissens-Spiegel hält an** (`Abbruch vor jeder Aenderung: … Loeschungen` in `logs/rowboat/wissens_spiegel.log`):
+Er stoppt ganz, wenn auf einmal mehr als 20 Dateien oder mehr als ein Zehntel aller Dateien verschwinden, etwa nach
+dem Löschen vieler Mitschriften in Sales. Die Grenze schützt alle Notizen und bleibt. Handgriff:
+
+1. Prüfen, dass der Lauf auf der Zentrale fertig ist (`entfernt=…` im Protokoll).
+2. Am PC in `~/.rowboat/knowledge/Mitschriften/` alles löschen **außer `Anmerkungen/`**.
+3. Der nächste Spiegellauf hat nichts mehr zu löschen und holt die noch freigegebenen Notizen von der Zentrale zurück.
 
 **Einrichten:** Reihenfolge einhalten.
 
@@ -137,8 +155,9 @@ journalctl -u rowboat-mitschriften -n 50 --no-pager
 ```
 
 Exit-Codes: 0 ok, ausgeschaltet oder Sperre nach 60 Sekunden noch belegt; 1 Abweichung oder Konfig-Fehler;
-2 DB-Fehler (auch: Tabelle fehlt), nichts geändert.
+2 DB-Fehler (auch: Tabelle fehlt oder eine Zeile ist unlesbar), nichts geändert.
 
 **Rückweg:** `sudo systemctl disable --now rowboat-mitschriften.timer`. Die Notizen bleiben stehen und werden dann
 auch nicht mehr entfernt, wenn eine Mitschrift gelöscht oder jemand gesperrt wird. Beim Abschalten auf Dauer deshalb
-die Notizen unter `Mitschriften/` von Hand löschen, ohne `Mitschriften/Anmerkungen/`.
+die Notizen unter `Mitschriften/` von Hand löschen, ohne `Mitschriften/Anmerkungen/`, und zwar auf der Zentrale und
+am PC, sonst hält der Spiegel an.
