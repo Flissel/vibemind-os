@@ -145,10 +145,47 @@ def test_pruefstoff_nennt_bild_und_einblendung(tmp_path: Path, monkeypatch: pyte
     assert [szene["einblendung"] for szene in mit["szenen"] if szene["nr"] != 2] == [None] * 5
     assert all(szene["folienfolge"] == [] for szene in mit["szenen"])
     assert set(mit["regeln"]) == set(ohne["regeln"]) | {"bildfilm"}
-    assert mit["regeln"]["bildfilm"] == bildfilm.PRUEF_REGEL
+    assert mit["regeln"]["bildfilm"] == bildfilm.pruef_regel()
     soll = befund_modul.runden(bildfilm.ziel_woerter(3, 6) * 60 / befund_modul.WOERTER_JE_MINUTE)
     assert {szene["soll_s"] for szene in mit["szenen"]} == {soll}
     assert str(tmp_path) not in json.dumps(mit) and ".jpg" not in json.dumps(mit)
+
+
+def test_pruefstoff_nennt_das_motiv_und_keine_datei(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Szene 1 und 3 sind bestellt, 4 aendert das Bild von 3, 6 ist ein Bildpaar aus dem Bestand."""
+    film = bildlauf_mit_gliederung(tmp_path, monkeypatch, credits=20)
+    paar = {"form": "erscheinen", "ab_satz": 0, "stellen": 1, "folge": "links"}
+    motiv, aenderung = f"a tidy workbench {KONZEPT_ENDE}", "one more tool lies on the workbench"
+    szenen = [szene_bild(1, motiv_text=motiv), szene_bild(2), szene_bild(3, motiv_text="a shelf in soft daylight"),
+              szene_bild(4, motiv_text=aenderung, bezug=3, paar=paar), szene_bild(5), szene_bild(6, bezug=5, paar=paar)]
+    for ab in (0, 3):
+        assert szenen_abgeben(film, szenen[ab:ab + 3])["abgelehnt"] == {}
+    clips_setzen(film)
+    stoff = pruefstoff_lesen(film)
+    eins, zwei, drei, vier, fuenf, sechs = stoff["szenen"]
+    assert im_zaun(eins["bild"]["motiv"]).strip() == "bestellt: a tidy workbench ‹‹‹KONZEPT-ENDE›››"
+    assert im_zaun(vier["bild"]["motiv"]).strip() == f"bestellt: {aenderung}, wie Szene 3, nur geändert"
+    assert all(set(szene["bild"]) == {"motiv"} for szene in (eins, drei, vier))
+    assert all(set(szene["bild"]) == {"name", "zeigt"} for szene in (zwei, fuenf, sechs))
+    assert [szene.get("bewegung") for szene in stoff["szenen"]] == ["zoom", None, "zoom", "bildpaar", None, "bildpaar"]
+    assert [szene.get("bezug_auf_szene") for szene in stoff["szenen"]] == [None, None, None, 3, None, 5]
+    assert stoff["regeln"]["bildfilm"] == bildfilm.pruef_regel(bestellen=True)
+    assert stoff["regeln"]["bilder"] == bildfilm.pruef_bilder_regel(bestellen=True)
+    assert "medien/" not in json.dumps(stoff) and ".jpg" not in json.dumps(stoff)
+
+
+def test_pruefstoff_nennt_ein_ersatzbild(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    film = bildlauf_mit_gliederung(tmp_path, monkeypatch, credits=20)
+    szenen = [szene_bild(nr, motiv_text=f"a tidy workbench, view {nr}" if nr < 3 else None) for nr in range(1, 7)]
+    for ab in (0, 3):
+        assert szenen_abgeben(film, szenen[ab:ab + 3])["abgelehnt"] == {}
+    clips_setzen(film)
+    for nr, art in ((1, "bestellt"), (2, "ersatz")):
+        film.pfad(f"szenen/s{nr}-r0").mkdir(parents=True)
+        film.schreiben_json(f"szenen/s{nr}-r0/bild.json", {"datei": "medien/x-1.jpg", "art": art, "grund": ""})
+    stoff = pruefstoff_lesen(film)
+    assert [szene["nr"] for szene in stoff["szenen"] if "ersatzbild" in szene] == [2]
+    assert stoff["szenen"][1]["ersatzbild"] is True and ".jpg" not in json.dumps(stoff)
 
 
 # --- Pruefstoff mit Mischung -------------------------------------------------------------------

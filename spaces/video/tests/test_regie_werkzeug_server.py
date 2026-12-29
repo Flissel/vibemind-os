@@ -163,8 +163,9 @@ def test_schema_nennt_die_felder_der_abgaben() -> None:
     assert set(gliederung_text()) == set(felder["gliederung_abgeben"]["gliederung"]["properties"])
     szene = felder["szenen_abgeben"]["szenen"]["items"]["properties"]
     assert set(mit_mischung(szene_text(1))) | set(szene_bild(1)) == set(szene)
-    assert szene["bildplan"] == {"type": "object", "description": "Nur im Bildfilm: Form in regeln.formen.szenen aus "
-                                                                  "auftrag_lesen."}
+    assert szene["bildplan"] == {"type": "object", "description": (
+        "Nur im Bildfilm: Form in regeln.formen.szenen aus auftrag_lesen. motiv.text gibt es nur wenn der Lauf "
+        "bestellt, paar nur bei der Bewegung bildpaar.")}
     assert set(liste_text()) == set(felder["aussagen_abgeben"]["liste"]["properties"])
     assert set(FELDER) == set(felder["befund_abgeben"]["befund"]["properties"])
     assert felder["auftrag_lesen"] == felder["pruefstoff_lesen"] == {}

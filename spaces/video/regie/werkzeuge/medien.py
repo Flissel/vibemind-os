@@ -22,6 +22,15 @@ Ein Bildfilm zeigt Bilder aus dem Bestand des Betreibers. Sie stehen im selben B
 ``bestand`` und Preis 0 (``bestand_eintragen``). Beschafft wird so ein Bild nie, und fuer die Einschuebe eines
 Folienfilms zaehlt es nicht: Sein Schluessel haengt am Namen, nicht an einem Motiv.
 
+Bestellte Bilder eines Bildfilms sind Eintraege der neuen Art. Zu erkennen sind sie am Feld ``stil``, dazu kommen
+``vorlage`` (die Pruefsumme des Bildes, das mitging, oder leer), ``dauer_s``, ``szene`` und ``text``. Zu einem Motiv
+gehoeren sie nur ueber ihren Schluessel aus ``bildmotive``; Eintraege der Version 1 und Einschuebe des Folienfilms
+treffen sie nie. Auf oberster Ebene nennt ``vorlage`` das Vorlagenbild des Films. Nur ein Buch, das eines von beidem
+hat, ist Version 2, jedes andere wird weiter als Version 1 geschrieben. Felder, die hier niemand kennt, bleiben stehen.
+Kommt so ein Bild beim Neuladen mit anderen Bytes wieder, haelt ``zuerst`` die Pruefsumme, mit der es das erste Mal
+bestand: Sie gilt weiter fuer alle Schluessel, sonst wuerde jede Abwandlung davon noch einmal bezahlt. Bestellt wird die
+Vorlage zuerst und allein, dann der Rest (``bilder_beschaffen``), immer ueber dieselbe ``_Beschaffung``.
+
 Ein stummer Lauf und alle seine Vertonungen sind Fassungen eines Films. Jede hat ihr Buch, aber Obergrenze und bezahlte
 Versuche gelten fuer den Film: Vor dem Bezahlen zaehlt ein Lauf die Buecher aller Fassungen, denselben Auftrag einmal,
 und uebernimmt, was eine andere schon hat. Zu welchem Film ein Buch gehoert, sagt sein Feld ``film``, die Kennung des
@@ -34,6 +43,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import itertools
 import math
 import os
 import random
@@ -47,7 +57,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, NamedTuple, TypeVar
 
 from PIL import Image, ImageDraw
 
@@ -57,28 +67,40 @@ from spaces.marketing.workers import video_rendern
 from spaces.marketing.workers.video_rendern import RenderFehler
 from spaces.video.regie.skills.bildpruefung import BILD_BREITE, BILD_HOEHE
 
-from . import bestand, mischung, sichtpruefung
+from . import bestand, bildmotive, mischung, sichtpruefung
 from .lauf import (_KENNUNG, BAUEN, FERTIG, PRUEFUNG, VERTONT_VON, ZUSAMMENFUEGEN, Lauf, LaufFehler,
                    _bei_zugriff_wiederholen)
 from .sichtpruefung import Augen, PruefungFehlt
+from .vorgaben import vorgaben
 
 T = TypeVar("T")
 
 MEDIEN_ORDNER, BUCH_DATEI = "medien", "medien/bestellbuch.json"
-BUCH_VERSION = 1
+BUCH_VERSION = 2                    # nur mit einem Eintrag der neuen Art oder einer Vorlage, sonst bleibt es bei 1
+BUCH_VERSIONEN = (1, 2)
+BILD_VERMERK = "bild.json"      # neben dem Clip einer Szene mit Motiv als Text: das ``Szenenbild``, das er zeigt
+VORLAGE_DATEI = "medien/vorlage.jpg"            # hier liegt eine Vorlage, die kein eigener Eintrag des Buchs traegt
+EINSCHUB_SCHLUESSEL = "schluessel"              # nur im Einschub eines Bildfilm-Motivs: sein Schluessel der neuen Art
 VERSUCHE_MAX = 2
 VERSUCHE = {"bild": VERSUCHE_MAX, "clip": 1}
+VERSUCHE_BILDFILM = 2
 LADEVERSUCHE_MAX = 3                # so oft wird je Durchgang geladen, und so viele Durchgaenge zaehlen
 
 BESTELLT, BESTANDEN, DURCHGEFALLEN = "bestellt", "bestanden", "durchgefallen"
 GESCHEITERT, NICHT_BESTELLT = "gescheitert", "nicht_bestellt"
 ZUSTAENDE = (BESTELLT, BESTANDEN, DURCHGEFALLEN, GESCHEITERT, NICHT_BESTELLT)
 BESTAND = "bestand"
+SPERREND = (BESTELLT, GESCHEITERT)              # im Bildfilm gibt es zu diesem Motivtext dann keine weitere Bestellung
 WEGE = ("bezahlt", "lokal", "muster", BESTAND)
 
 BILD_MODELL = "nano_banana_2"
 NAME_IN_DER_LISTE = {BILD_MODELL: "nano_banana_pro"}    # so fuehrt die Auftragsliste die Bilder (gemessen 24.12.2026)
 BILD_ZEITLIMIT_S = 300
+# Aus der Hilfe des Bestellbefehls (29.12.2026, sie antwortet ohne Anmeldung und ohne Netz):
+#   Media flags: --image-references, --video-references, --audio-references, --start-image, --end-image.
+# Sie nimmt einen Dateipfad und laedt die Datei selbst hoch. Sie ist fuer jedes Modell gleich, belegt also nicht, dass
+# gerade ``BILD_MODELL`` den Schalter annimmt. Ob er mehrfach stehen darf, sagt sie nicht; wir schicken immer einen.
+VORLAGEN_SCHALTER = "--image-references"
 CLIP_S = 5
 LOKAL_BREITE, LOKAL_HOEHE = 1536, 864
 LOKAL_FEHLER_MAX = 2                # nach so vielen Fehlern in Folge bleibt der PC fuer diesen Durchgang aus
@@ -92,6 +114,8 @@ LADEN_FRIST_S = 300                 # fuer die ganze Datei
 LADEN_STUECK = 64 * 1024
 
 _DATEI = re.compile(rf"{MEDIEN_ORDNER}/[\w-]+\.(jpg|mp4)")
+_SCHLUESSEL = re.compile(r"[0-9a-f]{16}")
+_NEUE_FELDER = frozenset({"stil", "vorlage", "dauer_s", "szene", "text"})
 
 BILD_STIL = ("Candid documentary photograph, natural daylight, true-to-life neutral colours, 35mm lens, shallow depth "
              "of field, calm uncluttered composition with quiet space in the lower third. Any screen in view is "
@@ -99,6 +123,7 @@ BILD_STIL = ("Candid documentary photograph, natural daylight, true-to-life neut
 CLIP_STIL = "Natural calm movement, realistic, steady camera, no text appears."
 # Beim Bilddienst laesst sich ein Auftrag nur nach dem Text suchen: Jeder Auftrag im Buch braucht einen eigenen
 ZUSATZ = " Slightly different framing."
+ZWEITER_VERSUCH = " Second take."       # im Bildfilm: Ein anderer Ausschnitt laege nicht deckend auf dem Bezugsbild
 
 SATZ_PC_AUS = "Die Bilderzeugung am PC läuft nicht."
 SATZ_PC_FEHLER = "Die Bilderzeugung am PC ist fehlgeschlagen."
@@ -106,6 +131,8 @@ SATZ_REST = "Der Rest der Obergrenze reicht dafür nicht."
 SATZ_BUCH = ("Das Bestellbuch des Laufs ist nicht lesbar. Schließ Programme, die es offen halten, oder stell "
              "bestellbuch.json in seinem Ordner medien aus einer Sicherung wieder her, dann versuch es noch einmal. "
              "Lösch die Datei nicht, nur sie weiß, was schon bezahlt ist. Geht beides nicht, leg einen neuen Lauf an.")
+SATZ_EINTRAG = ("Das Bestellbuch des Laufs bekam einen unvollständigen Eintrag. Es bleibt, wie es war. Das ist ein "
+                "Fehler im Programm, nicht in der Datei.")
 SATZ_ABLAGE = ("Ein Bild oder Clip des Laufs ließ sich nicht ablegen. Sorg für freien Platz auf der Platte und "
                "Schreibrechte im Ordner medien des Laufs, dann versuch es noch einmal.")
 SATZ_GESPERRT = "Bezahlt wurde dafür nichts."
@@ -127,6 +154,32 @@ SATZ_NOCH_NICHT = "Dafür wurde noch nichts beschafft."
 SATZ_NUR_BEZAHLT = "Clips gibt es nur bezahlt."
 SATZ_ZU_VIELE = f"Im Video gibt es höchstens {mischung.CLIPS_MAX} Clips."
 SATZ_BESTAND_NAME = "Ein Bild des Bestands hat keinen gültigen Namen."
+SATZ_KEIN_SCHALTER = ("Der Bilddienst nimmt auf diesem Rechner kein Vorlagenbild an. Darum wird für diesen Film nichts "
+                      "bestellt.")
+SATZ_KEINE_ANTWORT = ("Das Programm des Bilddienstes gab auf diesem Rechner keine brauchbare Antwort. Darum wird für "
+                      "diesen Film nichts bestellt. Prüf, ob es installiert ist und startet, dann versuch es noch "
+                      "einmal.")
+SATZ_VORLAGE_FEHLT = ("Das erste Bild des Films, seine Vorlage, gibt es nicht: {grund} Ohne Vorlage wird kein weiteres "
+                      "Bild bestellt.")
+SATZ_VORLAGE_VERAENDERT = "Das Vorlagenbild des Films ist nicht mehr die Datei, die bestellt wurde."
+SATZ_AUSWEG = "Weiter hilft ein neuer Lauf, wahlweise mit einem eigenen Vorlagenbild: --vorlage <datei>."
+SATZ_AUSWEG_CREDITS = ("Weiter hilft ein neuer Lauf mit mehr Credits, wahlweise auch mit einem eigenen Vorlagenbild: "
+                       "--vorlage <datei>.")
+AUSWEGE = (SATZ_AUSWEG, SATZ_AUSWEG_CREDITS)    # endet ein Halt so, hilft Fortsetzen nicht mehr
+SATZ_NICHT_ZU_FINDEN = ("Der Bilddienst nannte zu dieser Bestellung keine Nummer, und in seiner Liste ist sie nicht zu "
+                        "finden.")
+SATZ_VORLAGE_NICHT_ZU_FINDEN = ("Das erste Bild des Films, seine Vorlage, ist bestellt, aber nicht zu finden: Der "
+                                "Bilddienst nannte keine Nummer, und in seiner Liste steht der Auftrag nicht. Noch "
+                                "einmal bestellt wird es nicht, Fortsetzen sieht nur wieder nach.")
+SATZ_STEHT_AUS = ("Bestellt und noch nicht da: {was}. So lange wird nichts gebaut. Fortsetzen sieht wieder nach und "
+                  "bestellt nichts davon noch einmal. Kommt es auch später nicht, hilft nur ein neuer Lauf.")
+SATZ_NOCH_BESTELLBAR = ("Nicht jedes Bild ließ sich bestellen, das kann sich aber noch geben. {was} So lange wird "
+                        "nichts gebaut. Fortsetzen versucht es noch einmal.")
+SATZ_DIENST_PRUEFEN = ("Bleibt es dabei, prüf das Programm des Bilddienstes und seine Anmeldung. Ist dort alles in "
+                       "Ordnung, hilft ein neuer Lauf.")
+AM_DIENST = (SATZ_PREIS, SATZ_NICHT_BESTELLT)   # daran kann Fortsetzen immer wieder scheitern
+SATZ_OHNE_ERLAUBNIS = "Bestellt wird nur mit --mit-kosten."
+SATZ_BEZUG_FEHLT = "Das Bild von Szene {nr}, auf das sie sich bezieht, gibt es nicht."
 
 
 # --- Quellen -------------------------------------------------------------------------------------------------------
@@ -136,12 +189,15 @@ SATZ_BESTAND_NAME = "Ein Bild des Bestands hat keinen gültigen Namen."
 class Quellen:
     """Alles, was nach aussen wirkt; Tests setzen Attrappen ein.
 
-    ``bild_bestellen`` und ``clip_bestellen`` kosten Credits: ``HfFehler`` heisst sicher nicht bestellt, ``HfUnklar``
-    und jede andere Ausnahme heisst offen."""
+    ``bild_bestellen``, ``bild_bestellen_mit`` und ``clip_bestellen`` kosten Credits: ``HfFehler`` heisst sicher nicht
+    bestellt, ``HfUnklar`` und jede andere Ausnahme heisst offen. Die Rufe auf ``_mit`` nehmen ein Vorlagenbild dazu."""
 
     augen: Augen
     bild_preis: Callable[[str], float]
     bild_bestellen: Callable[[str], tuple[str | None, str | None]]      # Nummer und Adresse
+    bild_preis_mit: Callable[[str, Path], float]
+    bild_bestellen_mit: Callable[[str, Path], tuple[str | None, str | None]]
+    vorlagen_moeglich: Callable[[], bool | None]                # kennt das Programm den Schalter? None: keine Antwort
     clip_preis: Callable[[str, Path], float]
     clip_bestellen: Callable[[str, Path], str]
     nummer_suchen: Callable[[str, str, str], str | None]                # Text, seit (UTC), Modell
@@ -158,6 +214,8 @@ class Quellen:
     @classmethod
     def echt(cls) -> Quellen:
         return cls(augen=Augen.echt(), bild_preis=_bild_preis, bild_bestellen=_bild_bestellen,
+                   bild_preis_mit=_bild_preis_mit, bild_bestellen_mit=_bild_bestellen_mit,
+                   vorlagen_moeglich=_vorlagen_moeglich,
                    clip_preis=lambda prompt, bild: hf.preis(prompt, bild, None, CLIP_S),
                    clip_bestellen=lambda prompt, bild: hf.bestellen(prompt, bild, None, CLIP_S),
                    nummer_suchen=lambda prompt, seit, modell: hf.nummer_suchen(
@@ -172,8 +230,21 @@ def _bild_argumente(befehl: str, prompt: str, *schalter: str) -> list[str]:
     return ["generate", befehl, BILD_MODELL, f"--prompt={prompt}", "--aspect_ratio", hf.FORMAT, *schalter, "--json"]
 
 
+def _mit_vorlage(vorlage: Path) -> tuple[str, str]:
+    """Mit ganzem Pfad: Ein Dateiname mit einem Strich am Anfang waere sonst selbst ein Schalter."""
+    return VORLAGEN_SCHALTER, str(vorlage.absolute())
+
+
 def _bild_preis(prompt: str) -> float:
-    code, text = hf._lauf(_bild_argumente("cost", prompt), hf.ZEIT_KURZ_S)
+    return _preis_fragen(_bild_argumente("cost", prompt))
+
+
+def _bild_preis_mit(prompt: str, vorlage: Path) -> float:
+    return _preis_fragen(_bild_argumente("cost", prompt, *_mit_vorlage(vorlage)))
+
+
+def _preis_fragen(argumente: list[str]) -> float:
+    code, text = hf._lauf(argumente, hf.ZEIT_KURZ_S)
     daten = hf._json(text)
     if code != 0 or not isinstance(daten, dict):
         raise hf.HfFehler(SATZ_PREIS)
@@ -181,11 +252,26 @@ def _bild_preis(prompt: str) -> float:
 
 
 def _bild_bestellen(prompt: str) -> tuple[str | None, str | None]:
+    """KOSTET CREDITS, siehe ``_bestellen``."""
+    return _bestellen(_bild_argumente("create", prompt, "--wait"))
+
+
+def _bild_bestellen_mit(prompt: str, vorlage: Path) -> tuple[str | None, str | None]:
+    """KOSTET CREDITS, siehe ``_bestellen``. Laesst sich die Vorlage nicht lesen, ist sicher nichts bestellt."""
+    try:
+        with vorlage.open("rb"):
+            pass
+    except OSError:
+        raise hf.HfFehler("Das Vorlagenbild ist nicht lesbar.") from None
+    return _bestellen(_bild_argumente("create", prompt, *_mit_vorlage(vorlage), "--wait"))
+
+
+def _bestellen(argumente: list[str]) -> tuple[str | None, str | None]:
     """KOSTET CREDITS. Wie ``hf.bestellen``, wartet aber auf das Bild. Laeuft das Programm einmal, ist jeder Fehler
     ``HfUnklar``: Der Auftrag kann angekommen sein."""
     hf.programm()
     try:
-        _, text = hf._lauf(_bild_argumente("create", prompt, "--wait"), BILD_ZEITLIMIT_S)
+        _, text = hf._lauf(argumente, BILD_ZEITLIMIT_S)
     except hf.HfFehler as fehler:
         raise hf.HfUnklar(fehler.grund) from None
     daten = hf._json(text)
@@ -196,6 +282,25 @@ def _bild_bestellen(prompt: str) -> tuple[str | None, str | None]:
     if nummer is None and not url:
         raise hf.HfUnklar("Der Bilddienst gab nach dem Bestellen keine Auftragsnummer zurück.")
     return nummer, url if isinstance(url, str) and url else None
+
+
+def _vorlagen_moeglich() -> bool | None:
+    """Ob die Hilfe des Bestellbefehls den Schalter fuer ein Vorlagenbild nennt; ``None``, wenn sie nicht zu haben ist.
+    Bestellt nichts."""
+    try:
+        code, text = hf._lauf(["generate", "create", BILD_MODELL, "--help"], hf.ZEIT_KURZ_S)
+    except Exception:  # noqa: BLE001 - ohne Antwort gilt er als unbekannt
+        return None
+    if code != 0 or not text.strip():
+        return None
+    return re.search(rf"(?<![\w-]){re.escape(VORLAGEN_SCHALTER)}(?![\w-])", text) is not None
+
+
+def schalter_satz(moeglich: bool | None) -> str:
+    """Warum nach dieser Antwort von ``vorlagen_moeglich`` nichts bestellt wird; leer, wenn es geht."""
+    if moeglich:
+        return ""
+    return SATZ_KEINE_ANTWORT if moeglich is None else SATZ_KEIN_SCHALTER
 
 
 def _nur_https(url: str) -> None:
@@ -281,7 +386,41 @@ def _eintrag_gilt(eintrag: object) -> bool:
     return (all(isinstance(text, str) for text in texte) and (nummer is None or isinstance(nummer, str))
             and eintrag["art"] in VERSUCHE and eintrag["weg"] in WEGE and eintrag["zustand"] in ZUSTAENDE
             and _preis_gilt(eintrag.get("preis"), eintrag["weg"]) and type(geladen) is int and geladen >= 0
-            and _zeit_gilt(eintrag["zeit"]) and _DATEI.fullmatch(eintrag["datei"]) is not None)
+            and _zeit_gilt(eintrag["zeit"]) and _DATEI.fullmatch(eintrag["datei"]) is not None
+            and ("zuerst" not in eintrag or _pruefsumme_gilt(eintrag["zuerst"]))
+            and (_NEUE_FELDER.isdisjoint(eintrag) or _neue_felder_gelten(eintrag)))
+
+
+def _neue_art(eintrag: dict) -> bool:
+    return "stil" in eintrag
+
+
+def _neue_felder_gelten(eintrag: dict) -> bool:
+    """Hat ein Eintrag eines dieser Felder, braucht er alle: Ohne ``stil`` gaelte er als alt und wuerde neu bestellt.
+    Und sein ``motiv`` ist der Schluessel aus ihnen, sonst faende ihn niemand."""
+    dauer, szene = eintrag.get("dauer_s"), eintrag.get("szene")
+    return (all(isinstance(eintrag.get(feld), str) and eintrag[feld] for feld in ("stil", "text"))
+            and (eintrag.get("vorlage") == "" or _pruefsumme_gilt(eintrag.get("vorlage")))
+            and type(dauer) is int and dauer >= 0 and type(szene) is int and szene >= 1
+            and eintrag["motiv"] == bildmotive.schluessel(eintrag["text"], eintrag["stil"], eintrag["vorlage"], dauer))
+
+
+def _pruefsumme_gilt(wert: object) -> bool:
+    return isinstance(wert, str) and bildmotive.PRUEFSUMME.fullmatch(wert) is not None
+
+
+def _vorlage_gilt(vorlage: object) -> bool:
+    """Eine feste Vorlage des Betreibers hat kein Motiv, eine bestellte immer: Ohne es faende das Bild, das Vorlage
+    wurde, seinen eigenen Auftrag nicht mehr. Die Datei liegt im Ordner ``medien``, nirgends sonst."""
+    if vorlage is None:
+        return True
+    if not isinstance(vorlage, dict) or not {"motiv", "datei", "pruefsumme", "fest"} <= vorlage.keys():
+        return False
+    motiv, datei, fest = vorlage["motiv"], vorlage["datei"], vorlage["fest"]
+    return (isinstance(fest, bool) and fest == (motiv is None)
+            and (fest or isinstance(motiv, str) and _SCHLUESSEL.fullmatch(motiv) is not None)
+            and isinstance(datei, str) and _DATEI.fullmatch(datei) is not None and datei.endswith(".jpg")
+            and all(_pruefsumme_gilt(vorlage[feld]) for feld in ("pruefsumme", "zuerst") if feld in vorlage))
 
 
 def _hinweise_gelten(hinweise: object) -> bool:
@@ -296,6 +435,13 @@ def _film_gilt(film: object) -> bool:
     return film is None or isinstance(film, str) and _KENNUNG.fullmatch(film) is not None
 
 
+def _buch_gilt(buch: dict) -> bool:
+    return (buch.get("version") in BUCH_VERSIONEN and isinstance(buch.get("bestellungen"), list)
+            and _film_gilt(buch.get("film")) and _hinweise_gelten(buch.get("hinweise"))
+            and all(map(_eintrag_gilt, buch["bestellungen"])) and _vorlage_gilt(buch.get("vorlage"))
+            and buch["version"] >= _version_fuer(buch))
+
+
 def _buch_lesen(lauf: Lauf) -> dict:
     """Das Bestellbuch, ein leeres nur, wenn es noch keines gibt. Ein kaputtes ist ``LaufFehler``: Sonst wuerde
     vergessen, was schon bezahlt ist."""
@@ -304,12 +450,43 @@ def _buch_lesen(lauf: Lauf) -> dict:
     except LaufFehler:
         raise LaufFehler(SATZ_BUCH) from None
     if buch is None:
-        return {"version": BUCH_VERSION, "bestellungen": [], "hinweise": {}}
-    if (buch.get("version") == BUCH_VERSION and isinstance(buch.get("bestellungen"), list)
-            and _film_gilt(buch.get("film")) and _hinweise_gelten(buch.get("hinweise"))
-            and all(map(_eintrag_gilt, buch["bestellungen"]))):
+        return {"version": 1, "bestellungen": [], "hinweise": {}}
+    if _buch_gilt(buch):
         return buch
     raise LaufFehler(SATZ_BUCH)
+
+
+def _version_fuer(buch: dict) -> int:
+    neu = buch.get("vorlage") is not None or any(map(_neue_art, buch["bestellungen"]))
+    return BUCH_VERSION if neu else 1
+
+
+def _buch_schreiben(lauf: Lauf, buch: dict) -> None:
+    """Nur hier wird das Buch geschrieben. Ohne etwas von der neuen Art hat es genau die Form der Version 1. Was sich
+    danach nicht mehr lesen liesse, ist ``LaufFehler``, bevor etwas geschrieben oder bestellt ist."""
+    version = _version_fuer(buch)
+    neu = {feld: wert for feld, wert in buch.items() if feld != "vorlage" or version > 1} | {"version": version}
+    if not _buch_gilt(neu):
+        raise LaufFehler(SATZ_EINTRAG)
+    lauf.schreiben_json(BUCH_DATEI, neu)
+
+
+def vorlage(lauf: Lauf) -> dict | None:
+    """Das Vorlagenbild des Films, wie es im Buch steht; ob seine Datei noch dieselbe ist, prueft, wer sie nimmt."""
+    return _buch_lesen(lauf).get("vorlage")
+
+
+def _schluessel_im_buch(buch: dict, text: str, stil: bildmotive.Stil, bezug: str | None) -> tuple[str, str]:
+    """Schluessel und Rolle (``bildmotive.ROLLEN``) eines Motivs; ``bezug`` ist die Pruefsumme des Bezugsbildes. Das
+    Bild, das Vorlage wurde, behaelt den Schluessel, unter dem es bestellt ist, sonst wuerde es noch einmal bezahlt."""
+    if bezug is not None:
+        if not bezug:                       # eine Datei, die sich nicht lesen liess: nie der Schluessel ohne Vorlage
+            raise ValueError("Dem Bezugsbild fehlt seine Pruefsumme.")
+        return bildmotive.schluessel(text, stil.name, bezug), "bezug"
+    ohne, eigene = bildmotive.schluessel(text, stil.name, ""), buch.get("vorlage")
+    if eigene is None or eigene["motiv"] == ohne:
+        return ohne, "vorlage"
+    return bildmotive.schluessel(text, stil.name, _erste_summe(eigene)), "mit_vorlage"
 
 
 def _summe(buch: dict) -> float:
@@ -323,11 +500,54 @@ def ausgegeben(lauf: Lauf) -> float:
 
 def gehoert_zu(eintrag: dict, einschub: dict) -> bool:
     """Gilt dieser Eintrag fuer den Einschub? Ein Bild haengt nur am Motiv, auch als Startbild. Aeltere Buecher fuehren
-    ein Startbild unter dem Schluessel seines Clips; dort zeigt der Auftragstext, zu welchem Motiv es gehoert."""
+    ein Startbild unter dem Schluessel seines Clips; dort zeigt der Auftragstext, zu welchem Motiv es gehoert.
+
+    Ein Einschub mit ``EINSCHUB_SCHLUESSEL`` trifft nur Eintraege der neuen Art, jeder andere nur alte."""
+    eigener = einschub.get(EINSCHUB_SCHLUESSEL)
+    if eigener is not None or _neue_art(eintrag):
+        return _neue_art(eintrag) and eintrag["motiv"] == eigener
     if eintrag["art"] == "clip":
         return eintrag["motiv"] == mischung.motiv_schluessel(einschub)
     return (eintrag["motiv"] in (mischung.bild_schluessel(einschub), mischung.motiv_schluessel(einschub))
             or eintrag["prompt"].startswith(f"{mischung.satzende(einschub['motiv'])} {BILD_STIL}"))
+
+
+def _vorlage_ist_muster(buch: dict, vorlage: dict) -> bool:
+    """Ein echtes Bild kann denselben Schluessel haben wie das Muster davor, darum zaehlt auch die Pruefsumme."""
+    return any(e["weg"] == "muster" and (e["motiv"], e["pruefsumme"]) == (vorlage["motiv"], vorlage["pruefsumme"])
+               for e in buch["bestellungen"])
+
+
+def _muster_streichen(buch: dict) -> bool:
+    """Nimmt die Muster eines Trockenlaufs aus den bestellten Bildern, samt einer Vorlage, die eines ist: In einem
+    echten Lauf zaehlen sie nie. ``True``, wenn es welche gab."""
+    muster = [e for e in buch["bestellungen"] if _neue_art(e) and e["weg"] == "muster"]
+    if muster:
+        if buch.get("vorlage") is not None and _vorlage_ist_muster(buch, buch["vorlage"]):
+            buch["vorlage"] = None
+        buch["bestellungen"] = [e for e in buch["bestellungen"] if not any(e is m for m in muster)]
+    return bool(muster)
+
+
+def _erste_summe(eintrag: dict) -> str:
+    """Die Pruefsumme, mit der ein Bild zuerst bestand oder im Lauf lag; leer, wenn es das nie tat. Auch fuer die
+    Vorlage: Nur diese zaehlt fuer Schluessel."""
+    return eintrag.get("zuerst") or eintrag["pruefsumme"]
+
+
+def _noch_einmal_holen(eintrag: dict) -> dict:
+    """Die Felder eines bezahlten Eintrags, der bestanden hatte und dessen Datei nicht mehr da ist."""
+    felder = {"zustand": BESTELLT, "ladeversuche": 0, "pruefsumme": "", "war_bestanden": True}
+    erste = _erste_summe(eintrag) if _neue_art(eintrag) else ""
+    return felder | ({"zuerst": erste} if erste else {})
+
+
+def _bestellte_vorlage(buch: dict) -> dict | None:
+    """Die Vorlage, zu der das erste bestandene Bild wird, das ohne Vorlagenbild entstand; ``None`` ohne so eines."""
+    erstes = next((e for e in buch["bestellungen"]
+                   if _neue_art(e) and e["vorlage"] == "" and e["zustand"] == BESTANDEN and _erste_summe(e)), None)
+    return None if erstes is None else {"motiv": erstes["motiv"], "datei": erstes["datei"],
+                                        "pruefsumme": _erste_summe(erstes), "fest": False}
 
 
 def _versuche(buch: dict, einschub: dict, art: str) -> list[dict]:
@@ -447,6 +667,12 @@ def sperrsatz(lauf: Lauf) -> str:
     return _fassungen(lauf, _buch_lesen(lauf))[1]
 
 
+def _ausgeschoepft(lauf: Lauf, buch: dict, andere: Fassungen) -> bool:
+    """Hat der Film seine Obergrenze erreicht? Dann laesst sich nichts mehr bestellen, was immer es kostet. Ohne
+    Credits hat er keine."""
+    return 0 < lauf.daten.credits <= _film_summe(buch, andere)
+
+
 def _uebernehmbar(anderer: Lauf, eintrag: dict) -> bool:
     """Zaehlt dieser Versuch einer anderen Fassung auch hier? Bezahltes immer, vom PC nur ein Bild, das noch da ist."""
     return eintrag["weg"] == "bezahlt" or (eintrag["weg"], eintrag["zustand"]) == ("lokal", BESTANDEN) and _unversehrt(
@@ -461,6 +687,19 @@ def _versuche_im_film(lauf: Lauf, buch: dict, andere: Fassungen, einschub: dict,
         alle += [e for e in _versuche(b, einschub, art)
                  if _uebernehmbar(anderer, e) and not any(_derselbe(e, a) for a in alle)]
     return alle
+
+
+def _sperrende(buch: dict, andere: Fassungen, m: _Bildmotiv) -> list[dict]:
+    """Die Auftraege des Films zu diesem Motivtext, die offen oder gescheitert sind, gleich unter welchem Schluessel:
+    Ein anderer Bezug oder eine andere Szene gibt denselben Text nicht noch einmal frei."""
+    text = bildmotive.einheitlich(m.einschub["motiv"])
+    return [e for e in _film(buch, andere) if _neue_art(e) and e["text"] == text and e["zustand"] in SPERREND]
+
+
+def _abwandlung(eintrag: dict) -> bool:
+    """Wurde dieses Bild als Aenderung eines Bezugsbildes bestellt? Das sagt sein Auftragstext: Unter demselben
+    Schluessel kann es spaeter auch eine Szene ohne Bezug zeigen."""
+    return eintrag["prompt"].startswith(bildmotive.BEZUG_SATZ)
 
 
 # --- Motive des Laufs ----------------------------------------------------------------------------------------------
@@ -481,7 +720,22 @@ class _Motiv:
 
     def name(self, art: str) -> str:
         """Unter diesem Schluessel stehen neue Eintraege; ``schluessel`` ist der des Einschubs."""
-        return self.schluessel if art == "clip" else mischung.bild_schluessel(self.einschub)
+        if art == "clip":
+            return self.schluessel
+        eigener = self.einschub.get(EINSCHUB_SCHLUESSEL)
+        return eigener if eigener is not None else mischung.bild_schluessel(self.einschub)
+
+
+@dataclass(frozen=True)
+class _Bildmotiv(_Motiv):
+    """Ein Motiv des Bildfilms, immer ein Bild vom Bilddienst. ``summe`` ist die Pruefsumme des Bildes, das bei der
+    Bestellung mitgeht, ``mitgeben`` seine Datei. Beides fehlt nur in der Rolle ``vorlage`` mit Absicht: Ohne die Datei
+    wird in den anderen Rollen nicht bestellt."""
+
+    stil: bildmotive.Stil
+    rolle: str
+    summe: str
+    mitgeben: Path | None
 
 
 def _motive(stand: dict) -> list[_Motiv]:
@@ -549,7 +803,7 @@ class _Beschaffung:
         """Schreibt das Buch und legt beim ersten Mal den Ordner an."""
         with _ablage():
             self.lauf.pfad(MEDIEN_ORDNER).mkdir(exist_ok=True)
-        self.lauf.schreiben_json(BUCH_DATEI, self.buch)
+        _buch_schreiben(self.lauf, self.buch)
 
     def fertig(self, m: _Motiv, art: str) -> dict | None:
         return _fertig(self.lauf, self.buch, m.einschub, art)
@@ -564,7 +818,7 @@ class _Beschaffung:
         for eintrag in [e for art in VERSUCHE for e in _versuche(self.buch, m.einschub, art)]:
             if eintrag["zustand"] == BESTANDEN and not _unversehrt(self.lauf, eintrag):
                 if eintrag["weg"] == "bezahlt":
-                    eintrag.update(zustand=BESTELLT, ladeversuche=0, pruefsumme="", war_bestanden=True)
+                    eintrag.update(_noch_einmal_holen(eintrag))
                 else:
                     self.buch["bestellungen"].remove(eintrag)
                 self.sichern()
@@ -578,7 +832,53 @@ class _Beschaffung:
                     if _uebernehmbar(anderer, eintrag):
                         self._eintrag_uebernehmen(m, anderer, eintrag)
 
+    def vorlage_uebernehmen(self) -> None:
+        """Hat dieses Buch noch keine Vorlage, gilt die einer anderen Fassung, aber nie ein Muster. Das muss vor dem
+        ersten ``_schluessel_im_buch`` geschehen. Fehlt ihre Datei oder ist sie beschaedigt, auch die der eigenen, kommt
+        sie von dort, wo sie mit derselben Pruefsumme noch liegt. Gibt es sie nirgends, bleibt der Eintrag ohne sie:
+        Dann haelt der Lauf daran an, statt eine zweite zu bestellen."""
+        eigene = self.buch.get("vorlage")
+        if eigene is not None:
+            if not _unversehrt(self.lauf, eigene) and (roh := self._vorlagenbild(eigene)) is not None:
+                self._vorlage_ablegen(eigene, roh)
+            return
+        gefunden = [(v, self._vorlagenbild(v)) for _, buch in self.andere or []
+                    if (v := buch.get("vorlage")) is not None and not _vorlage_ist_muster(buch, v)]
+        if gefunden:
+            self._vorlage_ablegen(*next((paar for paar in gefunden if paar[1] is not None), gefunden[0]))
+
+    def vorlage_nachtragen(self) -> None:
+        """Hat der Film noch keine Vorlage, wird es sein erstes bestandenes Bild, das ohne Vorlagenbild entstand; auch
+        dann, wenn das Programm gleich nach dem Urteil starb."""
+        if self.buch.get("vorlage") is not None:
+            return
+        if (neue := _bestellte_vorlage(self.buch)) is not None:
+            self.buch["vorlage"] = neue
+            self.sichern()
+
+    def _vorlagenbild(self, gesucht: dict) -> bytes | None:
+        """Das Bild mit genau der Pruefsumme dieser Vorlage, als Vorlage oder Eintrag, erst hier, dann in den anderen
+        Fassungen."""
+        for wo, buch in [(self.lauf, self.buch), *(self.andere or [])]:
+            for traeger in (buch.get("vorlage"), *buch["bestellungen"]):
+                if traeger is not None and traeger["pruefsumme"] == gesucht["pruefsumme"]:
+                    if (roh := _inhalt(wo, traeger)) is not None:
+                        return roh
+        return None
+
+    def _vorlage_ablegen(self, neue: dict, roh: bytes | None) -> None:
+        """Immer unter ``VORLAGE_DATEI``: Die Datei eines Eintrags gehoert ihm, er kann sie mit anderen Bytes neu
+        laden. Erst die Datei, dann das Buch: Stirbt das Programm dazwischen, wird sie noch einmal geholt."""
+        if roh is not None:
+            with _ablage():
+                self.lauf.pfad(MEDIEN_ORDNER).mkdir(exist_ok=True)
+                sichtpruefung.datei_ablegen(roh, self.lauf.pfad(VORLAGE_DATEI))
+        self.buch["vorlage"] = neue | {"datei": VORLAGE_DATEI}
+        self.sichern()
+
     def _eintrag_uebernehmen(self, m: _Motiv, anderer: Lauf, fremd: dict) -> None:
+        if _neue_art(fremd):
+            self.vorlage_uebernehmen()
         eigener = next((e for e in self.buch["bestellungen"] if _derselbe(e, fremd)), None)
         if (eigener is not None and eigener["zustand"] == BESTANDEN
                 or fremd["weg"] == "lokal" and self.fertig(m, fremd["art"]) is not None):
@@ -588,10 +888,14 @@ class _Beschaffung:
         if fremd["zustand"] == BESTANDEN and roh is None:
             if fremd["weg"] == "lokal":
                 return
-            neu |= {"zustand": BESTELLT, "ladeversuche": 0, "pruefsumme": "", "war_bestanden": True}
+            neu |= _noch_einmal_holen(fremd)
         if eigener is not None:
             if neu["zustand"] == BESTELLT:              # derselbe Auftrag, noch offen oder hier schon verworfen
                 eigener["nummer"] = eigener["nummer"] or neu["nummer"]
+                if _neue_art(eigener):                  # was dort dazukam, gilt fuer den Auftrag, nicht fuer die Datei
+                    eigener.update({feld: wert for feld, wert in neu.items()
+                                    if feld not in eigener and feld != "war_bestanden"})
+                    self.sichern()
                 return
             neu["datei"] = eigener["datei"]
         elif neu["datei"] in self._belegt():
@@ -633,11 +937,14 @@ class _Beschaffung:
 
     def eintrag(self, m: _Motiv, art: str, weg: str, prompt: str = "", preis: float = 0) -> dict:
         """Ein neuer Versuch, noch nicht im Buch."""
+        neue_felder = {} if not isinstance(m, _Bildmotiv) else {
+            "stil": m.stil.name, "vorlage": m.summe, "dauer_s": 0, "szene": m.nr,
+            "text": bildmotive.einheitlich(m.einschub["motiv"])}
         return {"motiv": m.name(art), "art": art, "weg": weg, "zustand": BESTELLT, "preis": preis, "nummer": None,
                 "zeit": self.q.jetzt().astimezone(UTC).isoformat(timespec="seconds"), "prompt": prompt,
                 "modell": {"bild": BILD_MODELL, "clip": hf.MODELL}[art] if weg == "bezahlt" else "", "grund": "",
                 "ladeversuche": 0, "pruefsumme": "",
-                "datei": self._freie_datei(m, art)}
+                "datei": self._freie_datei(m, art)} | neue_felder
 
     def aufnehmen(self, eintrag: dict) -> None:
         self.buch["bestellungen"].append(eintrag)
@@ -650,10 +957,14 @@ class _Beschaffung:
                             medium=eintrag["art"])
 
     def _text(self, m: _Motiv, feld: str, stil: str) -> str:
-        prompt = f"{mischung.satzende(m.einschub[feld])} {stil}"
+        if isinstance(m, _Bildmotiv):
+            return self._unvergeben(bildmotive.auftrag(m.einschub[feld], m.stil, m.rolle), ZWEITER_VERSUCH)
+        return self._unvergeben(f"{mischung.satzende(m.einschub[feld])} {stil}", ZUSATZ)
+
+    def _unvergeben(self, prompt: str, zusatz: str) -> str:
         vergeben = {e["prompt"] for e in _film(self.buch, self.andere or [])}
         while prompt in vergeben:
-            prompt += ZUSATZ
+            prompt += zusatz
         return prompt
 
     def _bezahlen(self, m: _Motiv, art: str, prompt: str, preis_von: Callable[[], object],
@@ -671,6 +982,8 @@ class _Beschaffung:
             self.hinweis(m, art, SATZ_REST)
             return None
         eintrag = self.eintrag(m, art, "bezahlt", prompt, preis)
+        if not gehoert_zu(eintrag, m.einschub):         # spaeter faende ihn niemand, und es wuerde neu bestellt
+            raise LaufFehler(SATZ_EINTRAG)
         self.aufnehmen(eintrag)             # erst ins Buch, dann abschicken
         nummer = url = None
         try:
@@ -766,9 +1079,15 @@ class _Beschaffung:
                 sichtpruefung.datei_ablegen(roh, ziel)
                 with tempfile.TemporaryDirectory(prefix="clip-", ignore_cleanup_errors=True) as ordner:
                     return sichtpruefung.clip_maengel(ziel, Path(ordner), self.q.augen)
-            mangel = sichtpruefung.bild_zurichten(roh, ziel)
+            mangel = sichtpruefung.bild_zurichten(roh, ziel, dunkel=isinstance(m, _Bildmotiv) and m.stil.dunkel)
             if mangel is not None:
                 return [mangel]
+            if isinstance(m, _Bildmotiv):       # verglichen wird nur mit frueheren Versuchen desselben Motivs
+                versuche = _versuche(self.buch, m.einschub, "bild")
+                frueher = itertools.takewhile(lambda e: e is not eintrag, versuche)
+                return sichtpruefung.bild_maengel(ziel, None if _abwandlung(eintrag) else m.einschub["motiv"],
+                                                  [self.lauf.pfad(e["datei"]) for e in frueher], self.q.augen,
+                                                  sichtpruefung.SATZ_WIE_DER_ERSTE)
             andere = [self.lauf.pfad(e["datei"]) for e in self.buch["bestellungen"]     # von einem Motiv gilt nur eines
                       if e["art"] == "bild" and e["zustand"] == BESTANDEN and not gehoert_zu(e, m.einschub)
                       and e["weg"] != BESTAND]          # sonst kostete ein aehnliches Bild einen zweiten Versuch
@@ -805,22 +1124,34 @@ class _Beschaffung:
         """Das Bild zum Motiv, beim Clip sein Startbild; ``True``, wenn eines bestanden hat."""
         if self.fertig(m, "bild") is None and self._offene(m, "bild"):
             self.warten([(m, eintrag) for eintrag in self._offene(m, "bild")])
-        while (self.fertig(m, "bild") is None and len(_versuche(self.buch, m.einschub, "bild")) < VERSUCHE_MAX
+        nur_bezahlt = isinstance(m, _Bildmotiv)         # die Bilderzeugung am PC nimmt kein Vorlagenbild
+        hoechstens = VERSUCHE_BILDFILM if nur_bezahlt else VERSUCHE_MAX
+        while (self.fertig(m, "bild") is None and len(_versuche(self.buch, m.einschub, "bild")) < hoechstens
                and (m.schluessel, "bild") not in self._ungeprueft):
-            if not (self._bild_bezahlt(m) or self._bild_lokal(m)):
+            if not (self._bild_bezahlt(m) or not nur_bezahlt and self._bild_lokal(m)):
                 break
         return self.fertig(m, "bild") is not None
 
     def _bild_bezahlt(self, m: _Motiv) -> bool:
         """``True``, wenn das ein Versuch war. Ein zweites Bild wird nur bezahlt, wenn das erste nichts taugte: nicht,
-        solange es offen ist, und auch nicht, wenn es einmal bestanden hat und nur seine Datei weg ist."""
+        solange es offen ist, nicht, wenn es einmal bestanden hat und nur seine Datei weg ist, und auch nicht, wenn der
+        Bilddienst es nicht erfuellen konnte, denn das kann eine Ablehnung gewesen sein. Im Bildfilm gilt das fuer den
+        Motivtext im ganzen Film, gleich zu welchem Schluessel."""
         if not self.bezahlt or any(e["weg"] == "bezahlt"
-                                   and (e["zustand"] in (BESTELLT, BESTANDEN) or e.get("war_bestanden"))
+                                   and (e["zustand"] in (BESTELLT, BESTANDEN, GESCHEITERT) or e.get("war_bestanden"))
                                    for e in _versuche(self.buch, m.einschub, "bild")):
             return False
+        vorlage = m.mitgeben if isinstance(m, _Bildmotiv) else None
+        if isinstance(m, _Bildmotiv) and (vorlage is None and m.rolle != "vorlage"
+                                          or _sperrende(self.buch, self.andere or [], m)):
+            return False
         prompt = self._text(m, "motiv", BILD_STIL)
-        bestellung = self._bezahlen(m, "bild", prompt, lambda: self.q.bild_preis(prompt),
-                                    lambda: self.q.bild_bestellen(prompt))
+        if vorlage is None:
+            bestellung = self._bezahlen(m, "bild", prompt, lambda: self.q.bild_preis(prompt),
+                                        lambda: self.q.bild_bestellen(prompt))
+        else:
+            bestellung = self._bezahlen(m, "bild", prompt, lambda: self.q.bild_preis_mit(prompt, vorlage),
+                                        lambda: self.q.bild_bestellen_mit(prompt, vorlage))
         if bestellung is None:
             return False
         eintrag, url = bestellung
@@ -882,14 +1213,15 @@ class _Beschaffung:
             for art in ("bild", "clip") if m.clip else ("bild",):
                 if self.fertig(m, art) is not None:
                     continue
-                eintrag = self.eintrag(m, art, "muster")
-                ziel = self.lauf.pfad(eintrag["datei"])
-                with _ablage():
-                    if art == "bild":
-                        ziel.write_bytes(self.q.muster_bild(i))
-                    else:
-                        self.q.muster_clip(ziel)
-                self.aufnehmen(eintrag | {"zustand": BESTANDEN, "pruefsumme": _pruefsumme(ziel)})
+                self.muster_eintragen(m, art, self.q.muster_clip if art == "clip" else
+                                      lambda ziel, i=i: ziel.write_bytes(self.q.muster_bild(i)))
+
+    def muster_eintragen(self, m: _Motiv, art: str, zeichnen: Callable[[Path], object]) -> None:
+        eintrag = self.eintrag(m, art, "muster")
+        ziel = self.lauf.pfad(eintrag["datei"])
+        with _ablage():
+            zeichnen(ziel)
+        self.aufnehmen(eintrag | {"zustand": BESTANDEN, "pruefsumme": _pruefsumme(ziel)})
 
 
 def beschaffen(lauf: Lauf, q: Quellen, *, mit_kosten: bool) -> None:
@@ -933,6 +1265,545 @@ def beschaffen(lauf: Lauf, q: Quellen, *, mit_kosten: bool) -> None:
     b.sichern()
 
 
+# --- Bilder des Bildfilms ------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Szenenbild:
+    """Was eine Szene des Bildfilms zeigt. ``art``: ``bestand``, ``bestellt`` oder ``ersatz``; ``grund`` ist leer oder
+    der Satz, warum es ein Ersatz ist. Ohne ``datei`` gibt es fuer die Szene kein Bild."""
+
+    datei: str | None
+    art: str
+    grund: str
+
+
+class _Gesehen(NamedTuple):
+    """Eine Szene, wie ``_Bildfilm.sehen`` sie findet: ihr Motiv (``None`` bei einem Bild des Bestands und wenn das
+    Bezugsbild fehlt, dann steht kein Schluessel fest), die Pruefsumme ihres Bildes fuer andere Schluessel und das Bild
+    selbst."""
+
+    motiv: _Bildmotiv | None
+    summe: str | None
+    bild: Szenenbild
+
+
+def wieder_offen(stand: dict) -> list[int]:
+    """Die Szenen eines Bildfilms, die noch zu bauen sind: ohne Clip, und jede, die sich auf eine solche bezieht, auch
+    ueber mehrere Stufen. Ihr Bild haengt am Bild der anderen. Ein Bezug zeigt immer auf eine fruehere Szene."""
+    offen: list[int] = []
+    for zeile in sorted(stand["szenen"], key=lambda zeile: zeile["nr"]):
+        plan = (zeile["text"] or {}).get("bildplan") or {}
+        if zeile["clip"] is None or plan.get("bezug_auf_szene") in offen:
+            offen.append(zeile["nr"])
+    return offen
+
+
+class _Bildfilm:
+    """Die Bilder eines Bildfilms nach Stand und Bestellbuch. Gelesen wird jedes Mal neu aus ``buch``: Jedes neue Bild
+    kann Schluessel spaeterer Szenen aendern."""
+
+    def __init__(self, lauf: Lauf, buch: dict, andere: Fassungen, stand: dict) -> None:
+        self.lauf, self.buch, self.andere = lauf, buch, andere
+        self.plaene = {zeile["nr"]: zeile["text"]["bildplan"] for zeile in stand["szenen"] if zeile["text"] is not None}
+        offene = [nr for nr in wieder_offen(stand) if nr in self.plaene]
+        self.offene = [nr for nr in offene if self.text(nr) is not None]
+        # Gebaute Szenen mit Motiv als Text, mit deren Bild ein offenes Bildpaar beginnt, auch eines aus dem Bestand
+        self._paarbezuege = sorted({
+            bezug for nr in offene if self.plaene[nr].get("bewegung") == "bildpaar"
+            and (bezug := self.plaene[nr].get("bezug_auf_szene")) in self.plaene and bezug not in offene
+            and self.text(bezug) is not None})
+        vorgabe = vorgaben(lauf)
+        self.stil, self.feste_vorlage = bildmotive.stil_von(vorgabe, BILD_STIL), vorgabe.get("vorlage")
+
+    def text(self, nr: int) -> str | None:
+        return self.plaene[nr]["motiv"].get("text")
+
+    def bezug(self, nr: int) -> int | None:
+        """Nur bei einem Motiv als Text: Ein Bild des Bestands haengt an keinem anderen."""
+        return self.plaene[nr].get("bezug_auf_szene") if self.text(nr) is not None else None
+
+    def reihe(self) -> list[int]:
+        """Die offenen Szenen in der Reihenfolge der Bestellung: erst die ohne Bezug."""
+        return sorted(self.offene, key=lambda nr: (self.bezug(nr) is not None, nr))
+
+    def ohne_bild(self) -> list[int]:
+        """Die offenen Szenen ohne Bezug, denen ihr eigenes Bild fehlt; sie brauchen die Vorlage."""
+        return [nr for nr in self.reihe() if self.bezug(nr) is None and self.sehen(nr).bild.art == "ersatz"]
+
+    def vorlagenbild(self) -> str | None:
+        """Die Datei der Vorlage, wenn sie noch die bestellte ist: mit ihrer Pruefsumme oder neu geladen aus ihrem
+        Auftrag."""
+        vorlage = self.buch.get("vorlage")
+        if vorlage is None or _unversehrt(self.lauf, vorlage):
+            return None if vorlage is None else vorlage["datei"]
+        return next((e["datei"] for e in self.auftraege_der_vorlage(self.buch)
+                     if e["zustand"] == BESTANDEN and _unversehrt(self.lauf, e)), None)
+
+    def auftraege_der_vorlage(self, buch: dict) -> list[dict]:
+        motiv = self.buch["vorlage"]["motiv"]
+        return [e for e in buch["bestellungen"] if _neue_art(e) and motiv is not None and e["motiv"] == motiv
+                and e["zustand"] != NICHT_BESTELLT]
+
+    def kette(self, nr: int) -> list[int]:
+        """Die Szenen, auf die sich diese bezieht, die erste zuerst, am Ende sie selbst."""
+        kette = [nr]
+        while kette[0] in self.plaene and (davor := self.bezug(kette[0])) is not None:
+            kette.insert(0, davor)
+        return kette
+
+    def sehen(self, nr: int) -> _Gesehen:
+        gesehen = _Gesehen(None, None, Szenenbild(None, "ersatz", SATZ_NOCH_NICHT))
+        for eine in self.kette(nr):
+            if eine in self.plaene:
+                gesehen = self._ansehen(eine, gesehen)
+        return gesehen
+
+    def _ansehen(self, nr: int, davor: _Gesehen) -> _Gesehen:
+        """``davor`` ist die Szene, auf die sich diese bezieht."""
+        text, bezug = self.text(nr), self.bezug(nr)
+        if text is None:
+            eintrag = _bestandseintrag(self.buch, self.plaene[nr]["motiv"]["bestand"])
+            da = eintrag is not None and _unversehrt(self.lauf, eintrag)
+            return _Gesehen(None, None if eintrag is None else _erste_summe(eintrag) or None,
+                            Szenenbild(eintrag["datei"] if da else None, "bestand", ""))
+        ersatz = self.vorlagenbild() if bezug is None else davor.bild.datei
+        if bezug is not None and davor.summe is None:
+            return _Gesehen(None, None, Szenenbild(ersatz, "ersatz", SATZ_BEZUG_FEHLT.format(nr=bezug)))
+        schluessel, rolle = _schluessel_im_buch(self.buch, text, self.stil, davor.summe if bezug is not None else None)
+        if rolle == "vorlage":
+            summe, mitgeben = "", None
+        elif rolle == "bezug":              # nie der Ersatz: Geaendert wuerde ein anderes Bild als gemeint
+            summe, mitgeben = davor.summe, None if davor.bild.art == "ersatz" else ersatz
+        else:
+            summe, mitgeben = _erste_summe(self.buch["vorlage"]), ersatz
+        einschub = {"art": "bild", "motiv": text, EINSCHUB_SCHLUESSEL: schluessel}
+        m = _Bildmotiv(schluessel, nr, einschub, nr in self.offene, False, True, self.stil, rolle, summe,
+                       None if mitgeben is None else self.lauf.pfad(mitgeben))
+        eintrag = _fertig(self.lauf, self.buch, m.einschub, "bild")
+        if eintrag is not None:
+            return _Gesehen(m, _erste_summe(eintrag), Szenenbild(eintrag["datei"], "bestellt", ""))
+        if rolle == "vorlage" and ersatz is not None:       # die Vorlage ist sein Bild, auch ohne den eigenen Auftrag
+            return _Gesehen(m, _erste_summe(self.buch["vorlage"]), Szenenbild(ersatz, "bestellt", ""))
+        einmal_da = next(filter(None, (_erste_summe(e) for e in _versuche(self.buch, m.einschub, "bild"))), None)
+        return _Gesehen(m, einmal_da, Szenenbild(ersatz, "ersatz", self._grund(m, bezug)))
+
+    def gebaut(self, nr: int) -> Szenenbild:
+        """Was eine gebaute Szene mit Motiv als Text vermutlich zeigt, wenn der Vermerk des Baus fehlt: ihr eigenes
+        Bild, wenn es nach seinem Eintrag einmal bestanden hatte."""
+        m, _, bild = self.sehen(nr)
+        da = None if m is None or bild.art != "ersatz" else next(
+            (e for e in _versuche(self.buch, m.einschub, "bild")
+             if e["zustand"] == BESTANDEN or e.get("war_bestanden")), None)
+        return bild if da is None else Szenenbild(da["datei"], "bestellt", "")
+
+    def _grund(self, m: _Bildmotiv, bezug: int | None) -> str:
+        """Der letzte Hinweis des Motivs."""
+        offene = [e for e in _sperrende(self.buch, self.andere, m) if e["zustand"] == BESTELLT]
+        if offene and all(e["nummer"] is None for e in offene):
+            return SATZ_NICHT_ZU_FINDEN
+        gruende = _gruende_liste(self.buch, m, "bild") or [
+            _JE_ZUSTAND[e["zustand"]] for e in _sperrende(self.buch, self.andere, m)]
+        if gruende:
+            return gruende[-1]
+        if bezug is not None and m.mitgeben is None:
+            return SATZ_BEZUG_FEHLT.format(nr=bezug)
+        return SATZ_REST if _ausgeschoepft(self.lauf, self.buch, self.andere) else SATZ_NOCH_NICHT
+
+    def aus_eintrag(self, eintrag: dict) -> _Bildmotiv:
+        """Das Motiv eines Auftrags, den gerade keine Szene unter seinem Schluessel verlangt. Es dient nur dazu, ihn zu
+        holen und zu pruefen; bestellt wird damit nie etwas."""
+        rolle = "bezug" if _abwandlung(eintrag) else "mit_vorlage"
+        einschub = {"art": "bild", "motiv": eintrag["text"], EINSCHUB_SCHLUESSEL: eintrag["motiv"]}
+        return _Bildmotiv(eintrag["motiv"], eintrag["szene"], einschub, True, False, True, self.stil, rolle,
+                          eintrag["vorlage"], None)
+
+    def offen(self, nr: int) -> bool:
+        """Laesst sich fuer das Bild dieser Szene noch etwas tun: bestellen, nachsehen oder noch einmal holen? Was nur
+        eine andere Fassung hat, zaehlt als offen."""
+        gesehen, bezug = self.sehen(nr), self.bezug(nr)
+        m = gesehen.motiv
+        if gesehen.bild.art == "bestellt":
+            return False
+        if m is not None:
+            versuche = _versuche_im_film(self.lauf, self.buch, self.andere, m.einschub, "bild")
+            zustaende = {e["zustand"] for e in [*versuche, *_sperrende(self.buch, self.andere, m)]}
+            if zustaende & {BESTELLT, BESTANDEN}:
+                return True
+            if (GESCHEITERT in zustaende or len(versuche) >= VERSUCHE_BILDFILM
+                    or any(e.get("war_bestanden") for e in versuche)):
+                return False
+        if bezug is not None:
+            return self.sehen(bezug).bild.art != "ersatz" or (
+                self.offen(bezug) if bezug in self.offene else self.ladbar(bezug))
+        if self.buch.get("vorlage") is not None or self.feste_vorlage is not None:
+            return True
+        erste = self.reihe()[0]
+        return nr == erste or self.offen(erste)
+
+    def ladbar(self, nr: int) -> bool:
+        """Kann das Bild dieser Szene noch kommen, ohne dass es jemand bestellt? Es hatte bestanden und ist weg, oder
+        ein Auftrag zu ihrem Text ist offen und hat eine Nummer: Daran haelt ``steht_aus`` den Lauf."""
+        if self.verloren(nr):
+            return True
+        gesehen = self.sehen(nr) if nr in self.plaene else None
+        return gesehen is not None and gesehen.motiv is not None and gesehen.bild.art == "ersatz" and any(
+            e["zustand"] == BESTELLT and e["nummer"] is not None
+            for e in _sperrende(self.buch, self.andere, gesehen.motiv))
+
+    def verloren(self, nr: int) -> bool:
+        """Hatte das Bild dieser Szene bestanden, und steht noch aus, ob es sich wieder holen laesst?"""
+        m = self.sehen(nr).motiv if nr in self.plaene else None
+        return m is not None and any(e["zustand"] == BESTANDEN or e["zustand"] == BESTELLT and e.get("war_bestanden")
+                                     for e in _versuche(self.buch, m.einschub, "bild"))
+
+    def ladbare_davor(self, nr: int) -> Iterator[int]:
+        """Die gebauten Szenen, an deren Bild diese haengt und deren Bild noch kommen kann; die erste zuerst. Gefragt
+        wird erst, wenn die vorige geladen ist: Der Schluessel haengt an ihrem Bild."""
+        return (davor for davor in self.kette(nr)[:-1] if davor not in self.offene and self.ladbar(davor))
+
+    def verlorene_paarbilder(self) -> list[int]:
+        """Die gebauten Bezugsszenen offener Bildpaare, deren Bild bestanden hatte, weg ist und vielleicht wiederkommt.
+        War es schon beim Bau ein Ersatz, zaehlt es hier nicht."""
+        return [nr for nr in self._paarbezuege if self.sehen(nr).bild.art == "ersatz" and self.verloren(nr)]
+
+
+def bilder_beschaffen(lauf: Lauf, q: Quellen, *, mit_kosten: bool) -> None:
+    """Beschafft im Bildfilm die Bilder zu den Motiven als Text, die offene Szenen brauchen: erst die Vorlage, allein,
+    dann die uebrigen ohne Bezug, dann die Abwandlungen. Bestellt wird nur mit ``mit_kosten`` und einer Obergrenze
+    ueber 0. Fehlt nur das Bild einer gebauten Szene, mit dem ein offenes Bildpaar beginnt, wird es geladen, nie
+    bestellt. Was eine Szene danach zeigt, sagt ``szenenbild``.
+
+    ``LaufFehler``, wenn es ohne Vorlage nicht weitergeht, wenn das Programm des Bilddienstes kein Vorlagenbild annimmt
+    und wenn die Sichtpruefung nicht laufen kann: Sonst zeigte der Film still nur Ersatz. Im Trockenlauf entstehen in
+    derselben Reihenfolge Musterbilder."""
+    stand = lauf.stand()
+    trocken = bool(stand.get("trocken"))
+    buch = _buch_lesen(lauf)
+    film = _Bildfilm(lauf, buch, [], stand)
+    if not film.offene and not film.verlorene_paarbilder():
+        return
+    buch["film"] = _film_von(lauf, buch)
+    andere, sperre = ([], "") if trocken else _fassungen(lauf, buch)
+    film.andere = andere or []
+    b = _Beschaffung(lauf, q, buch, andere, sperre, mit_kosten and lauf.daten.credits > 0 and not trocken)
+    if trocken:
+        _muster_zeichnen(b, film)
+        return
+    _vorhandenes_uebernehmen(b, film)
+    arbeit, verlorene = any(map(film.offen, film.offene)), film.verlorene_paarbilder()
+    if not arbeit and not verlorene and all(film.sehen(nr).bild.datei is not None for nr in film.offene):
+        return
+    try:
+        b.bereit_fordern()
+        for nr in verlorene:
+            _noch_einmal_laden(b, film.sehen(nr).motiv)
+        if arbeit and b.bezahlt and (satz := schalter_satz(b._fragen(q.vorlagen_moeglich))):
+            raise LaufFehler(satz)
+        if _vorlage_sichern(b, film):
+            for nr in film.reihe():
+                _bild_holen(b, film, nr)
+    except PruefungFehlt as fehler:
+        raise LaufFehler(f"{fehler} {sichtpruefung.ABHILFE.get(str(fehler), '')}".rstrip()) from None
+    finally:
+        b.sichern()
+
+
+def _vorhandenes_uebernehmen(b: _Beschaffung, film: _Bildfilm) -> None:
+    """Was der Film schon hat, auch in anderen Fassungen; kostet nichts und fragt nichts. Zu einem Motiv gehoeren hier
+    auch offene und gescheiterte Auftraege mit demselben Text."""
+    if _muster_streichen(b.buch):
+        b.sichern()
+    b.vorlage_nachtragen()
+    if b.buch.get("vorlage") is None:           # eine beschaedigte eigene wird erst neu geladen, siehe _vorlage_sichern
+        b.vorlage_uebernehmen()
+    # der Reihe nach: Der Schluessel haengt am Bild der Bezugsszene
+    davor = {gebaute for nr in film.offene for gebaute in film.ladbare_davor(nr)}
+    for nr in sorted({*film.offene, *film.verlorene_paarbilder(), *davor}):
+        m = film.sehen(nr).motiv
+        if m is None:
+            continue
+        b.verlorene(m)
+        text = bildmotive.einheitlich(m.einschub["motiv"])
+        for anderer, buch in b.andere or []:
+            for eintrag in buch["bestellungen"]:
+                if (_neue_art(eintrag) and eintrag["text"] == text and eintrag["weg"] == "bezahlt"
+                        and (eintrag["zustand"] in SPERREND
+                             or eintrag["zustand"] != NICHT_BESTELLT and eintrag["motiv"] == m.schluessel)):
+                    b._eintrag_uebernehmen(film.aus_eintrag(eintrag), anderer, eintrag)
+        b.vorlage_nachtragen()
+
+
+def _vorlage_sichern(b: _Beschaffung, film: _Bildfilm) -> bool:
+    """Sorgt dafuer, dass die Vorlage da ist, wenn eine Szene ohne Bezug noch kein eigenes Bild hat. ``False``: Sie
+    steht noch aus, dieser Durchgang bestellt nichts weiter. ``LaufFehler``, wenn es sie nicht gibt; ist das endgueltig,
+    endet er mit einem der ``AUSWEGE``."""
+    ohne_bild = film.ohne_bild()
+    if not ohne_bild:
+        return True
+    if b.buch.get("vorlage") is None and film.feste_vorlage is not None:
+        _feste_vorlage_ablegen(b, film.feste_vorlage)
+    if b.buch.get("vorlage") is None:
+        erste = ohne_bild[0]
+        _bild_holen(b, film, erste)
+        b.vorlage_nachtragen()
+        if b.buch.get("vorlage") is not None:
+            return True
+        gesehen = film.sehen(erste)
+        if any(e["zustand"] == BESTELLT for e in _sperrende(b.buch, film.andere, gesehen.motiv)):
+            return False
+        moeglich, grund = film.offen(erste), gesehen.bild.grund
+        if moeglich and not b.bezahlt:
+            if b.andere is None or _film_summe(b.buch, b.andere) < b.lauf.daten.credits:
+                return False                # mit Erlaubnis ginge es noch
+            grund = SATZ_REST
+        raise _ohne_vorlage(b, SATZ_VORLAGE_FEHLT.format(grund=grund), grund,
+                            endgueltig=not moeglich or grund == SATZ_REST)
+    if film.vorlagenbild() is None:
+        for anderer, buch in film.andere:       # steht ihr Auftrag nur dort, laesst er sich auch von hier laden
+            for eintrag in film.auftraege_der_vorlage(buch):
+                if eintrag["weg"] == "bezahlt":
+                    b._eintrag_uebernehmen(film.aus_eintrag(eintrag), anderer, eintrag)
+        for eintrag in film.auftraege_der_vorlage(b.buch):
+            _noch_einmal_laden(b, film.aus_eintrag(eintrag))
+        if film.vorlagenbild() is None:
+            b.vorlage_uebernehmen()             # heilt sie aus einer anderen Fassung
+        if film.vorlagenbild() is None and b.buch["vorlage"]["fest"] and film.feste_vorlage is not None:
+            _feste_vorlage_ablegen(b, film.feste_vorlage)
+        if film.vorlagenbild() is None:
+            if any(e["zustand"] == BESTELLT for e in film.auftraege_der_vorlage(b.buch)):
+                return False
+            raise _ohne_vorlage(b, SATZ_VORLAGE_VERAENDERT, "", endgueltig=True)
+    return True
+
+
+def _ohne_vorlage(b: _Beschaffung, satz: str, grund: str, *, endgueltig: bool) -> LaufFehler:
+    """Der Satz und wie es weitergeht. Den Ausweg nennt er nur, wenn Fortsetzen nichts mehr aendert. Solange eine
+    andere Fassung nicht lesbar ist, steht das nicht fest, denn sie kann die Vorlage haben: Dann nennt er die."""
+    if b.andere is None:
+        return LaufFehler(f"{satz} {b.sperre}")
+    if endgueltig:
+        return LaufFehler(f"{satz} {SATZ_AUSWEG_CREDITS if grund == SATZ_REST else SATZ_AUSWEG}")
+    return LaufFehler(f"{satz} {SATZ_DIENST_PRUEFEN}" if grund in AM_DIENST else satz)
+
+
+def _feste_vorlage_ablegen(b: _Beschaffung, angabe: dict) -> None:
+    """Die Vorlage des Betreibers, noch einmal gelesen und geprueft, dass sie dieselbe ist. Lag sie schon im Lauf, gilt
+    fuer die Schluessel weiter ihre erste Pruefsumme."""
+    alte = b.buch.get("vorlage")
+    try:
+        roh = bestand.roh({"name": "vorlage"} | angabe)
+    except LaufFehler as fehler:
+        if alte is None:
+            raise
+        raise LaufFehler(f"{SATZ_VORLAGE_VERAENDERT} {fehler}") from None     # der Satz dazu nennt die Abhilfe
+    ziel = b.lauf.pfad(VORLAGE_DATEI)
+    with _ablage():
+        b.lauf.pfad(MEDIEN_ORDNER).mkdir(exist_ok=True)
+        mangel = sichtpruefung.bild_zurichten(roh, ziel, einfarbig_erlaubt=True)
+    if mangel is not None:
+        raise LaufFehler(f"Vorlage: {mangel}")
+    neue = {"motiv": None, "datei": VORLAGE_DATEI, "pruefsumme": _pruefsumme(ziel), "fest": True}
+    if alte is not None and _erste_summe(alte) != neue["pruefsumme"]:
+        neue["zuerst"] = _erste_summe(alte)
+    b.buch["vorlage"] = neue
+    b.sichern()
+
+
+def _noch_einmal_laden(b: _Beschaffung, m: _Bildmotiv) -> None:
+    """Holt ein Bild, das bestanden hatte und dessen Datei weg ist oder dessen Auftrag mit Nummer noch offen ist;
+    bestellt wird hier nie."""
+    b.verlorene(m)
+    offen = [e for e in b._offene(m, "bild")
+             if (e.get("war_bestanden") or e["nummer"] is not None) and id(e) not in b._nachgesehen]
+    if offen:
+        b.warten([(m, e) for e in offen])
+
+
+def _bild_holen(b: _Beschaffung, film: _Bildfilm, nr: int) -> None:
+    if film.sehen(nr).bild.art == "bestellt":
+        return
+    for davor in film.ladbare_davor(nr):        # die offenen waren schon dran, eine gebaute behaelt, was sie zeigt
+        m = film.sehen(davor).motiv
+        _noch_einmal_laden(b, m)
+        _zum_text_nachsehen(b, film, m)
+    m = film.sehen(nr).motiv
+    if m is None:
+        return
+    b.buch["hinweise"].pop(m.schluessel, None)
+    _zum_text_nachsehen(b, film, m)
+    b.bild(m)
+
+
+def _zum_text_nachsehen(b: _Beschaffung, film: _Bildfilm, m: _Bildmotiv) -> None:
+    """Sieht nach offenen Auftraegen mit demselben Text zu einem anderen Bezug; bestellt wird hier nie."""
+    text = bildmotive.einheitlich(m.einschub["motiv"])
+    andere = [e for e in b.buch["bestellungen"] if _neue_art(e) and e["text"] == text and e["zustand"] == BESTELLT
+              and e["motiv"] != m.schluessel and id(e) not in b._nachgesehen]
+    if andere:
+        b.warten([(film.aus_eintrag(e), e) for e in andere])
+
+
+def _muster_zeichnen(b: _Beschaffung, film: _Bildfilm) -> None:
+    """Trockenlauf: Musterbilder in der Reihenfolge der Bestellung, das erste wird Vorlage. Eine Abwandlung ist ihr
+    Bezugsbild mit ein paar hellen Scheiben, damit auch der Trockenlauf ein Bildpaar zeigt."""
+    if b.buch.get("vorlage") is not None and film.vorlagenbild() is None:
+        b.buch["vorlage"] = None
+    verlorene = film.verlorene_paarbilder()
+    for nr in (*verlorene, *film.offene):
+        if (m := film.sehen(nr).motiv) is not None:
+            b.verlorene(m)
+    b.sichern()
+    if b.buch.get("vorlage") is None and film.feste_vorlage is not None:
+        _feste_vorlage_ablegen(b, film.feste_vorlage)
+    for nr in (*verlorene, *film.reihe()):
+        b.vorlage_nachtragen()
+        gesehen = film.sehen(nr)
+        m = gesehen.motiv
+        if m is None or gesehen.bild.art == "bestellt" or m.rolle == "bezug" and m.mitgeben is None:
+            continue
+        stellen = (film.plaene[nr].get("paar") or {}).get("stellen")
+        roh = _muster_abwandlung(m.mitgeben, m.schluessel, stellen) if m.rolle == "bezug" else b.q.muster_bild(nr)
+        b.muster_eintragen(m, "bild", lambda ziel, roh=roh: ziel.write_bytes(roh))
+    b.vorlage_nachtragen()
+
+
+def _muster_abwandlung(bezugsbild: Path, schluessel: str, stellen: int | None = None) -> bytes:
+    """Das Bezugsbild mit hellen Scheiben, so viele, wie das Bildpaar der Szene ``stellen`` hat, sonst zwei oder drei;
+    wo, folgt aus dem Schluessel. Jede liegt in ihrer Spalte, so beruehren sie sich nie, und ist klein genug, dass
+    ``bildpaar`` sie als eine Stelle findet."""
+    wuerfel = random.Random(schluessel)
+    with _ablage(), Image.open(bezugsbild) as offen:
+        bild = offen.convert("RGB")
+    anzahl, r = stellen or wuerfel.choice((2, 3)), bild.width // 48
+    stift, spalte = ImageDraw.Draw(bild), bild.width // anzahl
+    for i in range(anzahl):
+        x = i * spalte + wuerfel.randrange(2 * r, spalte - 2 * r)
+        y = wuerfel.randrange(2 * r, bild.height - 2 * r)
+        stift.ellipse((x - r, y - r, x + r, y + r), fill=(250, 250, 240))
+    strom = io.BytesIO()
+    bild.save(strom, "JPEG", quality=95)
+    return strom.getvalue()
+
+
+def szenenbild(lauf: Lauf, nr: int) -> Szenenbild:
+    """Was diese Szene zeigt. Fehlt ihr bestelltes Bild, ist es ein Ersatz: das Bild der Szene, auf die sie sich
+    bezieht, sonst die Vorlage des Films."""
+    return _Bildfilm(lauf, _buch_lesen(lauf), [], lauf.stand()).sehen(nr).bild
+
+
+def gebaute_bilder(lauf: Lauf) -> dict[int, Szenenbild]:
+    """Je gebauter Szene mit Motiv als Text, womit sie gebaut ist: nach dem Vermerk des Baus, ohne ihn nach dem
+    Bestellbuch. Anders als bei ``szenenbild`` aendert eine Datei, die inzwischen fehlt, daran nichts. Szenen, die noch
+    oder wieder zu bauen sind, stehen nicht darin."""
+    stand = lauf.stand()
+    offen = wieder_offen(stand)
+    bilder = {zeile["nr"]: _vermerkt(lauf, zeile["clip"]["datei"]) for zeile in stand["szenen"]
+              if zeile["nr"] not in offen and "text" in zeile["text"]["bildplan"]["motiv"]}
+    if None not in bilder.values():
+        return bilder
+    film = _Bildfilm(lauf, _buch_lesen(lauf), [], stand)
+    return {nr: bild or film.gebaut(nr) for nr, bild in bilder.items()}
+
+
+def _vermerkt(lauf: Lauf, clip: str) -> Szenenbild | None:
+    """Der Vermerk neben diesem Clip; ``None``, wenn er fehlt oder nicht zu gebrauchen ist."""
+    try:
+        daten = lauf.lesen_json(Path(clip).with_name(BILD_VERMERK).as_posix()) or {}
+    except LaufFehler:
+        return None
+    datei, art, grund = (daten.get(feld) for feld in ("datei", "art", "grund"))
+    if not (isinstance(datei, str) and art in ("bestellt", "ersatz") and isinstance(grund, str)):
+        return None
+    return Szenenbild(datei, art, grund)
+
+
+def steht_aus(lauf: Lauf) -> str:
+    """Nach dem Beschaffen: der Satz, mit dem der Lauf vor dem Bau haelt, weil ein bestelltes Bild noch kommen kann;
+    leer, wenn nichts im Weg steht. Das ist es, solange der Auftrag eine Nummer hat, fuer das Bild jeder offenen Szene,
+    fuer das ihrer Bezugsszene, auch das verlorene einer gebauten, und fuer die Vorlage, wenn eine sie braucht. Ohne
+    Nummer haelt nur die Vorlage auf, eine Szene bekommt dann Ersatz."""
+    buch = _buch_lesen(lauf)
+    film = _Bildfilm(lauf, buch, _fassungen(lauf, buch)[0] or [], lauf.stand())
+
+    def offene(nr: int) -> list[dict]:
+        m = film.sehen(nr).motiv
+        return [] if m is None else [e for e in _sperrende(buch, film.andere, m) if e["zustand"] == BESTELLT]
+
+    szenen = {nr for nr in film.verlorene_paarbilder() if any(e["nummer"] is not None for e in offene(nr))}
+    for nr in film.offene:
+        for eine in reversed(film.kette(nr)):
+            if film.sehen(eine).bild.art != "ersatz":
+                break                           # weiter vorn haengt daran nichts mehr
+            if any(e["nummer"] is not None for e in offene(eine)):
+                szenen.add(eine)
+    was = [f"das Bild für Szene {nr}" for nr in sorted(szenen)]
+    ohne_bild, vorlage = film.ohne_bild(), []
+    if ohne_bild and film.vorlagenbild() is None:
+        vorlage = offene(ohne_bild[0]) if buch.get("vorlage") is None else [
+            e for e in film.auftraege_der_vorlage(buch) if e["zustand"] == BESTELLT]
+        if buch.get("vorlage") is not None:
+            was += [f"das Vorlagenbild (Szene {e['szene']})" for e in vorlage if e["nummer"] is not None]
+    if was:
+        return SATZ_STEHT_AUS.format(was=", ".join(was))
+    return f"{SATZ_VORLAGE_NICHT_ZU_FINDEN} {SATZ_AUSWEG}" if vorlage else ""
+
+
+def noch_bestellbar(lauf: Lauf) -> str:
+    """Nach dem Beschaffen: der Satz, mit dem der Lauf vor dem Bau haelt, weil ein Bild nur gerade nicht zu bestellen
+    war, auch weil er nicht bezahlen durfte; er nennt je Szene den letzten Hinweis, und wenn eine andere Fassung nicht
+    zu zaehlen ist, deren Satz. Leer, wenn alles da ist, das Fehlende endgueltig fehlt oder der Lauf ohnehin nichts
+    bestellen kann: trocken, ohne Credits, mit erreichter Obergrenze. Eine Abwandlung, deren Bezugsbild fehlt, bleibt
+    ungenannt: Dann zaehlt nur die fruehere Szene."""
+    stand, buch = lauf.stand(), _buch_lesen(lauf)
+    if stand.get("trocken") or lauf.daten.credits == 0:
+        return ""
+    andere, sperre = _fassungen(lauf, buch)
+    if _ausgeschoepft(lauf, buch, andere or []):        # dafuer reicht schon, was von den anderen lesbar ist
+        return ""
+    film = _Bildfilm(lauf, buch, andere or [], stand)
+    szenen: dict[str, list[str]] = {}
+    for nr in film.offene:
+        bezug, bild = film.bezug(nr), film.sehen(nr).bild
+        if (bild.art == "ersatz" and film.offen(nr) and bild.grund not in (SATZ_REST, SATZ_NICHT_ZU_FINDEN)
+                and (bezug is None or film.sehen(bezug).bild.art != "ersatz")):
+            grund = sperre or (SATZ_OHNE_ERLAUBNIS if bild.grund == SATZ_NOCH_NICHT else bild.grund)
+            szenen.setdefault(grund, []).append(str(nr))
+    was = " ".join(f"Szene {', '.join(nummern)}: {grund}" for grund, nummern in szenen.items())
+    if not was:
+        return ""
+    satz = SATZ_NOCH_BESTELLBAR.format(was=was)
+    return satz if szenen.keys().isdisjoint(AM_DIENST) else f"{satz} {SATZ_DIENST_PRUEFEN}"
+
+
+def bilder_offen(lauf: Lauf) -> bool:
+    """Laesst sich fuer eine offene Szene eines Bildfilms noch ein Bild beschaffen? Fragt nichts nach aussen."""
+    stand, buch = lauf.stand(), _buch_lesen(lauf)
+    if not stand.get("trocken"):
+        _muster_streichen(buch)
+    buch["vorlage"] = buch.get("vorlage") or _bestellte_vorlage(buch)
+    film = _Bildfilm(lauf, buch, _fassungen(lauf, buch)[0] or [], stand)
+    return any(map(film.offen, film.offene))
+
+
+def gesperrte_motive(lauf: Lauf) -> dict[int, set[str]]:
+    """Je Szene die vereinheitlichten Motivtexte, zu denen eine Bestellung offen oder gescheitert ist: die Szenen, fuer
+    die bestellt wurde, und alle, deren Motiv dieser Text ist oder vor der Rueckgabe war. Ein anderer Text waere dort
+    ein umformulierter zweiter Versuch."""
+    buch = _buch_lesen(lauf)
+    gesperrt: dict[int, set[str]] = {}
+    for eintrag in _film(buch, _fassungen(lauf, buch)[0] or []):
+        if _neue_art(eintrag) and eintrag["zustand"] in SPERREND:
+            gesperrt.setdefault(eintrag["szene"], set()).add(eintrag["text"])
+    texte = set().union(*gesperrt.values())
+    for zeile in lauf.stand()["szenen"]:
+        fassung = zeile["text"] or zeile.get("bisher") or zeile.get("ersatz") or {}
+        motiv = ((fassung.get("bildplan") or {}).get("motiv") or {}).get("text")
+        if motiv is not None and bildmotive.einheitlich(motiv) in texte:
+            gesperrt.setdefault(zeile["nr"], set()).add(bildmotive.einheitlich(motiv))
+    return gesperrt
+
+
 def kopieren(quelle: Lauf, neu: Lauf) -> None:
     """Uebernimmt Medien und Bestellbuch in eine neue Fassung; ihr Buch nennt den Film der ``quelle``."""
     ordner = quelle.pfad(MEDIEN_ORDNER)
@@ -941,7 +1812,7 @@ def kopieren(quelle: Lauf, neu: Lauf) -> None:
             shutil.copytree(ordner, neu.pfad(MEDIEN_ORDNER), ignore=shutil.ignore_patterns("*.teil"))
     buch = _buch_lesen(neu)
     if neu.pfad(BUCH_DATEI).is_file() and buch.get("film") is None:
-        neu.schreiben_json(BUCH_DATEI, buch | {"film": _film_von(quelle, buch)})
+        _buch_schreiben(neu, buch | {"film": _film_von(quelle, buch)})
 
 
 # --- Auskunft ------------------------------------------------------------------------------------------------------
@@ -964,7 +1835,22 @@ def zu_beschaffen(lauf: Lauf) -> bool:
         return False
     if not lauf.stand()["befunde"] or schritt not in (BAUEN, PRUEFUNG):
         return True
-    return any(_fehlt(m, versuche, fertig, True) for m, versuche, fertig in _offene_im_film(lauf))
+    if lauf.daten.machart == "bild":
+        return bilder_offen(lauf)
+    return bezahlbar(lauf)
+
+
+def bezahlbar(lauf: Lauf) -> bool:
+    """Im Folienfilm: Fehlt einer offenen Szene noch etwas, das der Bilddienst liefern koennte?"""
+    return any(_fehlt(m, versuche, fertig, True) and not _nur_noch_vom_pc(m, versuche)
+               for m, versuche, fertig in _offene_im_film(lauf))
+
+
+def _nur_noch_vom_pc(m: _Motiv, versuche: Callable[[str], list[dict]]) -> bool:
+    """Ein Bild, das der Bilddienst nicht erfuellen konnte, bestellt ``_bild_bezahlt`` nie wieder. Nicht beim Clip: Zu
+    einem Startbild vom PC laesst er sich noch bestellen."""
+    return not m.clip and any(e["zustand"] == GESCHEITERT for e in versuche("bild")) and not any(
+        e["zustand"] == BESTELLT for e in versuche("bild"))
 
 
 def kann_kosten(lauf: Lauf) -> bool:
@@ -1012,12 +1898,19 @@ def fertige(lauf: Lauf) -> dict[str, tuple[str, str]]:
             for m in motive if (eintrag := _verwendet(lauf, buch, m)) is not None}
 
 
-def _gruende(buch: dict, m: _Motiv, art: str) -> str:
-    je_zustand = {BESTELLT: SATZ_OFFEN, GESCHEITERT: SATZ_GESCHEITERT, BESTANDEN: SATZ_WEG}
-    saetze = [eintrag["grund"] or je_zustand.get(eintrag["zustand"], "")
+_JE_ZUSTAND = {BESTELLT: SATZ_OFFEN, GESCHEITERT: SATZ_GESCHEITERT, BESTANDEN: SATZ_WEG}
+
+
+def _gruende_liste(buch: dict, m: _Motiv, art: str) -> list[str]:
+    """Erst die Gruende der Versuche, dann die Hinweise des letzten Durchgangs."""
+    saetze = [eintrag["grund"] or _JE_ZUSTAND.get(eintrag["zustand"], "")
               for eintrag in _versuche(buch, m.einschub, art)]
     saetze += buch["hinweise"].get(m.schluessel, {}).get(art, [])
-    return " ".join(dict.fromkeys(filter(None, saetze)))
+    return list(dict.fromkeys(filter(None, saetze)))
+
+
+def _gruende(buch: dict, m: _Motiv, art: str) -> str:
+    return " ".join(_gruende_liste(buch, m, art))
 
 
 def startbild(lauf: Lauf, motiv: str) -> str | None:
@@ -1039,7 +1932,8 @@ def bestand_schluessel(name: str) -> str:
 
 def bestand_eintragen(lauf: Lauf, name: str, roh: bytes) -> str:
     """Legt ein Bild des Bestands zugerichtet ab, traegt es ein und gibt seine Datei zurueck; der Aufrufer haelt die
-    Bausperre. Ein frueherer Eintrag zu diesem Namen wird ersetzt. ``LaufFehler``, wenn das Bild nicht taugt; geprueft
+    Bausperre. Ein frueherer Eintrag zu diesem Namen wird ersetzt; seine erste Pruefsumme bleibt stehen, sonst wuerde
+    jede bestellte Abwandlung dieses Bildes noch einmal bezahlt. ``LaufFehler``, wenn das Bild nicht taugt; geprueft
     wird nur die Form, was es zeigt, verantwortet der Betreiber."""
     if bestand.NAME.fullmatch(name) is None:            # aus dem Namen wird gleich ein Dateiname
         raise LaufFehler(SATZ_BESTAND_NAME)
@@ -1058,18 +1952,25 @@ def bestand_eintragen(lauf: Lauf, name: str, roh: bytes) -> str:
     if alter is None:
         buch["bestellungen"].append(eintrag)
     else:
+        erste = _erste_summe(alter)
+        if erste not in ("", eintrag["pruefsumme"]) and (lauf.daten.credits or _version_fuer(buch) > 1):
+            eintrag["zuerst"] = erste       # ein Film ganz ohne bestellte Bilder schreibt sein Buch wie immer
         alter.update(eintrag)
-    lauf.schreiben_json(BUCH_DATEI, buch | {"film": _film_von(lauf, buch)})
+    _buch_schreiben(lauf, buch | {"film": _film_von(lauf, buch)})
     return datei
 
 
 def bestand_datei(lauf: Lauf, name: str) -> str | None:
     """Die Datei zu einem eingetragenen Bild des Bestands; ``None``, wenn es keines gibt oder sie nicht mehr die
     abgelegte ist."""
+    eintrag = _bestandseintrag(_buch_lesen(lauf), name)
+    return eintrag["datei"] if eintrag is not None and _unversehrt(lauf, eintrag) else None
+
+
+def _bestandseintrag(buch: dict, name: str) -> dict | None:
     motiv = bestand_schluessel(name)
-    return next((e["datei"] for e in _buch_lesen(lauf)["bestellungen"]
-                 if e["weg"] == BESTAND and e["motiv"] == motiv and e["zustand"] == BESTANDEN
-                 and _unversehrt(lauf, e)), None)
+    return next((e for e in buch["bestellungen"]
+                 if e["weg"] == BESTAND and e["motiv"] == motiv and e["zustand"] == BESTANDEN), None)
 
 
 # --- Zahlen fuer den Bericht ---------------------------------------------------------------------------------------

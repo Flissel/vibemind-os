@@ -45,6 +45,20 @@ def als_bytes(quelle: Image.Image, form: str = "PNG") -> bytes:
     return strom.getvalue()
 
 
+def gemalt(grund: tuple[int, int, int], fleck: tuple[int, int, int] | None = None, anteil: float = 0.0) -> bytes:
+    """Eine Flaeche in ``grund``, in der Mitte ein Rechteck in ``fleck`` mit ``anteil`` der Flaeche."""
+    quelle = Image.new("RGB", (1376, 768), grund)
+    if fleck is not None:
+        breite, hoehe = (round(seite * anteil ** 0.5) for seite in quelle.size)
+        quelle.paste(fleck, ((1376 - breite) // 2, (768 - hoehe) // 2, (1376 + breite) // 2, (768 + hoehe) // 2))
+    return als_bytes(quelle)
+
+
+def streuung(roh: bytes) -> float:
+    with Image.open(io.BytesIO(roh)) as offen:
+        return float(np.asarray(offen.convert("L")).std())
+
+
 def ablegen(ziel: Path, saat: int = 1) -> Path:
     assert bild_zurichten(als_bytes(bild(saat)), ziel) is None
     return ziel
@@ -114,6 +128,66 @@ def test_auch_wo_einfarbiges_erlaubt_ist_gilt_die_form(tmp_path: Path, roh: byte
     assert list(tmp_path.iterdir()) == []
 
 
+def test_streuung_dunkler_bilder_gemessen() -> None:
+    """Daran haengt ``STREUUNG_MIN_DUNKEL``: weit ueber Schwarz, weit unter einem kleinen hellen Fleck."""
+    grund, fleck = (6, 6, 10), (200, 150, 90)
+    assert streuung(gemalt((0, 0, 0))) == 0.0
+    assert streuung(gemalt(grund, fleck, 0.004)) == pytest.approx(9.6, abs=0.1)
+    assert streuung(gemalt(grund, fleck, 0.02)) == pytest.approx(21.3, abs=0.1)
+    assert sichtpruefung.STREUUNG_MIN_DUNKEL == 4.0 and sichtpruefung.STREUUNG_MIN == 12.0
+
+
+def test_ein_dunkles_bild_mit_wenig_inhalt_besteht_nur_als_dunkel(tmp_path: Path) -> None:
+    roh = gemalt(grund=(6, 6, 10), fleck=(200, 150, 90), anteil=0.004)          # Streuung 9,6: zwischen beiden Grenzen
+    assert bild_zurichten(roh, tmp_path / "a.jpg") == "Das Bild ist fast einfarbig."
+    assert bild_zurichten(roh, tmp_path / "b.jpg", dunkel=True) is None
+    assert [datei.name for datei in tmp_path.iterdir()] == ["b.jpg"]
+
+
+@pytest.mark.parametrize("roh", [gemalt((0, 0, 0)), gemalt((6, 6, 10)), gemalt((6, 6, 10), (30, 30, 34), 0.02)],
+                         ids=["schwarz", "fast schwarz", "kaum sichtbarer fleck"])
+def test_ein_schwarzes_bild_faellt_auch_als_dunkel_durch(tmp_path: Path, roh: bytes) -> None:
+    assert bild_zurichten(roh, tmp_path / "c.jpg", dunkel=True) == "Das Bild ist fast einfarbig."
+    assert list(tmp_path.iterdir()) == []
+
+
+def grauverlauf(von: int, bis: int) -> bytes:
+    """Von links nach rechts gleichmaessig heller; der Mittelwert liegt in der Mitte zwischen beiden."""
+    zeile = np.linspace(von, bis, 1376).round().astype(np.uint8)
+    return als_bytes(Image.fromarray(np.tile(zeile, (768, 1))).convert("RGB"))
+
+
+@pytest.mark.parametrize(("von", "bis", "gut"), [(185, 215, False), (52, 82, False), (45, 75, True)],
+                         ids=["hell", "knapp zu hell", "knapp dunkel"])
+def test_die_niedrige_grenze_gilt_nur_fuer_wirklich_dunkle_bilder(tmp_path: Path, von: int, bis: int,
+                                                                  gut: bool) -> None:
+    """Alle drei streuen gleich, rund 8,7; nur der Mittelwert (200, 67, 60) unterscheidet sie."""
+    roh, satz = grauverlauf(von, bis), "Das Bild ist fast einfarbig."
+    assert streuung(roh) == pytest.approx(8.7, abs=0.1)
+    assert bild_zurichten(roh, tmp_path / "a.jpg") == satz
+    assert bild_zurichten(roh, tmp_path / "b.jpg", dunkel=True) == (None if gut else satz)
+    assert [datei.name for datei in tmp_path.iterdir()] == (["b.jpg"] if gut else [])
+
+
+def test_ein_helles_bild_mit_inhalt_besteht_auch_als_dunkel(tmp_path: Path) -> None:
+    roh = grauverlauf(150, 250)
+    assert streuung(roh) > sichtpruefung.STREUUNG_MIN
+    assert bild_zurichten(roh, tmp_path / "a.jpg", dunkel=True) is None
+
+
+def test_erlaubtes_einfarbiges_geht_auch_als_dunkel(tmp_path: Path) -> None:
+    ziel = tmp_path / "bild.jpg"
+    assert bild_zurichten(gemalt((0, 0, 0)), ziel, einfarbig_erlaubt=True, dunkel=True) is None and ziel.is_file()
+
+
+@pytest.mark.parametrize(("roh", "wort"), [
+    (b"kein Bild", "lesbar"), (als_bytes(bild(1, 1279, 720)), "1280"), (als_bytes(bild(1, 1376, 1376)), "Querformat")],
+    ids=["text", "schmal", "quadrat"])
+def test_auch_fuer_dunkle_bilder_gilt_die_form(tmp_path: Path, roh: bytes, wort: str) -> None:
+    assert wort in bild_zurichten(roh, tmp_path / "bild.jpg", dunkel=True)
+    assert list(tmp_path.iterdir()) == []
+
+
 def gedreht(marke: int, art: int, wert: bytes) -> bytes:
     """Ein sonst gutes Bild mit Drehung in den EXIF-Daten und dahinter einer kaputten Angabe."""
     felder = struct.pack("<HHIHH", 0x0112, 3, 1, 6, 0) + struct.pack("<HHI", marke, art, 1) + wert
@@ -166,6 +240,30 @@ def test_motiv_ab_grenzwert(tmp_path: Path, wert: float, gut: bool) -> None:
     assert gefragt == [(tmp_path / "a.jpg", MOTIV)]
     assert (maengel == []) is gut
     assert gut or "Motiv" in maengel[0]
+
+
+def test_ohne_motiv_wird_es_nie_gemessen(tmp_path: Path) -> None:
+    """``None`` steht fuer ein Bezugsbild; ein leerer Motivtext ist keines und wird gemessen."""
+    datei, gefragt = ablegen(tmp_path / "a.jpg"), []
+    blind = augen(motiv=lambda *angaben: gefragt.append(angaben) or 0.0)
+    assert bild_maengel(datei, None, [], blind) == [] and gefragt == []
+    assert bild_maengel(datei, "", [], blind) == ["Das Bild zeigt das Motiv nicht."]
+
+
+def test_ohne_motiv_bleiben_schrift_und_doppeltes(tmp_path: Path) -> None:
+    datei, kopie, anderes = (ablegen(tmp_path / f"{i}.jpg", saat) for i, saat in enumerate((1, 1, 2)))
+    schrift, doppelt = "Im Bild steht Schrift.", "Das Bild sieht fast gleich aus wie ein anderes im Video."
+    assert bild_maengel(datei, None, [], augen(schrift=lambda _: ["SALE"])) == [schrift]
+    assert bild_maengel(datei, None, [], augen(stellen=lambda _: [2])) == [schrift]
+    assert bild_maengel(datei, None, [anderes], augen()) == []
+    assert bild_maengel(datei, None, [anderes, kopie], augen()) == [doppelt]
+
+
+@pytest.mark.parametrize("ersatz", [{"schrift": fehlt("Weg.")}, {"stellen": fehlt("Weg.")}, {"schrift": lambda _: []}],
+                         ids=["schrift", "stellen", "ohne ergebnis"])
+def test_ohne_motiv_faellt_eine_ausgefallene_pruefung_auf(tmp_path: Path, ersatz: dict) -> None:
+    with pytest.raises(PruefungFehlt):
+        bild_maengel(ablegen(tmp_path / "a.jpg"), None, [], augen(**ersatz))
 
 
 def test_fast_gleiches_bild_faellt_durch(tmp_path: Path) -> None:

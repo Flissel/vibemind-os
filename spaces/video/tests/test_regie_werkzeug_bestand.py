@@ -274,6 +274,60 @@ def test_verknuepfung_statt_datei(tmp_path: Path, name: str) -> None:
     assert _satz(ordner) == f"{wer}: die Datei ist eine Verknüpfung, gelesen wird nur eine echte."
 
 
+# --- feste Vorlage ---------------------------------------------------------------------------
+
+
+def _vorlage(tmp_path: Path, name: str = "vorlage.jpg", breite: int = 1920, hoehe: int = 1080) -> Path:
+    datei = tmp_path / name
+    malen(datei, breite, hoehe)
+    return datei
+
+
+def _vorlagensatz(datei: Path) -> str:
+    """Der Satz, mit dem ``vorlage_lesen`` ablehnt; nie mit dem Ort oder dem Namen der Datei."""
+    with pytest.raises(LaufFehler) as fehler:
+        bestand.vorlage_lesen(str(datei))
+    satz = str(fehler.value)
+    assert datei.name not in satz and str(datei.parent) not in satz and datei.parent.as_posix() not in satz
+    return satz
+
+
+@pytest.mark.parametrize("name", ["vorlage.jpg", "vorlage.png"])
+def test_vorlage_mit_pfad_und_pruefsumme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    datei = _vorlage(tmp_path, name)
+    monkeypatch.chdir(tmp_path)
+    for angabe in (str(datei), name):
+        bild = bestand.vorlage_lesen(angabe)
+        assert (bild.name, bild.quelle) == ("vorlage", str(datei))
+        assert bild.pruefsumme == hashlib.sha256(datei.read_bytes()).hexdigest()
+        assert bestand.roh(dataclasses.asdict(bild)) == datei.read_bytes()
+
+
+def test_vorlage_hat_dieselbe_form_wie_ein_bild_des_bestands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    text = tmp_path / "text.jpg"
+    text.write_text("Das ist nur ein Text.", encoding="utf-8")
+    assert _vorlagensatz(text) == "Vorlage: nicht als JPEG oder PNG lesbar."
+    assert _vorlagensatz(_vorlage(tmp_path, breite=1080, hoehe=1920)) == (
+        "Vorlage: kein Querformat nahe 16:9; schmaler als 1280 Punkte.")
+    assert _vorlagensatz(_vorlage(tmp_path, breite=800, hoehe=450)) == "Vorlage: schmaler als 1280 Punkte."
+    assert _vorlagensatz(tmp_path / "fehlt.jpg") == "Vorlage: die Datei fehlt im Ordner."
+    assert _vorlagensatz(tmp_path / "weg" / "fehlt.jpg") == "Vorlage: die Datei fehlt im Ordner."
+    (tmp_path / "ordner.jpg").mkdir()
+    assert _vorlagensatz(tmp_path / "ordner.jpg") == "Vorlage: unter diesem Namen liegt keine Datei."
+    datei = _vorlage(tmp_path)
+    monkeypatch.setattr(bestand, "DATEI_MAX", datei.stat().st_size - 1)
+    assert _vorlagensatz(datei).startswith("Vorlage: die Datei ist größer als")
+
+
+def test_vorlage_ist_keine_verknuepfung(tmp_path: Path) -> None:
+    link = tmp_path / "link.jpg"
+    try:
+        link.symlink_to(_vorlage(tmp_path))
+    except OSError:
+        pytest.skip("Das System lässt hier keine Verknüpfung anlegen.")
+    assert _vorlagensatz(link) == "Vorlage: die Datei ist eine Verknüpfung, gelesen wird nur eine echte."
+
+
 # --- noch einmal lesen -----------------------------------------------------------------------
 
 

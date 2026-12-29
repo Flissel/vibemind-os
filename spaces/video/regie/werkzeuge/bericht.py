@@ -12,11 +12,14 @@ from typing import Any
 
 from spaces.marketing.claw import video_slides
 
+# privat in messen.py; dieselbe Saeuberung fuer fremden Text wie im Befund und im Werkbuch
+from spaces.video.regie.katalog.messen import _sauber
+
 from . import medien
-from .bauen import ENGINE_NAMEN, _ton_lesen, gebauter_plan, gezeigt
+from .bauen import ENGINE_NAMEN, PAARE_DATEI, _ton_lesen, gebauter_plan, gezeigt
 from .befund import NICHT_GEPRUEFT, OHNE_SKILL
 from .lauf import (AUSSAGEN, BAUEN, GLIEDERUNG, KONZEPT, PROTOKOLL_DATEI, PRUEFUNG, SZENEN, VERTONT_VON, ZUSAMMENFUEGEN,
-                   Lauf, LaufFehler)
+                   Lauf, LaufFehler, kann_bestellen)
 from .mischung import motiv_schluessel
 from .vorgaben import material, vorgaben
 
@@ -179,11 +182,108 @@ def _mischung_text(mischung: dict[str, Any], vertont: bool) -> list[str]:
 
 
 def _bildfilm(lauf: Lauf, stand: dict[str, Any]) -> dict[str, Any]:
-    """Machart und Zahl der verschiedenen Bilder, die der Film zeigt; leer im Folienfilm."""
+    """Machart und Zahl der verschiedenen Bilder, die der Film zeigt; leer im Folienfilm. ``bestellt`` gibt es nur, wenn
+    der Film etwas bestellt hat, bestellen wollte oder ein Bildpaar hat."""
     if lauf.daten.machart != "bild":
         return {}
-    return {"machart": "bild",
-            "bilder_bestand": len({szene["text"]["bildplan"]["motiv"]["bestand"] for szene in stand["szenen"]})}
+    plaene = {szene["nr"]: szene["text"]["bildplan"] for szene in stand["szenen"]}
+    trocken = bool(stand.get("trocken"))
+    daten = {"machart": "bild", "bilder_bestand": len({plan["motiv"]["bestand"] for plan in plaene.values()
+                                                       if "bestand" in plan["motiv"]})}
+    credits = medien.ausgegeben(lauf) if kann_bestellen(lauf.daten) and not trocken else 0
+    paare = [nr for nr, plan in plaene.items() if plan["bewegung"] == "bildpaar"]
+    if not credits and not paare and not any("text" in plan["motiv"] for plan in plaene.values()):
+        return daten
+    bilder = medien.gebaute_bilder(lauf)
+    zahl, bezahlt = len(_dateien(bilder, "bestellt")), _bezahlte(lauf, bilder)
+    return daten | {"bestellt": {
+        "bilder": 0 if trocken else zahl, "muster": zahl if trocken else 0, "credits": credits,
+        "credits_film": medien.film_ausgegeben(lauf) if kann_bestellen(lauf.daten) and not trocken else 0,
+        "credits_im_film": sum(e["preis"] for e in bezahlt.pop("im_film")),
+        **{wo: _bezahlt_satz(eintraege) for wo, eintraege in bezahlt.items()},
+        "ersatz": [{"nr": nr, "grund": bild.grund} for nr, bild in bilder.items() if bild.art == "ersatz"],
+        "bildpaare": _bildpaare(lauf, paare)}}
+
+
+def _dateien(bilder: dict[int, medien.Szenenbild], art: str) -> set[str | None]:
+    return {bild.datei for bild in bilder.values() if bild.art == art}
+
+
+def _bezahlte(lauf: Lauf, bilder: dict[int, medien.Szenenbild]) -> dict[str, list[dict[str, Any]]]:
+    """Alle bezahlten Bestellungen, jede einmal, nach dem, was aus ihr wurde. ``offen`` ist, von der niemand weiss, ob
+    sie ankam oder ankommt; ein Bild, das bestanden hatte, ist es auch dann nicht, wenn es gerade neu geladen wird."""
+    im_film, als_ersatz = _dateien(bilder, "bestellt"), _dateien(bilder, "ersatz")
+    vorlage = medien.vorlage(lauf) or {}
+    teile: dict[str, list[dict[str, Any]]] = {"im_film": [], "nur_ersatz": [], "nicht_im_video": [], "offen": []}
+    for e in medien.bestellungen(lauf):
+        if e["weg"] != "bezahlt":
+            continue
+        bestanden = e["zustand"] == medien.BESTANDEN or bool(e.get("war_bestanden"))
+        # die Vorlage kann auch als Kopie unter eigenem Namen im Film sein
+        dateien = {e["datei"], medien.VORLAGE_DATEI if bestanden and e["motiv"] == vorlage.get("motiv") else e["datei"]}
+        wo = ("im_film" if dateien & im_film else "nur_ersatz" if dateien & als_ersatz
+              else "offen" if e["zustand"] == medien.BESTELLT and not bestanden else "nicht_im_video")
+        teile[wo].append(e)
+    return teile
+
+
+def _bildpaare(lauf: Lauf, nummern: list[int]) -> list[dict[str, Any]]:
+    """Je Bildpaar, ob es gerechnet wurde, und sonst der Grund; ``gerechnet`` ist ``None``, wenn die Datei des Baus es
+    nicht sagt. Sie kann fehlen, unlesbar sein oder Szenen nennen, die kein Bildpaar mehr sind."""
+    try:
+        alle = lauf.lesen_json(PAARE_DATEI) or {}
+    except LaufFehler:
+        alle = {}
+    paare = []
+    for nr in nummern:
+        eintrag = alle.get(str(nr))
+        gerechnet = eintrag.get("gerechnet") if isinstance(eintrag, dict) else None
+        paare.append({"nr": nr, "gerechnet": gerechnet if isinstance(gerechnet, bool) else None,
+                      "grund": _sauber(eintrag.get("rueckfall")) if gerechnet is False else ""})
+    return paare
+
+
+def _bestellt_satz(bestellt: dict[str, Any], vertont: bool) -> str:
+    """Die Credits der Bilder, die der Film zeigt, und die aller Fassungen, wenn sie mehr ausgaben als dieser Lauf. Was
+    er sonst bezahlt hat, steht in eigenen Zeilen. Eine Vertonung bringt das Bestellbuch des stummen Laufs mit; ihr Satz
+    sagt darum nie, sie haette bestellt."""
+    if bestellt["muster"]:
+        return f"{_anzahl(bestellt['muster'], 'Musterbild', 'Musterbilder')}, nichts bestellt"
+    zahl, lauf, film = bestellt["bilder"], bestellt["credits"], bestellt["credits_film"]
+    if not zahl and not lauf:
+        satz = "nichts bestellt"
+    elif not zahl:
+        satz = "bestellte nur als Ersatz" if bestellt["nur_ersatz"] else "kein bestelltes im Film"
+    else:
+        im_film = _zahl(bestellt["credits_im_film"])
+        satz = (f"{zahl} für den Film bestellt, {im_film} Credits" + (" mit denen des stummen Laufs" if lauf else "")
+                if vertont else f"{zahl} bestellt für {im_film} Credits")
+    if film is None:
+        return f"{satz}; was die anderen Fassungen ausgaben, ist offen"
+    return satz if film == lauf else f"{satz}, {_zahl(film)} Credits mit allen Fassungen dieses Films"
+
+
+def _anzahl(zahl: int, eins: str, viele: str) -> str:
+    return f"{zahl} {eins if zahl == 1 else viele}"
+
+
+def _bildfilm_text(daten: dict[str, Any]) -> list[str]:
+    anfang = f"Machart: Bildfilm. {_anzahl(daten['bilder_bestand'], 'Bild', 'Bilder')} aus dem Bestand"
+    if "bestellt" not in daten:
+        return [f"- {anfang}, nichts bestellt."]
+    bestellt = daten["bestellt"]
+    gerechnet = sum(paar["gerechnet"] is True for paar in bestellt["bildpaare"])
+    saetze = [f"{anfang}, {_bestellt_satz(bestellt, daten['vertont_von'] is not None)}."
+              + (f" {_anzahl(gerechnet, 'Bildpaar', 'Bildpaare')} gerechnet." if gerechnet else "")]
+    saetze += [f"{anfang}: {bestellt[feld]}." for anfang, feld in (
+        ("Bezahlt und nur als Ersatzbild im Video", "nur_ersatz"), ("Bezahlt, aber nicht im Video", "nicht_im_video"),
+        ("Bestellt, Ausgang offen", "offen")) if bestellt[feld]]
+    for paar in bestellt["bildpaare"]:
+        if paar["gerechnet"] is False:
+            saetze.append(f"Szene {paar['nr']}: Bildpaar nicht gerechnet. {paar['grund']}")
+        elif paar["gerechnet"] is None:
+            saetze.append(f"Szene {paar['nr']}: Ob das Bildpaar gerechnet wurde, ist nicht vermerkt.")
+    return _punkte(saetze + [f"Szene {ersatz['nr']}: Ersatzbild. {ersatz['grund']}" for ersatz in bestellt["ersatz"]])
 
 
 # --- Bericht -------------------------------------------------------------------------------------------------------
@@ -228,7 +328,7 @@ def _text(daten: dict[str, Any]) -> str:
              f"- Probe: {'ja, nicht zum Veröffentlichen' if video['probe'] else 'nein'}",
              f"- Lauf: {daten['lauf']}, Marke {daten['marke']}"]
     if "machart" in daten:
-        kopf.append(f"- Machart: Bildfilm. {daten['bilder_bestand']} Bilder aus dem Bestand, nichts bestellt.")
+        kopf += _bildfilm_text(daten)
     if "aufdruck" in video:
         kopf.append(f"- Aufdruck: „{video['aufdruck']}“, am Ende {_zahl(video['karte_s'])} Sekunden Quellenkarte")
     if daten["vertont_von"] is not None:

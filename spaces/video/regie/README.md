@@ -38,8 +38,8 @@ python -m spaces.video.regie.skills.quellen_befehl pruefen --mandant <marke> --d
 python -m spaces.video.regie.skills.quellen_befehl zuruecknehmen --mandant <marke> --datei Fachquellen/<datei>.md
 python -m spaces.video.regie.skills.quellen_befehl liste --mandant <marke>
 python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Thema>" --zielgruppe "<Zielgruppe>" --minuten 4 --fachquelle Fachquellen/<datei>.md
-# Ein Film aus eigenen Bildern statt Folien: alles dazu in BILDFILM.md
-python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Thema>" --zielgruppe "<Zielgruppe>" --minuten 3 --machart bild --bestand <ordner> --steuerung <feld>=<wert>
+# Ein Film aus Bildern statt Folien, siehe BILDFILM.md; freiwillig: --credits (bestellt Bilder, kostet Geld), --vorlage
+python -m spaces.video.regie.werkzeuge.ablauf neu --mandant <marke> --thema "<Thema>" --zielgruppe "<Zielgruppe>" --minuten 3 --machart bild --bestand <ordner> --credits 20 --vorlage <datei> --steuerung <feld>=<wert>
 # Einen fertigen stummen Lauf vertonen: neuer Lauf, dieselben Texte, kein Modell
 python -m spaces.video.regie.werkzeuge.ablauf vertonen <kennung> --schild 6 "Zwei Agenten"
 python -m spaces.video.regie.werkzeuge.ablauf starten <kennung> --nur-bauen --mit-kosten
@@ -104,8 +104,8 @@ füllt die Fläche ab seinem Satz bis zum nächsten Schritt, Schlagwort und Unte
 still und trägt darum wie ein Clip höchstens 18 Wörter. `--nur-folien` bei `neu` lässt alle Einschübe weg.
 
 - **Woher:** bezahlt über den Bilddienst, soweit die Obergrenze reicht, sonst über die Bilderzeugung am PC, wenn sie
-  läuft (das Programm startet sie nicht), sonst Folie. Clips gibt es nur bezahlt, höchstens 2 je Video. Kommt ein Clip
-  nicht oder lässt er sich nicht einbauen, steht dort sein Startbild. Ein Bild hat 2 Versuche.
+  läuft (das Programm startet sie nicht), sonst Folie. Clips gibt es nur bezahlt, höchstens 2 je Video; statt eines
+  fehlenden steht dort sein Startbild. Ein Bild hat 2 Versuche; scheitert ein Auftrag, wird nicht neu bestellt.
 - **Halt beim Start:** Läuft die Bilderzeugung am PC nicht und kann nichts bezahlt werden, oder fehlt der Bildprüfung
   etwas, halten `starten` und `fortsetzen` vor dem ersten Modellaufruf und nennen die Auswege. Sobald eine Szene gebaut
   war oder der Film schon Bilder hat, hält der Lauf dafür nicht mehr: Was dann ausfällt, bleibt Folie, und der Bericht

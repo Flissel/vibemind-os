@@ -17,7 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
@@ -34,6 +34,10 @@ from spaces.video.regie.skills.probe import WerkbankRenderer
 from .lauf import _bei_zugriff_wiederholen
 
 BREITE_MIN, MOTIV_MIN_WERT, STREUUNG_MIN, DOPPELT_ABSTAND, CLIP_MIN_S = 1280, 0.23, 12.0, 6, 4.5
+# Fuer dunkle Bildstile. Gemessen auf fast schwarzem Grund: ohne Fleck 0; ein Fleck, 150 Graustufen heller, hat mit
+# 0,4 % der Flaeche 9,6 und mit 2 % 21,3; ein blasser mit 2 %, nur 24 Graustufen heller, hat 3,4 und faellt durch.
+STREUUNG_MIN_DUNKEL = 4.0
+DUNKEL_MITTEL_MAX = 64.0        # Mittelwert der Graustufen; darueber gilt auch in dunklen Stilen STREUUNG_MIN
 SEITEN_SPIEL = 0.1              # so weit darf Breite durch Hoehe von 16:9 abweichen
 BEWEGUNG_MIN = 1.0              # mittlerer Unterschied zweier Clipbilder in Graustufen; Bildrauschen bleibt unter 0,7
 VOR_ENDE_S = 0.25               # am letzten Bild vorbei liefert ffmpeg keines
@@ -58,6 +62,8 @@ SATZ_FFMPEG_FEHLT = "Ohne ffmpeg und ffprobe lassen sich Clips nicht prüfen."
 SATZ_CLIP_UNLESBAR = "Der Clip ist nicht lesbar."
 SATZ_BILD_UNLESBAR = "Das Bild ist nicht lesbar."
 SATZ_BILD_WEG = "Ein abgelegtes Bild ließ sich nicht wieder lesen."
+SATZ_DOPPELT = "Das Bild sieht fast gleich aus wie ein anderes im Video."
+SATZ_WIE_DER_ERSTE = "Das Bild sieht fast gleich aus wie das erste zu diesem Motiv, und das fiel schon durch."
 
 ABHILFE = {
     SATZ_SCHRIFT_FEHLT: "Sie gehört zu Windows 10 und 11 und läuft über powershell.exe; beides muss da sein.",
@@ -224,10 +230,11 @@ def datei_ablegen(inhalt: bytes, ziel: Path) -> None:
     _bei_zugriff_wiederholen(lambda: os.replace(teil, ziel))
 
 
-def bild_zurichten(roh: bytes, ziel: Path, *, einfarbig_erlaubt: bool = False) -> str | None:
+def bild_zurichten(roh: bytes, ziel: Path, *, einfarbig_erlaubt: bool = False, dunkel: bool = False) -> str | None:
     """Prueft die Form und legt das Bild als JPEG in voller Groesse ab, mittig zugeschnitten; bei einem Mangel ein Satz
     und keine Datei. ``einfarbig_erlaubt`` ist fuer Bilder des Betreibers: Ein fast schwarzes hat er so gewollt, ein
-    erzeugtes ist misslungen."""
+    erzeugtes ist misslungen. ``dunkel`` ist fuer Bildstile auf Schwarz: Wenig Inhalt genuegt, gar keiner nicht. Das
+    gilt nur, wenn das Bild wirklich dunkel ist; ein helles braucht so viel Inhalt wie sonst."""
     try:
         with Image.open(io.BytesIO(roh)) as offen:
             bild = ImageOps.exif_transpose(offen).convert("RGB")
@@ -238,7 +245,9 @@ def bild_zurichten(roh: bytes, ziel: Path, *, einfarbig_erlaubt: bool = False) -
         return "Das Bild hat kein Querformat nahe 16:9."
     if breite < BREITE_MIN:
         return f"Das Bild ist schmaler als {BREITE_MIN} Punkte."
-    if not einfarbig_erlaubt and np.asarray(bild.convert("L")).std() < STREUUNG_MIN:
+    grau = np.asarray(bild.convert("L"))
+    streuung_min = STREUUNG_MIN_DUNKEL if dunkel and grau.mean() <= DUNKEL_MITTEL_MAX else STREUUNG_MIN
+    if not einfarbig_erlaubt and grau.std() < streuung_min:
         return "Das Bild ist fast einfarbig."
     strom = io.BytesIO()
     ImageOps.fit(bild, (BILD_BREITE, BILD_HOEHE), Image.Resampling.LANCZOS).save(strom, "JPEG", quality=92)
@@ -290,20 +299,22 @@ def _gleicht(abdruck: np.ndarray, anderes: Path) -> bool:
         return False                # ein kaputtes Vergleichsbild sagt nichts ueber dieses
 
 
-def bild_maengel(bild: Path, motiv: str, andere: list[Path], augen: Augen) -> list[str]:
+def bild_maengel(bild: Path, motiv: str | None, andere: Sequence[Path], augen: Augen,
+                 satz_doppelt: str = SATZ_DOPPELT) -> list[str]:
     """Jeder Mangel eines zugerichteten Bildes als Satz; leer heisst bestanden. ``andere``: die Bilder, denen es nicht
-    gleichen darf."""
+    gleichen darf, ``satz_doppelt`` nennt sie. Ohne ``motiv`` entfaellt nur der Vergleich mit dem Motivtext: Beim
+    Bezugsbild beschreibt der Text die Aenderung und nicht das Bild."""
     maengel = []
     if _schrift([bild], augen):
         maengel.append("Im Bild steht Schrift.")
-    if not augen.motiv(bild, motiv) >= MOTIV_MIN_WERT:              # so faellt auch NaN durch
+    if motiv is not None and not augen.motiv(bild, motiv) >= MOTIV_MIN_WERT:        # so faellt auch NaN durch
         maengel.append("Das Bild zeigt das Motiv nicht.")
     try:
         abdruck = _abdruck(bild)
     except _UNLESBAR:
         raise PruefungFehlt(SATZ_BILD_WEG) from None
     if any(_gleicht(abdruck, anderes) for anderes in andere):
-        maengel.append("Das Bild sieht fast gleich aus wie ein anderes im Video.")
+        maengel.append(satz_doppelt)
     return maengel
 
 

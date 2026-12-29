@@ -6,15 +6,17 @@ Trockenlauf-Ersatz aus ``Rollen``.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
+from PIL import Image, ImageDraw
 
 from spaces.marketing.claw.video_kontext import Dokument, Kontext
 from spaces.marketing.workers import video_rendern
 from spaces.video.regie.skills.ablage import werkbuch_ordner
-from spaces.video.regie.werkzeuge import ablauf, bericht, medien, sichtpruefung
+from spaces.video.regie.werkzeuge import ablauf, bauen, bericht, medien, sichtpruefung
 from spaces.video.regie.werkzeuge.ablauf import fahren, main
 from spaces.video.regie.werkzeuge.befund import befund_abgeben
 from spaces.video.regie.werkzeuge.lauf import FERTIG, Lauf
@@ -24,7 +26,8 @@ from spaces.video.regie.werkzeuge.vorgaben import QUELLEN_GEAENDERT, Bausteine, 
 from spaces.video.tests.regie_werkzeug_hilfe import (MARKE, QUELLE_2, QUELLTEXTE, BauteileAttrappe, Rollen,
                                                      befund_text, belege_aus_liste, bestand_ordner, fachlauf,
                                                      konzept_text, lauf_anlegen, liste_text, mit_mischung,
-                                                     quelle_eintragen, quelle_schreiben, szene_text, umgebung_leeren)
+                                                     quelle_eintragen, quelle_schreiben, szene_bild, szene_text,
+                                                     umgebung_leeren)
 
 
 @pytest.fixture(autouse=True)
@@ -471,6 +474,56 @@ def stummer_bildfilm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: Bau
     assert fahren(lauf, Rollen([{2: "Bitte klarer."}]), bausteine(), teile.bauteile()) == FERTIG, lauf.stand()["halt"]
     teile.aufrufe.clear()
     return lauf
+
+
+def test_vertonung_rechnet_das_bildpaar_mit_ihren_zeiten_neu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                             teile: BauteileAttrappe) -> None:
+    ordner = bestand_ordner(tmp_path)
+    with Image.open(ordner / "werkbank-nah.jpg") as offen:
+        bild = offen.convert("RGB")
+    ImageDraw.Draw(bild).ellipse((860, 760, 940, 840), fill=(250, 250, 240))
+    bild.save(ordner / "regal.jpg", quality=95)
+    lauf = fachlauf(tmp_path, monkeypatch, machart="bild", bestand=str(ordner))
+    paar = {"form": "erscheinen", "ab_satz": 1, "stellen": 1, "folge": "links"}
+    echt = Rollen._szene
+    monkeypatch.setattr(Rollen, "_szene", lambda selbst, lauf, nr: (
+        szene_bild(3, bezug=2, paar=paar) if nr == 3 else echt(selbst, lauf, nr)))
+    assert fahren(lauf, Rollen(), bausteine(), teile.bauteile()) == FERTIG, lauf.stand()["halt"]
+    (stumm,) = teile.von("paarclip")
+    assert lauf.lesen_json(bauen.PAARE_DATEI)["3"]["gerechnet"] is True
+
+    neu = vertont(teile, lauf)
+    assert not neu.pfad(bauen.PAARE_DATEI).exists()
+    bauteile, sprechen = teile.bauteile(), teile._sprechen
+
+    def langsam(*angaben: Any, **mehr: Any) -> Any:             # jeder Satz beginnt eine halbe Sekunde spaeter
+        ton = sprechen(*angaben, **mehr)
+        return replace(ton, saetze=[replace(satz, start_s=satz.start_s + 0.5) for satz in ton.saetze])
+
+    bauteile.sprechen = langsam
+    assert main(["starten", neu.kennung, "--nur-bauen", "--mit-kosten"], bausteine=bausteine(), bauteile=bauteile) == 0
+    _, vertonte = teile.von("paarclip")
+    assert vertonte[2].zeiten == pytest.approx([zeit + 0.5 for zeit in stumm[2].zeiten])
+    assert vertonte[0] == neu.pfad(stumm[0].relative_to(lauf.ordner).as_posix())
+    assert neu.lesen_json(bauen.PAARE_DATEI)["3"]["gerechnet"] is True
+
+
+def test_vertonung_vermerkt_selbst_womit_sie_baut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                  teile: BauteileAttrappe) -> None:
+    """Der Vermerk des stummen Laufs gehoert zu dessen Clip und kommt nicht mit."""
+    lauf = fachlauf(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)), credits=20)
+    echt = Rollen._szene
+    monkeypatch.setattr(Rollen, "_szene", lambda selbst, lauf, nr: (
+        szene_bild(3, motiv_text="a tidy workbench seen from the front") if nr == 3 else echt(selbst, lauf, nr)))
+    assert fahren(lauf, Rollen(), bausteine(), teile.bauteile(), mit_kosten=True) == FERTIG, lauf.stand()["halt"]
+    name = f"szenen/s3-r0/{medien.BILD_VERMERK}"
+    assert lauf.lesen_json(name)["art"] == "bestellt"
+    neu = vertont(teile, lauf)
+    assert neu.lesen_json(name) is None
+    assert befehl(teile, "starten", neu.kennung, "--nur-bauen", "--mit-kosten") == 0
+    assert neu.lesen_json(name) == lauf.lesen_json(name)
+    text = (neu.ordner / "bericht.md").read_text(encoding="utf-8")
+    assert "1 für den Film bestellt, 2 Credits mit denen des stummen Laufs.\n" in text
 
 
 def test_vertonter_bildfilm_nimmt_bilder_und_bildplan_mit(stummer_bildfilm: Lauf, teile: BauteileAttrappe,

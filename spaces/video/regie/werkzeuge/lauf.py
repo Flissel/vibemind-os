@@ -3,9 +3,9 @@
 Der Ort kommt nur aus der Umgebungsvariable ``VIDEO_REGIE_ARBEIT``; es gibt keinen Vorgabepfad. Jeder Lauf ist genau
 ein Ordner direkt darunter, sein Name ist die Kennung (``JJJJMMTT-HHMM-<4 hex>``). Darin:
 
-- ``lauf.json``: der Auftrag, genau die Felder von ``Auftragsdaten``. Schreibt der Betreiber (``Lauf.anlegen``), danach
-  aendert ihn kein Programm. Die Marke, ``auch_entwurf``, ``stimme``, ``bildweg``, ``mischung``, ``credits``,
-  ``fachquellen``, ``machart``, ``bestand`` und ``steuerung`` stehen nur hier.
+- ``lauf.json``: der Auftrag, genau die Felder von ``Auftragsdaten``, ``vorlage`` nur, wenn es eine gibt. Schreibt der
+  Betreiber (``Lauf.anlegen``), danach aendert ihn kein Programm. Die Marke, ``auch_entwurf``, ``stimme``, ``bildweg``,
+  ``mischung``, ``credits``, ``fachquellen``, ``machart``, ``bestand``, ``steuerung`` und ``vorlage`` stehen nur hier.
 - ``stand.json``: wie weit der Lauf ist (Felder siehe unten). Gelesen mit ``stand()``, geaendert nur mit
   ``aendern(fn)``.
 - ``protokoll.jsonl``: eine Zeile je Ereignis, nur angehaengt.
@@ -172,12 +172,13 @@ def _aufzaehlen(namen: tuple[str, ...]) -> str:
 @dataclass(frozen=True)
 class Auftragsdaten:
     """Was der Betreiber bestellt: entweder ein fertiges Konzept (``konzept_pfad``) oder Thema, Zielgruppe und
-    Minuten. ``mischung``: Szenen tragen Einschuebe; ``credits`` ist die Obergrenze fuer deren bezahlte Bilder und
-    Clips. ``fachquellen``: Namen der Dateien im Markenordner, aus denen allein das Video entsteht; nicht leer heisst
-    gekennzeichnet. ``machart``: ``folien`` oder ``bild``, ein Film aus Bildern mit Einblendungen. Nur der Bildfilm hat
-    ``bestand``, den Ordner mit seinen Bildern, und ``steuerung``, Paare aus Feld und Wert, mit denen der Betreiber die
-    Vorgaben der Marke fuer Ton und Aufbau uebersteuert. Ungueltige Angaben sind schon beim Erzeugen ein
-    ``LaufFehler``."""
+    Minuten. ``mischung``: Szenen tragen Einschuebe; ``credits`` ist die Obergrenze fuer bezahlte Bilder und Clips, in
+    den Einschueben oder im Bildfilm. ``fachquellen``: Namen der Dateien im Markenordner, aus denen allein das Video
+    entsteht; nicht leer heisst gekennzeichnet. ``machart``: ``folien`` oder ``bild``, ein Film aus Bildern mit
+    Einblendungen. Nur der Bildfilm hat ``bestand``, den Ordner mit seinen Bildern (mit ``credits`` freiwillig),
+    ``steuerung``, Paare aus Feld und Wert, mit denen der Betreiber die Vorgaben der Marke fuer Ton und Aufbau
+    uebersteuert, und mit ``credits`` auch ``vorlage``, den absoluten Pfad eines Bildes des Betreibers, dem die
+    bestellten folgen. Ungueltige Angaben sind schon beim Erzeugen ein ``LaufFehler``."""
 
     mandant: str
     thema: str = ""
@@ -199,6 +200,7 @@ class Auftragsdaten:
     machart: str = "folien"
     bestand: str | None = None
     steuerung: tuple[tuple[str, str], ...] = ()
+    vorlage: str | None = None
 
     def __post_init__(self) -> None:
         _fordern(_passt(MANDANT, self.mandant), "Die Marke des Laufs ist keine gültige Kennung.")
@@ -228,28 +230,33 @@ class Auftragsdaten:
         _fordern(isinstance(self.mischung, bool), "Der Schalter für die Mischung muss wahr oder falsch sein.")
         _fordern(type(self.credits) is int and 0 <= self.credits <= CREDITS_MAX,
                  f"Die Obergrenze der Credits ist eine ganze Zahl von 0 bis {CREDITS_MAX}.")
-        _fordern(self.mischung or self.credits == 0, "Credits gibt es nur mit Bildern und Clips, nicht nur mit Folien.")
+        _fordern(self.mischung or self.machart == "bild" or self.credits == 0,
+                 "Credits gibt es nur mit Bildern und Clips, nicht nur mit Folien.")
         self._fachquellen_pruefen()
 
     def _machart_pruefen(self) -> None:
-        """Ob es den Ordner des Bestands gibt und was darin liegt, sagt erst ``vorbereiten``."""
+        """Ob es Bestand und Vorlage gibt und ob sie taugen, sagt erst ``vorbereiten``. Ob ``credits`` eine erlaubte
+        Zahl ist, prueft danach ``__post_init__``; hier zaehlt nur, ob es 0 ist."""
         _fordern(self.machart in MACHARTEN, "Die Machart muss folien oder bild sein.")
         self._steuerung_pruefen()
         if self.machart == "folien":
             _fordern(self.bestand is None, "Einen Bestand gibt es nur im Bildfilm.")
             _fordern(not self.steuerung, "Eine Steuerung gibt es nur im Bildfilm.")
+            _fordern(self.vorlage is None, "Eine Vorlage gibt es nur im Bildfilm.")
             return
         _fordern(self.konzept_pfad is None,
                  "Ein Bildfilm entsteht aus Thema, Zielgruppe und Minuten, nicht aus einem fertigen Konzept.")
         _fordern(not self.mischung, "Ein Bildfilm hat keine Einschübe, die Mischung gibt es nur im Folienfilm.")
-        _fordern(self.credits == 0,
-                 "Ein Bildfilm bestellt nichts, seine Bilder kommen aus dem Bestand. Credits gibt es dafür nicht.")
         _fordern(self.bildweg != "mcp", "Im Bildfilm sieht der Prüfer keine Bilder, der Bildweg muss kein sein.")
         _fordern(self.foliensatz is None,
                  "Ein Bildfilm hat keine Folien, einen Foliensatz gibt es nur im Folienfilm.")
-        _fordern(self.bestand is not None, "Ein Bildfilm braucht einen Ordner mit seinen Bildern, den Bestand.")
-        _fordern(isinstance(self.bestand, str) and bool(self.bestand.strip()) and _einzeilig(self.bestand),
-                 "Die Angabe des Bestands ist nicht gültig.")
+        _fordern(self.bestand is not None or self.credits != 0,
+                 "Ein Bildfilm braucht --bestand oder --credits über 0.")
+        _fordern(self.vorlage is None or self.credits != 0,
+                 "Eine Vorlage gibt es nur mit --credits über 0, ohne bestellt der Bildfilm nichts.")
+        for wert, name in ((self.bestand, "des Bestands"), (self.vorlage, "der Vorlage")):
+            _fordern(wert is None or isinstance(wert, str) and bool(wert.strip()) and _einzeilig(wert),
+                     f"Die Angabe {name} ist nicht gültig.")
 
     def _steuerung_pruefen(self) -> None:
         _fordern(isinstance(self.steuerung, (list, tuple))
@@ -294,6 +301,11 @@ class Auftragsdaten:
         von, bis = MINUTEN_BILD if self.machart == "bild" else (MINUTEN_MIN, MINUTEN_MAX)
         _fordern(isinstance(self.minuten, int) and not isinstance(self.minuten, bool) and von <= self.minuten <= bis,
                  f"Ohne fertiges Konzept braucht der Lauf ganze Minuten von {von} bis {bis}.")
+
+
+def kann_bestellen(daten: Auftragsdaten) -> bool:
+    """Darf ein Lauf mit diesem Auftrag Bilder oder Clips bezahlen? Bezahlt wird trotzdem nur mit ``--mit-kosten``."""
+    return daten.credits > 0 and (daten.mischung or daten.machart == "bild")
 
 
 # --- Dateien -------------------------------------------------------------------------------------------------------
@@ -459,7 +471,10 @@ class Lauf:
             except OSError as ausnahme:
                 raise LaufFehler("Der Ordner des Laufs ließ sich nicht anlegen.") from ausnahme
         _json_schreiben(ordner / STAND_DATEI, _leerer_stand())
-        _json_schreiben(ordner / AUFTRAG_DATEI, asdict(daten))
+        auftrag = asdict(daten)
+        if daten.vorlage is None:           # so bleibt lauf.json ohne Vorlage, wie sie vor diesem Feld war
+            del auftrag["vorlage"]
+        _json_schreiben(ordner / AUFTRAG_DATEI, auftrag)
         return cls(ordner, ordner.name, daten)
 
     @classmethod

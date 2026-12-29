@@ -163,10 +163,19 @@ FOLIEN = {"machart": "folien", "bestand": None}
     *(({"machart": wert}, "Die Machart muss folien oder bild sein.") for wert in ("film", "", None, ["bild"])),
     (KONZEPT, "Ein Bildfilm entsteht aus Thema, Zielgruppe und Minuten, nicht aus einem fertigen Konzept."),
     ({"mischung": True}, "Ein Bildfilm hat keine Einschübe, die Mischung gibt es nur im Folienfilm."),
-    ({"credits": 5}, "Ein Bildfilm bestellt nichts, seine Bilder kommen aus dem Bestand. Credits gibt es dafür nicht."),
+    *(({"credits": wert}, "Die Obergrenze der Credits ist eine ganze Zahl von 0 bis 100.")
+      for wert in (-1, 101, True, 4.0, "4", None)),
     ({"bildweg": "mcp"}, "Im Bildfilm sieht der Prüfer keine Bilder, der Bildweg muss kein sein."),
     ({"foliensatz": "hell"}, "Ein Bildfilm hat keine Folien, einen Foliensatz gibt es nur im Folienfilm."),
-    ({"bestand": None}, "Ein Bildfilm braucht einen Ordner mit seinen Bildern, den Bestand."),
+    ({"bestand": None}, "Ein Bildfilm braucht --bestand oder --credits über 0."),
+    ({"bestand": "", "credits": 5}, "Die Angabe des Bestands ist nicht gültig."),
+    ({"vorlage": "C:/vorlage.jpg"}, "Eine Vorlage gibt es nur mit --credits über 0, ohne bestellt der Bildfilm "
+                                    "nichts."),
+    *(({"vorlage": wert, "credits": 5}, "Die Angabe der Vorlage ist nicht gültig.")
+      for wert in ("C:/vor\nlage.jpg", "", "  ", 5)),
+    (FOLIEN | {"vorlage": "C:/vorlage.jpg"}, "Eine Vorlage gibt es nur im Bildfilm."),
+    (FOLIEN | {"vorlage": "C:/vorlage.jpg", "mischung": True, "credits": 5}, "Eine Vorlage gibt es nur im Bildfilm."),
+    (FOLIEN | {"credits": 5}, "Credits gibt es nur mit Bildern und Clips, nicht nur mit Folien."),
     *(({"bestand": wert}, "Die Angabe des Bestands ist nicht gültig.") for wert in ("C:/be\nstand", "", "  ", 5)),
     (FOLIEN | {"bestand": "C:/bestand"}, "Einen Bestand gibt es nur im Bildfilm."),
     (FOLIEN | {"steuerung": (("ton", "locker"),)}, "Eine Steuerung gibt es nur im Bildfilm."),
@@ -191,6 +200,40 @@ def test_bildfilm_uebersteht_schreiben_und_lesen(tmp_path: Path, monkeypatch: py
     geladen = Lauf.laden(lauf.ordner)
     assert geladen.daten.steuerung == (("anrede", "du"), ("ton", "locker")) and geladen.daten == lauf.daten
     assert geladen.stand() == LEERER_STAND
+
+
+def test_bildfilm_mit_credits_braucht_keinen_bestand() -> None:
+    daten = Auftragsdaten(**BILD | {"bestand": None, "credits": 20})
+    assert modul.kann_bestellen(daten) and daten.mischung is False
+
+
+@pytest.mark.parametrize(("felder", "kann"), [
+    ({}, False), ({"credits": 1}, True), (FOLIEN, False), (FOLIEN | {"mischung": True}, False),
+    (FOLIEN | {"mischung": True, "credits": 1}, True)])
+def test_bestellen_kann_nur_ein_lauf_mit_credits(felder: dict, kann: bool) -> None:
+    assert modul.kann_bestellen(Auftragsdaten(**BILD | felder)) is kann
+
+
+# die Schluessel einer lauf.json von cc87b071, in ihrer Reihenfolge
+FELDER_STUFE_2 = ["mandant", "thema", "beschreibung", "zielgruppe", "minuten", "konzept_pfad", "skill", "art",
+                  "foliensatz", "firma", "auch_entwurf", "stimme", "bildweg", "halt_nach_konzept", "mischung",
+                  "credits", "fachquellen", "machart", "bestand", "steuerung"]
+
+
+@pytest.mark.parametrize("felder", [{}, {"mischung": True, "credits": 5}, {"machart": "bild", "bestand": "C:/bestand"}])
+def test_lauf_json_ohne_vorlage_hat_das_feld_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   felder: dict) -> None:
+    """So sieht auch ein Lauf aus Stufe 2 aus, und so laedt er."""
+    lauf = lauf_anlegen(tmp_path, monkeypatch, **felder)
+    assert list(json.loads((lauf.ordner / "lauf.json").read_bytes())) == FELDER_STUFE_2
+    geladen = Lauf.laden(lauf.ordner)
+    assert geladen.daten == lauf.daten and geladen.daten.vorlage is None and geladen.stand() == LEERER_STAND
+
+
+def test_vorlage_uebersteht_schreiben_und_lesen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", credits=20, vorlage="C:/vorlage.jpg")
+    assert json.loads((lauf.ordner / "lauf.json").read_bytes())["vorlage"] == "C:/vorlage.jpg"
+    assert Lauf.laden(lauf.ordner).daten == lauf.daten
 
 
 def test_anlegen_weicht_vergebener_kennung_aus(lauf: Lauf, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -37,7 +37,8 @@ from spaces.video.tests.regie_werkzeug_hilfe import (AUFTRAG_ANGABEN as AUFTRAG,
                                                      BauteileAttrappe, Rollen, _nichts_vom_rechner, ablage, bausteine,
                                                      befehl, befund_text, bestand_ordner, bildlauf, bis_bauen,
                                                      bis_pruefung, einschub, fachlauf, im_prozess, konzept_text,
-                                                     lauf_anlegen, liste_text, los, malen, protokoll, teile)
+                                                     lauf_anlegen, lauf_vorbereiten, liste_text, los, malen, protokoll,
+                                                     szene_bild, teile)
 
 # Fixtures, pytest findet sie ueber den Namen
 __all__ = ["_nichts_vom_rechner", "ablage", "im_prozess", "teile"]
@@ -250,6 +251,7 @@ def test_folienfilm_ruft_die_schritte_des_bildfilms_nicht(lauf: Lauf, teile: Bau
 
     monkeypatch.setattr(ablauf, "ton_vorab", nie)
     monkeypatch.setattr(ablauf, "bestand_holen", nie)
+    monkeypatch.setattr(ablauf, "bilder_holen", nie)
     ton_merken(monkeypatch, teile)
     assert los(lauf, teile) == FERTIG
     arten = [aufruf[0] for aufruf in teile.aufrufe if aufruf[0] in ("ton", "rendern", "bildszene")]
@@ -262,6 +264,198 @@ def test_gesprochener_bildfilm_braucht_den_schalter(tmp_path: Path, monkeypatch:
     lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)), stimme="setup")
     assert starten_lassen(teile, tmp_path, lauf) == (1, 0)
     assert "--mit-kosten" in capsys.readouterr().out and teile.von("sprechen") == []
+
+
+SATZ_CREDITS = "Bilder und Clips dürfen in diesem Film mit allen seinen Vertonungen bis zu 20 Credits kosten"
+
+
+@pytest.mark.parametrize("bilder", [0, 3])
+def test_bildfilm_mit_credits_haelt_ohne_den_schalter_vor_allem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                teile: BauteileAttrappe, bilder: int,
+                                                                capsys: pytest.CaptureFixture[str]) -> None:
+    ordner = str(bestand_ordner(tmp_path)) if bilder else None
+    lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", bestand=ordner, credits=20)
+    vorher = lauf.stand()
+    for name in ("starten", "fortsetzen"):
+        assert starten_lassen(teile, tmp_path, lauf, name=name) == (1, 0)
+        assert capsys.readouterr().out.endswith(f"{SATZ_CREDITS}. Weiter geht es nur mit --mit-kosten.\n")
+    assert teile.aufrufe == [] and teile.quellen.aufrufe == []
+    assert lauf.stand() == vorher and lauf.lesen_json("vorgaben.json") is None
+
+    assert starten_lassen(teile, tmp_path, lauf, "--mit-kosten")[1] == 1
+    assert f"{SATZ_CREDITS}, ausgegeben sind 0.\n" in capsys.readouterr().out
+    assert len(vorgaben(lauf)["bestand"]) == bilder
+
+
+@pytest.mark.usefixtures("im_prozess")
+def test_bildfilm_mit_credits_laeuft_trocken_ohne_den_schalter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               teile: BauteileAttrappe,
+                                                               capsys: pytest.CaptureFixture[str]) -> None:
+    """Er sagt dasselbe wie einer ohne Credits und schreibt nur seine Muster, sein Bildpaar und je Muster, wo es zu
+    sehen ist, dazu; was nur zum Bestellen noetig ist, darf fehlen."""
+    monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(tmp_path))       # sonst nennt ihn nur der mit Credits
+    teile.quellen.vorlagen, teile.quellen.pruefung_fehlt = False, sichtpruefung.SATZ_MODELL_FEHLT
+    gesagt, dateien = [], []
+    for felder in ({}, {"credits": 20}):
+        lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", bestand=str(bestand_ordner(tmp_path)), **felder)
+        assert befehl(teile, "starten", lauf.kennung, "--trocken") == 0
+        trocken_fertig(lauf)
+        gesagt.append(capsys.readouterr().out.replace(lauf.kennung, "X").splitlines())
+        dateien.append({datei.relative_to(lauf.ordner).as_posix() for datei in lauf.ordner.rglob("*")})
+    ordner = tmp_path / "arbeit" / "X"
+    assert gesagt[0][0].startswith("In dieser Umgebung nicht gesetzt: ") and "FASTEMBED" not in gesagt[0][0]
+    assert gesagt[0][1] == "Trockenlauf: Es antwortet kein Modell, die Texte sind Muster."
+    assert gesagt[0][2].startswith("Dieser Lauf läuft ohne Video-Skill.")
+    assert gesagt[0][3:] == [f"Fertig: {ordner / 'video.mp4'}", f"Bericht: {ordner / 'bericht.md'}"]
+    assert gesagt[1] == gesagt[0] and teile.quellen.bezahltes() == []
+    ohne, mit = ({name for name in namen if not name.startswith("medien/")} for namen in dateien)
+    vermerkt = {name for name in mit if name.endswith(f"/{medien.BILD_VERMERK}")}
+    assert {name.split("-")[0] for name in vermerkt} == {f"szenen/s{nr}" for nr in (1, 3, 4)}
+    assert mit - ohne == {"bildpaare.json"} | vermerkt and ohne <= mit
+
+
+@pytest.mark.usefixtures("im_prozess")
+def test_trockenlauf_ohne_bestand_stuerzt_nicht_ab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                   teile: BauteileAttrappe,
+                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    """Zu jedem Motiv liegt ein Musterbild da, und jede Szene baut mit ihrem; das von Szene 4 ist das von Szene 3 mit
+    zwei Aenderungen und wird darum nicht eigens gezeichnet."""
+    lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", credits=20)
+    assert befehl(teile, "starten", lauf.kennung, "--trocken") == 0, capsys.readouterr().out
+    trocken_fertig(lauf)
+    stand = lauf.stand()
+    assert teile.quellen.bezahltes() == []
+    motive = [szene["text"]["bildplan"]["motiv"] for szene in stand["szenen"]]
+    assert len(motive) == 6 and all(set(motiv) == {"text"} for motiv in motive)
+    assert teile.quellen.aufrufe == ["muster_bild"] * 5 and medien.vorlage(lauf) is not None
+    assert {(e["weg"], e["preis"]) for e in medien.bestellungen(lauf)} == {("muster", 0)}
+    muster = {lauf.pfad(e["datei"]) for e in medien.bestellungen(lauf)}
+    ((a, b, *_),) = teile.von("paarclip")
+    assert len(muster) == 6 and {bild for bild, *_ in teile.von("bildszene")} == muster - {b} and a in muster
+
+
+@pytest.mark.parametrize(("mit_kosten", "trockenlauf"), [(True, False), (False, False), (True, True)])
+def test_bestellte_bilder_kommen_nach_dem_ton_und_vor_dem_bau(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                              teile: BauteileAttrappe, mit_kosten: bool,
+                                                              trockenlauf: bool) -> None:
+    lauf = bis_bauen(bildlauf(tmp_path, monkeypatch, credits=20), szenen=6)
+    reihe: list[Any] = []
+    for name in ("ton_vorab", "bestand_holen", "alle_bauen"):
+        echt = getattr(ablauf, name)
+        monkeypatch.setattr(ablauf, name, lambda *a, name=name, echt=echt: (reihe.append(name), echt(*a))[1])
+    monkeypatch.setattr(ablauf, "bilder_holen", lambda *_, mit_kosten: reihe.append(mit_kosten))
+    los(lauf, teile, mit_kosten=mit_kosten, trockenlauf=trockenlauf)
+    assert reihe[:4] == ["ton_vorab", "bestand_holen", mit_kosten and not trockenlauf, "alle_bauen"]
+
+
+@pytest.mark.parametrize("name", ["starten", "fortsetzen"])
+@pytest.mark.parametrize("fehlt", ["schalter", "antwort", "pruefung"])
+def test_wer_nicht_bestellen_koennte_faengt_nicht_an(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                     teile: BauteileAttrappe, capsys: pytest.CaptureFixture[str],
+                                                     name: str, fehlt: str) -> None:
+    """Kein Modellaufruf fuer Texte zu einem Film, dessen Bilder es nie geben kann."""
+    lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", credits=20)
+    satz = {"schalter": medien.SATZ_KEIN_SCHALTER, "antwort": medien.SATZ_KEINE_ANTWORT,
+            "pruefung": sichtpruefung.SATZ_MODELL_FEHLT}[fehlt]
+    teile.quellen.vorlagen = {"schalter": False, "antwort": None, "pruefung": True}[fehlt]
+    teile.quellen.pruefung_fehlt = satz if fehlt == "pruefung" else None
+    vorher = lauf.stand()
+    assert starten_lassen(teile, tmp_path, lauf, "--mit-kosten", name=name) == (1, 0)
+    ausgabe = capsys.readouterr().out
+    assert satz in ausgabe and ("FASTEMBED_CACHE_PATH auf" in ausgabe) is (fehlt == "pruefung")
+    assert lauf.stand() == vorher and lauf.lesen_json("vorgaben.json") is None and teile.quellen.bezahltes() == []
+
+
+def test_sind_texte_und_bilder_fertig_haelt_der_fehlende_schalter_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                        teile: BauteileAttrappe,
+                                                                        capsys: pytest.CaptureFixture[str]) -> None:
+    lauf = bis_bauen(bildlauf(tmp_path, monkeypatch, credits=20), szenen=6)
+    teile.quellen.vorlagen = False
+    plan = szene_bild(2, motiv_text="A tidy workbench seen from the front")["bildplan"]
+    alter = lauf.stand()["szenen"][1]["text"]
+    lauf.aendern(lambda stand: stand["szenen"][1].update(text=alter | {"bildplan": plan}))
+    assert starten_lassen(teile, tmp_path, lauf, "--mit-kosten", name="fortsetzen") == (1, 0)
+    assert medien.SATZ_KEIN_SCHALTER in capsys.readouterr().out         # ein Bild ist noch offen
+    lauf.aendern(lambda stand: stand["szenen"][1].update(text=alter))
+    starten_lassen(teile, tmp_path, lauf, "--mit-kosten", name="fortsetzen")
+    assert medien.SATZ_KEIN_SCHALTER not in capsys.readouterr().out
+    assert all(zeile["clip"] is not None for zeile in lauf.stand()["szenen"])
+
+
+def fassung_unlesbar(lauf: Lauf) -> str:
+    """Ein Lauf daneben, von dem niemand sagen kann, ob er zum Film gehoert; zurueck kommt der Sperrsatz dazu."""
+    fremd = lauf.ordner.parent / "20260101-0000-abcd"
+    (fremd / "medien").mkdir(parents=True)
+    (fremd / "medien" / "bestellbuch.json").write_text("{", encoding="utf-8")
+    return medien.SATZ_UNKLAR.format(kennung=fremd.name)
+
+
+@pytest.mark.parametrize("schalter", [(), ("--mit-kosten",)])
+@pytest.mark.parametrize("name", ["starten", "fortsetzen"])
+@pytest.mark.parametrize("stelle", ["vor den Texten", "vor dem Bau"])
+def test_unzaehlbare_fassungen_halten_den_bildfilm_vor_der_ersten_rolle(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, teile: BauteileAttrappe, capsys: pytest.CaptureFixture[str],
+        schalter: tuple[str, ...], name: str, stelle: str) -> None:
+    """Auch ohne den Schalter: Der Lauf wuerde sonst mit Ersatz fertig."""
+    if stelle == "vor den Texten":
+        lauf = lauf_anlegen(tmp_path, monkeypatch, machart="bild", credits=20)
+    else:
+        lauf = bis_bauen(bildlauf(tmp_path, monkeypatch, credits=20), szenen=6)
+        plan = szene_bild(2, motiv_text="A tidy workbench seen from the front")["bildplan"]
+        lauf.aendern(lambda stand: stand["szenen"][1]["text"].update(bildplan=plan))
+    satz, vorher = fassung_unlesbar(lauf), lauf.stand()
+    assert starten_lassen(teile, tmp_path, lauf, *schalter, name=name) == (1, 0)
+    assert satz in capsys.readouterr().out and lauf.stand() == vorher and teile.quellen.aufrufe == []
+
+
+def test_ohne_offene_bilder_haelt_die_sperre_den_bildfilm_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                               teile: BauteileAttrappe,
+                                                               capsys: pytest.CaptureFixture[str]) -> None:
+    lauf = bis_bauen(bildlauf(tmp_path, monkeypatch, credits=20), szenen=6)
+    satz = fassung_unlesbar(lauf)
+    starten_lassen(teile, tmp_path, lauf, name="fortsetzen")
+    assert satz in capsys.readouterr().out and all(zeile["clip"] is not None for zeile in lauf.stand()["szenen"])
+
+
+@pytest.mark.parametrize("wie", ["preis", "steht aus"])
+def test_fehlt_ein_bild_nur_vorerst_empfiehlt_der_halt_fortsetzen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                  teile: BauteileAttrappe,
+                                                                  capsys: pytest.CaptureFixture[str],
+                                                                  wie: str) -> None:
+    lauf = bis_bauen(bildlauf(tmp_path, monkeypatch, credits=20), szenen=6)
+    plaene = {nr: szene_bild(nr, motiv_text=text)["bildplan"] for nr, text in (
+        (2, "A tidy workbench seen from the front"), (4, "A steel shelf with folded cloths"))}
+    lauf.aendern(lambda stand: [stand["szenen"][nr - 1]["text"].update(bildplan=plan) for nr, plan in plaene.items()])
+    fertig = teile.quellen._stand
+    if wie == "preis":
+        monkeypatch.setattr(teile.quellen, "_preis", lambda art, vorlage=None: 2.0 if vorlage is None else None)
+    else:
+        monkeypatch.setattr(teile.quellen, "_stand", lambda nummer: fertig(nummer) if nummer == "bild-1" else {
+            "zustand": "laeuft", "url": None})
+    assert starten_lassen(teile, tmp_path, lauf, "--mit-kosten") == (1, 0)
+    ausgabe = capsys.readouterr().out
+    assert "Szene 4" in ausgabe and "Szene 2" not in ausgabe and medien.SATZ_AUSWEG not in ausgabe
+    weiter = next(zeile for zeile in ausgabe.splitlines() if "Weiter mit" in zeile)
+    assert "fortsetzen" in weiter and "--mit-kosten" in weiter
+    assert "neuer Lauf" in ausgabe and ("Anmeldung" in ausgabe) is (wie == "preis")
+    assert all(zeile["clip"] is None for zeile in lauf.stand()["szenen"])
+
+
+@pytest.mark.parametrize("wie", ["gescheitert", "rest"])
+def test_ein_endgueltiger_halt_empfiehlt_kein_fortsetzen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                         teile: BauteileAttrappe,
+                                                         capsys: pytest.CaptureFixture[str], wie: str) -> None:
+    lauf = bis_bauen(bildlauf(tmp_path, monkeypatch, credits=1 if wie == "rest" else 20), szenen=6)
+    ausweg = medien.SATZ_AUSWEG_CREDITS if wie == "rest" else medien.SATZ_AUSWEG
+    plan = szene_bild(2, motiv_text="A tidy workbench seen from the front")["bildplan"]
+    lauf.aendern(lambda stand: stand["szenen"][1]["text"].update(bildplan=plan))
+    monkeypatch.setattr(teile.quellen, "_stand", lambda _: {"zustand": "gescheitert", "url": None})
+    assert starten_lassen(teile, tmp_path, lauf, "--mit-kosten") == (1, 0)
+    ausgabe = capsys.readouterr().out
+    assert ausweg in ausgabe and "--vorlage <datei>" in ausgabe and "Weiter mit" not in ausgabe
+    assert starten_lassen(teile, tmp_path, lauf, "--mit-kosten") == (1, 0)      # er steht noch, und auch hier nicht
+    ausgabe = capsys.readouterr().out
+    assert ausweg in ausgabe and "Weiter mit" not in ausgabe
 
 
 # --- Mischung --------------------------------------------------------------------------------------------------------
@@ -358,6 +552,21 @@ def test_mit_credits_oder_nur_folien_beginnt_er_ohne_pc(tmp_path: Path, monkeypa
     assert starten_lassen(teile, tmp_path, lauf_anlegen(tmp_path, monkeypatch))[1] == 1
     muster = lauf_anlegen(tmp_path, monkeypatch, mischung=True)
     assert befehl(teile, "starten", muster.kennung, "--trocken") == 0
+
+
+def test_gescheiterte_bilder_halten_den_folienfilm_nicht(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                         teile: BauteileAttrappe,
+                                                         capsys: pytest.CaptureFixture[str]) -> None:
+    """Der Lauf hielt nach dem Beschaffen; bezahlt gibt es keines der Bilder mehr. Er baut trotzdem, dann mit Folien."""
+    lauf = bis_bauen(lauf_vorbereiten(lauf_anlegen(tmp_path, monkeypatch, mischung=True, credits=40)))
+    teile.quellen.lokal_an = False
+    monkeypatch.setattr(teile.quellen, "_stand", lambda _: {"zustand": "gescheitert", "url": None})
+    medien.beschaffen(lauf, teile.quellen.quellen(), mit_kosten=True)
+    bestellt = teile.quellen.bestellt
+    assert bestellt == 16 and {e["zustand"] for e in medien.bestellungen(lauf)} == {"gescheitert"}
+    starten_lassen(teile, tmp_path, lauf, "--mit-kosten", name="fortsetzen")
+    assert "Statt der fehlenden Bilder" not in capsys.readouterr().out and teile.quellen.bestellt == bestellt
+    assert all(zeile["clip"] is not None for zeile in lauf.stand()["szenen"])
 
 
 @pytest.mark.parametrize(("satz", "abhilfe"), [
@@ -466,7 +675,9 @@ def test_weiter_mit_nennt_den_schalter(tmp_path: Path, monkeypatch: pytest.Monke
         return [satz.replace(lauf.kennung, "X") for satz in ablauf._halt_saetze(lauf, lauf.stand()["halt"])[1:]]
 
     assert weiter(mischung=True, credits=40) == weiter(stimme="setup") == ["Weiter mit: fortsetzen X --mit-kosten"]
-    assert weiter(mischung=True) == weiter() == ["Weiter mit: fortsetzen X"]
+    assert weiter(machart="bild", credits=20) == ["Weiter mit: fortsetzen X --mit-kosten"]
+    assert weiter(mischung=True) == weiter() == weiter(machart="bild", bestand="C:/bestand") == [
+        "Weiter mit: fortsetzen X"]
     assert weiter({"trocken": True}, mischung=True, credits=40) == ["Weiter mit: fortsetzen X"]
     assert weiter({"vertont_von": "20260101-0000-abcd"}, stimme="setup") == [
         "Weiter mit: fortsetzen X --nur-bauen --mit-kosten"]
@@ -2123,12 +2334,16 @@ def test_neu_legt_einen_bildfilm_an(lauf: Lauf, teile: BauteileAttrappe, tmp_pat
     vorher = set(lauf.ordner.parent.iterdir())
     (tmp_path / "datei").write_text("", encoding="utf-8")
     da = ["--bestand", "bestand"]
-    for argumente, satz in (([*da, "--credits", "5"], "Ein Bildfilm bestellt nichts"),
+    for argumente, satz in (([*da, "--credits", "101"], "Die Obergrenze der Credits"),
+                            ([*da, "--vorlage", "datei"], "Eine Vorlage gibt es nur mit --credits über 0"),
+                            (["--credits", "5", "--vorlage", "fehlt"], "Die Datei der Vorlage gibt es nicht."),
+                            (["--credits", "5", "--vorlage", "bestand"], "Die Datei der Vorlage gibt es nicht."),
+                            (["--credits", "5", "--vorlage", ""], "Die Datei der Vorlage gibt es nicht."),
                             ([*da, "--foliensatz", "hell"], "einen Foliensatz gibt es nur im Folienfilm."),
                             (["--bestand", "fehlt"], "Den Ordner des Bestands gibt es nicht."),
                             (["--bestand", "datei"], "Den Ordner des Bestands gibt es nicht."),
                             (["--bestand", ""], "Den Ordner des Bestands gibt es nicht."),
-                            ([], "Ein Bildfilm braucht einen Ordner"),
+                            ([], "Ein Bildfilm braucht --bestand oder --credits über 0."),
                             ([*da, "--steuerung", "ton"], "--steuerung braucht die Form feld=wert."),
                             ([*da, "--steuerung", "ton=laut"], "Das Steuerungsfeld ton ")):
         assert neu(teile, *bild, *argumente) == 1, argumente
@@ -2136,8 +2351,27 @@ def test_neu_legt_einen_bildfilm_an(lauf: Lauf, teile: BauteileAttrappe, tmp_pat
         assert satz in ausgabe and str(tmp_path) not in ausgabe
     assert neu(teile, "--mandant", "firma-a", *AUFTRAG, *da) == 1
     assert "nur im Bildfilm" in capsys.readouterr().out
+    assert neu(teile, "--mandant", "firma-a", *AUFTRAG, "--credits", "5", "--vorlage", "datei") == 1
+    assert "Eine Vorlage gibt es nur im Bildfilm." in capsys.readouterr().out
     assert neu(teile, "--mandant", "firma-a", *AUFTRAG, "--machart", "film") == 2
     assert set(lauf.ordner.parent.iterdir()) == vorher
+
+
+def test_neu_legt_einen_bildfilm_mit_credits_an(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
+                                                monkeypatch: pytest.MonkeyPatch,
+                                                capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "vorlage.jpg").write_bytes(b"")
+    monkeypatch.chdir(tmp_path)
+    vorher = set(lauf.ordner.parent.iterdir())
+    assert neu(teile, "--mandant", "firma-a", *AUFTRAG, "--machart", "bild", "--credits", "20", "--vorlage",
+               "vorlage.jpg") == 0
+    (ordner,) = set(lauf.ordner.parent.iterdir()) - vorher
+    daten = Lauf.laden(ordner).daten
+    assert (daten.bestand, daten.credits, daten.mischung) == (None, 20, False)
+    assert daten.vorlage == str(tmp_path / "vorlage.jpg")
+    assert capsys.readouterr().out.splitlines()[-2:] == [
+        "Bilder und Clips: Obergrenze 20 Credits für dieses Video. Der Lauf geht dann nur mit --mit-kosten.",
+        f"Es läuft noch nichts. Weiter mit: starten {ordner.name} --mit-kosten"]
 
 
 def test_neu_lehnt_unpassendes_konzept_sofort_ab(lauf: Lauf, teile: BauteileAttrappe, tmp_path: Path,
@@ -2234,14 +2468,16 @@ def test_fehlende_variablen_werden_genannt(tmp_path: Path, monkeypatch: pytest.M
     assert "MARKETING_STIL_ABLAGE" not in namen and "geheim" not in satz
 
 
-@pytest.mark.parametrize("gemischt", [True, False])
-def test_messmodell_wird_nur_mit_mischung_genannt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                  gemischt: bool) -> None:
+@pytest.mark.parametrize(("felder", "genannt"), [
+    ({"mischung": True}, True), ({"mischung": False}, False), ({"machart": "bild", "credits": 20}, True),
+    ({"machart": "bild", "bestand": "C:/bestand"}, False)])
+def test_messmodell_wird_nur_genannt_wenn_bilder_beschafft_werden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                  felder: dict[str, Any], genannt: bool) -> None:
     saetze: list[str] = []
     monkeypatch.delenv("FASTEMBED_CACHE_PATH", raising=False)
-    lauf = lauf_anlegen(tmp_path, monkeypatch, mischung=gemischt)
+    lauf = lauf_anlegen(tmp_path, monkeypatch, **felder)
     ablauf._umgebung_nennen(lauf, saetze.append)
-    assert ("FASTEMBED_CACHE_PATH" in " ".join(saetze)) is gemischt
+    assert ("FASTEMBED_CACHE_PATH" in " ".join(saetze)) is genannt
     monkeypatch.setenv("FASTEMBED_CACHE_PATH", str(tmp_path))
     saetze.clear()
     ablauf._umgebung_nennen(lauf, saetze.append)
