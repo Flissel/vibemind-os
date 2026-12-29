@@ -75,9 +75,11 @@ def test_kandidaten_firmenbezug_sperrordner_und_fremde_firmen(baum):
     ("Mitschriften/Anmerkungen", False),
     ("_konflikte/Mitschriften/Kurse", False),
     ("mitschriften/Kurse", False),
+    ("Meetings/2026-01-02", False),
+    ("_konflikte/Meetings/2026-01-02", False),
     ("Notizen", True),
 ])
-def test_mitschriften_sind_in_jeder_tiefe_gesperrt(tmp_path, ordner, kandidat):
+def test_mitschriften_und_meetings_sind_in_jeder_tiefe_gesperrt(tmp_path, ordner, kandidat):
     w = tmp_path / "knowledge"
     firma = w / "companys" / "VibeMind"
     firma.mkdir(parents=True)

@@ -2,8 +2,8 @@
 
 Wurzel ist die ganze Wissensbasis (~/.rowboat/knowledge). Kandidaten sind die Texte im eigenen Firmenordner
 (ohne Marke-Verlauf/, Wissen-Verlauf/, Fachquellen/, Marke.md, Markenhandbuch.md) und ausserhalb nur .md-Dateien,
-die den Firmennamen als ganzes Wort nennen. Gesperrt: People/, Bewerbung/, Diary/, Voice Memos/, Mitschriften/ (in
-jeder Tiefe: Auswertungen von Terminen gehen nie ungefragt an ein Modell), die Ordner anderer Firmen, jede Datei,
+die den Firmennamen als ganzes Wort nennen. Gesperrt: People/, Bewerbung/, Diary/, Voice Memos/, Mitschriften/ und
+Meetings/ (in jeder Tiefe: was in Terminen gesprochen wurde, geht nie ungefragt an ein Modell), die Ordner anderer Firmen, jede Datei,
 die eine andere aktive Firma nennt, und Verknuepfungen (Link-Sperre wie markenwissen).
 Geschrieben wird nur nach einer Sicherung unter companys/<Firma>/Wissen-Verlauf/<Stempel>/<relativer Pfad>,
 nur wenn die Datei seit dem Lesen unveraendert ist, und immer atomar. Kein Modell, kein Netz."""
@@ -23,7 +23,7 @@ MAX_BYTES = 20 * 1024
 GESAMT_MAX = 300_000          # Zeichen aller Kandidaten im Prompt
 FIRMA_PUNKTE = 100
 TOLERANZ_S = 120
-SPERRORDNER = ("people", "bewerbung", "diary", "voice memos", "mitschriften")
+SPERRORDNER = ("people", "bewerbung", "diary", "voice memos", "mitschriften", "meetings")
 VERLAUF = "Wissen-Verlauf"
 HANDBUCH = "Markenhandbuch.md"
 NEU_MAX = 20 * 1024            # je Ersetzung (Bytes UTF-8)
