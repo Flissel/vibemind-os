@@ -207,29 +207,36 @@ def _ohne_anfuehrung(wert: str) -> str:
     return wert[1:-1] if len(wert) >= 2 and wert[0] == wert[-1] and wert[0] in "\"'" else wert
 
 
-def _eigener(pfad: Path) -> str | None:
+def _eigener(pfad: Path, *, wie_geschrieben: bool = False) -> str | None:
     """Schluessel einer eigenen Datei (leer, wenn er im Kopf fehlt), sonst None. Wirft OSError, wenn sie nicht
     lesbar ist. BOM, Leerzeilen davor und Anfuehrungszeichen um den Wert (Spuren anderer Programme) machen
-    eine Notiz nicht fremd; der Wert von `erzeugt_von` muss genau stimmen."""
+    eine Notiz nicht fremd; der Wert von `erzeugt_von` muss genau stimmen. Mit `wie_geschrieben` muss er auch
+    in der ersten Zeile des Kopfes stehen: Sonst koennte es eine Notiz des Menschen sein, die mit einer Trennlinie
+    beginnt und unseren Kopf nur zitiert."""
     daten = _anfang(pfad)
     if daten is None:
         return None
-    kopf = _kopf(daten.removeprefix(b"\xef\xbb\xbf").lstrip(b" \t\r\n"))
+    daten = daten.removeprefix(b"\xef\xbb\xbf").lstrip(b" \t\r\n")
+    kopf = _kopf(daten)
     if not kopf or _ohne_anfuehrung(kopf.get("erzeugt_von", "")) != ERZEUGT_VON:
         return None
+    if wie_geschrieben:
+        erste = daten.decode("utf-8", errors="replace").splitlines()[1]
+        if erste.partition(":")[0].rstrip() != "erzeugt_von":
+            return None
     return _ohne_anfuehrung(kopf.get("schluessel", ""))
 
 
-def _bestand(wissen: Path, z: dict[str, int], trocken: bool) -> tuple[dict[str, str], dict[str, str]]:
+def _bestand(wissen: Path, z: dict[str, int], trocken: bool) -> tuple[dict[str, str], dict[str, tuple[str, bool]]]:
     """Eigene Dateien (Pfad ab knowledge/ -> Schluessel): die unter `Mitschriften/` und `_konflikte/`, und die,
-    die jemand von dort in andere Ordner gezogen hat. Ohne jedes `Mitschriften/Anmerkungen/`. Raeumt dabei
-    Zwischendateien eines abgebrochenen Laufs weg."""
+    die jemand von dort in andere Ordner gezogen hat (dazu, ob ihr Kopf `wie_geschrieben` ist). Ohne
+    jedes `Mitschriften/Anmerkungen/`. Raeumt dabei Zwischendateien eines abgebrochenen Laufs weg."""
     def fehler(e: OSError) -> None:
         log.warning("Datei oder Ordner nicht zugaenglich (%s)", type(e).__name__)
         z["abweichung"] += 1
 
     drinnen: dict[str, str] = {}
-    draussen: dict[str, str] = {}
+    draussen: dict[str, tuple[str, bool]] = {}
     for ort, ordner, namen in os.walk(wissen, followlinks=False, onerror=fehler):
         basis = Path(ort)
         teile = basis.relative_to(wissen).parts
@@ -247,8 +254,13 @@ def _bestand(wissen: Path, z: dict[str, int], trocken: bool) -> tuple[dict[str, 
                         _loeschen(pfad)
                 elif (_NOTIZ if eigener_bereich else _NOTIZ_DRAUSSEN).search(name):
                     schluessel = _eigener(pfad)
-                    if schluessel is not None:
-                        (drinnen if eigener_bereich else draussen)[pfad.relative_to(wissen).as_posix()] = schluessel
+                    if schluessel is None:
+                        continue
+                    rel = pfad.relative_to(wissen).as_posix()
+                    if eigener_bereich:
+                        drinnen[rel] = schluessel
+                    else:
+                        draussen[rel] = schluessel, _eigener(pfad, wie_geschrieben=True) is not None
             except OSError as e:
                 fehler(e)
     return drinnen, draussen
@@ -308,12 +320,12 @@ def abgleich(zeilen: list[Mitschrift], wissen: Path, *, trocken: bool = False, u
     wuensche = _wunschpfade(zeilen, wissen)
     haupt = _hauptdateien(wuensche, dateien)
 
-    def entfernen(rel: str, schluessel: str) -> bool:
+    def entfernen(rel: str, schluessel: str, *, wie_geschrieben: bool = False) -> bool:
         if trocken:
             return True
         try:
             pfad = _pfad(wissen, rel)
-            if pfad is not None and _eigener(pfad) == schluessel:
+            if pfad is not None and _eigener(pfad, wie_geschrieben=wie_geschrieben) == schluessel:
                 _loeschen(pfad)
                 return True
             grund = "inzwischen geaendert"
@@ -345,16 +357,16 @@ def abgleich(zeilen: list[Mitschrift], wissen: Path, *, trocken: bool = False, u
         if entfernen(rel, schluessel):
             z["entfernt"] += 1
             del dateien[rel]
-    for rel, schluessel in sorted(draussen.items()):
+    for rel, (schluessel, wie_geschrieben) in sorted(draussen.items()):
         if schluessel in soll:
             continue
-        # Aus einem Ordner des PC spielte der Spiegel die Datei sofort zurueck. Ohne gueltige Kennung ist nicht
-        # sicher, dass es eine Mitschrift ist.
+        # Aus einem Ordner des PC spielte der Spiegel die Datei sofort zurueck. Ohne gueltige Kennung oder
+        # mit anderem Kopf, als der Lauf ihn schreibt, ist nicht sicher, dass es eine Mitschrift ist.
         gueltig = bool(UUID_MUSTER.fullmatch(schluessel))
-        if gueltig and besitzer(rel) == "vm":
-            z["entfernt"] += entfernen(rel, schluessel)
+        if gueltig and wie_geschrieben and besitzer(rel) == "vm":
+            z["entfernt"] += entfernen(rel, schluessel, wie_geschrieben=True)
         else:
-            log.warning("Mitschrift %s: Notiz ausserhalb des eigenen Ordners bitte von Hand loeschen (README)",
+            log.warning("Mitschrift %s: Notiz ausserhalb des eigenen Ordners bitte von Hand pruefen (README)",
                         schluessel[:8] if gueltig else "ohne Kennung")
             z["abweichung"] += 1
 

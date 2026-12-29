@@ -110,7 +110,9 @@ er zurück. Steht am Ziel eine andere Datei, bleibt sie, die Mitschrift fehlt do
 **Herausgezogene Notizen:** Verschiebt jemand eine Mitschrift aus `Mitschriften/` in einen anderen Ordner, lässt der
 Lauf sie dort in Ruhe und legt die Notiz am alten Ort neu an. Ist die Mitschrift nicht mehr freigegeben:
 
-- In Ordnern, die der Zentrale gehören, entfernt er auch diese Kopie.
+- In Ordnern, die der Zentrale gehören, entfernt er auch diese Kopie, samt allem, was jemand darin ergänzt hat.
+  Eigenes gehört deshalb in „Anmerkung schreiben“. Steht `erzeugt_von` nicht gleich in der ersten Zeile des Kopfes,
+  könnte es eine eigene Notiz mit einem Zitat sein: Dann meldet er sie nur (Exit 1).
 - In Ordnern, die dem PC gehören (etwa `Projects/`), meldet er sie nur (Exit 1). Löschen muss man sie am PC, sonst
   spielt der Wissens-Spiegel sie zurück.
 - In `Mitschriften/Anmerkungen/` bleibt sie unbemerkt liegen. Auf Löschwunsch dort von Hand nachsehen.
@@ -139,7 +141,9 @@ Er stoppt ganz, wenn auf einmal mehr als 20 Dateien oder mehr als ein Zehntel al
 dem Löschen vieler Mitschriften in Sales. Die Grenze schützt alle Notizen und bleibt. Handgriff:
 
 1. Prüfen, dass der Lauf auf der Zentrale fertig ist (`entfernt=…` im Protokoll).
-2. Am PC in `~/.rowboat/knowledge/Mitschriften/` alles löschen **außer `Anmerkungen/`**.
+2. Am PC im Explorer, nicht in Rowboat, in `~/.rowboat/knowledge/Mitschriften/` alles löschen **außer
+   `Anmerkungen/`**. Rowboat legt Gelöschtes nur in `~/.rowboat/.trash/` ab. Danach diesen Ordner und den
+   Papierkorb von Windows leeren; in beiden kann auch anderes liegen, vorher durchsehen.
 3. Der nächste Spiegellauf hat nichts mehr zu löschen und holt die noch freigegebenen Notizen von der Zentrale zurück.
 
 **Einrichten:** Reihenfolge einhalten.

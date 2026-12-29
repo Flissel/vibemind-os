@@ -660,6 +660,17 @@ def test_ausserhalb_ohne_gueltigen_schluessel_nur_melden(tmp_path):
     assert abgleich([], wissen) == _z(abweichung=1) and vorlage.is_file()
 
 
+@pytest.mark.parametrize("davor", ["Protokoll vom Montag\n\n", "Notiz: Kopf einer Mitschrift\n", " erzeugt_von: x\n", "\n"])
+def test_zitat_am_anfang_einer_fremden_notiz_wird_nur_gemeldet(tmp_path, davor):
+    wissen = _wissen(tmp_path)
+    text = _eigen(1).replace("---\n", f"---\n{davor}", 1)
+    notiz = _ablegen(wissen, "Notizen/Eigenes.md", text)
+    assert abgleich([], wissen, trocken=True) == _z(abweichung=1)
+    assert abgleich([], wissen) == _z(abweichung=1)
+    assert notiz.read_text(encoding="utf-8") == text
+    assert abgleich([_m()], wissen) == _z(geschrieben=1)  # noch freigegeben: zaehlt nirgends
+
+
 def test_ordner_mit_punkt_und_verknuepfungen_bleiben_ungelesen(tmp_path):
     wissen, draussen = _wissen(tmp_path), tmp_path / "draussen"
     versteckt = _ablegen(wissen, ".git/x.md", _eigen(1))
