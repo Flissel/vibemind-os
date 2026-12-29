@@ -100,7 +100,8 @@ Mitschriften aus `sales.rowboat_mitschriften` und schreibt sie als Notizen nach
 denselben Namen, bekommt die spätere ihre Kennung dazu: `… (1a2b3c4d).md`.
 
 **Schalter:** `ROWBOAT_MITSCHRIFTEN=an` in `~/sales-claw/.env`. Ohne ihn liest und ändert der Lauf nichts, auch
-nicht mit `--trocken`. Die Probe zählt sonst wie der echte Lauf und meldet auch eine fremde `.gitignore`.
+nicht mit `--trocken`. Ein Kommentar dahinter (`an # seit heute`) stört nicht. Die Probe zählt sonst wie der
+echte Lauf und meldet auch eine fremde `.gitignore`.
 
 **Was der Lauf anfasst:** nur Dateien mit `erzeugt_von: rowboat-mitschriften` im Kopf. Änderungen von Hand setzt
 er zurück. Steht am Ziel eine andere Datei, bleibt sie, die Mitschrift fehlt dort und der Lauf endet mit Exit 1.
@@ -123,13 +124,15 @@ Außerhalb von `Mitschriften/` hält Rowboats Versionsgeschichte die Notiz fest,
 
 1. Entfernen, ohne Obergrenze: Notizen, deren Mitschrift nicht mehr freigegeben ist, dazu eigene Doppel und die
    Kopien des Wissens-Spiegels (`… (Konflikt …).md` und unter `_konflikte/`), dazu herausgezogene Notizen.
-2. `Mitschriften/` in `knowledge/.gitignore` eintragen, in jeder Tiefe. Gelingt das nicht, schreibt der Lauf
-   nichts und endet mit Exit 1; entfernt hat er trotzdem.
+2. `Mitschriften/` in `knowledge/.gitignore` eintragen, in jeder Tiefe, und `Mitschriften/.gitignore` mit der
+   einen Zeile `*` anlegen. Gelingt eins davon nicht, schreibt der Lauf nichts und endet mit Exit 1; entfernt hat er
+   trotzdem. Die zweite Datei hält auch, wenn älterer Code die erste neu schreibt, und kommt mit dem Spiegel an den PC.
 3. Höchstens fünf Umzüge (neue Art, neuer Titel); der Rest folgt im nächsten Lauf.
 4. Schreiben, nur bei Änderung.
 
-**`.gitignore` ist fremd:** Der Lauf ändert nur einen eigenen Block. Gehört die Datei jemand anderem, diese zwei
-Zeilen ans Ende setzen; der nächste Lauf füllt den Block:
+**`.gitignore` ist fremd:** Enthält `Mitschriften/.gitignore` etwas anderes als `*`, diese Datei löschen; der nächste
+Lauf legt sie neu an. In `knowledge/.gitignore` ändert er nur einen eigenen Block. Gehört sie jemand anderem, diese
+zwei Zeilen ans Ende setzen; der nächste Lauf füllt den Block:
 
 ```
 # rowboat-geschaeftsdaten: Anfang
@@ -142,26 +145,36 @@ dem Löschen vieler Mitschriften in Sales. Die Grenze schützt alle Notizen und 
 
 1. Prüfen, dass der Lauf auf der Zentrale fertig ist (`entfernt=…` im Protokoll).
 2. Am PC im Explorer, nicht in Rowboat, in `~/.rowboat/knowledge/Mitschriften/` alles löschen **außer
-   `Anmerkungen/`**. Rowboat legt Gelöschtes nur in `~/.rowboat/.trash/` ab. Danach diesen Ordner und den
-   Papierkorb von Windows leeren; in beiden kann auch anderes liegen, vorher durchsehen.
+   `Anmerkungen/` und `.gitignore`**. Rowboat legt Gelöschtes nur in `~/.rowboat/.trash/` ab. Danach diesen Ordner
+   und den Papierkorb von Windows leeren; in beiden kann auch anderes liegen, vorher durchsehen.
 3. Der nächste Spiegellauf hat nichts mehr zu löschen und holt die noch freigegebenen Notizen von der Zentrale zurück.
 
-**Einrichten:** Reihenfolge einhalten.
+**Einrichten:** Die Reihenfolge für alle Teile steht allein im Runbook von sales-claw (`docs/03_RUNBOOK.md`, Abschnitt
+„Mitschriften in Rowboat“). Ihr folgen, nicht der Reihenfolge hier. **Vor der ersten Notiz** müssen Rowboat-Kern
+(Zentrale und PC), Marketing-Arbeiter und Wissensprüfung auf dem neuen Stand sein, sonst lesen deren Läufe die
+Mitschriften mit.
 
-1. In sales-claw `db/rowboat-mitschriften.sql` einspielen, danach hier `db/rowboat_leser.sql` (erneut) und
-   `db/verify_rowboat_leser.sql`.
-2. Die beiden Einheiten aus `deploy/` nach `/etc/systemd/system/` kopieren, `sudo systemctl daemon-reload`.
-3. Schalter setzen, trocken laufen lassen, dann `sudo systemctl enable --now rowboat-mitschriften.timer`.
+Die Befehle für diesen Teil:
 
-```sh
-sudo -u debian -H sh -c 'cd /home/debian && /usr/bin/python3 /home/debian/marketing-os/spaces/rowboat/geschaeftsdaten/mitschriften.py --trocken'
-journalctl -u rowboat-mitschriften -n 50 --no-pager
-```
+- **Leserecht:** `db/rowboat_leser.sql` erneut einspielen, danach `db/verify_rowboat_leser.sql`; der Befehl steht
+  jeweils oben in der Datei. Die Tabelle aus sales-claw muss es da schon geben.
+- **Trockener Lauf** (zählt nur, braucht den Schalter):
+  ```sh
+  sudo -u debian -H sh -c 'cd /home/debian && /usr/bin/python3 /home/debian/marketing-os/spaces/rowboat/geschaeftsdaten/mitschriften.py --trocken'
+  ```
+- **Zeitgeber:** `deploy/rowboat-mitschriften.service` und `.timer` nach `/etc/systemd/system/` kopieren, dann
+  `sudo systemctl daemon-reload && sudo systemctl enable --now rowboat-mitschriften.timer`.
+- **Protokoll:** `journalctl -u rowboat-mitschriften -n 50 --no-pager`
 
 Exit-Codes: 0 ok, ausgeschaltet oder Sperre nach 60 Sekunden noch belegt; 1 Abweichung oder Konfig-Fehler;
 2 DB-Fehler (auch: Tabelle fehlt oder eine Zeile ist unlesbar), nichts geändert.
 
 **Rückweg:** `sudo systemctl disable --now rowboat-mitschriften.timer`. Die Notizen bleiben stehen und werden dann
 auch nicht mehr entfernt, wenn eine Mitschrift gelöscht oder jemand gesperrt wird. Beim Abschalten auf Dauer deshalb
-die Notizen unter `Mitschriften/` von Hand löschen, ohne `Mitschriften/Anmerkungen/`, und zwar auf der Zentrale und
-am PC, sonst hält der Spiegel an.
+die Notizen unter `Mitschriften/` von Hand löschen, ohne `Mitschriften/Anmerkungen/` und `Mitschriften/.gitignore`, und
+zwar auf der Zentrale und am PC, sonst hält der Spiegel an.
+
+**Den Code zurücknehmen:** vorher den Zeitgeber abschalten (oben) und in `~/rowboat-data/knowledge/.gitignore` eine
+eigene Zeile `Mitschriften/` über den Block setzen. Der ältere stündliche Lauf schreibt den Block ohne sie neu. Notizen
+und Anmerkungen schützt dann schon `Mitschriften/.gitignore` (nie löschen, solange dort etwas liegt), die Zeile auch
+Kopien unter `_konflikte/`.

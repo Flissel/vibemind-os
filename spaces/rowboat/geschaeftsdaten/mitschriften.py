@@ -7,7 +7,7 @@ Quelle ist allein `sales.rowboat_mitschriften`; was dort fehlt, verschwindet auc
   anderen Ordner gezogen hat (dort wird nur entfernt, nie geaendert). Alles andere wird nie ueberschrieben,
   verschoben oder entfernt; vor jedem Schreiben und Entfernen wird der Kopf erneut gelesen.
   `Mitschriften/Anmerkungen/` gehoert dem Menschen und wird nicht einmal gelesen. Symlinks werden nie verfolgt.
-- Reihenfolge: entfernen (ohne Obergrenze, Datenschutz zuerst), `.gitignore` pflegen, umziehen (hoechstens
+- Reihenfolge: entfernen (ohne Obergrenze, Datenschutz zuerst), beide `.gitignore` pflegen, umziehen (hoechstens
   fuenf je Lauf, denn jeder Umzug ist fuer den Wissens-Spiegel eine Loeschung), schreiben. Ohne gepflegte
   `.gitignore` wird nur entfernt: Notizen duerfen nie in Rowboats Versionsgeschichte landen.
 - Von einer noch freigegebenen Mitschrift bleibt immer mindestens eine Kopie liegen.
@@ -284,11 +284,22 @@ def _hauptdateien(wuensche: dict[str, str], dateien: dict[str, str]) -> dict[str
 # --- Abgleich ---------------------------------------------------------------------------------------
 
 def _versionsgeschichte_zu(wissen: Path, trocken: bool) -> bool:
-    """True, wenn `.gitignore` die Mitschriften aus Rowboats Versionsgeschichte heraushaelt."""
+    """True, wenn beide `.gitignore` die Mitschriften aus Rowboats Versionsgeschichte heraushalten.
+
+    Die in `Mitschriften/` gilt auch dann noch, wenn ein aelterer Stand dieses Codes den Block in der anderen ohne
+    `Mitschriften/` neu schreibt. Eine mit anderem Inhalt wird nie angefasst."""
     try:
-        if gitignore_pflegen(wissen, trocken=trocken) != "fremd":
+        if gitignore_pflegen(wissen, trocken=trocken) == "fremd":
+            log.warning(".gitignore im Wissensordner ist fremd, keine Mitschrift geschrieben (Abhilfe im README)")
+            return False
+        eigene = _pfad(wissen, f"{ORDNER}/.gitignore")
+        if eigene is not None and not eigene.exists():
+            if not trocken:
+                _schreiben_atomar(eigene, "*\n")
             return True
-        log.warning(".gitignore im Wissensordner ist fremd, keine Mitschrift geschrieben (Abhilfe im README)")
+        if eigene is not None and (_lesen(eigene) or b"").strip() == b"*":
+            return True
+        log.warning("%s/.gitignore ist nicht die des Laufs, keine Mitschrift geschrieben (Abhilfe im README)", ORDNER)
     except (OSError, ValueError) as e:
         log.warning(".gitignore nicht gepflegt (%s), keine Mitschrift geschrieben", type(e).__name__)
     return False
@@ -418,9 +429,11 @@ def abgleich(zeilen: list[Mitschrift], wissen: Path, *, trocken: bool = False, u
 
 def _eingeschaltet(env_datei: Path) -> bool:
     try:
-        return env_werte(env_datei, frozenset({SCHALTER})).get(SCHALTER) == "an"
+        wert = env_werte(env_datei, frozenset({SCHALTER})).get(SCHALTER, "")
     except OSError:
         return False
+    # Docker Compose liest dieselbe Zeile und schneidet einen Kommentar nach Leerraum ab.
+    return re.split(r"\s#", wert, maxsplit=1)[0].strip().strip("\"'") == "an"
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -62,6 +62,7 @@ def _eigen(n: int, text: str = "alt") -> str:
 
 
 EINS = "Mitschriften/Kurse/2026-12-28 Kurs, erste Stunde.md"
+EIGENE_GI = "Mitschriften/.gitignore"
 
 VOLL = {
     "kurzfassung": "Wir haben die Grundlagen besprochen.",
@@ -517,12 +518,36 @@ def test_ohne_gitignore_keine_notiz_aber_loeschen(tmp_path, monkeypatch, wie, ca
     assert _text(wissen, EINS) == vorher and "geheim" not in caplog.text
 
 
+@pytest.mark.parametrize("inhalt", [b"", b"*\n!Anmerkungen/\n", b"\xef\xbb\xbf*\n", b"\xff"])
+def test_andere_eigene_gitignore_bleibt_und_haelt_das_schreiben_an(tmp_path, inhalt, caplog):
+    wissen = _wissen(tmp_path)
+    abgleich([_m(1), _m(2, "Zweite")], wissen)
+    (wissen / EIGENE_GI).write_bytes(inhalt)
+    for trocken in (True, False):
+        assert abgleich([_m(1), _m(3, "Dritte")], wissen, trocken=trocken) == _z(
+            entfernt=1, unveraendert=1, zurueckgestellt=1, abweichung=1)
+    assert _dateien(wissen) == [EINS] and (wissen / EIGENE_GI).read_bytes() == inhalt
+    assert "Mitschriften/.gitignore" in caplog.text
+
+
+def test_eigene_gitignore_kommt_wieder_und_ueberlebt_den_leeren_ordner(tmp_path):
+    wissen = _wissen(tmp_path)
+    assert abgleich([_m()], wissen, trocken=True) == _z(geschrieben=1) and list(wissen.iterdir()) == []
+    abgleich([_m()], wissen)
+    (wissen / EIGENE_GI).unlink()
+    assert abgleich([_m()], wissen) == _z(unveraendert=1) and (wissen / EIGENE_GI).read_bytes() == b"*\n"
+    (wissen / EIGENE_GI).write_bytes(b"*\r\n")  # nur andere Zeilenenden
+    assert abgleich([], wissen) == _z(entfernt=1) and (wissen / EIGENE_GI).is_file()
+
+
 def test_gitignore_steht_vor_der_ersten_notiz(tmp_path, monkeypatch):
     wissen = _wissen(tmp_path)
+    eigene = wissen / EIGENE_GI
     echt = mod._schreiben_atomar
 
     def schreiben(ziel, inhalt):
         assert GI in (wissen / ".gitignore").read_text(encoding="utf-8").splitlines()
+        assert ziel == eigene or eigene.read_bytes() == b"*\n"
         echt(ziel, inhalt)
 
     monkeypatch.setattr(mod, "_schreiben_atomar", schreiben)
@@ -593,7 +618,9 @@ def test_verknuepfungen_werden_nie_verfolgt(tmp_path, wo):
     (wissen / wo).parent.mkdir(parents=True, exist_ok=True)
     _verknuepfen(wissen / wo, ziel if wo == EINS else draussen / "Kurse" if wo.endswith("Kurse") else draussen)
     z = abgleich([_m()], wissen)
-    assert z == (_z(geschrieben=1) if wo == "_konflikte" else _z(abweichung=1))
+    # Ist `Mitschriften/` selbst eine Verknuepfung, fehlt der Schutz der Versionsgeschichte, also kein Schreiben.
+    assert z == {"_konflikte": _z(geschrieben=1), "Mitschriften": _z(zurueckgestellt=1, abweichung=1)}.get(wo, _z(abweichung=1))
+    assert not (draussen / ".gitignore").exists()
     assert ziel.read_bytes() == inhalt.encode("utf-8") and _dateien(draussen) == ["Kurse/2026-12-28 Kurs, erste Stunde.md"]
 
 
@@ -604,7 +631,8 @@ def _ziele(monkeypatch, wissen: Path) -> list[str]:
     echt, ziele = mod._schreiben_atomar, []
 
     def schreiben(ziel, inhalt):
-        ziele.append(ziel.relative_to(wissen).as_posix())
+        if ziel.name != ".gitignore":
+            ziele.append(ziel.relative_to(wissen).as_posix())
         echt(ziel, inhalt)
 
     monkeypatch.setattr(mod, "_schreiben_atomar", schreiben)
@@ -766,6 +794,15 @@ def test_main_schreibt_und_protokolliert_nur_zahlen(tmp_path, monkeypatch, caplo
     assert _dateien(wissen) == [EINS]
     assert "geschrieben=1" in caplog.text
     assert "Kurs" not in caplog.text and "Mitschriften/" not in caplog.text
+
+
+@pytest.mark.parametrize("wert,an", [
+    ("an # seit heute", True), ("an\t# x", True), ('"an" # x', True), ("'an'", True),
+    ("an#x", False), ("# an", False), ("aus # an", False), ("an x # y", False),
+])
+def test_schalter_mit_kommentar_wie_docker_compose(tmp_path, monkeypatch, wert, an):
+    _umgebung(tmp_path, monkeypatch, f"ROWBOAT_MITSCHRIFTEN={wert}")
+    assert mod._eingeschaltet(tmp_path / "sales-claw" / ".env") is an
 
 
 def test_main_trocken(tmp_path, monkeypatch):
