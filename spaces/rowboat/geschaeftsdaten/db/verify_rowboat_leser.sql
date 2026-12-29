@@ -51,7 +51,8 @@ end $$;
 
 -- Als Admin: allgemeine Negativpruefung ueber ALLE Relationen in Laden-Schemata (auch sales_test) und
 -- marketing. Erlaubt sind nur SELECT auf die drei Sichten je Laden (nicht sales_test) und SELECT auf die
--- freigegebenen Spalten der fuenf Marketing-Tabellen. Rechte ueber PUBLIC zaehlen mit.
+-- freigegebenen Spalten der fuenf Marketing-Tabellen und von sales.rowboat_mitschriften. Rechte ueber
+-- PUBLIC zaehlen mit.
 do $$
 declare r record;
 declare erlaubt text[];
@@ -72,6 +73,8 @@ begin
       continue;
     end if;
     erlaubt := case
+      when r.nspname = 'sales' and r.relname = 'rowboat_mitschriften'
+        then array['mitschrift_id', 'titel', 'beginn', 'art', 'inhalt', 'handbuch']
       when r.nspname <> 'marketing' then array[]::text[]
       when r.relname = 'mandanten' then array['id', 'name']
       when r.relname = 'inhalte' then array['id', 'mandant', 'art', 'titel', 'status', 'freigegebene_fassung']
@@ -94,6 +97,18 @@ begin
     end if;
   end loop;
   raise notice 'verify (admin): % Relationen ohne ueberzaehlige Rechte', anzahl;
+end $$;
+
+-- Zeilenzahl fuer den Vergleich unten: saehe die Rolle weniger (Zeilenschutz ohne Regel), hielte der Lauf
+-- freigegebene Mitschriften fuer geloescht.
+select set_config('verify.mitschriften', '', true);
+do $$
+declare n bigint;
+begin
+  if to_regclass('sales.rowboat_mitschriften') is not null then
+    select count(*) into n from sales.rowboat_mitschriften;
+    perform set_config('verify.mitschriften', n::text, true);
+  end if;
 end $$;
 
 -- Ab hier als rowboat_leser in einer read-only Transaktion (wie die Login-Sitzung des Jobs).
@@ -160,6 +175,23 @@ begin
     begin
       perform 1 from sales.post_mails limit 1;
       raise exception 'sales.post_mails ist fuer rowboat_leser lesbar';
+    exception when insufficient_privilege then null;
+    end;
+  end if;
+
+  -- Mitschriften (nur Schema sales): die sechs Spalten vollzaehlig lesbar, die Quelltabelle nicht.
+  if to_regclass('sales.rowboat_mitschriften') is not null then
+    select count(*) into n
+      from (select mitschrift_id, titel, beginn, art, inhalt, handbuch from sales.rowboat_mitschriften) x;
+    if n::text <> current_setting('verify.mitschriften') then
+      raise exception 'sales.rowboat_mitschriften: rowboat_leser sieht % von % Zeilen', n,
+        current_setting('verify.mitschriften');
+    end if;
+  end if;
+  if to_regclass('sales.termin_mitschriften') is not null then
+    begin
+      perform 1 from sales.termin_mitschriften limit 1;
+      raise exception 'sales.termin_mitschriften ist fuer rowboat_leser lesbar';
     exception when insufficient_privilege then null;
     end;
   end if;

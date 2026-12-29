@@ -14,7 +14,8 @@
 -- Marketing-Tabellen. Keine Rechte auf Laden-Tabellen selbst, keine Nachrichtentexte, keine
 -- Freitext-Felder. Termin-Details: Datum, Uhrzeit, Dauer, Thema und Ort (Betreiber-Entscheid 2
 -- aufgehoben fuer Thema und Ort, Felix, 08.11.2026; sonst gilt die Regel weiter).
--- Dazu eine Sicht fuer offene Post (nur Sales-Laden, ohne Nachrichtentext).
+-- Dazu eine Sicht fuer offene Post (nur Sales-Laden, ohne Nachrichtentext) und sechs Spalten der
+-- freigegebenen Mitschriften (nur Schema sales, ohne Wortlaut).
 --
 -- Sperr-Regel (fail-closed in SCHUTZrichtung, strenger als server._privat): gesperrt ist jeder
 -- Kontakt mit dem Schluessel _privat, solange der Vermerk nicht ausdruecklich ein Objekt mit
@@ -174,6 +175,16 @@ begin
      where m.ziel = 'posteingang' and m.status = 'eingeordnet' and m.erledigt_am is null
        and m.abgeglichen_am is not null and m.geloescht_am is null and m.besitzer = 'felix';
     grant select on sales.rowboat_post_offen to rowboat_leser;
+  end if;
+end $$;
+
+-- Freigegebene Mitschriften (nur Schema sales): sales-claw stellt sie in dieser Tabelle bereit
+-- (dort db/rowboat-mitschriften.sql). Gibt es sie noch nicht, diese Datei danach erneut einspielen.
+do $$
+begin
+  if to_regclass('sales.rowboat_mitschriften') is not null then
+    grant select (mitschrift_id, titel, beginn, art, inhalt, handbuch)
+      on sales.rowboat_mitschriften to rowboat_leser;
   end if;
 end $$;
 

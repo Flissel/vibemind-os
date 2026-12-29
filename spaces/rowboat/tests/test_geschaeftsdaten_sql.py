@@ -111,3 +111,21 @@ def test_post_offen_adresse_einheitlich_normalisiert_und_fail_closed():
 def test_verify_post_offen():
     sql = lesen("verify_rowboat_leser.sql").lower()
     assert "rowboat_post_offen" in sql and "sales.post_mails" in sql and "information_schema.columns" in sql
+
+
+SPALTEN = "mitschrift_id, titel, beginn, art, inhalt, handbuch"
+
+
+def test_mitschriften_nur_diese_spalten_und_nur_wenn_es_die_tabelle_gibt():
+    sql = " ".join(lesen("rowboat_leser.sql").split())
+    assert ("if to_regclass('sales.rowboat_mitschriften') is not null then "
+            f"grant select ({SPALTEN}) on sales.rowboat_mitschriften to rowboat_leser; end if;") in sql
+    assert "termin_mitschriften" not in sql
+
+
+def test_verify_mitschriften_spalten_nur_im_schema_sales():
+    sql = " ".join(lesen("verify_rowboat_leser.sql").split())
+    liste = ", ".join(f"'{s}'" for s in SPALTEN.split(", "))
+    assert f"when r.nspname = 'sales' and r.relname = 'rowboat_mitschriften' then array[{liste}]" in sql
+    assert f"select {SPALTEN} from sales.rowboat_mitschriften" in sql
+    assert "sales.termin_mitschriften ist fuer rowboat_leser lesbar" in sql
