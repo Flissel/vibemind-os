@@ -116,7 +116,7 @@
 - Überschrift „Kommende Termine“, darunter je Tag „Heute“, „Morgen“, sonst „Do 31.12.“. Zeile: Uhrzeit, Titel, Stand, Pfeil. Ein früher begonnener Termin, der noch läuft, steht unter „Heute“ ganz oben.
 - Leer: „Keine Termine mit Kunden oder Lernenden bis <Wochentag, Datum>.“, mit `KALENDER_ENABLED` dazu „Kalender öffnen“.
 - Unvollständig: „Die Liste ist gerade nicht vollständig.“
-- Kein Stand außer `da` blendet den Abschnitt aus: „Termine werden geladen …“, „Termine gibt es nur bei der Marke, zu der Sales gehört“, „Kein Zugang zu Sales“, „Bitte in Sales anmelden“, „Sales ist nicht erreichbar“, „Dieses Sales kann Termine hier noch nicht zeigen“. Bei den letzten beiden dazu „Erneut versuchen“.
+- Der Abschnitt verschwindet nie. Statt der Liste steht je Hindernis (`laedt`, `andere-marke`, `kein-zugang`, `anmelden`, `nicht-erreichbar`, `veraltet`, in dieser Reihenfolge): „Termine werden geladen …“, „Termine gibt es nur bei der Marke, zu der Sales gehört“, „Kein Zugang zu Sales“, „Bitte in Sales anmelden“, „Sales ist nicht erreichbar“, „Dieses Sales kann Termine hier noch nicht zeigen“. Bei den letzten beiden dazu „Erneut versuchen“.
 - Blatt bei `nicht-erreichbar`: „Sales ist nicht erreichbar. Hast du gerade Pause, Weiter oder Notbremse gedrückt? Dann ist unklar, ob es ankam. Sieh mit „Erneut versuchen“ nach oder nimm den Bot im Meeting selbst heraus.“
 - Blatt abgelehnt: „Dieser Termin steht nicht mehr in der Liste. Unter „Meetings“ siehst du den aktuellen Stand.“
 - Der Abschnitt trägt `ph-no-capture`, weil Titel Namen enthalten können.
