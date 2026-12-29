@@ -70,6 +70,23 @@ def test_kandidaten_firmenbezug_sperrordner_und_fremde_firmen(baum):
     assert k[0].rel == "companys/VibeMind/Über uns.md"            # Ordnernaehe und Nennungen zuerst
 
 
+@pytest.mark.parametrize("ordner, kandidat", [
+    ("Mitschriften/Kurse", False),
+    ("Mitschriften/Anmerkungen", False),
+    ("_konflikte/Mitschriften/Kurse", False),
+    ("mitschriften/Kurse", False),
+    ("Notizen", True),
+])
+def test_mitschriften_sind_in_jeder_tiefe_gesperrt(tmp_path, ordner, kandidat):
+    w = tmp_path / "knowledge"
+    firma = w / "companys" / "VibeMind"
+    firma.mkdir(parents=True)
+    _datei(w / ordner / "x.md", "Kurs bei VibeMind.")
+    hinweise = []
+    assert _rels(wl.kandidaten(str(w), str(firma), NAMEN, FREMDE, hinweise)) == ([f"{ordner}/x.md"] if kandidat else [])
+    assert hinweise == []
+
+
 def test_verknuepfung_wird_uebersprungen(baum):
     if sys.platform != "win32":
         pytest.skip("Junctions gibt es nur unter Windows")
