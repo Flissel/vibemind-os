@@ -1394,3 +1394,58 @@ def test_main_schalter_flag_und_umgebung(monkeypatch, tmp_path):
             h.close()
             log.removeHandler(h)
     assert gesehen == [False, True, True, False, False, True]
+
+
+# --- Mitschriften: Texte ohne Titel -----------------------------------------------------------------
+
+MITSCHRIFT = "Mitschriften/Kurse/2026-12-28 Geheimer Titel.md"
+
+
+@pytest.mark.parametrize("pfad,text", [
+    (MITSCHRIFT, "Mitschriften/Kurse/2026-12-28 \u2026"),
+    ("mitschriften/Anmerkungen/2026-12-28 Geheim (Konflikt 2026-12-29 10-00).md", "mitschriften/Anmerkungen/2026-12-28 \u2026"),
+    ("Mitschriften/Kurse/Geheim.md", "Mitschriften/Kurse/\u2026"), ("Mitschriften/Geheim.md", "Mitschriften/\u2026"),
+    ("Mitschriften/Kurse/Geheim/2026-12-28 Geheim.md", "Mitschriften/Kurse/2026-12-28 \u2026"),
+    ("Notizen/Mitschriften/Kurse/2026-12-28 Geheim.md", "Notizen/Mitschriften/Kurse/2026-12-28 \u2026"),
+    ("Projects/Mitschriften.md", "Projects/Mitschriften.md"), ("Meine Mitschriften/a.md", "Meine Mitschriften/a.md"),
+])
+def test_text_nennt_bei_mitschriften_nur_ordner_und_tag(pfad, text):
+    assert ws._ohne_titel(pfad) == text
+
+
+def test_konflikt_und_protokoll_ohne_titel_einer_mitschrift(seiten, meldungen, caplog):
+    pc, vm, zustand = seiten
+    _gemeinsamer_start(pc, vm, zustand, MITSCHRIFT)
+    schreibe(pc, MITSCHRIFT, TEXT.replace("Zeile 3\n", "PC\n"))
+    schreibe(vm, MITSCHRIFT, TEXT.replace("Zeile 3\n", "VM\n"))
+    schreibe(vm, "Mitschriften/Kurse/2026-12-27 Geheim.md", "x")
+    schreibe(vm, "Mitschriften/.gitignore", "*\n")
+    with caplog.at_level(logging.INFO, logger="wissens_spiegel"):
+        assert ws.lauf(pc, ZIEL, str(vm), zustand, laeufer=FakeVm(), heute=HEUTE, jetzt=JETZT) == 0
+    assert meldungen == ["Wissens-Spiegel: Konflikt in Mitschriften/Kurse/2026-12-28 \u2026 (Konfliktdatei daneben) "
+                         "\u2013 beide Fassungen liegen nebeneinander."]
+    assert "konflikt_daneben Mitschriften/Kurse/2026-12-28 \u2026" in caplog.text and "Geheim" not in caplog.text
+    assert (pc / "Mitschriften/.gitignore").read_text() == "*\n"  # schuetzt auch die Versionsgeschichte am PC
+
+
+def test_warnungen_und_fehler_ohne_titel_einer_mitschrift(seiten, monkeypatch, caplog):
+    pc, vm, zustand = seiten
+    schreibe(vm, MITSCHRIFT, "x")
+    e = Eintrag("a", 0.0)
+    namen = (MITSCHRIFT, MITSCHRIFT.replace("Titel", "titel"), "Mitschriften/Kurse/2026-12-27 Geheim?.md")
+    with monkeypatch.context() as m, caplog.at_level(logging.INFO, logger="wissens_spiegel"):
+        m.setattr(ws, "bestand_vm", lambda *a, **k: ({n: e for n in namen}, {}))
+        assert ws.lauf(pc, ZIEL, str(vm), zustand, laeufer=FakeVm(), heute=HEUTE, jetzt=JETZT) == 0
+    assert "unzulaessig" in caplog.text and "Doppelte Pfade" in caplog.text
+    ws._bestand_aus([], "vm", [MITSCHRIFT])
+    for fehler, code in ((ws.Abweichung([MITSCHRIFT]), 4), (ws.VmFehler(f"ssh x: Exit 2 tar: {MITSCHRIFT}: weg"), 2),
+                         (PermissionError(13, "verboten", str(pc / MITSCHRIFT)), 1)):
+        with monkeypatch.context() as m, caplog.at_level(logging.INFO, logger="wissens_spiegel"):
+            m.setattr(ws, "ausfuehren", lambda *a, _f=fehler, **k: (_ for _ in ()).throw(_f))
+            assert ws.lauf(pc, ZIEL, str(vm), zustand, laeufer=FakeVm(), heute=HEUTE, jetzt=JETZT) == code
+    assert "1 Ziel(e)" in caplog.text and "ssh x: Exit 2" in caplog.text and "PermissionError" in caplog.text
+    monkeypatch.setattr(ws, "_log_einrichten", lambda root: None)
+    monkeypatch.setattr(ws, "lauf", lambda *a, **k: (_ for _ in ()).throw(RuntimeError(f"bei {MITSCHRIFT}")))
+    assert ws.main([]) == 1
+    assert "RuntimeError" in caplog.text and "Traceback" in caplog.text
+    assert "eheim" not in caplog.text

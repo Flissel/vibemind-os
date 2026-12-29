@@ -61,6 +61,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import unicodedata
 from datetime import date, datetime
 from pathlib import Path
@@ -455,7 +456,8 @@ class Abweichung(Exception):
     """Ziele haben sich zwischen Bestand und Aktion geaendert; diese Pfade wurden nicht angefasst."""
 
     def __init__(self, pfade: list[str]):
-        super().__init__(f"{len(pfade)} Ziel(e) seit dem Bestand geaendert, uebersprungen: {', '.join(pfade)}")
+        super().__init__(f"{len(pfade)} Ziel(e) seit dem Bestand geaendert, uebersprungen: "
+                         f"{', '.join(map(_ohne_titel, pfade))}")
         self.pfade = pfade
 
 
@@ -518,7 +520,7 @@ def _bestand_aus(dateien: list[list[Any]], seite: str, unlesbar: list[str]) -> t
     """NFC-Schluessel + Rohnamen. Ein zweiter Rohname zum selben NFC-Schluessel behaelt seinen Rohnamen
     als Schluessel, damit `doppelte_pfade` die Gruppe meldet und `abgleich_planen` sie ueberspringt."""
     for name in unlesbar:
-        log.warning("%s: Name nicht UTF-8, nicht abgeglichen: %s", seite, name)
+        log.warning("%s: Name nicht UTF-8, nicht abgeglichen: %s", seite, _ohne_titel(name))
     bestand: Bestand = {}
     roh: Rohnamen = {}
     for rel, sha, mtime in sorted(dateien, key=lambda d: (_nfc(d[0]) != d[0], d[0])):
@@ -719,7 +721,7 @@ def hochladen(
         try:  # Reste raeumen; scheitert das auch, ignoriert der Bestand den Eingang trotzdem
             _vm_python(ssh_ziel, _EINGANG_RAEUMEN + "print('{}')\n", params, laeufer, TIMEOUT_BESTAND)
         except VmFehler as exc:
-            log.warning("Eingang %s nicht geraeumt: %s", eingang, exc)
+            log.warning("Eingang %s nicht geraeumt: %s", eingang, _fehlertext(exc))
         raise
 
 
@@ -975,10 +977,13 @@ MELDUNGEN_MAX = 50
 
 
 def _meldungstexte(konflikte: list[tuple[str, str]]) -> list[str]:
-    """Hoechstens fuenf Konflikte je Nachricht; jeder nennt Original und Konfliktdatei."""
+    """Hoechstens fuenf Konflikte je Nachricht; jeder nennt Original und Konfliktdatei, bei
+    Mitschriften nur Ordner und Tag."""
     texte = []
     for i in range(0, len(konflikte), 5):
-        teile = ", ".join(f"{p} (Konfliktdatei: {k})" for p, k in konflikte[i:i + 5])
+        teile = ", ".join(
+            f"{p} (Konfliktdatei: {k})" if _ohne_titel(p) == p else f"{_ohne_titel(p)} (Konfliktdatei daneben)"
+            for p, k in konflikte[i:i + 5])
         texte.append(f"Wissens-Spiegel: Konflikt in {teile} \u2013 beide Fassungen liegen nebeneinander.")
     return texte
 
@@ -1026,6 +1031,21 @@ def zustand_schreiben(pfad: Path, bestand: Bestand) -> None:
     tmp = pfad.with_name(pfad.name + ".tmp")
     tmp.write_text(json.dumps(inhalt, ensure_ascii=False, indent=0), encoding="utf-8")
     os.replace(tmp, pfad)
+
+
+def _ohne_titel(pfad: str) -> str:
+    """Pfad fuer Protokoll und Meldungen: unter `Mitschriften/` nur Ordner und Tag, der Titel kann Namen nennen."""
+    *ordner, name = pfad.split("/")
+    for i, teil in enumerate(ordner):
+        if teil.casefold() == "mitschriften":
+            tag = re.match(r"\d{4}-\d{2}-\d{2}", name)
+            return "/".join([*ordner[:i + 2], f"{tag[0]} \u2026" if tag else "\u2026"])
+    return pfad
+
+
+def _fehlertext(text: object) -> str:
+    """Fremder Text (Fehlermeldung, Ausgabe der VM) ohne alles ab einem Pfad unter `Mitschriften/`."""
+    return re.sub(r"(mitschriften[/\\]).*", "\\1\u2026", str(text), flags=re.IGNORECASE | re.DOTALL)
 
 
 def _windows_tauglich(pfad: str) -> bool:
@@ -1184,7 +1204,7 @@ def _lauf_gesperrt(
     try:
         vm, roh_vm = bestand_vm(ssh_ziel, vm_wurzel, laeufer=laeufer)
     except VmFehler as exc:
-        log.error("VM nicht erreichbar, nichts geaendert: %s", exc)
+        log.error("VM nicht erreichbar, nichts geaendert: %s", _fehlertext(exc))
         return 2
 
     # Schalter "ohne Bubble-Ordner": vor jeder Planung aus allen drei Bestaenden nehmen; ihre alten
@@ -1200,13 +1220,14 @@ def _lauf_gesperrt(
 
     untauglich = {p for p in set(pc) | set(vm) if not _windows_tauglich(p)}
     for p in sorted(untauglich):
-        log.warning("Name am PC unzulaessig, nicht abgeglichen: %s", p)
+        log.warning("Name am PC unzulaessig, nicht abgeglichen: %s", _ohne_titel(p))
     pc = {p: e for p, e in pc.items() if p not in untauglich}
     vm = {p: e for p, e in vm.items() if p not in untauglich}
 
     gruppen = _doppel_gruppen(pc, vm, zuletzt)
     for _, rohe in gruppen:
-        log.warning("Doppelte Pfade (Gross-/Kleinschreibung oder NFC/NFD), nicht abgeglichen: %s", " | ".join(rohe))
+        log.warning("Doppelte Pfade (Gross-/Kleinschreibung oder NFC/NFD), nicht abgeglichen: %s",
+                    " | ".join(map(_ohne_titel, rohe)))
     uebersprungen: set[str] = set().union(*(normen for normen, _ in gruppen))
 
     aktionen = abgleich_planen(pc, vm, zuletzt)
@@ -1220,10 +1241,10 @@ def _lauf_gesperrt(
         aktionen, inhalte, konflikte, zusaetze = _zusammenfuehren(
             aktionen, pc, vm, zuletzt, roh_pc, roh_vm, pc_wurzel, ssh_ziel, vm_wurzel, laeufer, basis_ordner, jetzt)
     except (VmFehler, tarfile.TarError) as exc:
-        log.error("VM-Fassungen nicht lesbar, nichts geaendert: %s", exc)
+        log.error("VM-Fassungen nicht lesbar, nichts geaendert: %s", _fehlertext(exc))
         return 2
     for a in aktionen:
-        log.info("%s%s %s", "[trocken] " if trocken else "", a.art, a.pfad)
+        log.info("%s%s %s", "[trocken] " if trocken else "", a.art, _ohne_titel(a.pfad))
     if trocken:
         log.info("Trockenlauf: %d Aktionen geplant, nichts geschrieben", len(aktionen))
         return 0
@@ -1235,10 +1256,10 @@ def _lauf_gesperrt(
             log.warning("Abgleich unvollstaendig, Zustand bleibt (naechster Lauf plant neu): %s", exc)
             return 4
         except VmFehler as exc:
-            log.error("Abgleich abgebrochen, Zustand bleibt: %s", exc)
+            log.error("Abgleich abgebrochen, Zustand bleibt: %s", _fehlertext(exc))
             return 2
         except OSError as exc:
-            log.error("Abgleich abgebrochen (lokal), Zustand bleibt: %s: %s", type(exc).__name__, exc)
+            log.error("Abgleich abgebrochen (lokal), Zustand bleibt: %s: %s", type(exc).__name__, _fehlertext(exc))
             return 1
     neu = _stand_nach_abgleich(pc, vm, zuletzt, uebersprungen) | zusaetze
     if bubble_stand:
@@ -1300,7 +1321,7 @@ def main(argv: list[str] | None = None) -> int:
         return lauf(args.pc_wurzel, args.ssh_ziel, args.vm_wurzel, zustand, trocken=args.trocken,
                     ohne_bubbles=ohne_bubbles)
     except Exception:  # noqa: BLE001 - die Aufgabe soll einen lesbaren Grund im Log hinterlassen
-        log.exception("Wissens-Spiegel abgebrochen")
+        log.error("Wissens-Spiegel abgebrochen\n%s", _fehlertext(traceback.format_exc().rstrip()))
         return 1
 
 

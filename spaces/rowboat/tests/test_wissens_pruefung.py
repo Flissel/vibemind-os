@@ -8,6 +8,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "wissens_pruefung"))
 
+import pytest  # noqa: E402
+
 import pruefung  # noqa: E402
 
 JETZT = datetime(2026, 11, 8, 3, 15, tzinfo=timezone.utc)
@@ -70,6 +72,18 @@ def test_notiz_ohne_personendaten_und_ohne_links_in_tabellen(tmp_path):
     assert text.startswith("---\nerzeugt_von: wissens-pruefung\n")
     assert "live" not in text.split("\n---\n", 1)[0] and "@rowboat" not in text.lower()
     assert "| Lose Notizen | 2 (40 %) |" in text
+
+
+@pytest.mark.parametrize("ziel", [
+    "Mitschriften/Kurse/2026-12-28 Geheim", "mitschriften/Kurse/2026-12-28 Geheim.md", "MITSCHRIFTEN/Geheim",
+    "/knowledge/Mitschriften/Anmerkungen/Geheim|Alias", "_konflikte/2026-12-29/Mitschriften/Kurse/Geheim",
+])
+def test_tote_verbindung_auf_eine_mitschrift_wird_nur_gezaehlt(tmp_path, ziel):
+    _notiz(tmp_path, "Topics/A.md", f"[[{ziel}]] [[Topics/Meine Mitschriften/Offen]] [[Mitschriften]]\n")
+    k = pruefung.kennzahlen(tmp_path)
+    text = pruefung.notiz(k, [], JETZT)
+    assert k.tote == 3 and "Dazu 1 tote" in text
+    assert "Geheim" not in text and "Topics/Meine Mitschriften/Offen.md" in text and "Mitschriften.md" in text
 
 
 def test_verlauf_mit_vortag(tmp_path):

@@ -8,7 +8,7 @@ Verlauf (`~/rowboat-wissens-pruefung/verlauf.json`, höchstens 60 Läufe).
 Gezählt wird nach Rowboats Graph-Regeln: Eine Linie entsteht nur aus `[[voller/Pfad]]` (Text oder
 Frontmatter) mit exakter Schreibweise. Kurzformen wie `[[Notiz]]` sind im Editor klickbar, ergeben im Graph
 aber keine Linie und zählen hier als tot. `Meetings/` und versteckte Ordner zählen nicht mit. Tote Ziele unter
-`People/` und `companys/*/Kontakte/` werden nur gezählt, nie genannt.
+`People/`, `companys/*/Kontakte/` und jedem `Mitschriften/` werden nur gezählt, nie genannt.
 
 Dazu kommt die **Ordnungs-Karte** `config/vault-map.json` neben `knowledge/`: Eine Notiz ohne
 `parent: "[[…]]"` im Kopf bekommt von dort eine Linie zu ihrem Platz (z. B. `Agents/…` → `Areas/Agents`),

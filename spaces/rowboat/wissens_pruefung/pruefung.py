@@ -43,7 +43,7 @@ KARTE_VERSION = 1
 
 _LINK = re.compile(r"\[\[([^\[\]]+)\]\]")
 _KOPF_ZEILE = re.compile(r"^([A-Za-z_]\w*):\s*(.*)$")
-_PRIVAT = re.compile(r"^(people/|companys/[^/]+/kontakte/)", re.IGNORECASE)
+_PRIVAT = re.compile(r"^(people/|companys/[^/]+/kontakte/|(.*/)?mitschriften/)", re.IGNORECASE)
 _AUSLOESER = re.compile(r"@(rowboat)", re.IGNORECASE)
 
 
@@ -283,7 +283,7 @@ def notiz(k: Kennzahlen, verlauf: list[dict], jetzt: datetime) -> str:
     zeilen += _tabelle(("Ziel", "Anzahl"), [(f"`{_sauber(z)}`", n) for z, n in offen[:TOP]]) if offen \
         else ["Keine."]
     if privat:
-        zeilen += ["", f"Dazu {privat} tote Verbindungen auf Personen oder Kontakte (ohne Namen)."]
+        zeilen += ["", f"Dazu {privat} tote Verbindungen auf Personen, Kontakte oder Mitschriften (ohne Namen)."]
 
     zeilen += ["", "## Verlauf", ""]
     jetzt_zeile = {"zeit": jetzt.isoformat(), "notizen": k.notizen, "lose": k.lose, "tote": k.tote}
