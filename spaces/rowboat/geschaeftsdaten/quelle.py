@@ -95,6 +95,17 @@ class Medium:
     fertig_am: datetime
 
 
+@dataclass(frozen=True)
+class Mitschrift:
+    """Freigegebene Mitschrift; `inhalt` ohne Wortlaut, Felder wie von sales-claw bereitgestellt."""
+    id: str
+    titel: str
+    beginn: datetime
+    art: str
+    inhalt: dict
+    handbuch: bool
+
+
 class DbFehler(Exception):
     """Abfrage gescheitert (psql-Fehler, Zeitueberschreitung, unlesbare Antwort). Ohne Daten im Text."""
 
@@ -108,6 +119,7 @@ class Quelle(Protocol):
     def post_offen(self, stichtag: date) -> list[PostMail]: ...
     def newsletter_inhalte(self, ids: list[str]) -> list[NewsletterInhalt]: ...
     def medien(self, von: datetime, bis: datetime) -> list[Medium]: ...
+    def mitschriften(self) -> list[Mitschrift]: ...
 
 
 def _schema(schema: str) -> str:
@@ -165,6 +177,17 @@ def _post_mail(z: dict) -> PostMail:
         sensibel=_wahr(z.get("sensibel")), postfach=_text(z.get("postfach")),
         absender_klein=_text(z.get("absender_klein")), von_anzeige=_text(z.get("von_anzeige")),
         betreff=_text(z.get("betreff")), absender_gesperrt=_wahr(z.get("absender_gesperrt")))
+
+
+def _mitschrift(z: dict) -> Mitschrift:
+    # Die Spalten sind alle Pflicht. Eine unlesbare Zeile wirft: still uebergangen saehe sie fuer den Lauf wie
+    # eine geloeschte Mitschrift aus.
+    m = Mitschrift(id=z["id"], titel=z["titel"], beginn=_zeit(z["beginn"]), art=z["art"], inhalt=z["inhalt"],
+                   handbuch=z["handbuch"])
+    if not (isinstance(m.id, str) and UUID_MUSTER.fullmatch(m.id) and isinstance(m.titel, str)
+            and isinstance(m.art, str) and isinstance(m.inhalt, dict) and isinstance(m.handbuch, bool)):
+        raise ValueError("Mitschrift unlesbar")
+    return m
 
 
 def _objekt_oder_none(roh: Any) -> dict | None:
@@ -284,3 +307,8 @@ class PsqlQuelle:
             lambda z: Medium(art=z["art"], mandant=str(z["mandant"]), titel=str(z["titel"]),
                              dauer_s=None if z.get("dauer_s") is None else float(z["dauer_s"]),
                              fertig_am=_zeit(z["fertig_am"])))
+
+    def mitschriften(self) -> list[Mitschrift]:
+        return self._umwandeln(
+            "select mitschrift_id as id, titel, beginn, art, inhalt, handbuch from sales.rowboat_mitschriften "
+            "order by beginn, mitschrift_id", _mitschrift)

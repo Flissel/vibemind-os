@@ -68,7 +68,7 @@ ALLE = "*"            # in `gestoert`: keine Firma abgleichen
 GI_ANFANG = "# rowboat-geschaeftsdaten: Anfang (automatisch gepflegt, bitte nicht bearbeiten)"
 GI_ENDE = "# rowboat-geschaeftsdaten: Ende"
 # Personendaten (Steckbriefe, Termine, Post) gehoeren nicht in Rowboats Versionsgeschichte.
-GI_ZEILEN = ("companys/*/Kontakte/", "companys/*/Termine/", "Post/")
+GI_ZEILEN = ("companys/*/Kontakte/", "companys/*/Termine/", "Post/", "Mitschriften/")
 
 
 @dataclass
@@ -305,7 +305,7 @@ def _firma_soll(firma: Path, marke: str, gruppe: list[_Gelesen], inhalte: dict[s
 
 
 def gitignore_pflegen(wissen: Path) -> str:
-    """Haelt `companys/*/Kontakte/` per `knowledge/.gitignore` aus Rowboats Versionsgeschichte
+    """Haelt `GI_ZEILEN` (Personendaten) per `knowledge/.gitignore` aus Rowboats Versionsgeschichte
     (isomorphic-git `add`/`statusMatrix` beachten .gitignore fuer noch nicht verfolgte Dateien).
     Legt die Datei an, wenn sie fehlt, oder erneuert nur den eigenen Block. Eine fremde Datei (ohne
     eigenen Block) oder ein Symlink wird nie angefasst. Ergebnis: angelegt, aktuell, ergaenzt, fremd."""

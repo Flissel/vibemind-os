@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "geschaeftsdaten"))
 
 from geschaeftsdaten_fake import FakeQuelle, kontakt, post_mail  # noqa: E402
-from quelle import DbFehler, Kontakt, PsqlQuelle  # noqa: E402
+from quelle import DbFehler, Kontakt, Mitschrift, PsqlQuelle  # noqa: E402
 
 C = "debian-supabase-db-1"
 LID = "aaaaaaaa-0000-4000-8000-000000000001"
@@ -157,8 +157,8 @@ def test_nur_select():
     q = PsqlQuelle(C, laeufer=l)
     von = datetime(2026, 10, 18, 22, 0, tzinfo=timezone.utc)
     q.marken(); q.hat_sichten("sales"); q.kontakte("sales"); q.ereignisse("sales"); q.versand("sales")
-    q.newsletter_inhalte([NID]); q.medien(von, von + timedelta(days=7))
-    assert len(l.aufrufe) == 7
+    q.newsletter_inhalte([NID]); q.medien(von, von + timedelta(days=7)); q.mitschriften()
+    assert len(l.aufrufe) == 8
     for _, kw in l.aufrufe:
         anfang = kw["input"].lstrip().lower()
         assert anfang.startswith("select") or anfang.startswith("with")
@@ -212,3 +212,36 @@ def test_fake_post_filter_und_sortierung():
     q = FakeQuelle(post=[spaet, alt, frueh])
     assert [m.id for m in q.post_offen(date(2026, 11, 8))] == ["a", "b"]
     assert post_mail().sensibel is False and post_mail().absender_gesperrt is False
+
+
+def _mitschrift_zeile(**ueber) -> dict:
+    z = {"id": NID, "titel": "Kurs", "beginn": "2026-12-28T13:00:00+00:00", "art": "Kurse",
+         "inhalt": {"kurzfassung": "x"}, "handbuch": True}
+    z.update(ueber)
+    return z
+
+
+def test_mitschriften_nur_erlaubte_spalten():
+    l = Laeufer(json.dumps([_mitschrift_zeile(), _mitschrift_zeile(id=LID, handbuch=False)]))
+    m, ohne = PsqlQuelle(C, laeufer=l).mitschriften()
+    assert m == Mitschrift(id=NID, titel="Kurs", beginn=datetime(2026, 12, 28, 13, 0, tzinfo=timezone.utc),
+                           art="Kurse", inhalt={"kurzfassung": "x"}, handbuch=True)
+    assert ohne.handbuch is False
+    sql = " ".join(l.aufrufe[0][1]["input"].split())
+    assert ("select mitschrift_id as id, titel, beginn, art, inhalt, handbuch from sales.rowboat_mitschriften "
+            "order by beginn, mitschrift_id") in sql
+
+
+@pytest.mark.parametrize("kaputt", [{"id": "../x"}, {"id": None}, {"titel": None}, {"art": None}, {"inhalt": None},
+                                    {"inhalt": []}, {"beginn": "infinity"}, {"beginn": None}, {"handbuch": None}])
+def test_mitschriften_kaputte_zeile_wirft_statt_zu_fehlen(kaputt):
+    # Eine stillschweigend uebergangene Zeile saehe fuer den Lauf wie eine geloeschte Mitschrift aus.
+    q = PsqlQuelle(C, laeufer=Laeufer(json.dumps([_mitschrift_zeile(), _mitschrift_zeile(**kaputt)])))
+    with pytest.raises(DbFehler):
+        q.mitschriften()
+
+
+def test_mitschriften_ohne_tabelle_wirft():
+    q = PsqlQuelle(C, laeufer=Laeufer("", rc=3, stderr='relation "sales.rowboat_mitschriften" does not exist'))
+    with pytest.raises(DbFehler):
+        q.mitschriften()

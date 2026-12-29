@@ -8,7 +8,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "geschaeftsdaten"))
 
-from quelle import DbFehler, Ereignis, Kontakt, Medium, NewsletterInhalt, PostMail, Versand  # noqa: E402
+from quelle import (DbFehler, Ereignis, Kontakt, Medium, Mitschrift, NewsletterInhalt, PostMail,  # noqa: E402
+                    Versand)
 
 ID = "aaaaaaaa-0000-4000-8000-000000000001"
 
@@ -50,6 +51,14 @@ def inhalt(**ueberschreiben) -> NewsletterInhalt:
     return NewsletterInhalt(**werte)
 
 
+def mitschrift(**ueberschreiben) -> Mitschrift:
+    werte = dict(
+        id="cccccccc-0000-4000-8000-000000000001", titel="Kurs, erste Stunde",
+        beginn=datetime(2026, 12, 28, 13, 0, tzinfo=timezone.utc), art="Kurse", inhalt={}, handbuch=False)
+    werte.update(ueberschreiben)
+    return Mitschrift(**werte)
+
+
 class FakeQuelle:
     """Quelle aus Listen. `kontakte`, `ereignisse`, `versand` sind je Schema ein dict von Listen;
     `ohne_sichten` sind Schemata ohne Sichten; `fehler=True` laesst jede Abfrage mit DbFehler scheitern."""
@@ -60,7 +69,7 @@ class FakeQuelle:
                  versand: dict[str, list[Versand]] | None = None,
                  inhalte: list[NewsletterInhalt] | None = None,
                  medien: list[Medium] | None = None,
-                 post: list[PostMail] = (),
+                 post: list[PostMail] = (), mitschriften: list[Mitschrift] = (),
                  ohne_sichten: tuple[str, ...] = (), fehler: bool = False) -> None:
         self.marken_ = dict(marken or {"vibemind": "VibeMind"})
         self.kontakte_ = {s: list(v) for s, v in (kontakte or {}).items()}
@@ -69,6 +78,7 @@ class FakeQuelle:
         self.inhalte_ = list(inhalte or [])
         self.medien_ = list(medien or [])
         self.post_ = list(post)
+        self.mitschriften_ = list(mitschriften)
         self.ohne_sichten = set(ohne_sichten)
         self.fehler = fehler
         self.aufrufe: list[str] = []
@@ -107,6 +117,10 @@ class FakeQuelle:
         self._ruf("medien")
         return [m for m in self.medien_ if von <= m.fertig_am < bis]
 
+
+    def mitschriften(self) -> list[Mitschrift]:
+        self._ruf("mitschriften")
+        return sorted(self.mitschriften_, key=lambda m: (m.beginn, m.id))
 
     def post_offen(self, stichtag: date) -> list[PostMail]:
         self._ruf("post_offen")
