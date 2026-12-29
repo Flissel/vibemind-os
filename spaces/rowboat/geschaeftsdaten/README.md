@@ -178,3 +178,8 @@ zwar auf der Zentrale und am PC, sonst hält der Spiegel an.
 eigene Zeile `Mitschriften/` über den Block setzen. Der ältere stündliche Lauf schreibt den Block ohne sie neu. Notizen
 und Anmerkungen schützt dann schon `Mitschriften/.gitignore` (nie löschen, solange dort etwas liegt), die Zeile auch
 Kopien unter `_konflikte/`.
+
+**Geht auch der Rowboat-Kern oder das Marketing auf einen alten Stand zurück,** lesen deren Läufe die Notizen wieder und
+geben sie an ein Modell. Deshalb vorher im Runbook von sales-claw „Länger ausschalten“ ganz ausführen und auch
+`Mitschriften/Anmerkungen/` aus dem Wissensordner nehmen, auf der Zentrale und am PC: an einen Ort außerhalb
+verschieben, nicht löschen.
