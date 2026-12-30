@@ -83,6 +83,7 @@
         <button id="reiter-mitglieder" class="reiter-knopf aktiv" type="button" role="tab" aria-selected="true">Mitglieder <span id="zahl-mitglieder" class="zahl"></span></button>
         <button id="reiter-schluessel" class="reiter-knopf" type="button" role="tab" aria-selected="false">Schlüssel <span id="zahl-schluessel" class="zahl"></span></button>
         <button id="reiter-teams" class="reiter-knopf" type="button" role="tab" aria-selected="false">Teams <span id="zahl-teams" class="zahl"></span></button>
+        <button id="reiter-firmendaten" class="reiter-knopf" type="button" role="tab" aria-selected="false">Firmendaten</button>
       </nav>
 
       <section id="teil-mitglieder" class="teil">
@@ -134,6 +135,22 @@
           <table class="zeilen"><tbody id="teams"></tbody></table>
         </div>
         <p id="teams-leer" class="leer klein" hidden>Noch keine Teams.</p>
+      </section>
+
+      <section id="teil-firmendaten" class="teil" hidden>
+        <p id="firmendaten-leer" class="leer klein" hidden>Noch keine Firmendaten eingetragen.</p>
+        <p id="firmendaten-nur-lesen" class="leer klein" hidden>Ändern kann das nur ein Admin dieser Organisation.</p>
+        <form id="firmendaten-form" class="karte stapel" autocomplete="off">
+          <label>Firma <input id="firma-name" type="text" maxlength="200" required></label>
+          <label>Anschrift <textarea id="firma-anschrift" rows="4" maxlength="500" required></textarea></label>
+          <label>Mail <input id="firma-mail" type="text" inputmode="email" maxlength="200"></label>
+          <label>Hinweis zur Umsatzsteuer <textarea id="firma-hinweis" rows="3" maxlength="1000"></textarea></label>
+          <p id="firmendaten-ohne-hinweis" class="klein warn-text" hidden>Ohne Umsatzsteuer-Hinweis fehlt dieser Satz auf jedem Angebot.</p>
+          <label>Steuernummer (steht nicht auf dem Angebot) <input id="firma-steuernummer" type="text" maxlength="50"></label>
+          <div class="reihe">
+            <button id="firmendaten-speichern" class="haupt" type="submit" disabled>Firmendaten speichern</button>
+          </div>
+        </form>
       </section>
     </section>
   </main>

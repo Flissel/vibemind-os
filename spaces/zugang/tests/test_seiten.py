@@ -420,7 +420,7 @@ def test_teams_reiter_auf_der_seite():
 
 def test_unterreiter_kennt_teams():
     skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
-    assert 'for (const name of ["mitglieder", "schluessel", "teams"])' in _funktion(skript, "function unterreiter(")
+    assert 'for (const name of ["mitglieder", "schluessel", "teams", "firmendaten"])' in _funktion(skript, "function unterreiter(")
     assert '$("reiter-teams").addEventListener("click", () => unterreiter("teams"));' in skript
 
 
@@ -478,3 +478,340 @@ def test_personen_zahl_kommt_von_der_schnittstelle():
     zeile = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "function teamZeile(")
     assert "const personen = t.personen;" in zeile
     assert "zugeordnet.has(" in zeile and ".size" not in zeile
+
+
+# --- Reiter Firmendaten --------------------------------------------------------------------------
+
+FIRMA_KENNUNGEN = {"firma": "firma-name", "anschrift": "firma-anschrift", "mail": "firma-mail",
+                   "hinweis": "firma-hinweis", "steuernummer": "firma-steuernummer"}
+
+
+def test_firmendaten_reiter_auf_der_seite():
+    seite = (WEB / "verwaltung.html").read_text(encoding="utf-8")
+    for kennung in ("reiter-firmendaten", "teil-firmendaten", "firmendaten-form", "firmendaten-speichern",
+                    "firmendaten-leer", "firmendaten-ohne-hinweis", "firmendaten-nur-lesen", *FIRMA_KENNUNGEN.values()):
+        assert seite.count(f'id="{kennung}"') == 1, kennung
+    assert re.search(r'<section id="teil-firmendaten"[^>]*\shidden[\s>]', seite)
+    for kennung, beschriftung, art, grenze in (
+            ("firma-name", "Firma", "input", 200), ("firma-anschrift", "Anschrift", "textarea", 500),
+            ("firma-mail", "Mail", "input", 200), ("firma-hinweis", "Hinweis zur Umsatzsteuer", "textarea", 1000),
+            ("firma-steuernummer", "Steuernummer (steht nicht auf dem Angebot)", "input", 50)):
+        assert re.search(rf'<label>{re.escape(beschriftung)} <{art} id="{kennung}"[^>]*\smaxlength="{grenze}"', seite), kennung
+    # Ein Feld der Art email schriebe manche Adressen um; die Werte gehen, wie sie im Formular stehen.
+    assert re.search(r'<input id="firma-mail" type="text"', seite)
+    for kennung, text in (("firmendaten-leer", "Noch keine Firmendaten eingetragen."),
+                          ("firmendaten-ohne-hinweis", "Ohne Umsatzsteuer-Hinweis fehlt dieser Satz auf jedem Angebot."),
+                          ("firmendaten-nur-lesen", "Ändern kann das nur ein Admin dieser Organisation.")):
+        assert re.search(rf'<p id="{kennung}"[^>]*\shidden>{re.escape(text)}</p>', seite), kennung
+    # Bis die Daten da sind, ist Speichern aus, auch bevor das Skript laeuft.
+    assert re.search(r'<button id="firmendaten-speichern"[^>]*\stype="submit" disabled>', seite)
+
+
+def test_unterreiter_kennt_firmendaten():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert '"firmendaten"' in _funktion(skript, "function unterreiter(")
+    assert '$("reiter-firmendaten").addEventListener("click", () => unterreiter("firmendaten"));' in skript
+
+
+def _firmendaten_speichern(skript: str) -> str:
+    handler = skript[skript.index('$("firmendaten-form").addEventListener("submit"'):]
+    return handler[:handler.index("\n  });")]
+
+
+def test_spaete_antwort_der_firmendaten_wird_verworfen():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    for stelle in (_funktion(skript, "async function firmendatenLaden("), _firmendaten_speichern(skript)):
+        assert "const fuer = org;" in stelle
+        nach = stelle.split("await ruf(")[1:]
+        assert len(nach) == 1
+        assert re.match(r"[^;]*;\s*if \(fuer !== org\) return;", nach[0]), nach[0][:80]
+    laden = _funktion(skript, "async function laden(")
+    assert laden.index("await teamsLaden();") < laden.index("await firmendatenLaden();")
+
+
+def test_abmelden_leert_die_firmendaten():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    anfang = skript.index("function formulareZu(")
+    assert "firmendatenLeeren();" in skript[anfang:skript.index("\n", anfang)]      # einzeilige Funktion
+    assert '$("firmendaten-form").reset();' in _funktion(skript, "function firmendatenLeeren(")
+
+
+def test_ohne_recht_kein_speichern():
+    stand = _funktion((WEB / "verwaltung.js").read_text(encoding="utf-8"), "function firmendatenStand(")
+    assert "firmaAendern" in stand
+    assert '$("firmendaten-speichern").disabled =' in stand
+    assert re.search(r"\$\(kennung\)\.disabled = ", stand)
+
+
+def test_hinweis_fehlt_wird_gesagt():
+    skript = (WEB / "verwaltung.js").read_text(encoding="utf-8")
+    assert '$("firmendaten-ohne-hinweis").hidden =' in _funktion(skript, "function firmendatenStand(")
+    assert "firmendatenStand();" in _funktion(skript, "function firmendatenZeigen(")
+    assert '$("firma-hinweis").addEventListener("input", firmendatenStand);' in skript
+
+
+# Laeuft verwaltung.js in node mit einer kleinen Attrappe der Seite. Der Ablauf eines Tests bestimmt,
+# wann welche Antwort der Firmendaten eintrifft: `offen` haelt die Anfragen, die noch warten.
+_FIRMA_LAUF = r"""
+const fs = require("node:fs"), vm = require("node:vm");
+const FELDER = ["firma-name", "firma-anschrift", "firma-mail", "firma-hinweis", "firma-steuernummer"];
+const knoten = {};
+function knotenBauen(kennung) {
+  const k = { hidden: false, disabled: false, checked: false, textContent: "", kinder: [], hoerer: {}, attribute: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    append(...x) { k.kinder.push(...x); }, replaceChildren(...x) { k.kinder = x; },
+    setAttribute(n, w) { k.attribute[n] = w; }, getAttribute: (n) => k.attribute[n],
+    addEventListener(art, tun) { k.hoerer[art] = tun; }, closest: () => knotenBauen(), focus() {}, scrollIntoView() {},
+    reset() { if (kennung === "firmendaten-form") for (const f of FELDER) $(f).value = ""; },
+    get childElementCount() { return k.kinder.length; } };
+  let wert = "";
+  // Wie im Browser: Ein mehrzeiliges Feld gibt Zeilenenden immer als \n zurueck, ein einzeiliges hat keine.
+  Object.defineProperty(k, "value", { get: () => wert, set: (w) => {
+    wert = String(w).replace(/\r\n?/g, "\n");
+    if (["firma-name", "firma-mail", "firma-steuernummer"].includes(kennung)) wert = wert.replace(/\n/g, "");
+  } });
+  return k;
+}
+const $ = (kennung) => (knoten[kennung] = knoten[kennung] || knotenBauen(kennung));
+let orgs = ["acme", "markeb"].map((s) => ({ slug: s, name: s, admin: true }));
+let offen = [];
+let teamsWarten = null;             // ein Promise haelt die Antwort der Teams zurueck
+const wege = [];
+const antworten = (status, daten) => ({ status, ok: status < 400, json: async () => daten });
+async function fetch(pfad, { method, body } = {}) {
+  wege.push(method + " " + pfad);
+  const m = /^\/v1\/verwaltung\/([^/]+)\/(\w+)$/.exec(pfad);
+  if (!m) return antworten(200, { betreiber: false, organizations: orgs });
+  if (m[2] === "firmendaten") {
+    return new Promise((fertig) => offen.push({ methode: method, org: m[1], werte: body && JSON.parse(body),
+      antwort: (daten, status = 200) => { fertig(antworten(status, daten)); return ruhe(); } }));
+  }
+  if (m[2] === "mitglieder" && method === "POST") return antworten(200, { einladung: { link: "x" } });
+  if (m[2] === "mitglieder") return antworten(200, { organization: { slug: m[1], name: m[1], bereiche: [], gesperrt: false, meldung: "" }, mitglieder: [] });
+  if (m[2] === "schluessel") return antworten(200, { schluessel: [] });
+  await teamsWarten;
+  return antworten(200, { teams: [], kanaele: [] });
+}
+const ruhe = () => new Promise((f) => setTimeout(f, 5));
+const holen = (methode, org) => {
+  const i = offen.findIndex((o) => o.methode === methode && o.org === org);
+  if (i < 0) throw new Error("keine offene Anfrage " + methode + " " + org + "; Wege: " + wege.join(", "));
+  return offen.splice(i, 1)[0];
+};
+const zeile = (firma, mehr) => ({ firmendaten: { firma, anschrift: "Weg 1\nOrt", mail: "", hinweis: "Satz.",
+  steuernummer: "", geaendert_am: 1, ...mehr }, aendern: true });
+const LEER = { firmendaten: null, aendern: true };
+const absenden = (form) => { $(form).hoerer.submit({ preventDefault() {} }); return ruhe(); };
+const wechseln = (org) => { $("org-liste").kinder[orgs.findIndex((o) => o.slug === org)].hoerer.click(); };
+const nachladen = () => absenden("mitglied-neu");           // jede Aktion der Seite laedt am Ende nach
+const tippen = (feld, text) => { $(feld).value = text; if ($(feld).hoerer.input) $(feld).hoerer.input(); };
+const bild = () => ({ werte: FELDER.map((f) => $(f).value), gesperrt: FELDER.map((f) => $(f).disabled),
+  speichern: !$("firmendaten-speichern").disabled, leer: !$("firmendaten-leer").hidden,
+  ohneHinweis: !$("firmendaten-ohne-hinweis").hidden, nurLesen: !$("firmendaten-nur-lesen").hidden,
+  meldung: $("meldung").hidden ? "" : $("meldung").textContent });
+vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8"), {
+  document: { getElementById: $, createElement: () => knotenBauen() }, location: { search: "?app=1" },
+  URLSearchParams, fetch, setTimeout: (tun, ms) => (ms > 1000 ? 0 : setTimeout(tun, ms)), clearTimeout, confirm: () => false });
+(async () => {
+  await ruhe();
+  const bilder = [];
+  const merken = () => bilder.push(bild());
+  ABLAUF
+  process.stdout.write(JSON.stringify(bilder));
+})().catch((fehler) => { process.stderr.write(String(fehler.stack)); process.exit(1); });
+"""
+
+mit_node = pytest.mark.skipif(shutil.which("node") is None, reason="node fehlt")
+NICHTS = ["", "", "", "", ""]
+ALT = ["Alt", "Weg 1\nOrt", "", "Satz.", ""]
+
+
+def _firma_lauf(tmp_path, ablauf: str) -> list[dict]:
+    """Spielt `ablauf` (JavaScript) gegen verwaltung.js und liefert die mit merken() festgehaltenen Bilder."""
+    lauf = tmp_path / "firma.js"
+    lauf.write_text(_FIRMA_LAUF.replace("ABLAUF", ablauf), encoding="utf-8")
+    fertig = subprocess.run(["node", str(lauf), str(WEB / "verwaltung.js")], capture_output=True, text=True,
+                            encoding="utf-8", timeout=30)
+    assert fertig.returncode == 0, fertig.stderr
+    return json.loads(fertig.stdout)
+
+
+@mit_node
+def test_speichern_erst_wenn_die_firmendaten_da_sind(tmp_path):
+    vorher, da = _firma_lauf(tmp_path, """
+      merken();
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      merken();""")
+    assert vorher["werte"] == NICHTS and vorher["gesperrt"] == [True] * 5 and not vorher["speichern"]
+    assert not (vorher["leer"] or vorher["ohneHinweis"] or vorher["nurLesen"]), "noch ist nichts bekannt"
+    assert da["werte"] == ALT and da["gesperrt"] == [False] * 5 and da["speichern"]
+    assert not (da["leer"] or da["ohneHinweis"] or da["nurLesen"])
+
+
+@mit_node
+def test_gescheitertes_laden_laesst_speichern_aus(tmp_path):
+    bild, = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort({ detail: "Gestört" }, 503);
+      await absenden("firmendaten-form");
+      if (offen.length) throw new Error("trotzdem gespeichert");
+      merken();""")
+    assert bild["gesperrt"] == [True] * 5 and not bild["speichern"] and not bild["leer"]
+
+
+@mit_node
+def test_nachladen_ueberschreibt_keine_eingabe(tmp_path):
+    getippt, unberuehrt = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort(zeile("Alt", { anschrift: "Weg 1\\r\\nOrt" }));
+      tippen("firma-name", "Neu");
+      await nachladen();
+      await holen("GET", "acme").antwort(zeile("Fremd"));
+      merken();
+      tippen("firma-name", "Alt");
+      await nachladen();
+      await holen("GET", "acme").antwort(zeile("Fremd"));
+      merken();""")
+    assert getippt["werte"] == ["Neu", *ALT[1:]] and getippt["speichern"]
+    assert unberuehrt["werte"] == ["Fremd", *ALT[1:]], "ohne offene Eingabe gilt der neue Stand"
+
+
+@mit_node
+def test_wechsel_leert_sofort_und_verwirft_spaete_antworten(tmp_path):
+    sofort, spaet, da = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      tippen("firma-name", "Neu");
+      await absenden("firmendaten-form");
+      await nachladen();
+      wechseln("markeb");
+      merken();
+      await ruhe();
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      await holen("PUT", "acme").antwort(zeile("Neu"));
+      merken();
+      await holen("GET", "markeb").antwort(LEER);
+      merken();""")
+    for bild in (sofort, spaet):
+        assert bild["werte"] == NICHTS and bild["gesperrt"] == [True] * 5 and not bild["speichern"]
+        assert "gespeichert" not in bild["meldung"]
+    assert da["werte"] == NICHTS and da["speichern"] and da["leer"]
+
+
+@mit_node
+def test_faellt_die_gewaehlte_organisation_weg_wird_auch_geleert(tmp_path):
+    # Die Liste waehlt dann selbst eine andere, ohne Klick in der linken Leiste.
+    bild, = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      orgs = orgs.slice(1);
+      $("bereiche-speichern").hoerer.click();
+      await ruhe();
+      merken();
+      holen("GET", "markeb");""")
+    assert bild["werte"] == NICHTS and not bild["speichern"]
+
+
+@mit_node
+def test_abmelden_leert_sofort(tmp_path):
+    bild, = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort(zeile("Alt", { hinweis: "" }));
+      tippen("firma-name", "Neu");
+      await nachladen();
+      $("abmelden").hoerer.click();
+      await ruhe();
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      merken();""")
+    assert bild["werte"] == NICHTS and bild["gesperrt"] == [True] * 5 and not bild["speichern"]
+    assert not bild["ohneHinweis"]
+
+
+@mit_node
+def test_nach_dem_abmelden_keine_abfrage_mehr(tmp_path):
+    bild, = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      let weiter;
+      teamsWarten = new Promise((f) => { weiter = f; });
+      await nachladen();
+      $("abmelden").hoerer.click();
+      await ruhe();
+      weiter();
+      await ruhe();
+      if (offen.length) throw new Error("Abfrage ohne Organisation: " + offen[0].org);
+      merken();""")
+    assert bild["werte"] == NICHTS
+
+
+@mit_node
+def test_speichern_schickt_alle_fuenf_felder_wie_sie_dastehen(tmp_path):
+    waehrend, danach = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort(LEER);
+      tippen("firma-name", " Probe ");
+      tippen("firma-anschrift", "Weg 1\\r\\nOrt ");
+      await absenden("firmendaten-form");
+      const put = holen("PUT", "acme");
+      const soll = { firma: " Probe ", anschrift: "Weg 1\\nOrt ", mail: "", hinweis: "", steuernummer: "" };
+      if (JSON.stringify(put.werte) !== JSON.stringify(soll)) throw new Error(JSON.stringify(put.werte));
+      merken();
+      await absenden("firmendaten-form");
+      if (offen.length) throw new Error("zweimal gespeichert");
+      await put.antwort(zeile("Probe", { hinweis: "" }));
+      merken();""")
+    assert not waehrend["speichern"], "ein Speichern zur Zeit"
+    assert waehrend["ohneHinweis"] and danach["ohneHinweis"]
+    assert danach["werte"] == ["Probe", "Weg 1\nOrt", "", "", ""] and danach["speichern"] and not danach["leer"]
+    assert danach["meldung"] == "Firmendaten gespeichert."
+
+
+@mit_node
+def test_gescheitertes_speichern_behaelt_die_eingabe(tmp_path):
+    bild, = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      tippen("firma-name", "Neu");
+      await absenden("firmendaten-form");
+      await holen("PUT", "acme").antwort({ detail: "Gestört" }, 503);
+      await nachladen();
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      merken();""")
+    assert bild["werte"][0] == "Neu" and bild["speichern"]
+
+
+@mit_node
+def test_eingabe_waehrend_des_speicherns_bleibt(tmp_path):
+    # Dazu eine Abfrage, die vor dem Speichern losging und danach eintrifft: Sie kennt den neuen Stand nicht.
+    weiter, spaet, zurueck = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      tippen("firma-name", "Neu");
+      await nachladen();
+      await absenden("firmendaten-form");
+      tippen("firma-name", "Neuer");
+      await holen("PUT", "acme").antwort(zeile("Neu"));
+      merken();
+      tippen("firma-name", "Neu");
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      merken();
+      tippen("firma-name", "Alt");
+      await nachladen();
+      await holen("GET", "acme").antwort(zeile("Neu"));
+      merken();""")
+    assert weiter["werte"][0] == "Neuer" and weiter["speichern"]
+    assert spaet["werte"][0] == "Neu"
+    assert zurueck["werte"][0] == "Alt", "gespeichert ist inzwischen Neu, also ist Alt eine offene Eingabe"
+
+
+@mit_node
+def test_nur_lesen(tmp_path):
+    bild, = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort({ ...zeile("Alt"), aendern: false });
+      await absenden("firmendaten-form");
+      if (offen.length) throw new Error("trotzdem gespeichert");
+      merken();""")
+    assert bild["werte"] == ALT and bild["gesperrt"] == [True] * 5 and not bild["speichern"] and bild["nurLesen"]
+
+
+@mit_node
+def test_hinweis_fehlt_beim_laden_und_beim_tippen(tmp_path):
+    geladen, getippt, nur_leerraum = _firma_lauf(tmp_path, """
+      await holen("GET", "acme").antwort(zeile("Alt", { hinweis: "" }));
+      merken();
+      tippen("firma-hinweis", "Satz.");
+      merken();
+      tippen("firma-hinweis", " \\n");
+      merken();""")
+    assert geladen["ohneHinweis"] and not getippt["ohneHinweis"] and nur_leerraum["ohneHinweis"]

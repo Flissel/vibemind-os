@@ -6,7 +6,7 @@
 //   Die App oeffnet die Seite mit dem Zeichen ?app=1 (kein Geheimnis): dann zeigt die Seite nie ihr
 //   Formular, auch nicht, wenn die Anmeldung der App abgelaufen ist.
 // Aufbau: links die Organisationen, rechts die gewaehlte mit Kopf (Name, Bereiche, Einstellungen) und
-// den Unterreitern Mitglieder, Schluessel und Teams.
+// den Unterreitern Mitglieder, Schluessel, Teams und Firmendaten.
 // Alle Inhalte kommen ueber textContent in die Seite.
 (function () {
   const $ = (id) => document.getElementById(id);
@@ -228,6 +228,7 @@
   }
 
   function ansichtZeigen() {
+    if (firmaVon !== org) firmendatenLeeren();   // jeder Wechsel kommt hier vorbei, auch der ohne Klick
     $("org-neu-teil").hidden = !neuAnsicht;
     $("org-teil").hidden = neuAnsicht || !org || !orgDaten || orgDaten.slug !== org;
     $("org-neu-zeigen").classList.toggle("gewaehlt", neuAnsicht);
@@ -239,7 +240,7 @@
   }
 
   function unterreiter(welcher) {
-    for (const name of ["mitglieder", "schluessel", "teams"]) {
+    for (const name of ["mitglieder", "schluessel", "teams", "firmendaten"]) {
       const aktiv = name === welcher;
       $("reiter-" + name).classList.toggle("aktiv", aktiv);
       $("reiter-" + name).setAttribute("aria-selected", String(aktiv));
@@ -249,6 +250,7 @@
   $("reiter-mitglieder").addEventListener("click", () => unterreiter("mitglieder"));
   $("reiter-schluessel").addEventListener("click", () => unterreiter("schluessel"));
   $("reiter-teams").addEventListener("click", () => unterreiter("teams"));
+  $("reiter-firmendaten").addEventListener("click", () => unterreiter("firmendaten"));
 
   // --- Kopf der gewaehlten Organisation -----------------------------------------------------------
   let kopfVon = null;            // fuer welche Organisation der Kopf zuletzt stand
@@ -604,6 +606,81 @@
     $("teams-leer").hidden = daten.teams.length > 0;
   }
 
+  // --- Firmendaten ---------------------------------------------------------------------------------
+  // Das Speichern ersetzt alle fuenf Felder. Darum bleibt es aus, bis die Daten der gewaehlten Organisation
+  // da sind: Ein leeres Formular ueberschriebe sonst die echten.
+  const FIRMA_FELDER = Object.freeze({ firma: "firma-name", anschrift: "firma-anschrift", mail: "firma-mail",
+    hinweis: "firma-hinweis", steuernummer: "firma-steuernummer" });
+  let firmaVon = null;           // die Organisation, deren Daten im Formular stehen (null: noch keine)
+  let firmaGespeichert = null;   // diese Daten als Text; weicht das Formular davon ab, ist eine Eingabe offen
+  let firmaAendern = false;      // erst wahr, wenn die Daten da sind und das Konto sie aendern darf
+  let firmaSpeichert = false;    // ein Speichern zur Zeit
+  let firmaAbfrage = 0;          // zaehlt die Abfragen, nur die Antwort der letzten gilt
+  const firmaWerte = () => Object.fromEntries(Object.entries(FIRMA_FELDER).map(([name, kennung]) => [name, $(kennung).value]));
+
+  function firmendatenStand() {
+    const da = firmaVon !== null;
+    for (const kennung of Object.values(FIRMA_FELDER)) $(kennung).disabled = !firmaAendern;
+    $("firmendaten-speichern").disabled = !firmaAendern || firmaSpeichert;
+    $("firmendaten-nur-lesen").hidden = !da || firmaAendern;
+    $("firmendaten-ohne-hinweis").hidden = !da || $("firma-hinweis").value.trim() !== "";
+  }
+
+  function firmendatenLeeren() {
+    firmaVon = null; firmaGespeichert = null; firmaAendern = false;
+    $("firmendaten-form").reset();
+    $("firmendaten-leer").hidden = true;
+    firmendatenStand();
+  }
+
+  // Zeigt eine Antwort fuer die gewaehlte Organisation. Eine offene Eingabe bleibt stehen, denn laden()
+  // laeuft nach jeder Aktion der Seite. `gesendet`: was gerade gespeichert wurde, das ist nicht mehr offen.
+  function firmendatenZeigen(daten, gesendet) {
+    const jetzt = JSON.stringify(firmaWerte());
+    const offeneEingabe = firmaVon === org && daten.aendern && jetzt !== firmaGespeichert && jetzt !== gesendet;
+    firmaVon = org;
+    firmaAendern = Boolean(daten.aendern);
+    if (offeneEingabe) {
+      if (gesendet) firmaGespeichert = gesendet;
+    } else {
+      for (const [name, kennung] of Object.entries(FIRMA_FELDER)) $(kennung).value = daten.firmendaten ? daten.firmendaten[name] : "";
+      firmaGespeichert = JSON.stringify(firmaWerte());
+    }
+    $("firmendaten-leer").hidden = Boolean(daten.firmendaten);
+    firmendatenStand();
+  }
+
+  async function firmendatenLaden() {
+    const fuer = org;
+    const abfrage = ++firmaAbfrage;
+    const daten = await ruf("GET", "/v1/verwaltung/" + fuer + "/firmendaten");
+    if (fuer !== org) return;
+    if (abfrage !== firmaAbfrage) return;
+    firmendatenZeigen(daten);
+  }
+
+  $("firma-hinweis").addEventListener("input", firmendatenStand);
+  $("firmendaten-form").addEventListener("submit", (ereignis) => {
+    ereignis.preventDefault();
+    versuchen(async () => {
+      const fuer = org;
+      if (firmaVon !== fuer || !firmaAendern || firmaSpeichert) return;
+      const werte = firmaWerte();
+      firmaSpeichert = true;
+      firmendatenStand();
+      try {
+        const daten = await ruf("PUT", "/v1/verwaltung/" + fuer + "/firmendaten", werte);
+        if (fuer !== org) return;
+        firmaAbfrage += 1;       // eine Abfrage von vorher kennt den neuen Stand vielleicht nicht
+        firmendatenZeigen(daten, JSON.stringify(werte));
+        melden("Firmendaten gespeichert.", false);
+      } finally {
+        firmaSpeichert = false;
+        firmendatenStand();
+      }
+    });
+  });
+
   // Laedt die gewaehlte Organisation. Wurde inzwischen eine andere gewaehlt (oder abgemeldet), wird die
   // spaete Antwort verworfen, statt die neue Ansicht zu ueberschreiben.
   async function laden() {
@@ -631,6 +708,8 @@
     kopfZeigen();
     ansichtZeigen();
     await teamsLaden();
+    if (fuer !== org) return;
+    await firmendatenLaden();
   }
 
   // "Mitglied einladen", "Schluessel anlegen" und "Team anlegen": ein Knopf oeffnet ein kleines Formular.
@@ -639,7 +718,7 @@
     $(name + "-neu-zeigen").hidden = auf;
     if (!auf) $(name + "-neu").reset();
   }
-  function formulareZu() { formular("mitglied", false); formular("schluessel", false); formular("team", false); }
+  function formulareZu() { formular("mitglied", false); formular("schluessel", false); formular("team", false); firmendatenLeeren(); }
   $("mitglied-neu-zeigen").addEventListener("click", () => { formular("mitglied", true); $("neu-mail").focus(); });
   $("mitglied-neu-abbrechen").addEventListener("click", () => formular("mitglied", false));
   $("schluessel-neu-zeigen").addEventListener("click", () => { formular("schluessel", true); $("schluessel-name").focus(); });

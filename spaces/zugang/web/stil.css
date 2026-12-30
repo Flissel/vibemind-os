@@ -31,11 +31,11 @@ p { margin: 0; }
 form.reihe, div.reihe { align-items: end; display: flex; flex-wrap: wrap; gap: 10px 12px; }
 label { color: var(--text-2); display: flex; flex-direction: column; font-size: 12px; gap: 4px; }
 label.haken { align-items: center; color: var(--text); flex-direction: row; font-size: 13px; gap: 6px; }
-input[type=text], input[type=email], input[type=password], select {
+input[type=text], input[type=email], input[type=password], select, textarea {
   background: var(--feld); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px; color: var(--text);
   font: inherit; min-width: 220px; padding: 7px 10px; }
 input::placeholder { color: var(--text-3); }
-input:focus, select:focus { border-color: rgba(var(--akzent-rgb), 0.7); outline: none; }
+input:focus, select:focus, textarea:focus { border-color: rgba(var(--akzent-rgb), 0.7); outline: none; }
 input[type=checkbox] { accent-color: var(--akzent); height: 15px; margin: 0; width: 15px; }
 button { background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 8px;
   color: var(--text); cursor: pointer; font: inherit; padding: 7px 14px; transition: background 0.15s, border-color 0.15s; }
@@ -130,6 +130,12 @@ button.neu-knopf:hover { background: rgba(var(--akzent-rgb), 0.1); border-style:
 .neu-zeile { background: var(--flaeche); border: 1px solid rgba(var(--akzent-rgb), 0.25); border-radius: 12px; margin: 0 0 12px; padding: 12px 14px; }
 .neu-zeile label.haken { padding-bottom: 8px; }
 p.leer.klein { padding: 16px 0 4px; text-align: left; }
+
+/* Firmendaten: ein Formular untereinander, gesperrt bis die Daten da sind oder ohne das Recht dazu */
+#firmendaten-form { margin-top: 12px; max-width: 640px; }
+#firmendaten-form input, #firmendaten-form textarea { width: 100%; }
+#firmendaten-form textarea { resize: vertical; }
+#firmendaten-form :disabled { cursor: not-allowed; opacity: 0.6; }
 
 /* Zeilen zum Aufklappen (Mitglieder, Schluessel): je Eintrag eine tr mit einer Zelle */
 .tabelle-rahmen { background: var(--flaeche); border: 1px solid var(--linie); border-radius: 12px; overflow: hidden; }
