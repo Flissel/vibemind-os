@@ -10,9 +10,7 @@ import pytest
 from spaces.abrechnung.druck import Aussteller, angebot_html
 from spaces.abrechnung.geld import euro
 from spaces.abrechnung.modell import Angebot, Zeile
-from spaces.abrechnung.tests.hilfen import A, z
-
-AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
+from spaces.abrechnung.tests.hilfen import A, AU, z
 
 
 def gesendet(name: str = "Beratung", text: str = "", zeilen: list[Zeile] | None = None,

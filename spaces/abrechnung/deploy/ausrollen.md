@@ -161,7 +161,12 @@ Dienst den Start ab und nennt den Namen der Einstellung.
    `( umask 077; cp -n deploy/aussteller.beispiel.json laufzeit/aussteller.json )`, dann in
    `laufzeit/aussteller.json` die vier Felder mit den echten Angaben füllen: `name` (nicht leer), `anschrift`
    (Zeilen mit `\n` getrennt), `mail` (darf leer sein) und `hinweis` (der Satz zur Umsatzsteuer). Die Datei
-   `laufzeit/aussteller.json` kommt vom Betreiber und gehört nie ins Repo; sie steht auf jedem Angebot.
+   `laufzeit/aussteller.json` kommt vom Betreiber und gehört nie ins Repo; sie steht auf jedem Angebot. Zum Senden
+   gelten Grenzen: `name` höchstens 300 Zeichen, `anschrift` 1000, `mail` 300 und `hinweis` 2000, dazu keine
+   Tabulatoren und keine anderen Steuerzeichen; Zeilenumbrüche sind in Ordnung. Was darüber liegt, druckt der Dienst
+   im Entwurf, das Senden lehnt er mit einer Meldung ab. Liegt die Datei schon, prüft der Betreiber sie daran, bevor
+   der neue Stand startet. Dieser Befehl nennt je Feld nur `ok` oder `passt nicht`, nie den Inhalt:
+   `python3 -c "import json, re; d = json.load(open('laufzeit/aussteller.json', encoding='utf-8')); [print(f, 'ok' if len(d[f].strip()) <= n and not re.search(r'[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]', d[f].strip()) else 'passt nicht') for f, n in (('name', 300), ('anschrift', 1000), ('mail', 300), ('hinweis', 2000))]"`.
 2. **Diesen Schritt führt der Betreiber selbst aus:** den Dienst-Schlüssel erzeugen, auf dem Mini-PC:
    `( umask 077; openssl rand -hex 32 > laufzeit/schluessel )`. Der Wert erscheint nirgends. Danach zeigt
    `stat -c '%a %s' laufzeit/schluessel` den Modus `600` und die Größe `65`. Der Schlüssel öffnet den Dienst auf den
@@ -687,7 +692,8 @@ vier leere Spalten für den Aussteller (Name, Anschrift, Mail, Hinweis), die sic
 vorhandenes Angebot ändert sich, und nachtragen lässt sich dort nichts. Neue Rechte vergibt 004 nicht. Der Claim von
 oben gilt auch hier. Von Schritt 2 bis Schritt 7 ist die Abrechnung nicht erreichbar. Der vorige Stand des Dienstes
 läuft mit 004 weiter, auch das Senden: Schritt 7 startet ihn wieder. Den neuen Stand bringen danach Bauen und Starten
-wie in Migration 002, Schritt 6 und 7, jeder Schritt mit eigenem Ja; er braucht 004. Wer 004 schon mit Stufe 2,
+wie in Migration 002, Schritt 6 und 7, jeder Schritt mit eigenem Ja; er braucht 004. Vorher prüft der Betreiber die
+vorhandene `laufzeit/aussteller.json` an den Grenzen aus Stufe 3, Schritt 1. Wer 004 schon mit Stufe 2,
 Migration 002 oder Migration 003 eingespielt hat, lässt diesen Abschnitt aus. Der Weg zurück steht am Ende dieses
 Abschnitts.
 

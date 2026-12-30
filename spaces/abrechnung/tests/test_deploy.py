@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import fields
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,7 +25,7 @@ from spaces.abrechnung.deploy import db_abrechnung, einspielen, quellen_probe, s
 from spaces.abrechnung.deploy import rauchprobe as rauch
 from spaces.abrechnung.dienst import app_bauen
 from spaces.abrechnung.druck import Aussteller
-from spaces.abrechnung.speicher import SpeicherImGedaechtnis
+from spaces.abrechnung.speicher import AUSSTELLER_MAX, SpeicherImGedaechtnis
 from spaces.abrechnung.tests.hilfen import Holen, einlass_fuer
 
 DIENST = Path(__file__).resolve().parents[1]
@@ -435,6 +436,29 @@ def test_runbook_schluessel_und_daten_des_betreibers_bleiben_bei_ihm() -> None:
     assert text.count("> laufzeit/schluessel") == 1 and text.count("> laufzeit/pm-token") == 1
     for datei in ("laufzeit/aussteller.json", "laufzeit/preisliste.json", "laufzeit/pm-token"):
         assert re.search(rf"{re.escape(datei)}[^.]*nie ins Repo|nie ins Repo[^.]*{re.escape(datei)}", text), datei
+
+
+def test_runbook_nennt_die_grenzen_des_ausstellers(tmp_path: Path) -> None:
+    """Die Grenzen im Runbook sind die des Kerns, und der Befehl prueft genau sie, ohne einen Wert zu nennen."""
+    schritt = next(s for s in _schritte(_abschnitte()["Stufe 3: Aussteller, Schlüssel und Dienst"], r"\d+\. ")
+                   if "aussteller.beispiel.json" in s)
+    assert "keine Tabulatoren und keine anderen Steuerzeichen" in schritt and "Zeilenumbrüche sind in Ordnung" in schritt
+    [befehl] = re.findall(r"`python3 -c \"([^`]*)\"`", schritt)
+    assert all(f"('{feld}', {grenze})" in befehl for feld, grenze in AUSSTELLER_MAX.items())
+
+    def pruefen(**felder: str) -> list[str]:
+        (tmp_path / "laufzeit").mkdir(exist_ok=True)
+        (tmp_path / "laufzeit" / "aussteller.json").write_text(json.dumps(felder), encoding="utf-8")
+        lauf = subprocess.run([sys.executable, "-c", befehl], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+        assert (lauf.returncode, lauf.stderr) == (0, "")
+        return lauf.stdout.splitlines()
+
+    voll = {feld: "x" * grenze for feld, grenze in AUSSTELLER_MAX.items()}
+    assert pruefen(**{**voll, "anschrift": "Zeile 1\r\nZeile 2\n"}) == [f"{feld} ok" for feld in AUSSTELLER_MAX]
+    for feld in AUSSTELLER_MAX:
+        for falsch in (voll[feld] + "x", "a\tb", "a\x85b"):
+            assert pruefen(**{**voll, feld: falsch}) == [f"{f} {'passt nicht' if f == feld else 'ok'}"
+                                                        for f in AUSSTELLER_MAX]
 
 
 def test_runbook_jeder_compose_befehl_setzt_den_tag() -> None:
@@ -962,7 +986,8 @@ def test_runbook_ohne_echte_werte() -> None:
     assert not re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", text.replace("127.0.0.1", ""))
     assert ".ts.net" not in text and "@" not in text.replace("`@`", "")
     for zahl in re.findall(r"\b\d{4,}\b", text):
-        assert zahl in {"8176", "8173", "2026", "10004", "0600"} or zahl.startswith("001"), zahl
+        assert (zahl in {"8176", "8173", "2026", "10004", "0600"} or zahl.startswith("001")
+                or int(zahl) in AUSSTELLER_MAX.values()), zahl
 
 
 # --- Migration 003 und Sales-Anbindung -----------------------------------------------------------

@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 
 from spaces.abrechnung.beispiel import AGENT, MENSCH, ORG, beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
-from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.pm_leser import PmLeser
 from spaces.abrechnung.quellen import (
     GELD_SCHLUESSEL,
@@ -34,10 +33,10 @@ from spaces.abrechnung.quellen import (
     QuelleNichtDa,
 )
 from spaces.abrechnung.speicher import SpeicherImGedaechtnis
+from spaces.abrechnung.tests.hilfen import AU
 from spaces.abrechnung.tests.pm_attrappe import TOKEN, URL, PmAttrappe
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
-AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
 SLUG = "probe-projekt"
 KONTAKT = "0b5e6c2a-4d1f-4e8a-9c3b-7f2d1e0a9b84"          # erfunden
 _WER = {"mensch": Angemeldet(ORG, MENSCH), "agent": Angemeldet(ORG, AGENT)}

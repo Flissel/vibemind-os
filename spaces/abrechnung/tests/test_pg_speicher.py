@@ -39,6 +39,7 @@ from spaces.abrechnung.speicher import (
     Ungueltig,
     Verboten,
     ZeilenEingabe,
+    gesendetes_angebot,
 )
 from spaces.abrechnung.tests import pg
 from spaces.abrechnung.tests.hilfen import AU, pool_fuer
@@ -269,9 +270,16 @@ def test_aussteller_steht_in_seinen_vier_spalten(s: PgSpeicher, datenbank: tuple
 
 
 def test_abgelehnter_aussteller_zaehlt_nicht(s: PgSpeicher, datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
-    """Fehlt der Aussteller oder ist er zu lang, kommt das Senden nie bis zum Zaehler."""
+    """Fehlt der Aussteller oder ist er zu lang, kommt das Senden nie bis zum Zaehler: Der Schritt ruft `zaehlen`
+    nicht auf, und in der Datenbank steht danach kein Zaehler."""
+    def zaehlen(jahr: int) -> int:
+        pytest.fail("Der Zaehler wurde gefragt.")
+
     a = entwurf(s, "o1", einrichten(s, "o1"))
+    kunden = {k.id: k for k in s.kunden("o1")}
     for aussteller in (None, dataclasses.replace(AU, hinweis="x" * 2001)):
+        with pytest.raises(ValueError):
+            gesendetes_angebot(a, 1, 1, kunden.get, s.fassungen("o1"), zaehlen, T, aussteller=aussteller)
         with pytest.raises(ValueError):
             s.angebot_senden("o1", a.id, 1, 1, M, T, aussteller=aussteller)
     with pg.verbinden(datenbank[0]) as c:

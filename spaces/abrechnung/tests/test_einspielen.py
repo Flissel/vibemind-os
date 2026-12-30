@@ -18,15 +18,13 @@ from fastapi.testclient import TestClient
 from spaces.abrechnung import zutritt
 from spaces.abrechnung.deploy import einspielen
 from spaces.abrechnung.dienst import app_bauen
-from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import PaketZeile
 from spaces.abrechnung.regeln import geschaeftstag
 from spaces.abrechnung.speicher import GESTOERT, Gestoert, SpeicherImGedaechtnis
-from spaces.abrechnung.tests.hilfen import Holen, einlass_fuer
+from spaces.abrechnung.tests.hilfen import AU, Holen, einlass_fuer
 
 ORG = "beispiel"
 SCHLUESSEL = "dienst-schluessel-0123456789abcdefghij"      # erfunden, 38 Zeichen
-AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
 GUELTIG = {
     "gueltig_ab": "2026-01-01",
     "positionen": [

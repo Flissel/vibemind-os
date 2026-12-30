@@ -27,11 +27,10 @@ from spaces.abrechnung.quellen import Quellen
 from spaces.abrechnung.sales_leser import SalesLeser
 from spaces.abrechnung.rechte import HANDLUNGEN
 from spaces.abrechnung.speicher import GESTOERT, Gesperrt, Gestoert, SpeicherImGedaechtnis, Ungueltig
-from spaces.abrechnung.tests.hilfen import Holen, auskunft, einlass_fuer
+from spaces.abrechnung.tests.hilfen import AU, Holen, auskunft, einlass_fuer
 from spaces.abrechnung.tests.test_quellen_wege import KONTAKT, quellen_attrappen
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
-AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
 
 # Wer fragt, steht im Test in einer Kopfzeile; ohne sie ist niemand angemeldet.
 _SALES_KENNUNG = "sales-programm-1"        # erfunden

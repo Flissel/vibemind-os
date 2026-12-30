@@ -27,15 +27,14 @@ from spaces.abrechnung.agent.werkzeuge import (
 )
 from spaces.abrechnung.beispiel import AGENT, MENSCH, ORG, beispiel
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
-from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.pm_leser import PmLeser
 from spaces.abrechnung.quellen import Quellen
 from spaces.abrechnung.speicher import MENSCHEN_ENTWURF
+from spaces.abrechnung.tests.hilfen import AU
 from spaces.abrechnung.tests.pm_attrappe import TOKEN, URL, PmAttrappe
 from spaces.abrechnung.tests.test_quellen_wege import KONTAKT, SalesAttrappe, kontakt_zeile, pm_antworten
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
-AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
 _WER = {"mensch": Angemeldet(ORG, MENSCH), "agent": Angemeldet(ORG, AGENT)}
 A1 = "a" * 32
 A2 = "b" * 32

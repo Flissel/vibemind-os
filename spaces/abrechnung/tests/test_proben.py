@@ -28,7 +28,6 @@ from spaces.abrechnung import pg_speicher, zutritt
 from spaces.abrechnung.deploy import quellen_probe, speicher_probe
 from spaces.abrechnung.deploy import rauchprobe as rauch
 from spaces.abrechnung.dienst import ZEITGRENZEN, app_bauen
-from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import PaketZeile, Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.pm_leser import PmLeser
@@ -37,7 +36,7 @@ from spaces.abrechnung.regeln import geschaeftstag
 from spaces.abrechnung.sales_leser import SalesLeser
 from spaces.abrechnung.speicher import Gestoert, Speicher, SpeicherImGedaechtnis, ZeilenEingabe
 from spaces.abrechnung.tests import pg, test_deploy
-from spaces.abrechnung.tests.hilfen import Holen, einlass_fuer, pool_fuer
+from spaces.abrechnung.tests.hilfen import AU, Holen, einlass_fuer, pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 from spaces.abrechnung.tests.pm_attrappe import TOKEN as PM_TOKEN
 from spaces.abrechnung.tests.pm_attrappe import URL as PM_URL
@@ -48,7 +47,6 @@ ORG = "beispiel"
 M = Urheber("Fenja", "mensch")
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 SCHLUESSEL = "dienst-schluessel-0123456789abcdefghij"      # erfunden, 38 Zeichen
-AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
 # Was die Probe ohne vorhandene Zeile prueft: das Leeren der Pakete, ihrer Zeilen, der Anhaeng-Tabellen und der Vertraege.
 LEEREN_001 = ["fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt", "paket leeren gesperrt",
               "paket_zeile leeren gesperrt"]

@@ -21,11 +21,10 @@ from fastapi.testclient import TestClient
 from spaces.abrechnung import zutritt
 from spaces.abrechnung.auftraege import nachholen_alle
 from spaces.abrechnung.dienst import WEITERGABE_NICHT_EINGERICHTET, app_bauen
-from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import Angebot, PaketZeile, Position, Urheber, Vertrag
 from spaces.abrechnung.quellen import KONTAKT_FEHLT, PROJEKT_FEHLT
 from spaces.abrechnung.speicher import Speicher, SpeicherImGedaechtnis, ZeilenEingabe
-from spaces.abrechnung.tests.hilfen import Holen, auskunft, einlass_fuer
+from spaces.abrechnung.tests.hilfen import AU, Holen, auskunft, einlass_fuer
 from spaces.abrechnung.tests.pm_attrappe import PmAttrappe
 from spaces.abrechnung.tests.test_auftraege import AuftraegeAttrappe
 from spaces.abrechnung.tests.test_quellen_wege import KONTAKT, SLUG, pm_antworten, quellen_attrappen, sales_attrappe
@@ -41,7 +40,6 @@ KONTO = "5a7c0e11b2d34f6a8b9c0d1e2f3a4b5c"
 KEY = "9f8e7d6c5b4a39281706f5e4d3c2b1a0"                    # der Programm-Schluessel von Sales
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 M = Urheber("Fenja", "mensch")
-AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
 BERATUNG = Position("beratung", "Beratung", "stunde", 12000, "")
 KOMMEND_AB = date(2027, 1, 4)
 ZEILE = [{"schluessel": "beratung", "menge_hundertstel": 100}]
