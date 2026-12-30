@@ -874,3 +874,64 @@ def test_aussprache_anwenden_setzt_lautung_woertlich_ein(laut):
     """Die Lautung kommt aus einem Formular: ein Rueckstrich ist Text, kein Ersetzungsmuster (kein re.error, kein
     Steuerzeichen, kein wieder eingesetztes Originalwort)."""
     assert td.aussprache_anwenden("Wir nutzen Abc heute.", {"Abc": laut}) == f"Wir nutzen {laut} heute."
+
+
+def _elevenlabs_rumpf(monkeypatch, **kw):
+    """Ein Aufruf von sprechen_elevenlabs gegen eine Attrappe; zurueck kommt der gesendete Rumpf."""
+    import io
+    import json
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "geheim-123")
+    monkeypatch.setenv("TON_ELEVENLABS_STIMMEN", '{"standard": "Abcdefgh12345678"}')
+    monkeypatch.setattr(td, "aussprache_laden", lambda *a: {})
+    rumpf = {}
+
+    class Antwort(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def oeffnen(anfrage, timeout):
+        rumpf.update(json.loads(anfrage.data))
+        return Antwort(b"\x00\x01" * 100)
+
+    td.sprechen_elevenlabs("Zwei.", "de", "standard", oeffnen=oeffnen, **kw)
+    return rumpf
+
+
+def test_elevenlabs_vorgabe_ist_das_neue_modell_mit_lebendigkeit(monkeypatch):
+    """30.12.2026: die alte Vorgabe klang leblos. Ohne Umgebungswert geht das neue Modell mit Lebendigkeit 0,3
+    hinaus; die Nachbarsaetze gehen weiter mit."""
+    monkeypatch.delenv("ELEVENLABS_MODELL", raising=False)
+    monkeypatch.delenv("ELEVENLABS_STABILITAET", raising=False)
+    rumpf = _elevenlabs_rumpf(monkeypatch, vorher="Eins.", nachher="Drei.")
+    assert rumpf["model_id"] == "eleven_v4"
+    assert rumpf["voice_settings"] == {"stability": 0.3}
+    assert rumpf["previous_text"] == "Eins." and rumpf["next_text"] == "Drei." and rumpf["language_code"] == "de"
+
+
+def test_elevenlabs_modell_ist_rueckstellbar(monkeypatch):
+    monkeypatch.setenv("ELEVENLABS_MODELL", " eleven_multilingual_v2 ")
+    assert _elevenlabs_rumpf(monkeypatch)["model_id"] == "eleven_multilingual_v2"
+    monkeypatch.setenv("ELEVENLABS_MODELL", "   ")          # leer gilt wie nicht gesetzt
+    assert _elevenlabs_rumpf(monkeypatch)["model_id"] == "eleven_v4"
+
+
+@pytest.mark.parametrize("wert, erwartet", [
+    ("0.5", 0.5), ("0,45", 0.45), ("0", 0.0), ("1", 1.0),
+    ("", 0.3), ("kaputt", 0.3), ("7", 0.3), ("-0.1", 0.3), ("nan", 0.3), ("inf", 0.3),
+])
+def test_elevenlabs_stabilitaet_aus_der_umgebung(monkeypatch, wert, erwartet):
+    """Nur 0 bis 1 gilt; alles andere ist die Vorgabe, nie ein Wert, den der Anbieter ablehnt."""
+    monkeypatch.setenv("ELEVENLABS_STABILITAET", wert)
+    assert td.elevenlabs_stabilitaet() == erwartet
+    assert _elevenlabs_rumpf(monkeypatch)["voice_settings"] == {"stability": erwartet}
+
+
+@pytest.mark.parametrize("wert", ["aus", " AUS "])
+def test_elevenlabs_stabilitaet_aus_sendet_keine_einstellung(monkeypatch, wert):
+    """'aus' ist der Rueckweg: dann gilt die Einstellung der Stimme im Konto, wie vor dem 30.12."""
+    monkeypatch.setenv("ELEVENLABS_STABILITAET", wert)
+    assert td.elevenlabs_stabilitaet() is None
+    assert "voice_settings" not in _elevenlabs_rumpf(monkeypatch)

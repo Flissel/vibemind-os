@@ -91,6 +91,11 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
   `TON_ELEVENLABS_STIMMEN` (`{"standard": "<voice_id>"}`), Tonformat aus `ELEVENLABS_FORMAT` (`pcm_44100` gibt es
   erst ab dem Pro-Tarif; `mp3_44100_192` geht im Creator-Tarif). Faellt ElevenLabs aus, scheitert die Szene mit
   einem klaren Satz; eine lokale Stimme gibt es in diesem Modus nicht.
+- Stimm-Modell und Lebendigkeit (seit 30.12.2026): Vorgabe ist das Modell `eleven_v4` mit `voice_settings.stability`
+  0,3 (kleiner = lebendiger). `ELEVENLABS_MODELL` waehlt ein anderes Modell, `ELEVENLABS_STABILITAET` einen Wert von
+  0 bis 1; `aus` sendet keine Einstellung, dann gilt die der Stimme im Konto. Rueckweg auf den Klang davor:
+  `ELEVENLABS_MODELL=eleven_multilingual_v2` und `ELEVENLABS_STABILITAET=aus`, danach die Arbeiter neu starten, die
+  sprechen. Jeder Satz geht fuer sich hinaus; den Anschluss an die Nachbarsaetze geben `previous_text`/`next_text`.
 - Tagesgrenze fuer ElevenLabs (seit 15.12.2026): `WERKBANK_ELEVENLABS_TAG` am Werkbank-Arbeiter ist die Hoechstzahl
   der Szenen am Tag ueber ElevenLabs (ganze Zahl ab 0, Standard 40; ungueltig gilt ebenfalls 40). Gezaehlt wird in
   `%LOCALAPPDATA%\VibeMind\elevenlabs_tag\<JJJJ-MM-TT>.jsonl` (eine Datei je Tag, ohne Text und Schluessel). An der

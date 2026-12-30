@@ -588,7 +588,13 @@ ELEVENLABS_RATE = 44100
 # Creator-Tarif). ELEVENLABS_FORMAT waehlt ein anderes: pcm_<rate> kommt roh, mp3_44100_<kbit> wird mit ffmpeg zu
 # WAV (mono, 16 Bit, 44,1 kHz). Ein unbekannter Wert gilt wie die Vorgabe.
 ELEVENLABS_FORMATE = re.compile(r"pcm_(16000|22050|24000|44100)|mp3_44100_(64|96|128|192)")
-ELEVENLABS_MODELL = os.environ.get("ELEVENLABS_MODELL", "eleven_multilingual_v2")
+# Stimm-Modell und Lebendigkeit (30.12.2026, Betreiber: die alte Vorgabe eleven_multilingual_v2 klang leblos).
+# ELEVENLABS_MODELL waehlt ein anderes Modell. ELEVENLABS_STABILITAET ist voice_settings.stability, 0 bis 1,
+# kleiner = lebendiger; "aus" sendet keine Einstellung, dann gilt die der Stimme im Konto. Ein ungueltiger Wert
+# gilt wie die Vorgabe. Rueckweg auf den Klang davor: ELEVENLABS_MODELL=eleven_multilingual_v2 und
+# ELEVENLABS_STABILITAET=aus. Beide Werte werden je Aufruf gelesen.
+ELEVENLABS_MODELL = "eleven_v4"
+ELEVENLABS_STABILITAET = 0.3
 ELEVENLABS_ZEIT_S = 120
 KONTO_PRAEFIX = "konto:"       # Stimme des Kontos ueber ihre Kennung (wie claw/video_setup.KONTO_PRAEFIX)
 
@@ -629,6 +635,22 @@ def elevenlabs_format() -> str:
     return wert if ELEVENLABS_FORMATE.fullmatch(wert) else f"pcm_{ELEVENLABS_RATE}"
 
 
+def elevenlabs_modell() -> str:
+    return os.environ.get("ELEVENLABS_MODELL", "").strip() or ELEVENLABS_MODELL
+
+
+def elevenlabs_stabilitaet() -> float | None:
+    """Lebendigkeit fuer voice_settings.stability; None heisst: keine Einstellung senden."""
+    wert = os.environ.get("ELEVENLABS_STABILITAET", "").strip().lower().replace(",", ".")
+    if wert == "aus":
+        return None
+    try:
+        zahl = float(wert)
+    except ValueError:
+        return ELEVENLABS_STABILITAET
+    return zahl if 0.0 <= zahl <= 1.0 else ELEVENLABS_STABILITAET
+
+
 def _mp3_zu_wav(mp3: bytes) -> bytes:
     """MP3 von ElevenLabs -> WAV (mono, 16 Bit, 44,1 kHz) mit ffmpeg."""
     with tempfile.TemporaryDirectory(prefix="ton_el_") as tmp:
@@ -664,7 +686,10 @@ def sprechen_elevenlabs(text: str, sprache: str, stimme: str, oeffnen=None,
     voice = elevenlabs_stimme(stimme)
     tonformat = elevenlabs_format()
     felder = {"text": aussprache_anwenden(text, aussprache_laden() if aussprache is None else aussprache),
-              "model_id": ELEVENLABS_MODELL, "language_code": sprache}
+              "model_id": elevenlabs_modell(), "language_code": sprache}
+    stabilitaet = elevenlabs_stabilitaet()
+    if stabilitaet is not None:
+        felder["voice_settings"] = {"stability": stabilitaet}
     if vorher:
         felder["previous_text"] = vorher
     if nachher:
