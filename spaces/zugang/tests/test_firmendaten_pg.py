@@ -95,6 +95,47 @@ def test_004_hin_pruefen_zurueck(dsn):
     assert wert(dsn, "SELECT to_regclass('zugang.firmendaten')") is not None
 
 
+def zusammen(*dateien: Path) -> str:
+    """Die Dateien in einer Transaktion, die am Ende zurueckgenommen wird, wie bei der Probe vor dem Einspielen:
+    ohne die Zeilen, die genau BEGIN;, COMMIT; oder ROLLBACK; heissen."""
+    rein = [z for datei in dateien for z in datei.read_text(encoding="utf-8").splitlines()
+            if z not in ("BEGIN;", "COMMIT;", "ROLLBACK;")]
+    return "\n".join(["BEGIN;", *rein, "ROLLBACK;", ""])
+
+
+def ausgabe(dsn: str, text: str) -> list[tuple]:
+    """Fuehrt den Text wie psql an einem Stueck aus und gibt alle Zeilen zurueck, die er ausgibt."""
+    zeilen: list[tuple] = []
+    with pg.verbinden(dsn) as c:
+        ergebnis = c.execute(text.encode("utf-8"))
+        while True:
+            if ergebnis.description is not None:
+                zeilen += ergebnis.fetchall()
+            if not ergebnis.nextset():
+                break
+        assert c.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    return zeilen
+
+
+@pytest.mark.parametrize("mit_daten", [False, True])
+def test_004_probe_in_einer_transaktion(dsn, mit_daten):
+    """Migration, Pruefung und Rueckweg laufen in einer Transaktion durch, auch mit vorhandenen Organisationen;
+    danach ist die Datenbank wie vorher."""
+    pg.einspielen(dsn, ZURUECK_004)                       # der Stand vor 004
+    if mit_daten:
+        tun(dsn, "INSERT INTO zugang.organisation (kurzname, name) VALUES ('markeb', 'Marke B')")
+    bild = ("SELECT jsonb_build_array("
+            "(SELECT jsonb_agg(to_jsonb(o) ORDER BY o.id) FROM zugang.organisation o),"
+            "(SELECT jsonb_agg(jsonb_build_array(relname, relkind, relacl::text) ORDER BY relname) FROM pg_class"
+            " WHERE relnamespace = 'zugang'::regnamespace),"
+            "(SELECT jsonb_agg(jsonb_build_array(conrelid::regclass, conname) ORDER BY conrelid, conname)"
+            " FROM pg_constraint WHERE connamespace = 'zugang'::regnamespace))")
+    vorher = wert(dsn, bild)
+    assert ausgabe(dsn, zusammen(SQL_004, VERIFY_004, ZURUECK_004)) == [("verify_004 ok",)]
+    assert wert(dsn, bild) == vorher
+    assert wert(dsn, "SELECT to_regclass('zugang.firmendaten')") is None
+
+
 def test_rueckweg_mit_daten_verweigert(dsn):
     tun(dsn, "INSERT INTO zugang.organisation (kurzname, name) VALUES ('probe004', 'Probe')",
         "INSERT INTO zugang.firmendaten (org_id, firma, anschrift, geaendert_am, geaendert_von)"

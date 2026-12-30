@@ -24,6 +24,9 @@ BEISPIEL = DIENST / "deploy" / "werte.beispiel.env"
 JA = "**Eigenes Ja des Betreibers:**"
 SELBST = "**Diesen Schritt führt der Betreiber selbst aus:**"
 LIEST = "Dieser Schritt liest nur und ändert nichts."
+PROBE_004 = ("`( printf 'BEGIN;\\n'; cat db/004_firmendaten.sql db/verify_004.sql"
+             " db/rueckweg/004_firmendaten_zurueck.sql | tr -d '\\r' | grep -v -x -e 'BEGIN;' -e 'COMMIT;'"
+             " -e 'ROLLBACK;'; printf 'ROLLBACK;\\n' ) | <psql>`")
 
 
 @pytest.fixture(scope="module")
@@ -268,13 +271,18 @@ def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     punkte = _schritte(_abschnitte()["Rückweg"], r"- ")
     assert len(punkte) == 8 and all(p.startswith("- " + JA) for p in punkte)
     folge = ["db/rueckweg/004_firmendaten_zurueck.sql", "db/rueckweg/003_teams_zurueck.sql",
-             "tailscale serve --https=8173 off", "docker compose down", "NOLOGIN PASSWORD NULL", "db/rueckweg/001_zugang_zurueck.sql", "Konten entfernen", "~/zugang-build"]
+             "tailscale serve --https=8173 off", "docker compose down", "NOLOGIN PASSWORD NULL",
+             "db/rueckweg/001_zugang_zurueck.sql", "Konten entfernen", "~/zugang-build"]
     for punkt, stelle in zip(punkte, folge):
         assert stelle in punkt, stelle
     assert "**alle**" in punkte[5]
-    # 004: erst der Dienst auf den Stand davor, dann die Tabelle; mit Firmendaten verweigert das SQL.
+    # 004: erst die Abrechnung, die Firmendaten liest, dann der Dienst auf den Stand davor, dann die Tabelle; mit
+    # Firmendaten verweigert das SQL.
     neuester = re.sub(r"\s+", " ", punkte[0])
-    assert (neuester.index("docker compose up -d --no-deps zugang")
+    abrechnung = "(`spaces/abrechnung/deploy/ausrollen.md`, „Migration 004“, Rückweg)"
+    anleitung = (DIENST.parent / "abrechnung/deploy/ausrollen.md").read_text(encoding="utf-8")
+    assert "\nRückweg, " in anleitung.split("\n## Migration 004\n")[1].split("\n## ")[0]
+    assert (neuester.index(abrechnung) < neuester.index("docker compose up -d --no-deps zugang")
             < neuester.index("<psql> < db/rueckweg/004_firmendaten_zurueck.sql"))
     assert "verweigert" in neuester
     # Erst nur die Team-Schluessel widerrufen, dann der Dienst auf den Stand vor 003, dann der Rest der
@@ -303,13 +311,25 @@ def test_runbook_ergaenzung_003_in_der_richtigen_reihenfolge() -> None:
 def test_runbook_ergaenzung_004_in_der_richtigen_reihenfolge() -> None:
     schritte = _schritte(_abschnitte()["Ergänzung 004: Firmendaten"], r"\d+\. ")
     assert len(schritte) == 5 and all(JA in s for s in schritte)
-    assert "ROLLBACK;" in schritte[0] and "db/004_firmendaten.sql" in schritte[0]
+    for teil in (PROBE_004, "in **einer** Transaktion", "`verify_004 ok`", "letzte Zeile `ROLLBACK`",
+                 "fünf Sekunden", "nichts einspielen"):
+        assert teil in schritte[0], teil
     assert "<psql> < db/004_firmendaten.sql" not in schritte[0]
     assert "<psql> < db/004_firmendaten.sql" in schritte[1] and "**bevor**" in schritte[1]
     assert "<psql> < db/verify_004.sql" in schritte[2] and "verify_004 ok" in schritte[2]
     assert "docker compose build zugang" in schritte[3] and "docker compose up -d --no-deps zugang" in schritte[3]
     assert "speicher_probe" in schritte[4]
     assert "004 ist nie auf der echten Datenbank gelaufen." in _abschnitte()["Nicht geprüft, offene Punkte"]
+
+
+def test_runbook_probe_004_fuegt_die_dateien_richtig_zusammen() -> None:
+    """Der Befehl laesst genau die Zeilen weg, die auch der Test gegen Postgres weglaesst
+    (`test_004_probe_in_einer_transaktion`), in derselben Reihenfolge der Dateien."""
+    dateien = re.findall(r"db/[\w/]+\.sql", PROBE_004)
+    assert dateien == ["db/004_firmendaten.sql", "db/verify_004.sql", "db/rueckweg/004_firmendaten_zurueck.sql"]
+    rein = [z for d in dateien for z in (DIENST / d).read_text(encoding="utf-8").splitlines()
+            if z not in re.findall(r"-e '(\w+;)'", PROBE_004)]
+    assert not [z for z in rein if re.match(r"\s*(commit|rollback(?! to savepoint))\b", z, flags=re.I)]
 
 
 def test_runbook_nennt_nur_dateien_die_es_gibt() -> None:

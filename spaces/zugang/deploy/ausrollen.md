@@ -177,10 +177,12 @@ Nur für einen Dienst, der schon mit 003 läuft. `db/004_firmendaten.sql` ist re
 einspielen, dann den neuen Stand des Dienstes starten: Der alte Stand stört sich an der neuen Tabelle nicht, der neue
 braucht sie.
 
-1. **Eigenes Ja des Betreibers:** Probe-Lauf auf der echten Datenbank, in **einer** Transaktion mit `ROLLBACK`, auf
-   dem Mini-PC:
-   `( printf 'BEGIN;\n'; grep -v -x -e 'BEGIN;' -e 'COMMIT;' db/004_firmendaten.sql; printf 'ROLLBACK;\n' ) | <psql>`.
-   Erwartung: kein Fehler, letzte Zeile `ROLLBACK`. Bei einem Fehler: anhalten, nichts einspielen.
+1. **Eigenes Ja des Betreibers:** Probe auf der echten Datenbank: Migration, Prüfung und Rückweg in **einer**
+   Transaktion, die ganz zurückgenommen wird, auf dem Mini-PC:
+   `( printf 'BEGIN;\n'; cat db/004_firmendaten.sql db/verify_004.sql db/rueckweg/004_firmendaten_zurueck.sql | tr -d '\r' | grep -v -x -e 'BEGIN;' -e 'COMMIT;' -e 'ROLLBACK;'; printf 'ROLLBACK;\n' ) | <psql>`.
+   Erwartung: kein Fehler, in der Ausgabe steht `verify_004 ok`, letzte Zeile `ROLLBACK`. Die Probe sperrt kurz auch
+   `zugang.organisation`; so lange warten Anfragen an den Dienst. Auf eine Sperre wartet sie höchstens fünf Sekunden
+   und bricht dann ab. Bei einem Fehler: anhalten, nichts einspielen.
 2. **Eigenes Ja des Betreibers:** `db/004_firmendaten.sql` einspielen, auf dem Mini-PC:
    `<psql> < db/004_firmendaten.sql`, **bevor** der neue Stand des Dienstes startet.
 3. **Eigenes Ja des Betreibers:** Nachweise auf der echten Datenbank: `<psql> < db/verify_004.sql`. Das prüft Spalten
@@ -201,8 +203,10 @@ braucht sie.
 
 Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt.
 
-- **Eigenes Ja des Betreibers:** Ergänzung 004 zurücknehmen, in dieser Reihenfolge. Zuerst den Dienst auf den Stand
-  vor 004 setzen, auf dem Mini-PC `ZUGANG_TAG=<Tag-vor-004> docker compose up -d --no-deps zugang`, dann
+- **Eigenes Ja des Betreibers:** Ergänzung 004 zurücknehmen, in dieser Reihenfolge. Liest die laufende Abrechnung
+  Firmendaten, geht zuerst sie auf ihren vorigen Stand (`spaces/abrechnung/deploy/ausrollen.md`, „Migration 004“,
+  Rückweg), denn ohne `/v1/firmendaten` antwortet sie auf Drucken und Senden eines Entwurfs mit 503. Danach den Dienst
+  auf den Stand vor 004 setzen, auf dem Mini-PC `ZUGANG_TAG=<Tag-vor-004> docker compose up -d --no-deps zugang`, dann
   `<psql> < db/rueckweg/004_firmendaten_zurueck.sql`. Das entfernt nur die Tabelle `firmendaten`, und es verweigert,
   solange dort eine Zeile steht. Dann bleibt die Tabelle einfach stehen: Der alte Stand stört sich nicht an ihr. Wer
   sie trotzdem entfernen will, sichert die Zeilen vorher und nimmt sie von Hand heraus (eigenes Ja).

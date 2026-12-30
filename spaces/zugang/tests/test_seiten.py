@@ -777,6 +777,34 @@ def test_gescheitertes_speichern_behaelt_die_eingabe(tmp_path):
 
 
 @mit_node
+def test_abgelehnte_firmendaten_nennen_den_grund(tmp_path):
+    # Der Dienst nennt die Gruende bei 422 als Liste; die Seite sagt dazu einen festen Satz. Er gilt nur hier.
+    abgelehnt, gewechselt, sonst = _firma_lauf(tmp_path, """
+      const nein = { detail: [{ type: "value_error", loc: ["body"], msg: "Value error" }] };
+      await holen("GET", "acme").antwort(zeile("Alt"));
+      tippen("firma-name", "Neu");
+      tippen("firma-anschrift", "Weg 1\\tOrt");
+      await absenden("firmendaten-form");
+      await holen("PUT", "acme").antwort(nein, 422);
+      merken();
+      await absenden("firmendaten-form");
+      wechseln("markeb");
+      await ruhe();
+      await holen("PUT", "acme").antwort(nein, 422);
+      merken();
+      await holen("GET", "markeb").antwort(zeile("Alt"));
+      await absenden("firmendaten-form");
+      await holen("PUT", "markeb").antwort({ detail: [] }, 500);
+      merken();""")
+    satz = ("Firma und Anschrift brauchen sichtbaren Text. Tabulatoren, andere Steuerzeichen und besondere "
+            "Zeilentrenner sind in keinem Feld erlaubt.")
+    assert abgelehnt["meldung"] == satz
+    assert abgelehnt["werte"] == ["Neu", "Weg 1\tOrt", "", "Satz.", ""] and abgelehnt["speichern"]
+    assert gewechselt["meldung"] == "Firmendaten von „acme“ nicht gespeichert: " + satz
+    assert sonst["meldung"] == "Das hat nicht geklappt (500)."
+
+
+@mit_node
 def test_eingabe_waehrend_des_speicherns_bleibt(tmp_path):
     # Dazu eine Abfrage, die vor dem Speichern losging und danach eintrifft: Sie kennt den neuen Stand nicht.
     weiter, spaet, zurueck = _firma_lauf(tmp_path, """

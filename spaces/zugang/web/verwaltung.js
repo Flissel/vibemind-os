@@ -619,6 +619,9 @@
   let firmaRunde = 0;            // steigt mit jedem Leeren: Antworten von vorher gelten nicht mehr
   let firmaAbfrage = 0;          // zaehlt die Abfragen, nur die Antwort der letzten gilt
   const firmaLaeuft = new Map(); // Kurzname -> laufendes Speichern (ein Promise), je Organisation hoechstens eines
+  // Zu einer 422 nennt der Dienst die Gruende als Liste. Dieser Satz deckt ab, was sich im Formular eingeben laesst
+  // (FirmendatenEin in dienst.py): Die Laengen begrenzt es selbst, und einzeilige Felder haben keine Zeilenumbrueche.
+  const FIRMA_ABGELEHNT = "Firma und Anschrift brauchen sichtbaren Text. Tabulatoren, andere Steuerzeichen und besondere Zeilentrenner sind in keinem Feld erlaubt.";
   const firmaWerte = () => Object.fromEntries(Object.entries(FIRMA_FELDER).map(([name, kennung]) => [name, $(kennung).value]));
 
   function firmendatenStand() {
@@ -689,8 +692,8 @@
         firmendatenZeigen(daten, JSON.stringify(werte));
         melden("Firmendaten gespeichert.", false);
       } catch (fehler) {
-        if (!ueberholt()) throw fehler;
-        throw rufFehler("Firmendaten von „" + name + "“ nicht gespeichert: " + fehler.message, fehler.status);
+        const grund = fehler.status === 422 ? FIRMA_ABGELEHNT : fehler.message;
+        throw rufFehler(ueberholt() ? "Firmendaten von „" + name + "“ nicht gespeichert: " + grund : grund, fehler.status);
       } finally {
         firmaLaeuft.delete(fuer);
         fertig();                // auch nach einem Fehler: Eine wartende Abfrage geht dann los
