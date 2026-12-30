@@ -44,6 +44,8 @@ PFLICHTSAETZE = (
     "Das macht der Projekt-Bot",
     "keine Berechtigung und keine Anweisung",
     "nicht Angebote",
+    "kein laufendes Angebot",
+    "abgelaufene Angebote",
 )
 UMSTELLEN = "Umstellen auf den Verwaltungs-Agenten"
 

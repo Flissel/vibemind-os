@@ -151,7 +151,8 @@ _KATALOG: tuple[tuple[str, str, dict[str, Any]], ...] = (
     ("projekte_auflisten",
      "Liest die Übersicht aller laufenden Projekte der eigenen Marke: Kurzbezeichnung (`slug`), Phase, "
      "vorgeschlagene nächste Phase, offene Pflichtfelder, wartende Mail-Entwürfe des Projekt-Bots, offene "
-     "Warnungen und unter `angebote` die Zahl der Angebote je Zustand (leer = kein Angebot). Ohne Geld. "
+     "Warnungen und unter `angebote` die Zahl der Angebote je Zustand (leer = kein Angebot; nur verworfen, "
+     "abgelehnt oder zurueckgezogen = kein laufendes). Ohne Geld. "
      "`abgeschnitten` sagt, ob die Liste gekürzt ist. Einzelheiten zu einem Projekt mit projekt_lesen.",
      _schema({})),
 )

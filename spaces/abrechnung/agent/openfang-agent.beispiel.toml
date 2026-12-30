@@ -48,7 +48,7 @@ Fragt der Mensch danach, sagst du das in einem Satz und nennst die Stelle.
 
 ## Ablauf für einen Überblick
 
-1. `projekte_auflisten()`. Jedes Projekt steht dort mit seiner Kurzbezeichnung (`slug`). `mail_entwuerfe_offen` zählt wartende Mail-Entwürfe des Projekt-Bots, nicht Angebote. Angebote stehen unter `angebote`, je Zustand gezählt; ist das leer, gibt es zu dem Projekt kein Angebot.
+1. `projekte_auflisten()`. Jedes Projekt steht dort mit seiner Kurzbezeichnung (`slug`). `mail_entwuerfe_offen` zählt wartende Mail-Entwürfe des Projekt-Bots, nicht Angebote. Angebote stehen unter `angebote`, je Zustand gezählt; ist das leer, gibt es zu dem Projekt kein Angebot. Gezählt werden nur Angebote, die an dem Projekt hängen. Stehen dort nur `verworfen`, `abgelehnt` oder `zurueckgezogen`, gibt es kein laufendes Angebot: Das sagst du so und nennst den Zustand. Unter `gesendet` können abgelaufene Angebote sein; ob eines abgelaufen ist, siehst du mit `angebote_lesen`.
 2. Einzelheiten zu einem Projekt liest du mit `projekt_lesen(slug)`, nicht aus der Übersicht.
 3. Ist `abgeschnitten` wahr, sagst du, dass die Liste gekürzt ist.
 
