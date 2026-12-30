@@ -62,7 +62,7 @@ committen; bei fremdem aktivem Claim nichts anfassen und nachfragen. Befehle am 
    selbst kommt nicht in die `.env`.
 5. **Probe des Agenten:**
    `.venv\Scripts\python.exe scripts\mcp_mit_env.py --env ABRECHNUNG_AGENT_URL --env ABRECHNUNG_AGENT_SCHLUESSEL_DATEI --env ABRECHNUNG_AGENT_CA_DATEI --set PYTHONPATH=<betriebs-checkout> -- -m spaces.abrechnung.agent.probe`
-   zeigt drei Zeilen: `ok ich agent`, `ok werkzeuge 7`, `ok preisliste`. Steht dort `FEHLER <schritt>: <Text>`,
+   zeigt drei Zeilen: `ok ich agent`, `ok werkzeuge 8`, `ok preisliste`. Steht dort `FEHLER <schritt>: <Text>`,
    anhalten und den Text lesen; bei `FEHLER ich` gehört der Schlüssel keinem Agenten oder die Datei fehlt. Die Probe
    fragt nur `GET /v1/ich` und `GET /v1/preisliste`. Dieser Schritt liest nur und ändert nichts.
 6. **Starter prüfen:** `.venv\Scripts\python.exe scripts\agent_wrapper_erzeugen.py --pruefen` zeigt `ok`, und
@@ -110,6 +110,54 @@ lesen und danach mit `Remove-Variable of` wieder entfernen.
   `.env.vor-abrechnung-agent` nur zurückspielen, wenn sich die `.env` seit Schritt 4 sonst nicht geändert hat.
 - **Eigenes Ja des Betreibers:** die Schlüssel-Datei löschen:
   `Remove-Item "$env:LOCALAPPDATA\VibeMind\geheim\abrechnung-agent.schluessel"`.
+
+## Umstellen auf den Verwaltungs-Agenten
+
+Dieser Abschnitt gilt, wenn der Agent `abrechnung` schon mit der früheren Vorlage läuft (Abrechnungs-Agent, sieben
+Werkzeuge). Bei einem neuen Einrichten entfällt er, denn Schritt 7 nimmt gleich die neue Vorlage. Als
+Verwaltungs-Agent bekommt er eine neue Anleitung und das achte Werkzeug `projekte_auflisten`; Name, Starter,
+Programm-Schlüssel und Root-`.env` bleiben. Jeder Schritt läuft nur mit Ja des Betreibers, ebenso jede Aktion des
+Rückwegs, und zwar in dieser Reihenfolge; der Claim von oben gilt auch hier. „Schritt 5“ bis „Schritt 8“ meinen die
+Schritte des Einrichtens.
+
+Platzhalter dieses Abschnitts:
+
+- `<voriger-commit>`: der Commit, auf dem der `<betriebs-checkout>` vor dem Umstellen steht
+  (`git -C <betriebs-checkout> rev-parse HEAD`). Vor dem zweiten Schritt notieren.
+- `<alte-vorlage>`: voller Pfad einer Datei außerhalb der Repos für die Vorlage aus `<voriger-commit>`, nur für den
+  Rückweg; mit Laufwerk und Schrägstrichen geschrieben, so lesen ihn Git Bash und PowerShell.
+
+Die Schritte:
+
+1. **Eigenes Ja des Betreibers:** zuerst der Dienst: die Abrechnung auf dem Mini-PC auf einen Stand mit dem Weg
+   `GET /v1/quellen/projekte` bringen, wie in `deploy/ausrollen.md`, Abschnitt „Teil E: Druck für Sales“, Schritte 1
+   bis 3 (Code, Abbild, Container; jeder dort mit eigenem Ja). Voraussetzung: Die Datenbank steht schon auf dem Stand
+   des Codes, also mit `db/004_aussteller_abbild.sql`. Fehlt 004, zuerst `deploy/ausrollen.md`, Abschnitt „Migration
+   004“ gehen, denn der neue Stand des Dienstes braucht sie; ist es unklar, anhalten und klären. Der Weg selbst
+   braucht keine Migration. Ohne ihn meldet das achte Werkzeug nur einen Fehler; darum beginnt der zweite Schritt
+   erst danach.
+2. **Eigenes Ja des Betreibers:** dann im selben Schritt der Code des Agenten und die Tabelle des Wächters: den
+   Betriebs-Checkout auf den Stand mit acht Werkzeugen bringen und das äußere Repo auf den Stand, in dem
+   `AGENT_AUSSTATTUNG` (`scripts/claude_subscription_policy.py`) dieselben acht nennt. Beide Listen müssen gleich
+   sein, sonst fehlt dem Agenten das Werkzeug. Danach zeigt die Probe aus Schritt 5 `ok werkzeuge 8`, und der
+   Starter besteht die Prüfung aus Schritt 6.
+3. **Eigenes Ja des Betreibers:** dann den Agenten in OpenFang neu anlegen, nicht ändern: den alten löschen, samt
+   Vorlage-Ordner, wie im ersten Punkt des Rückwegs oben, dann Schritt 7 mit der neuen Vorlage und Schritt 8. Kein
+   `PATCH`: Es verwirft die Systemanweisung. Die Antwort nennt eine neue `<agent-id>`; die alte gilt nicht mehr.
+4. **Eigenes Ja des Betreibers:** (ein Abo-Aufruf) der erste echte Satz an den neuen Agenten gehört dem Betreiber
+   selbst: Er schreibt ihn in der Chat-Spalte der App. Vorher schickt niemand einen Satz, auch nicht zur Probe.
+
+Rückweg der Umstellung:
+
+- **Eigenes Ja des Betreibers:** die alte Vorlage aus dem vorigen Commit ablegen, in Git Bash:
+  `git -C <betriebs-checkout> cat-file blob <voriger-commit>:spaces/abrechnung/agent/openfang-agent.beispiel.toml > <alte-vorlage>`.
+- **Eigenes Ja des Betreibers:** den neuen Agenten löschen, samt Vorlage-Ordner, wie im ersten Punkt des Rückwegs
+  oben.
+- **Eigenes Ja des Betreibers:** den Agenten mit der alten Vorlage neu anlegen: Schritt 7, dabei in `ReadAllText` den
+  Pfad `<alte-vorlage>` einsetzen. Danach prüfen wie in Schritt 8.
+
+Der Dienst, der Code des Agenten und die Tabelle des Wächters können stehen bleiben: Der neue Weg liest nur, und die
+alte Anleitung nennt das achte Werkzeug nicht.
 
 ## Nicht geprüft, offene Punkte
 
