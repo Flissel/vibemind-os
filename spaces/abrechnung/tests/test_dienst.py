@@ -529,6 +529,24 @@ def test_senden_mit_alter_version_ist_409_und_aendert_nichts():
     assert (g.status_code, g.json()["stand"], g.json()["nummer"]) == (200, "gesendet", "AN-2026-0006")
 
 
+def test_senden_haelt_den_aussteller_der_einstellung_fest():
+    """Festgehalten wird der Aussteller, mit dem der Dienst gebaut ist; in der Antwort steht er nicht."""
+    a = entwurf_id()
+    r = c("mensch").post(f"/v1/angebote/{a}/senden", json={"version": 1, "kunde_version": 1})
+    assert r.status_code == 200 and speicher.angebot(ORG, a).aussteller == AU
+    assert "aussteller" not in r.json() and AU.name not in r.text
+
+
+def test_senden_mit_zu_langem_aussteller_ist_verstaendlich():                    # Review Focus 5
+    a = entwurf_id()
+    vorher = speicher.angebote(ORG)
+    lang = TestClient(app_bauen(speicher, _wer, Aussteller("x" * 301, "", "", ""), uhr=lambda: T),
+                      headers={"x-test-wer": "mensch"})
+    r = lang.post(f"/v1/angebote/{a}/senden", json={"version": 1, "kunde_version": 1})
+    assert (r.status_code, r.json()["fehler"]) == (422, "Die Firmendaten sind zu lang.")
+    assert speicher.angebote(ORG) == vorher
+
+
 def test_zweimal_senden_ueber_die_schnittstelle_gibt_eine_nummer_und_einen_eintrag():   # Review Focus 3
     rumpf = senden_rumpf(c("mensch").get(f"/v1/angebote/{entwurf_id()}").json())
     erst = c("mensch").post(f"/v1/angebote/{entwurf_id()}/senden", json=rumpf).json()

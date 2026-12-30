@@ -41,7 +41,7 @@ from spaces.abrechnung.speicher import (
     ZeilenEingabe,
 )
 from spaces.abrechnung.tests import pg
-from spaces.abrechnung.tests.hilfen import pool_fuer
+from spaces.abrechnung.tests.hilfen import AU, pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 
 M = Urheber("Fenja", "mensch")
@@ -77,7 +77,7 @@ def entwurf(s: PgSpeicher, org: str, kunde_id: str, urheber: Urheber = M, jetzt:
 def senden(s: PgSpeicher, org: str, a: Angebot, jetzt: datetime = T) -> Angebot:
     k = s.kunde(org, a.kunde_id)
     assert k is not None
-    return s.angebot_senden(org, a.id, a.version, k.version, M, jetzt)
+    return s.angebot_senden(org, a.id, a.version, k.version, M, jetzt, aussteller=AU)
 
 
 def versuch(aufgabe: Callable[[], Any]) -> Any:
@@ -241,7 +241,7 @@ def test_gescheitertes_senden_verbraucht_keine_nummer(s: PgSpeicher, monkeypatch
     a = entwurf(s, "o1", k)
     neu = s.angebot_speichern("o1", a.id, 1, k, [E("beratung", 200)], 30, M, T)
     with pytest.raises(Gesperrt):
-        s.angebot_senden("o1", a.id, 1, 1, M, T)            # alte Version
+        s.angebot_senden("o1", a.id, 1, 1, M, T, aussteller=AU)            # alte Version
     b = entwurf(s, "o1", k)
     gezaehlt: list[int] = []
     with monkeypatch.context() as m:                         # scheitert erst nach der Zaehlung
@@ -252,6 +252,30 @@ def test_gescheitertes_senden_verbraucht_keine_nummer(s: PgSpeicher, monkeypatch
     assert (s.angebot("o1", b.id), [x.stand for x in s.angebote("o1")]) == (b, ["entwurf", "entwurf"])
     assert senden(s, "o1", neu).nummer == "AN-2026-0001"
     assert senden(s, "o1", b).nummer == "AN-2026-0002"
+
+
+def test_aussteller_steht_in_seinen_vier_spalten(s: PgSpeicher, datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    """Jedes Feld in seiner Spalte, beim Entwurf und beim verworfenen Angebot vier NULL."""
+    k = einrichten(s, "o1")
+    gesendet, offen, weg = entwurf(s, "o1", k), entwurf(s, "o1", k), entwurf(s, "o1", k)
+    senden(s, "o1", gesendet)
+    s.angebot_verwerfen("o1", weg.id, M, T)
+    with pg.verbinden(datenbank[0]) as c:
+        spalten = {zeile[0].hex: zeile[1:] for zeile in c.execute(
+            "SELECT id, aussteller_name, aussteller_anschrift, aussteller_mail, aussteller_hinweis"
+            " FROM abrechnung.angebot").fetchall()}
+    assert spalten == {gesendet.id: (AU.name, AU.anschrift, AU.mail, AU.hinweis),
+                       offen.id: (None,) * 4, weg.id: (None,) * 4}
+
+
+def test_abgelehnter_aussteller_zaehlt_nicht(s: PgSpeicher, datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    """Fehlt der Aussteller oder ist er zu lang, kommt das Senden nie bis zum Zaehler."""
+    a = entwurf(s, "o1", einrichten(s, "o1"))
+    for aussteller in (None, dataclasses.replace(AU, hinweis="x" * 2001)):
+        with pytest.raises(ValueError):
+            s.angebot_senden("o1", a.id, 1, 1, M, T, aussteller=aussteller)
+    with pg.verbinden(datenbank[0]) as c:
+        assert c.execute("SELECT count(*) FROM abrechnung.zaehler").fetchone() == (0,)
 
 
 def test_jahreswechsel_in_der_datenbank(s: PgSpeicher):
@@ -280,7 +304,7 @@ def test_daten_ueberleben_einen_neuen_pool(datenbank: tuple[pg.Dsn, pg.Dsn]):  #
         p = s.angebot_speichern("o1", None, None, None, [E("beratung", 200)], 30, AG, T, projekt_ref="probe-projekt",
                                 kontakt_ref="lead-1")
         s.angebot_senden("o1", p.id, p.version, None, M, T, empfaenger_name="Probe GmbH",
-                         empfaenger_anschrift="Probeweg 1")
+                         empfaenger_anschrift="Probeweg 1", aussteller=AU)
         vorher = alles(s)
     assert pool.closed
     with pool_fuer(datenbank[1]) as pool:
@@ -418,7 +442,7 @@ def test_fremde_kennung_in_falscher_form(s: PgSpeicher, form: Callable[[str], ob
         lambda: s.angebot_speichern("o1", falsch_a, 1, k, [E("beratung", 200)], 30, M, T),
         lambda: s.angebot_speichern("o1", a.id, 1, falsch_k, [E("beratung", 200)], 30, M, T),
         lambda: s.angebot_speichern("o1", None, None, falsch_k, [E("beratung", 200)], 30, M, T),
-        lambda: s.angebot_senden("o1", falsch_a, 1, 1, M, T),
+        lambda: s.angebot_senden("o1", falsch_a, 1, 1, M, T, aussteller=AU),
         lambda: s.angebot_entscheiden("o1", falsch_a, "angenommen", "", M, T),
         lambda: s.angebot_verwerfen("o1", falsch_a, M, T),
         lambda: s.angebot_zurueckziehen("o1", falsch_a, "Kunde sagt ab", M, T),
@@ -518,7 +542,7 @@ def angenommenes_projekt(s: PgSpeicher, org: str, kontakt: str) -> Angebot:
     """Ein Angebot an ein Projekt mit dem Sales-Kontakt `kontakt`, gesendet und angenommen."""
     a = s.angebot_speichern(org, None, None, None, [E("beratung", 100)], 30, M, T, projekt_ref="probe-projekt",
                             kontakt_ref=kontakt)
-    s.angebot_senden(org, a.id, a.version, None, M, T, empfaenger_name="Probe GmbH")
+    s.angebot_senden(org, a.id, a.version, None, M, T, empfaenger_name="Probe GmbH", aussteller=AU)
     return s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
 
 

@@ -7,7 +7,7 @@ eine unbekannte. Geprueft wird vor jeder Aenderung: ein Aufruf, der scheitert, l
 Verlauf so, wie sie waren. Eine Fassung wird nie veraendert; eine, die noch nicht gilt, laesst sich
 durch eine neue ersetzen und bleibt dann als verworfen stehen. Ein Paket wird nie veraendert, nur
 ausgeblendet. An einem festgeschriebenen Angebot aendern sich nur noch Stand, Entscheidung und
-Gruende, nie Inhalt, Nummer oder Empfaenger. Der Verlauf wird nur angehaengt, und es gibt keinen
+Gruende, nie Inhalt, Nummer, Empfaenger oder Aussteller. Der Verlauf wird nur angehaengt, und es gibt keinen
 Aufruf, der etwas loescht. Welcher Tag gilt
 (geltende Fassung, Jahr der Nummer, Gueltigkeit, Ablauf), rechnet `geschaeftstag` in deutscher
 Zeit; Zeitpunkte selbst halten und liefern beide Speicher in UTC.
@@ -37,6 +37,7 @@ from typing import Callable, Literal, Protocol, Sequence, get_args
 from spaces.abrechnung.geld import euro, summe
 from spaces.abrechnung.modell import (
     Angebot,
+    Aussteller,
     Einheit,
     Fassung,
     HandelndeArt,
@@ -61,8 +62,11 @@ TEXT_MAX = 500
 MAIL_MAX = 200
 KONTAKT_REF_MAX = 100
 STEUERNUMMER_MAX = 50
+# Je Feld des Ausstellers die Zeichen, die am Angebot Platz haben; 004_aussteller_abbild.sql prueft dasselbe.
+AUSSTELLER_MAX = {"name": 300, "anschrift": 1000, "mail": 300, "hinweis": 2000}
 PROJEKT_MUSTER = "^[a-z0-9][a-z0-9-]{0,79}$"   # Slug von pm-claw; 002_projekt_und_vertrag.sql prueft dasselbe
 _PROJEKT = re.compile(PROJEKT_MUSTER)
+_STEUERZEICHEN = re.compile(r"[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]")    # alle ausser den Zeilenumbruechen \n und \r
 GUELTIG_TAGE_MIN = 1
 GUELTIG_TAGE_MAX = 90
 VORLAUF_TAGE_MAX = 366          # so weit darf eine neue Fassung hoechstens in der Zukunft beginnen
@@ -93,6 +97,10 @@ KONTAKT_NUR_PROJEKT = "Einen Sales-Kontakt trägt nur ein Angebot an ein Projekt
 PROJEKT_UNGUELTIG = "Projekt: Kleinbuchstaben, Ziffern und Bindestriche, höchstens 80 Zeichen."
 EMPFAENGER_FEHLT = "Für ein Angebot an ein Projekt fehlt der Empfänger."
 EMPFAENGER_AUS_KUNDE = "Ein Angebot an einen Kunden nimmt den Empfänger aus dem Kunden."
+AUSSTELLER_FEHLT = "Zum Senden fehlt der Aussteller."        # ein Fehler des Dienstes, nicht des Menschen
+FIRMENDATEN_ZU_LANG = "Die Firmendaten sind zu lang."
+FIRMENDATEN_ZEICHEN = "Die Firmendaten enthalten ein unzulässiges Zeichen."
+FIRMENDATEN_OHNE_NAMEN = "In den Firmendaten fehlt der Name."
 _KEINE_KUNDENVERSION = "Ein Angebot an ein Projekt hat keine Kundenversion."
 BELEGT = "Gerade ändert jemand anderes denselben Stand. Bitte noch einmal versuchen."
 KONTAKT_BELEGT = "Diesen Sales-Kontakt trägt schon ein Kunde."
@@ -174,6 +182,15 @@ class Speicher(Protocol):
     (`Gesperrt` mit `KONTAKT_BELEGT`); legen zwei ihn zugleich an, bekommt der zweite `Gesperrt` mit
     `BELEGT`.
 
+    Aussteller: `angebot_senden` haelt am Angebot fest, wer es macht, unveraendert so, wie der Dienst ihn
+    uebergibt. Danach aendert ihn kein Aufruf mehr, auch kein Entscheiden, Zurueckziehen oder Berichtigen.
+    Ein Entwurf und ein verworfenes Angebot haben keinen (None), ebenso eines, das vor 004 gesendet
+    wurde; nachgetragen wird er nie. Fehlt er beim Senden eines Entwurfs, ist das ein Fehler des Dienstes
+    (`ValueError` mit `AUSSTELLER_FEHLT`). Ein Zeichen, das Postgres nicht haelt, oder ein Steuerzeichen
+    ausser dem Zeilenumbruch (`FIRMENDATEN_ZEICHEN`), ein leerer Name (`FIRMENDATEN_OHNE_NAMEN`) und ein
+    Feld ueber `AUSSTELLER_MAX` (`FIRMENDATEN_ZU_LANG`) sind `Ungueltig`. Ein schon gesendetes Angebot
+    kommt unveraendert zurueck, gleich mit welchem Aussteller, auch ohne.
+
     Vertrag: `vertrag_unterschreiben` legt zu einem angenommenen Angebot einen `Vertrag` an, der auf
     Angebot und Kunde zeigt, und gibt beide zurueck; das Angebot aendert sich nicht. Den Kunden gibt
     es schon bei einem Angebot an einen Kunden (dieser) und bei einem Angebot an ein Projekt, wenn ein
@@ -227,8 +244,8 @@ class Speicher(Protocol):
     (`Ungueltig`), danach die Version des Entwurfs (`Gesperrt`), dann an der Stelle des Kunden den
     Empfaenger: bei einem Kunden keine Empfaenger-Felder (`Ungueltig`), den Kunden (`NichtGefunden`)
     und seine Version (`Gesperrt`); bei einem Projekt keine Kundenversion, den Namen und die
-    Anschrift (je `Ungueltig`); zuletzt die Preise gegen die geltende Fassung (`Ungueltig`). Erst
-    wenn alles passt, zaehlt die Nummer hoch.
+    Anschrift (je `Ungueltig`); dann die Preise gegen die geltende Fassung (`Ungueltig`) und zuletzt
+    den Aussteller (`ValueError` oder `Ungueltig`). Erst wenn alles passt, zaehlt die Nummer hoch.
 
     `angebot_entscheiden` prueft die Kennung (`NichtGefunden`), gibt ein schon genau so
     entschiedenes Angebot unveraendert zurueck, weist jeden anderen Stand als `gesendet` ab
@@ -300,7 +317,7 @@ class Speicher(Protocol):
                           jetzt: datetime, projekt_ref: str = "", kontakt_ref: str = "") -> Angebot: ...
     def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int | None, urheber: Urheber,
                        jetzt: datetime, empfaenger_name: str | None = None,
-                       empfaenger_anschrift: str | None = None) -> Angebot: ...
+                       empfaenger_anschrift: str | None = None, aussteller: Aussteller | None = None) -> Angebot: ...
     def angebot_entscheiden(self, org: str, angebot_id: str, stand: Literal["angenommen", "abgelehnt"], grund: str,
                             urheber: Urheber, jetzt: datetime, ablauf_bestaetigt: bool = False) -> Angebot: ...
     def angebot_verwerfen(self, org: str, angebot_id: str, urheber: Urheber, jetzt: datetime) -> Angebot: ...
@@ -490,6 +507,24 @@ def _empfaenger_des_projekts(kunde_version: object, name: object, anschrift: obj
     return _name(name, "Empfänger"), _text("" if anschrift is None else anschrift, "Anschrift", 0, TEXT_MAX)
 
 
+def _aussteller(wert: object) -> Aussteller:
+    """Der Aussteller, den das Angebot beim Senden festhaelt, unveraendert. Fehlt er oder ein Feld, ist das
+    ein Fehler des Aufrufers (`ValueError`); was am Angebot keinen Platz hat, ist `Ungueltig`. Kein Text
+    nennt einen Wert."""
+    if not isinstance(wert, Aussteller):
+        raise ValueError(AUSSTELLER_FEHLT)
+    felder = {feld: getattr(wert, feld) for feld in AUSSTELLER_MAX}
+    if not all(isinstance(text, str) for text in felder.values()):
+        raise ValueError(AUSSTELLER_FEHLT)
+    if any(not _haltbar(text) or _STEUERZEICHEN.search(text) for text in felder.values()):
+        raise Ungueltig(FIRMENDATEN_ZEICHEN)
+    if not wert.name.strip():
+        raise Ungueltig(FIRMENDATEN_OHNE_NAMEN)
+    if any(len(text) > AUSSTELLER_MAX[feld] for feld, text in felder.items()):
+        raise Ungueltig(FIRMENDATEN_ZU_LANG)
+    return wert
+
+
 def _liste_am(fassungen: Sequence[Fassung], tag: date) -> dict[str, Position] | None:
     f = gueltige_fassung(fassungen, tag)
     return None if f is None else {p.schluessel: p for p in f.positionen}
@@ -663,10 +698,11 @@ def gespeicherter_entwurf(angebot_id: str | None, alt: Angebot | None, version: 
 def gesendetes_angebot(a: Angebot | None, version: int, kunde_version: int | None,
                        kunde_von: Callable[[str], Kunde | None], fassungen: Sequence[Fassung],
                        zaehlen: Callable[[int], int], jetzt: datetime, empfaenger_name: str | None = None,
-                       empfaenger_anschrift: str | None = None) -> tuple[Angebot, Eintrag | None]:
+                       empfaenger_anschrift: str | None = None,
+                       aussteller: Aussteller | None = None) -> tuple[Angebot, Eintrag | None]:
     """Schreibt den Entwurf fest. `kunde_von(kunde_id)` liest den Kunden erst, wenn er gebraucht
     wird (nie bei einem Angebot an ein Projekt); `zaehlen(jahr)` zaehlt die Nummer des Jahres hoch
-    und gibt sie, erst wenn alles passt."""
+    und gibt sie, erst wenn alles passt. Den `aussteller` braucht nur ein Entwurf."""
     if a is None:
         raise NichtGefunden(ANGEBOT_FEHLT)
     if a.stand in FESTGESCHRIEBEN:
@@ -695,6 +731,7 @@ def gesendetes_angebot(a: Angebot | None, version: int, kunde_version: int | Non
         pos = liste.get(z.schluessel)
         if pos is None or pos.preis_cent != z.listenpreis_cent:
             raise Ungueltig(_PREISLISTE_GEAENDERT)
+    abbild = _aussteller(aussteller)
     g = dataclasses.replace(
         a,
         stand="gesendet",
@@ -703,6 +740,7 @@ def gesendetes_angebot(a: Angebot | None, version: int, kunde_version: int | Non
         gueltig_bis=tag + timedelta(days=a.gueltig_tage),
         empfaenger_name=name,
         empfaenger_anschrift=anschrift,
+        aussteller=abbild,
     )
     return g, Eintrag("angebot_gesendet", g.id, "entwurf", g.nummer or "")
 
@@ -1042,10 +1080,11 @@ class SpeicherImGedaechtnis:
 
     def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int | None, urheber: Urheber,
                        jetzt: datetime, empfaenger_name: str | None = None,
-                       empfaenger_anschrift: str | None = None) -> Angebot:
+                       empfaenger_anschrift: str | None = None, aussteller: Aussteller | None = None) -> Angebot:
         """Schreibt den Entwurf in der `version` fest, die der Aufrufer gesehen hat, an den Kunden in
-        der `kunde_version`, die er gesehen hat, oder an den genannten Empfaenger eines Projekts. Ein
-        schon gesendetes Angebot kommt unveraendert zurueck, gleich welche Versionen und Angaben."""
+        der `kunde_version`, die er gesehen hat, oder an den genannten Empfaenger eines Projekts, und haelt
+        den `aussteller` fest. Ein schon gesendetes Angebot kommt unveraendert zurueck, gleich welche
+        Versionen und Angaben."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         with self._schloss:
             d = self._daten(org)
@@ -1055,7 +1094,7 @@ class SpeicherImGedaechtnis:
                 return d.zaehler[jahr]
 
             g, e = gesendetes_angebot(d.angebote.get(angebot_id), version, kunde_version, d.kunden.get,
-                                      d.fassungen, zaehlen, jetzt, empfaenger_name, empfaenger_anschrift)
+                                      d.fassungen, zaehlen, jetzt, empfaenger_name, empfaenger_anschrift, aussteller)
             if e is not None:
                 d.angebote[g.id] = g
                 self._eintragen(d, jetzt, urheber, e)

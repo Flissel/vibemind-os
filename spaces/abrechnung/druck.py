@@ -8,11 +8,10 @@ stehen nicht drauf.
 from __future__ import annotations
 
 import html
-from dataclasses import dataclass
 from datetime import date
 
 from spaces.abrechnung.geld import euro, menge_text, summe, zeilenbetrag
-from spaces.abrechnung.modell import Angebot, Einheit, Zeile
+from spaces.abrechnung.modell import Angebot, Aussteller, Einheit, Zeile
 from spaces.abrechnung.regeln import geschaeftstag
 
 # Die CSP steht im Blatt selbst (Pipeline Teil E, Entscheidung 3): Der Kopf der HTTP-Antwort reist nicht mit,
@@ -81,16 +80,6 @@ h1 { margin: 0; font-size: 20pt; font-weight: 600; letter-spacing: 0.01em; }
   .posten tr, .hinweis, .fuss { break-inside: avoid; }
 }
 """
-
-
-@dataclass(frozen=True)
-class Aussteller:
-    """Wer das Angebot macht. `hinweis` ist der Satz zur Umsatzsteuer und kommt von aussen."""
-
-    name: str
-    anschrift: str
-    mail: str
-    hinweis: str
 
 
 def _text(wert: str) -> str:

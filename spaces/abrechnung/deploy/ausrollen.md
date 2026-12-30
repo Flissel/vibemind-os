@@ -81,12 +81,13 @@ Das Schema ist rein zusätzlich: elf neue Tabellen in einem neuen Schema `abrech
 `vertrag`, am Angebot Projekt und Sales-Kontakt (der Kunde darf dort leer sein) und am Kunden die Steuernummer.
 `db/003_vertrag_weitergabe.sql` setzt auf 002 auf: Am Vertrag lässt sich danach genau einmal eintragen, ob Aufträge
 ihn angenommen oder abgelehnt hat (die Weitergabe), und die Rolle `abrechnung_dienst` darf genau diese drei Spalten
-schreiben. Bestehende Tabellen, Rechte und Rollen außerhalb des Schemas `abrechnung` ändern alle drei nicht; eine
-Sicherung fremder Schemas ist darum nicht Teil dieser Stufe. Keine der drei Dateien lässt sich wiederholen: Ein
-zweiter Lauf von `db/001_abrechnung.sql` scheitert am vorhandenen Schema, einer von `db/002_projekt_und_vertrag.sql`
-oder `db/003_vertrag_weitergabe.sql` bricht mit „schon eingespielt“ ab, ehe er etwas ändert. Diese Stufe gilt für ein
-neues Ausrollen. Läuft die Abrechnung schon mit 001, bringt der Abschnitt „Migration 002“ sie auf den neuen Stand;
-läuft sie mit 002, der Abschnitt „Migration 003 und Sales-Anbindung“.
+schreiben. `db/004_aussteller_abbild.sql` setzt auf 003 auf: Das Angebot bekommt vier Spalten, in denen beim Senden
+der Aussteller festgehalten wird; neue Rechte vergibt es nicht. Bestehende Tabellen, Rechte und Rollen außerhalb des
+Schemas `abrechnung` ändern alle vier nicht; eine Sicherung fremder Schemas ist darum nicht Teil dieser Stufe. Keine
+der vier Dateien lässt sich wiederholen: Ein zweiter Lauf von `db/001_abrechnung.sql` scheitert am vorhandenen Schema,
+einer der drei anderen bricht mit „schon eingespielt“ ab, ehe er etwas ändert. Diese Stufe gilt für ein neues
+Ausrollen. Läuft die Abrechnung schon mit 001, bringt der Abschnitt „Migration 002“ sie auf den neuen Stand; läuft
+sie mit 002, der Abschnitt „Migration 003 und Sales-Anbindung“; läuft sie mit 003, der Abschnitt „Migration 004“.
 
 Was die Datenbank selbst sperrt, mit Triggern für jede Rolle, auch für den Verwalter: Der Verlauf wird nur angehängt.
 Fassungen und ihre Positionen ändern sich nie und lassen sich nicht löschen; eine Position entsteht nur in der
@@ -110,15 +111,18 @@ Absage-, Rückzugs- und Berichtigungsgrund stehen ohne Leerzeichen am Rand. Mit 
 nur zu einem angenommenen Angebot und nur für den Kunden, der dazu gehört; er wird nie geändert oder gelöscht, nur
 die Weitergabe aus 003 lässt sich an ihm einmal eintragen. Ein
 Angebot mit Vertrag ändert sich nicht mehr, auch nicht durch Berichtigen. Ein Entwurf darf zwischen Kunde und Projekt
-wechseln; ab dem Senden stehen Projekt und Sales-Kontakt fest wie der Kunde. Leeren (TRUNCATE) ist bei Verlauf,
-Fassung, Position, Paket, Paketzeile, verworfenen Fassungen, ausgeblendeten Paketen, Angebot, Angebotszeilen und Vertrag
-gesperrt. Dazu kommen die Rechte der Rolle `abrechnung_dienst` (Schritt 4): Sie ändert nur Kunden, Angebote und den
-Zähler, legt Verträge nur an (und trägt an ihnen nur die Weitergabe ein) und löscht nur Zeilen eines Entwurfs.
+wechseln; ab dem Senden stehen Projekt und Sales-Kontakt fest wie der Kunde. Mit 004 kommt dazu: Die vier Spalten des
+Ausstellers lassen sich nur beim Senden füllen, alle vier oder keine; danach ändern sie sich auf keinem Weg mehr.
+Leeren (TRUNCATE) ist bei Verlauf, Fassung, Position, Paket, Paketzeile, verworfenen Fassungen, ausgeblendeten
+Paketen, Angebot, Angebotszeilen und Vertrag gesperrt. Dazu kommen die Rechte der Rolle `abrechnung_dienst` (Schritt
+4): Sie ändert nur Kunden, Angebote und den Zähler, legt Verträge nur an (und trägt an ihnen nur die Weitergabe ein)
+und löscht nur Zeilen eines Entwurfs.
 
 Was die Datenbank nicht prüft, nur der Dienst (Kern und Schnittstelle): wer welchen Weg gehen darf (Mensch oder
 Agent), die Bestätigung beim Annehmen eines abgelaufenen Angebots (die Datenbank nimmt `angenommen` auch nach
 `gueltig_bis` an, mit oder ohne Bestätigung), dass kein Angebot aus einem ausgeblendeten Paket entsteht (ein Angebot
-kennt sein Paket nicht, seine Zeilen sind Abschriften) und die Preise einer Zeile gegen die Preisliste. Wer an der
+kennt sein Paket nicht, seine Zeilen sind Abschriften), die Preise einer Zeile gegen die Preisliste und dass ein
+Angebot beim Senden seinen Aussteller festhält (die Datenbank nimmt es auch ohne an). Wer an der
 Schnittstelle vorbei mit SQL schreibt, umgeht diese Regeln.
 
 1. **Eigenes Ja des Betreibers:** Probelauf auf der echten Datenbank, in **einer** Transaktion mit `ROLLBACK`, auf dem
@@ -128,12 +132,12 @@ Schnittstelle vorbei mit SQL schreibt, umgeht diese Regeln.
    bestehende Tabelle. Bei einem Fehler: anhalten, nichts einspielen.
 2. **Eigenes Ja des Betreibers:** `db/001_abrechnung.sql` einspielen, auf dem Mini-PC:
    `<psql> < db/001_abrechnung.sql`.
-3. **Eigenes Ja des Betreibers:** `db/002_projekt_und_vertrag.sql` und danach `db/003_vertrag_weitergabe.sql`
-   einspielen, auf dem Mini-PC: `<psql> < db/002_projekt_und_vertrag.sql`, dann
-   `<psql> < db/003_vertrag_weitergabe.sql`. Erwartung je Datei: kein Fehler, letzte Zeile `COMMIT`. Jede Datei ist
-   eine Transaktion: Bricht sie ab, hat sie nichts geändert. Dann anhalten und klären; bricht 002 ab, 003 nicht
-   einspielen. Ohne 003 läuft der Dienst dieses Stands nicht: Verträge lesen und schreiben scheitert dann mit
-   „gestört“.
+3. **Eigenes Ja des Betreibers:** `db/002_projekt_und_vertrag.sql`, danach `db/003_vertrag_weitergabe.sql` und zuletzt
+   `db/004_aussteller_abbild.sql` einspielen, auf dem Mini-PC: `<psql> < db/002_projekt_und_vertrag.sql`, dann
+   `<psql> < db/003_vertrag_weitergabe.sql`, dann `<psql> < db/004_aussteller_abbild.sql`. Erwartung je Datei: kein
+   Fehler, letzte Zeile `COMMIT`. Jede Datei ist eine Transaktion: Bricht sie ab, hat sie nichts geändert. Dann
+   anhalten, klären und die folgenden nicht einspielen. Ohne 003 und 004 läuft der Dienst dieses Stands nicht:
+   Verträge und Angebote lesen und schreiben scheitert dann mit „gestört“.
 4. **Rechte prüfen:**
    `printf '%s\n' "SELECT grantee, table_name, string_agg(privilege_type, ',' ORDER BY privilege_type) FROM information_schema.role_table_grants WHERE table_schema = 'abrechnung' GROUP BY 1, 2 ORDER BY 1, 2;" | <psql>`
    zeigt keine Zeile für `anon`, `authenticated` oder `PUBLIC`. Für `abrechnung_dienst` steht dort genau:
@@ -168,14 +172,15 @@ Dienst den Start ab und nennt den Namen der Einstellung.
 3. **Eigenes Ja des Betreibers:** Probe des Speichers auf der echten Datenbank:
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
    Sie ruft jede lesende Abfrage des Dienstes für `<kurzname>` auf, fragt als Rolle des Dienstes
-   `show default_transaction_isolation` ab, prüft, ob 002 und 003 eingespielt sind, fragt die Rechte der Rolle an
+   `show default_transaction_isolation` ab, prüft, ob 002, 003 und 004 eingespielt sind, fragt die Rechte der Rolle an
    den Spalten des Vertrags ab und versucht in einer Transaktion, die immer zurückgerollt wird, Verlauf, Fassung und
    Vertrag zu ändern (am Vertrag den Namen und den Kunden) und zu löschen und `paket`, `paket_zeile`,
-   `fassung_verworfen`, `paket_ausgeblendet` und `vertrag` zu leeren. Sie schreibt nichts. Erwartung jetzt: einundzwanzig
-   Zeilen mit `ok`, drei Zeilen mit `OFFEN` (noch kein Verlauf, keine Fassung und kein Vertrag, also nichts, woran
+   `fassung_verworfen`, `paket_ausgeblendet` und `vertrag` zu leeren. Sie schreibt nichts. Erwartung jetzt:
+   zweiundzwanzig Zeilen mit `ok`, drei Zeilen mit `OFFEN` (noch kein Verlauf, keine Fassung und kein Vertrag, also nichts, woran
    sich Ändern und Löschen prüfen ließen) und `Rückgabe 3`. Eine der Zeilen mit `ok` ist `ok schema_002 eingespielt`;
    steht dort `FEHLER schema_002 eingespielt`, fehlt Schritt 3 von Stufe 2. Ebenso `ok schema_003 eingespielt`;
-   `FEHLER schema_003 eingespielt` heißt, 003 aus Schritt 3 von Stufe 2 fehlt. Eine andere ist
+   `FEHLER schema_003 eingespielt` heißt, 003 aus Schritt 3 von Stufe 2 fehlt. Dasselbe gilt für
+   `ok schema_004 eingespielt`, `FEHLER schema_004 eingespielt` und 004. Eine andere ist
    `ok isolation read committed`: Die Rolle beginnt jede Transaktion in READ COMMITTED, wofür die
    schreibenden Wege des Dienstes gebaut sind. Steht dort `FEHLER isolation read committed`, stellen Rolle oder
    Datenbank REPEATABLE READ oder SERIALIZABLE ein; das Anlegen einer Fassung gelänge trotzdem (es stellt READ
@@ -228,8 +233,8 @@ Preis in einer schon geltenden wird nur durch eine neue Fassung mit einem späte
    und lässt die Fassung, wie sie ist.
 3. **Eigenes Ja des Betreibers:** die Probe des Speichers wiederholen, jetzt mit Verlauf und Fassung, im laufenden
    Container: `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`.
-   Erwartung: fünfundzwanzig Zeilen mit `ok`, darunter `isolation read committed`, `schema_002 eingespielt`,
-   `schema_003 eingespielt`,
+   Erwartung: sechsundzwanzig Zeilen mit `ok`, darunter `isolation read committed`, `schema_002 eingespielt`,
+   `schema_003 eingespielt`, `schema_004 eingespielt`,
    `verlauf aendern gesperrt`, `verlauf loeschen gesperrt`, `fassung aendern gesperrt`, `fassung loeschen gesperrt`,
    `fassung_verworfen leeren gesperrt`, `paket_ausgeblendet leeren gesperrt`, `paket leeren gesperrt`,
    `paket_zeile leeren gesperrt` und `vertrag leeren gesperrt`, dazu genau eine Zeile
@@ -319,7 +324,8 @@ dieser Abschnitt entfällt. Der Claim von oben gilt auch hier (Mini-PC, Supabase
 Schritt 2 bis Schritt 7 ist die Abrechnung nicht erreichbar. Die Datei 002 prüft zuerst und bricht ab, ehe sie etwas
 ändert, wenn 002 schon eingespielt ist oder ein Sales-Kontakt in einer Organisation bei zwei Kunden steht. Der Weg
 zurück steht unter „Rückweg“ (der vierte bis sechste Punkt). Das Abbild dieses Stands braucht auch 003: Schritt 4
-spielt darum nach 002 gleich `db/003_vertrag_weitergabe.sql` ein; der Rückweg von 003 geht dann vor dem von 002. Die
+spielt darum nach 002 gleich `db/003_vertrag_weitergabe.sql` ein; der Rückweg von 003 geht dann vor dem von 002.
+Ebenso braucht es 004, das in Schritt 4 zuletzt kommt; dessen Rückweg („Migration 004“) geht vor beiden. Die
 Weitergabe an Aufträge beginnt, sobald dieses Abbild läuft und die Lesewege `ABRECHNUNG_PM_URL` gesetzt haben: Dann
 startet der Nachholer. Solange pm-claw den Stand aus „Migration 003 und Sales-Anbindung“, Schritt 1 noch nicht hat,
 bleibt jede Weitergabe offen und hinterlässt nur eine Zeile im Log; das ist harmlos, endgültig abgelehnt wird so nichts.
@@ -350,7 +356,10 @@ Projekt, mit je einem Telegram aus pm-claw. Sales kommt erst mit „Migration 00
    `<voriger-Tag>` wieder starten (Rückweg, sechster Punkt). Steht 002, danach ebenso
    `<psql> < db/003_vertrag_weitergabe.sql`, mit derselben Erwartung. Bricht 003 ab, hat es nichts geändert; dann
    ebenso anhalten, klären und den Dienst mit `<voriger-Tag>` wieder starten (Rückweg, sechster Punkt). 002 bleibt
-   dabei eingespielt; soll es zurück, gilt der fünfte Punkt unter „Rückweg“.
+   dabei eingespielt; soll es zurück, gilt der fünfte Punkt unter „Rückweg“. Steht auch 003, zuletzt ebenso
+   `<psql> < db/004_aussteller_abbild.sql`, mit derselben Erwartung. Bricht 004 ab, hat es nichts geändert; dann
+   ebenso anhalten, klären und den Dienst mit `<voriger-Tag>` wieder starten (Rückweg, sechster Punkt). 002 und 003
+   bleiben dabei eingespielt.
 5. **Rechte prüfen:** der Befehl aus Stufe 2, Schritt 4. Erwartung genau wie dort, also für `abrechnung_dienst` neu
    `vertrag` mit `INSERT,SELECT` und keine Zeile für `anon`, `authenticated` oder `PUBLIC`. Steht dort mehr,
    anhalten und klären. Dieser Schritt liest nur und ändert nichts.
@@ -362,14 +371,17 @@ Projekt, mit je einem Telegram aus pm-claw. Sales kommt erst mit „Migration 00
    `laufzeit/werte.env` bleiben, wie sie sind.
 8. **Eigenes Ja des Betreibers:** Probe des Speichers im laufenden Container:
    `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`. Erwartung: nur
-   Zeilen mit `ok`, darunter `ok schema_002 eingespielt`, `ok schema_003 eingespielt`, `ok vertraege lesen` und
-   `ok vertrag leeren gesperrt`, außer `OFFEN nicht pruefbar: vertrag aendern und loeschen (noch kein Eintrag)`,
-   solange es keinen Vertrag gibt. Nach Stufe 4 und ohne Vertrag sind das fünfundzwanzig Zeilen mit `ok`, diese eine
-   Zeile mit `OFFEN` und `Rückgabe 3`; sobald es einen Vertrag gibt, achtundzwanzig Zeilen mit `ok` und
+   Zeilen mit `ok`, darunter `ok schema_002 eingespielt`, `ok schema_003 eingespielt`,
+   `ok schema_004 eingespielt`, `ok vertraege lesen` und `ok vertrag leeren gesperrt`, außer
+   `OFFEN nicht pruefbar: vertrag aendern und loeschen (noch kein Eintrag)`,
+   solange es keinen Vertrag gibt. Nach Stufe 4 und ohne Vertrag sind das sechsundzwanzig Zeilen mit `ok`, diese eine
+   Zeile mit `OFFEN` und `Rückgabe 3`; sobald es einen Vertrag gibt, neunundzwanzig Zeilen mit `ok` und
    `Rückgabe 0`. Steht dort irgendein `FEHLER`: anhalten und klären. `FEHLER schema_002 eingespielt` heißt, Schritt 4
-   hat 002 nicht eingespielt, `FEHLER schema_003 eingespielt`, er hat 003 nicht eingespielt. Führt das Klären nicht
-   weiter und ist 003 eingespielt, zuerst unter „Rückweg der Migration 003 und der Sales-Anbindung“ die beiden
-   Punkte, die den Dienst anhalten und 003 zurücknehmen; die Datei 002 verweigert sich sonst. Danach gelten unter
+   hat 002 nicht eingespielt, `FEHLER schema_003 eingespielt`, er hat 003 nicht eingespielt,
+   `FEHLER schema_004 eingespielt`, er hat 004 nicht eingespielt. Führt das Klären nicht
+   weiter, zuerst, falls 004 eingespielt ist, die ersten beiden Punkte des Rückwegs unter „Migration 004“; ist 003
+   eingespielt, danach unter „Rückweg der Migration 003 und der Sales-Anbindung“ die beiden Punkte, die den Dienst
+   anhalten und 003 zurücknehmen; die Datei 002 verweigert sich sonst. Danach gelten unter
    „Rückweg“ die drei Punkte der Migration 002 (vierter bis sechster): Dienst anhalten (steht er schon, entfällt das),
    002 zurücknehmen, vorigen Stand starten. Bei `FEHLER schema_003 eingespielt` entfällt der Rückweg von 003, es
    bleiben diese drei Punkte; bei `FEHLER schema_002 eingespielt` nur der vierte und der sechste, denn dann gibt es
@@ -564,7 +576,10 @@ Platzhalter dieses Abschnitts:
    denn 003 vergibt nur Rechte an Spalten. Diese prüft
    `printf '%s\n' "SELECT has_column_privilege('abrechnung_dienst', 'abrechnung.vertrag', 'weitergegeben_am', 'UPDATE'), has_column_privilege('abrechnung_dienst', 'abrechnung.vertrag', 'weitergabe_abgelehnt_am', 'UPDATE'), has_column_privilege('abrechnung_dienst', 'abrechnung.vertrag', 'weitergabe_abgelehnt_grund', 'UPDATE'), has_column_privilege('abrechnung_dienst', 'abrechnung.vertrag', 'kunde_id', 'UPDATE');" | <psql> -At` liefert `t|t|t|f`:
    Die Rolle des Dienstes darf genau die drei Spalten der Weitergabe schreiben, den Kunden nicht. Weicht etwas ab,
-   anhalten und klären.
+   anhalten und klären. Das Abbild dieses Stands braucht auch 004: Danach ebenso
+   `<psql> < db/004_aussteller_abbild.sql`, wieder mit `COMMIT` als letzter Zeile. Bricht es ab, hat es nichts
+   geändert; dann ebenso anhalten, klären und den Dienst mit `<voriger-Tag>` wieder starten (wie in Schritt 4). 003
+   bleibt dabei eingespielt. Der Rückweg von 004 steht unter „Migration 004“.
 6. **Eigenes Ja des Betreibers:** Abbild mit dem neuen Stand bauen und den Container damit neu erzeugen, auf dem
    Mini-PC, während dort nichts anderes baut: `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`,
    danach `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Das Abbild mit `<voriger-Tag>`
@@ -576,13 +591,15 @@ Platzhalter dieses Abschnitts:
    Kennung fehlt bis Schritt 9.
 7. **Eigenes Ja des Betreibers:** Probe des Speichers im laufenden Container:
    `docker exec abrechnung python -m spaces.abrechnung.deploy.speicher_probe; echo "Rückgabe $?"`. Erwartung: nur
-   Zeilen mit `ok`, darunter `ok schema_003 eingespielt`, `ok recht weitergegeben_am schreiben`,
+   Zeilen mit `ok`, darunter `ok schema_003 eingespielt`, `ok schema_004 eingespielt`,
+   `ok recht weitergegeben_am schreiben`,
    `ok recht weitergabe_abgelehnt_am schreiben`, `ok recht weitergabe_abgelehnt_grund schreiben`,
    `ok kein recht kunde_id schreiben` und, sobald es einen Vertrag gibt, `ok vertrag kunde aendern gesperrt`; außer
    `OFFEN nicht pruefbar: vertrag aendern und loeschen (noch kein Eintrag)`, solange es keinen Vertrag gibt. Ohne
-   Vertrag sind das fünfundzwanzig Zeilen mit `ok`, diese eine Zeile mit `OFFEN` und `Rückgabe 3`; mit Vertrag
-   achtundzwanzig Zeilen mit `ok` und `Rückgabe 0`. Steht dort irgendein `FEHLER`: anhalten und klären.
-   `FEHLER schema_003 eingespielt` heißt, Schritt 5 hat 003 nicht eingespielt. Führt das Klären nicht weiter, gilt
+   Vertrag sind das sechsundzwanzig Zeilen mit `ok`, diese eine Zeile mit `OFFEN` und `Rückgabe 3`; mit Vertrag
+   neunundzwanzig Zeilen mit `ok` und `Rückgabe 0`. Steht dort irgendein `FEHLER`: anhalten und klären.
+   `FEHLER schema_003 eingespielt` heißt, Schritt 5 hat 003 nicht eingespielt, `FEHLER schema_004 eingespielt`,
+   er hat 004 nicht eingespielt. Führt das Klären nicht weiter, gilt
    „Rückweg der Migration 003 und der Sales-Anbindung“ ab dem Punkt, der den Dienst anhält.
 8. **Eigenes Ja des Betreibers:** den Programm-Schlüssel für Sales anlegen. Den legt der Betreiber selbst an und gibt
    ihn nicht aus der Hand. Auf der Verwaltungsseite des Zugangsdienstes
@@ -629,9 +646,9 @@ Platzhalter dieses Abschnitts:
 
 Von hinten nach vorn, jeder Punkt für sich und jeder mit eigenem Ja. Ein Punkt, dessen Schritt nie erreicht wurde,
 entfällt; kam 003 mit Stufe 2 oder Migration 002 und wurde Sales nie angeschlossen, entfallen die ersten beiden.
-Diese Punkte kommen vor denen unter „Rückweg“: Der Rückweg von 002 weigert sich, solange 003 eingespielt ist. Wer nur
-Sales trennen will, geht die ersten beiden Punkte; 003 und die Weitergabe an Aufträge bleiben dann, und der Dienst
-läuft weiter.
+Diese Punkte kommen vor denen unter „Rückweg“: Der Rückweg von 002 weigert sich, solange 003 eingespielt ist. Ist 004
+eingespielt, kommt dessen Rückweg noch davor („Migration 004“). Wer nur Sales trennen will, geht die ersten beiden
+Punkte; 003 und die Weitergabe an Aufträge bleiben dann, und der Dienst läuft weiter.
 
 - **Eigenes Ja des Betreibers:** Sales trennen, auf dem Rechner von sales-claw: in der `.env` des Basis-Ladens die
   Zeilen `ABRECHNUNG_URL=` und `ABRECHNUNG_SCHLUESSEL_HOST=` entfernen und den Container sales-ui nach der Anleitung
@@ -663,11 +680,72 @@ läuft weiter.
   `cd <pm-claw-ordner> && docker compose up -d --no-deps pm-mcp` bauen und neu erzeugen. Das nimmt auch Teil F
   zurück.
 
+## Migration 004
+
+Dieser Abschnitt bringt eine Abrechnung, die mit 003 läuft, auf `db/004_aussteller_abbild.sql`: Das Angebot bekommt
+vier leere Spalten für den Aussteller (Name, Anschrift, Mail, Hinweis), die sich nur beim Senden füllen lassen. Kein
+vorhandenes Angebot ändert sich, und nachtragen lässt sich dort nichts. Neue Rechte vergibt 004 nicht. Der Claim von
+oben gilt auch hier. Von Schritt 2 bis Schritt 7 ist die Abrechnung nicht erreichbar. Der vorige Stand des Dienstes
+läuft mit 004 weiter, auch das Senden: Schritt 7 startet ihn wieder. Den neuen Stand bringen danach Bauen und Starten
+wie in Migration 002, Schritt 6 und 7, jeder Schritt mit eigenem Ja; er braucht 004. Wer 004 schon mit Stufe 2,
+Migration 002 oder Migration 003 eingespielt hat, lässt diesen Abschnitt aus. Der Weg zurück steht am Ende dieses
+Abschnitts.
+
+1. **Eigenes Ja des Betreibers:** Code des neuen Stands auf den Mini-PC bringen, wie Migration 002, Schritt 1, auf dem
+   neuen `<commit>`. Der laufende Container merkt davon nichts, er läuft aus seinem Abbild.
+2. **Eigenes Ja des Betreibers:** Dienst anhalten, und zwar vor der Sicherung: 004 verlangt es, und dann schreibt
+   zwischen Sicherung und 004 niemand mehr. Auf dem Mini-PC zuerst den laufenden Tag notieren:
+   `docker ps --filter 'name=^abrechnung$' --format '{{.Image}}'` zeigt ihn hinter dem Doppelpunkt, er ist
+   `<voriger-Tag>`. Dann `ABRECHNUNG_TAG=<voriger-Tag> docker compose stop abrechnung`. Das hält nur den Container
+   `abrechnung` an.
+3. **Eigenes Ja des Betreibers:** Sicherung des Schemas, auf dem Mini-PC:
+   `( umask 077; docker exec <db-container> pg_dump -U supabase_admin -d <db-name> --schema=abrechnung > laufzeit/sicherung-abrechnung-004-$(date +%F).sql ); echo "Rückgabe $?"`.
+   Erwartung wie in Migration 002, Schritt 3: `Rückgabe 0` und eine Datei mit dem Datum im Namen, Modus
+   `-rw-------` und mehr als null Bytes. Die Datei enthält Kunden, Angebote und Verträge: Sie bleibt in `laufzeit/`
+   auf dem Mini-PC und gehört nie ins Repo. Scheitert die Sicherung, anhalten und den Dienst wieder starten
+   (Schritt 7).
+4. **Eigenes Ja des Betreibers:** Probe auf der echten Datenbank: Migration, Prüfung und Rückweg in **einer**
+   Transaktion, die ganz zurückgenommen wird, auf dem Mini-PC:
+   `( printf 'BEGIN;\n'; cat db/004_aussteller_abbild.sql db/verify_004.sql db/rueckweg/004_aussteller_abbild_zurueck.sql | tr -d '\r' | grep -v -x -e 'BEGIN;' -e 'COMMIT;' -e 'ROLLBACK;'; printf 'ROLLBACK;\n' ) | <psql>`.
+   Erwartung: kein Fehler, in der Ausgabe steht `verify_004 ok`, letzte Zeile `ROLLBACK`. Eine Angebotsnummer
+   verbraucht die Probe nicht; nur die innere Reihenfolge der Tabellen überspringt ein paar Zahlen. Auf eine Sperre
+   wartet sie höchstens fünf Sekunden und bricht dann ab. Bei einem Fehler: anhalten, nichts einspielen und den Dienst
+   wieder starten (Schritt 7).
+5. **Eigenes Ja des Betreibers:** 004 einspielen, auf dem Mini-PC: `<psql> < db/004_aussteller_abbild.sql`. Erwartung:
+   kein Fehler, letzte Zeile `COMMIT`. Die Datei ist eine Transaktion: Bricht sie ab, hat sie nichts geändert. Meldet
+   sie „schon eingespielt“, ist 004 schon da; meldet sie „zuerst 003 einspielen“, fehlt Migration 003. In beiden
+   Fällen anhalten, klären und den Dienst wieder starten (Schritt 7).
+6. **Eigenes Ja des Betreibers:** Prüfung auf der echten Datenbank, auf dem Mini-PC: `<psql> < db/verify_004.sql`. Sie
+   prüft Spalten und Rechte, legt als `abrechnung_dienst` unter einer erfundenen Organisation einen Kunden und zwei
+   Entwürfe an, sendet einen mit und einen ohne Aussteller, versucht jede verbotene Änderung und nimmt alles in
+   derselben Transaktion zurück. Erwartung: kein Fehler, in der Ausgabe steht `verify_004 ok`, letzte Zeile
+   `ROLLBACK`. Bei einem Fehler: anhalten, klären und den Rückweg unten gehen.
+7. **Eigenes Ja des Betreibers:** Dienst wieder starten, noch mit dem vorigen Stand:
+   `ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`. Danach die Rauchprobe wie in Migration
+   002, Schritt 9.
+
+Rückweg, jeder Punkt für sich und mit eigenem Ja. Er kommt vor dem Rückweg von 003 und dem von 002; der von 002 weigert
+sich, solange 004 eingespielt ist:
+
+- **Eigenes Ja des Betreibers:** Dienst anhalten: `ABRECHNUNG_TAG=<laufender-Tag> docker compose stop abrechnung`. Das
+  kommt zuerst, denn der neue Stand liest die vier Spalten und liefe ohne sie nicht.
+- **Eigenes Ja des Betreibers:** 004 zurücknehmen, auf dem Mini-PC:
+  `<psql> < db/rueckweg/004_aussteller_abbild_zurueck.sql`. Das entfernt die vier Spalten und stellt die Sperren des
+  Angebots wieder her; die Angebote bleiben. Die Datei weigert sich, ehe sie etwas ändert, sobald ein Angebot mit
+  Aussteller gesendet ist: Diese Angaben stehen nirgends sonst. Dann bleibt 004 eingespielt, und nur der nächste Punkt
+  gilt; der vorige Stand läuft auch mit 004, er liest die vier Spalten nicht. Die Sicherung aus Schritt 3 bleibt
+  liegen.
+- **Eigenes Ja des Betreibers:** Abbild des vorigen Stands starten:
+  `ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung` (`<voriger-Tag>` aus Schritt 2 oder, kam 004
+  mit Migration 002 oder 003, aus dem Schritt dort, der den Dienst anhält). Danach die Rauchprobe wie in Migration 002,
+  Schritt 9. Soll auch 003 zurück, entfällt dieser Punkt, und es geht unter „Rückweg der Migration 003 und der
+  Sales-Anbindung“ weiter.
+
 ## Rückweg
 
-Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt. Läuft schon 003,
-kommen vorher die Punkte unter „Rückweg der Migration 003 und der Sales-Anbindung“; ohne sie weigert sich der Rückweg
-von 002. Die ersten drei
+Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt. Läuft schon 004,
+kommt zuerst der Rückweg unter „Migration 004“; läuft schon 003, danach die Punkte unter „Rückweg der Migration 003
+und der Sales-Anbindung“. Ohne sie weigert sich der Rückweg von 002. Die ersten drei
 Punkte nehmen nur die Lesewege zurück, die nächsten drei nur die Migration 002. Wer ganz zurück will, geht die drei der
 Lesewege trotzdem, denn die Rolle `abrechnung_dienst` lässt sich erst entfernen, wenn sie in Sales keine Rechte mehr
 hat. Die drei der Migration 002 braucht er nicht: Der Rückweg von 001 (weiter unten) entfernt das ganze Schema samt
@@ -808,6 +886,9 @@ Rückweg, jeder Punkt für sich und mit eigenem Ja:
 - Migration 002 lief nur in den Tests gegen PostgreSQL 17, auch auf einer Datenbank mit Daten aus 001, nie gegen die
   Supabase des Mini-PC. Die Sicherung per `pg_dump` aus Migration 002, Schritt 3 ist nie zurückgespielt worden; wie
   sie zurückkäme, beschreibt diese Anleitung nicht. Das bräuchte eine Klärung und ein eigenes Ja.
+- Migration 004 lief nur in den Tests gegen PostgreSQL 17, allein und in der Probe in einer Transaktion, auch auf einer
+  Datenbank mit gesendeten Angeboten, nie gegen die Supabase des Mini-PC. Die Probe in Migration 004, Schritt 4 ist der
+  erste Kontakt mit ihr.
 - Ob Rolle oder Datenbank auf der Supabase des Mini-PC eine andere `default_transaction_isolation` als READ
   COMMITTED einstellen, ist ungeprüft. Die Probe des Speichers in Stufe 3 fragt das als Rolle des Dienstes ab, bevor
   der Dienst startet. Das Anlegen einer Fassung hängt nicht davon ab; es stellt READ COMMITTED selbst ein.

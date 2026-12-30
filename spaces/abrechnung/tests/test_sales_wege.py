@@ -86,7 +86,7 @@ class Welt:
         if stand == "entwurf":
             return a
         a = self.s.angebot_senden(ORG, a.id, a.version, None, MENSCH, t, empfaenger_name=name,
-                                  empfaenger_anschrift=anschrift)
+                                  empfaenger_anschrift=anschrift, aussteller=AU)
         if stand == "angenommen":
             a = self.s.angebot_entscheiden(ORG, a.id, "angenommen", "", MENSCH, t)
         return a
@@ -98,7 +98,7 @@ class Welt:
     def an_kunde(self, kunde_id: str, kunde_version: int, vor_min: int = 0) -> Angebot:
         t = T - timedelta(minutes=vor_min)
         a = self.s.angebot_speichern(ORG, None, None, kunde_id, [ZeilenEingabe("beratung", 100)], 30, MENSCH, t)
-        return self.s.angebot_senden(ORG, a.id, a.version, kunde_version, MENSCH, t)
+        return self.s.angebot_senden(ORG, a.id, a.version, kunde_version, MENSCH, t, aussteller=AU)
 
     def liste(self, kontakt: str = "lead-1") -> list[dict]:
         r = self.c("sales").get(f"/v1/sales/kontakte/{kontakt}/angebote")

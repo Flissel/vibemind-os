@@ -350,8 +350,8 @@ def test_jede_datei_kommt_mit_lf_auf_dem_linux_rechner_an() -> None:
 
 STUFEN = ["Stufe 1: Prüfen und Code übertragen", "Stufe 2: Datenbank", "Stufe 3: Aussteller, Schlüssel und Dienst",
           "Stufe 4: Preisliste einspielen", "Stufe 5: Bereich und Einlass", "Migration 002", "Lesewege",
-          "Migration 003 und Sales-Anbindung", "Rückweg der Migration 003 und der Sales-Anbindung", "Rückweg",
-          "Teil E: Druck für Sales", "Nicht geprüft, offene Punkte"]
+          "Migration 003 und Sales-Anbindung", "Rückweg der Migration 003 und der Sales-Anbindung", "Migration 004",
+          "Rückweg", "Teil E: Druck für Sales", "Nicht geprüft, offene Punkte"]
 MIGRATION_003 = "Migration 003 und Sales-Anbindung"
 RUECKWEG_003 = "Rückweg der Migration 003 und der Sales-Anbindung"
 # Abschnitte mit nummerierten Schritten, von denen jeder genau eine Kennzeichnung traegt.
@@ -462,7 +462,8 @@ def test_runbook_nennt_keine_verbotenen_befehle() -> None:
 def test_runbook_reihenfolge_der_gefaehrlichen_schritte() -> None:
     text = RUNBOOK.read_text(encoding="utf-8")
     folge = ["ss -ltnH 'sport = :8176'", "git archive", "docker compose build abrechnung", "ROLLBACK;",
-             "<psql> < db/001_abrechnung.sql", "<psql> < db/002_projekt_und_vertrag.sql", "role_table_grants",
+             "<psql> < db/001_abrechnung.sql", "<psql> < db/002_projekt_und_vertrag.sql",
+             "<psql> < db/003_vertrag_weitergabe.sql", "<psql> < db/004_aussteller_abbild.sql", "role_table_grants",
              "bash deploy/db_abrechnung.sh", "laufzeit/aussteller.json",
              "openssl rand -hex 32", "speicher_probe", "docker compose up -d --no-deps abrechnung",
              "rauchprobe --mit-schluessel", "laufzeit/preisliste.json", "einspielen preisliste",
@@ -562,8 +563,9 @@ def test_runbook_datenbank_probelauf_vor_dem_einspielen_und_rechte_danach() -> N
 
 
 ZAHLWORT = {4: "vier", 8: "acht", 9: "neun", 10: "zehn", 11: "elf", 12: "zwölf", 13: "dreizehn", 14: "vierzehn",
-            15: "fünfzehn", 16: "sechzehn", 19: "neunzehn", 20: "zwanzig", 21: "einundzwanzig", 24: "vierundzwanzig",
-            25: "fünfundzwanzig", 27: "siebenundzwanzig", 28: "achtundzwanzig"}
+            15: "fünfzehn", 16: "sechzehn", 19: "neunzehn", 20: "zwanzig", 21: "einundzwanzig", 22: "zweiundzwanzig",
+            24: "vierundzwanzig", 25: "fünfundzwanzig", 26: "sechsundzwanzig", 27: "siebenundzwanzig",
+            28: "achtundzwanzig", 29: "neunundzwanzig"}
 
 
 def tabellen_im_schema(datei: Path = SCHEMA) -> list[str]:
@@ -644,17 +646,21 @@ def test_runbook_nennt_die_zeilen_der_proben() -> None:
     aendern = 2 * len(speicher_probe._AENDERN)
     # Am Vertrag dazu der Wechsel des Kunden (zusaetzlich zu Aendern und Loeschen).
     aendern_002 = 2 * len(speicher_probe._AENDERN_002) + len(speicher_probe._WEITERE_VERSUCHE)
-    fest = 3 + len(speicher_probe._RECHTE_003)      # Isolation, Schema 002, Schema 003, Spaltenrechte aus 003
+    fest = 4 + len(speicher_probe._RECHTE_003)      # Isolation, Schema 002, 003 und 004, Spaltenrechte aus 003
     abschnitte = {n: _schritte(t, r"\d+\. ") for n, t in _abschnitte().items() if n.startswith(MIT_SCHRITTEN)}
     [erste] = [s for s in abschnitte["Stufe 3: Aussteller, Schlüssel und Dienst"] if "speicher_probe" in s]
     assert f"{ZAHLWORT[lesen + fest + leeren]} Zeilen mit `ok`, drei Zeilen mit `OFFEN`" in erste
     assert "`ok schema_002 eingespielt`" in erste and "`FEHLER schema_002 eingespielt`" in erste
     assert "`ok schema_003 eingespielt`" in erste and "`FEHLER schema_003 eingespielt`" in erste
+    for schritt in (erste, *(s for n in ("Migration 002", MIGRATION_003) for s in abschnitte[n]
+                             if "speicher_probe" in s)):
+        assert "`ok schema_004 eingespielt`" in schritt and "`FEHLER schema_004 eingespielt`" in schritt
     [zweite] = [s for s in abschnitte["Stufe 4: Preisliste einspielen"] if "speicher_probe" in s]
     offen_vertrag = f"`OFFEN {speicher_probe.NICHT_PRUEFBAR}vertrag aendern und loeschen (noch kein Eintrag)`"
     assert f"{ZAHLWORT[lesen + fest + aendern + leeren]} Zeilen mit `ok`" in zweite
     assert offen_vertrag in zweite and "`Rückgabe 3`" in zweite
-    for name in ("isolation read committed", "schema_002 eingespielt", "verlauf aendern gesperrt",
+    for name in ("isolation read committed", "schema_002 eingespielt", "schema_004 eingespielt",
+                 "verlauf aendern gesperrt",
                  "fassung loeschen gesperrt", "fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren gesperrt",
                  "vertrag leeren gesperrt"):
         assert f"`{name}`" in zweite, name
@@ -1139,3 +1145,99 @@ def test_runbook_schluessel_ohne_echo() -> None:
                  "sudo chown <sales-ui-uid> <pfad>", "unset schluessel", "Scrollback"):
         assert teil in schluessel, teil
     assert "Strg-D" not in schluessel and "einfügen und mit" not in schluessel
+
+
+# --- Migration 004 -------------------------------------------------------------------------------
+
+MIGRATION_004 = "Migration 004"
+SCHEMA_004 = DIENST / "db" / "004_aussteller_abbild.sql"
+PROBE_004 = ("`( printf 'BEGIN;\\n'; cat db/004_aussteller_abbild.sql db/verify_004.sql"
+             " db/rueckweg/004_aussteller_abbild_zurueck.sql | tr -d '\\r' | grep -v -x -e 'BEGIN;' -e 'COMMIT;'"
+             " -e 'ROLLBACK;'; printf 'ROLLBACK;\\n' ) | <psql>`")
+
+
+def test_runbook_migration_004_schritte() -> None:
+    """Code, Dienst anhalten, Sicherung, Probe in einer Transaktion, Einspielen, Pruefung, Dienst starten, je mit
+    eigenem Ja. Angehalten wird wie bei 002 und 003 vor der Sicherung: Dann schreibt danach niemand mehr."""
+    schritte = _schritte(_abschnitte()[MIGRATION_004], r"\d+\. ")
+
+    def schritt(stelle: str) -> int:
+        [i] = [i for i, s in enumerate(schritte) if stelle in s]
+        return i
+
+    folge = ["wie Migration 002, Schritt 1", "`ABRECHNUNG_TAG=<voriger-Tag> docker compose stop abrechnung`", "pg_dump",
+             PROBE_004, "`<psql> < db/004_aussteller_abbild.sql`", "`<psql> < db/verify_004.sql`",
+             "`ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`"]
+    starten = folge.pop()
+    assert [schritt(stelle) for stelle in folge] == list(range(len(schritte) - 1))
+    assert starten in schritte[-1]
+    for s in schritte:
+        assert s.split(". ", 1)[1].startswith(JA), s[:70]
+
+    stopp = schritte[1]
+    assert "`docker ps --filter 'name=^abrechnung$' --format '{{.Image}}'`" in stopp
+    sicherung = schritte[2]
+    for teil in ("--schema=abrechnung", "$(date +%F)", "umask 077", "> laufzeit/", "`Rückgabe 0`", "nie ins Repo"):
+        assert teil in sicherung, teil
+    probe = schritte[3]
+    for teil in ("in **einer** Transaktion", "`verify_004 ok`", "letzte Zeile `ROLLBACK`", "nichts einspielen",
+                 "fünf Sekunden"):
+        assert teil in probe, teil
+    einspielen_ = schritte[4]
+    for teil in ("letzte Zeile `COMMIT`", "„schon eingespielt“", "„zuerst 003 einspielen“"):
+        assert teil in einspielen_, teil
+    sql = SCHEMA_004.read_text(encoding="utf-8")
+    assert "schon eingespielt" in sql and "zuerst 003 einspielen" in sql and "Den Dienst vorher stoppen." in sql
+    assert "`verify_004 ok`" in schritte[5] and "Rückweg" in schritte[5]
+    # Bricht einer der Schritte dazwischen ab, laeuft der vorige Stand wieder an.
+    for s in schritte[2:5]:
+        assert "(Schritt 7)" in s, s[:70]
+    kopf = " ".join(_abschnitte()[MIGRATION_004].split("\n1. ")[0].split())
+    assert "Von Schritt 2 bis Schritt 7 ist die Abrechnung nicht erreichbar" in kopf
+    assert "003" in kopf and "Der vorige Stand des Dienstes läuft mit 004 weiter" in kopf
+
+
+def test_runbook_probe_004_fuegt_die_dateien_richtig_zusammen() -> None:
+    """Der Befehl laesst genau die Zeilen weg, die auch der Test gegen Postgres weglaesst
+    (`test_004_probe_in_einer_transaktion`), in derselben Reihenfolge der Dateien."""
+    dateien = re.findall(r"db/[\w/]+\.sql", PROBE_004)
+    assert dateien == ["db/004_aussteller_abbild.sql", "db/verify_004.sql",
+                       "db/rueckweg/004_aussteller_abbild_zurueck.sql"]
+    rein = [z for d in dateien for z in (DIENST / d).read_text(encoding="utf-8").splitlines()
+            if z not in re.findall(r"-e '(\w+;)'", PROBE_004)]
+    assert not [z for z in rein if re.match(r"\s*(commit|rollback(?! to savepoint))\b", z, flags=re.I)]
+
+
+def test_runbook_rueckweg_der_migration_004() -> None:
+    """Erst den Dienst anhalten (der neue Stand liest die Spalten), dann 004 zuruecknehmen, dann der vorige
+    Stand. Weigert sich die Datei, bleibt 004 einfach stehen. Der Rueckweg von 004 kommt vor dem von 003 und
+    002."""
+    abschnitte = _abschnitte()
+    punkte = _schritte(abschnitte[MIGRATION_004].split("Rückweg, jeder Punkt")[1], r"- ")
+    assert len(punkte) == 3 and all(p.startswith("- " + JA) for p in punkte), punkte
+    assert "`ABRECHNUNG_TAG=<laufender-Tag> docker compose stop abrechnung`" in punkte[0]
+    assert "`<psql> < db/rueckweg/004_aussteller_abbild_zurueck.sql`" in punkte[1]
+    assert "weigert sich" in punkte[1] and "bleibt 004 eingespielt" in punkte[1]
+    assert "Sicherung aus Schritt 3 bleibt" in punkte[1]
+    assert "`ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`" in punkte[2]
+    for name in (RUECKWEG_003, "Rückweg"):
+        kopf = " ".join(abschnitte[name].split("\n- ")[0].split())
+        assert f"„{MIGRATION_004}“" in kopf, name
+    zurueck_002 = (DIENST / "db" / "rueckweg" / "002_projekt_und_vertrag_zurueck.sql").read_text(encoding="utf-8")
+    assert "zuerst den Rueckweg 004 einspielen" in zurueck_002
+
+
+def test_runbook_004_gehoert_zu_jedem_weg_auf_den_neuen_stand() -> None:
+    """Das Abbild dieses Stands braucht 004: Ein neues Ausrollen und die Migrationen 002 und 003 spielen es mit
+    ein, je nach 003."""
+    abschnitte = _abschnitte()
+    for name in ("Stufe 2: Datenbank", "Migration 002", MIGRATION_003):
+        [s] = [s for s in _schritte(abschnitte[name], r"\d+\. ") if "`<psql> < db/004_aussteller_abbild.sql`" in s]
+        assert s.index("`<psql> < db/003_vertrag_weitergabe.sql`") < s.index("`<psql> < db/004_aussteller_abbild.sql`")
+        assert JA in s
+        if name != "Stufe 2: Datenbank":     # hier steht der Dienst: Bricht 004 ab, laeuft der vorige Stand wieder an
+            abbruch = " ".join(s.split("`<psql> < db/004_aussteller_abbild.sql`")[1].split())
+            assert "anhalten, klären und den Dienst mit `<voriger-Tag>` wieder starten" in abbruch, name
+    stufe2 = " ".join(abschnitte["Stufe 2: Datenbank"].split())
+    assert "Mit 004 kommt dazu" in stufe2 and "nur beim Senden" in stufe2
+    assert "Migration 004 lief nur in den Tests" in " ".join(abschnitte["Nicht geprüft, offene Punkte"].split())

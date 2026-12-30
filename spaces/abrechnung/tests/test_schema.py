@@ -16,6 +16,7 @@ import pytest
 
 from spaces.abrechnung import modell, pg_speicher, speicher
 from spaces.abrechnung.modell import AngebotStand, Einheit, HandelndeArt
+from spaces.abrechnung.tests import pg
 
 DIENST = Path(__file__).resolve().parents[1]
 SQL = (DIENST / "db" / "001_abrechnung.sql").read_text(encoding="utf-8")
@@ -29,6 +30,12 @@ SQL_003 = (DIENST / "db" / "003_vertrag_weitergabe.sql").read_text(encoding="utf
 ZURUECK_003 = (DIENST / "db" / "rueckweg" / "003_vertrag_weitergabe_zurueck.sql").read_text(encoding="utf-8")
 OHNE_KOMMENTAR_003 = "\n".join(z for z in SQL_003.splitlines() if not z.lstrip().startswith("--"))
 ZURUECK_003_OHNE_KOMMENTAR = "\n".join(z for z in ZURUECK_003.splitlines() if not z.lstrip().startswith("--"))
+SQL_004 = (DIENST / "db" / "004_aussteller_abbild.sql").read_text(encoding="utf-8")
+ZURUECK_004 = (DIENST / "db" / "rueckweg" / "004_aussteller_abbild_zurueck.sql").read_text(encoding="utf-8")
+VERIFY_004 = (DIENST / "db" / "verify_004.sql").read_text(encoding="utf-8")
+OHNE_KOMMENTAR_004 = "\n".join(z for z in SQL_004.splitlines() if not z.lstrip().startswith("--"))
+ZURUECK_004_OHNE_KOMMENTAR = "\n".join(z for z in ZURUECK_004.splitlines() if not z.lstrip().startswith("--"))
+VERIFY_004_OHNE_KOMMENTAR = "\n".join(z for z in VERIFY_004.splitlines() if not z.lstrip().startswith("--"))
 # Das Muster eines Projekt-Verweises (Slug von pm-claw) und die Grenze der Steuernummer, wie im Kern.
 PROJEKT_MUSTER = speicher.PROJEKT_MUSTER
 STEUERNUMMER_MAX = speicher.STEUERNUMMER_MAX
@@ -61,10 +68,10 @@ def alle_rumpfe() -> dict[str, list[str]]:
 def tabellen() -> dict[str, tuple[str, ...]]:
     """Je Tabelle aus 001 ihre Spalten, dahinter die, die 002 mit ADD COLUMN anfuegt, und die neue
     Tabelle `vertrag` aus 002 (im Einzelnen in test_002_vertrag_wie_vereinbart), dahinter, was 003 an
-    den Vertrag anfuegt."""
+    den Vertrag und 004 an das Angebot anfuegt."""
     spalten = {name: [z.split()[0] for z in zeilen if z.split()[0] not in _KEIN_SPALTENNAME]
                for name, zeilen in alle_rumpfe().items()}
-    for text in (OHNE_KOMMENTAR_002, OHNE_KOMMENTAR_003):
+    for text in (OHNE_KOMMENTAR_002, OHNE_KOMMENTAR_003, OHNE_KOMMENTAR_004):
         for name, aenderung in re.findall(r"ALTER TABLE abrechnung\.(\w+)\s+(ADD COLUMN [^;]*);", text):
             spalten[name] += re.findall(r"ADD COLUMN (\w+)", aenderung)
     return {name: tuple(s) for name, s in spalten.items()}
@@ -440,8 +447,8 @@ def _funktion(text: str, name: str) -> str:
 
 
 def _erster_do_block(text: str) -> str:
-    """Der Rumpf des DO-Blocks, der gleich nach BEGIN steht."""
-    treffer = re.match(r"BEGIN;\s*DO \$\$\n(.*?)\n\$\$;", text.strip(), flags=re.S)
+    """Der Rumpf des DO-Blocks, der gleich nach BEGIN steht (ab 004 nach der Grenze fuer das Warten)."""
+    treffer = re.match(r"BEGIN;\s*(?:SET LOCAL lock_timeout = '5s';\s*)?DO \$\$\n(.*?)\n\$\$;", text.strip(), flags=re.S)
     assert treffer is not None
     return treffer.group(1)
 
@@ -564,3 +571,141 @@ def test_003_grund_hoechstens_wie_im_kern():
 def test_003_spalten_der_weitergabe():
     assert tabellen()["vertrag"][-3:] == ("weitergegeben_am", "weitergabe_abgelehnt_am", "weitergabe_abgelehnt_grund")
     assert len(re.findall(r"\bADD COLUMN\b", OHNE_KOMMENTAR_003)) == 3
+
+
+# --- 004: Aussteller am gesendeten Angebot -------------------------------------------------------
+
+AUSSTELLER_SPALTEN = ("aussteller_name", "aussteller_anschrift", "aussteller_mail", "aussteller_hinweis")
+
+
+def test_004_spalten_und_ganz_oder_gar_nicht():
+    """Vier Spalten, die leer sein duerfen und keine Vorgabe haben; entweder alle oder keine, bei Entwurf und
+    verworfenem Angebot keine, und der Name ist nicht leer."""
+    assert tabellen()["angebot"][-4:] == AUSSTELLER_SPALTEN
+    flach = " ".join(OHNE_KOMMENTAR_004.split())
+    for name in AUSSTELLER_SPALTEN:
+        assert f"ADD COLUMN {name} text NULL CHECK (" in flach, name
+    assert len(re.findall(r"\bADD COLUMN\b", OHNE_KOMMENTAR_004)) == 4
+    assert not re.search(r"\bDEFAULT\b", OHNE_KOMMENTAR_004)
+    assert _ausdruck("angebot_aussteller", OHNE_KOMMENTAR_004) == (
+        "CASE WHEN stand IN ('entwurf', 'verworfen')"
+        " THEN num_nonnulls(aussteller_name, aussteller_anschrift, aussteller_mail, aussteller_hinweis) = 0"
+        " ELSE num_nonnulls(aussteller_name, aussteller_anschrift, aussteller_mail, aussteller_hinweis) IN (0, 4)"
+        " AND aussteller_name IS DISTINCT FROM ''"
+        " END")
+
+
+def test_004_grenzen_wie_im_kern():
+    flach = " ".join(OHNE_KOMMENTAR_004.split())
+    grenzen = speicher.AUSSTELLER_MAX
+    assert [f"aussteller_{feld}" for feld in grenzen] == list(AUSSTELLER_SPALTEN)
+    for feld, oben in grenzen.items():
+        assert (f"ADD COLUMN aussteller_{feld} text NULL"
+                f" CHECK (char_length(aussteller_{feld}) BETWEEN 0 AND {oben})") in flach, feld
+    assert len(re.findall(r"\bBETWEEN\b", OHNE_KOMMENTAR_004)) == len(grenzen)
+
+
+def test_004_und_rueckweg_warten_nicht_lange_auf_sperren():
+    for text in (OHNE_KOMMENTAR_004, ZURUECK_004_OHNE_KOMMENTAR):
+        zeilen = [z for z in text.splitlines() if z.strip()]
+        assert zeilen[:2] == ["BEGIN;", "SET LOCAL lock_timeout = '5s';"] and zeilen[-1] == "COMMIT;"
+
+
+def test_004_prueft_zuerst():
+    pruefung = _erster_do_block(OHNE_KOMMENTAR_004)
+    folge = ["RAISE EXCEPTION 'abrechnung 004: zuerst 003 einspielen.';",
+             "RAISE EXCEPTION 'abrechnung 004: schon eingespielt.';",
+             "LOCK TABLE abrechnung.angebot IN ACCESS EXCLUSIVE MODE;"]
+    orte = [pruefung.index(stelle) for stelle in folge]
+    assert orte == sorted(orte)
+
+
+def _ersetzt(text: str, alt: str, neu: str) -> str:
+    assert text.count(alt) == 1, alt
+    return text.replace(alt, neu)
+
+
+def test_004_sperre_nur_mit_dem_abbild():
+    """`angebot_sperre` aus 004 ist die aus 002 mit genau einer Ersetzung: Beim Senden, und nur dort, duerfen
+    sich auch die vier Spalten des Ausstellers aendern. `angebot_neu_sperre` ist die aus 001 mit genau einer
+    Ersetzung: Beim Einfuegen sind die vier leer."""
+    erwartet = _ersetzt(
+        _funktion(SQL_002, "angebot_sperre"),
+        "            THEN ARRAY['stand', 'nummer', 'jahr', 'laufend', 'gesendet_am', 'gueltig_bis',\n"
+        "                       'empfaenger_name', 'empfaenger_anschrift']\n",
+        "            THEN ARRAY['stand', 'nummer', 'jahr', 'laufend', 'gesendet_am', 'gueltig_bis',\n"
+        "                       'empfaenger_name', 'empfaenger_anschrift', 'aussteller_name',\n"
+        "                       'aussteller_anschrift', 'aussteller_mail', 'aussteller_hinweis']\n")
+    assert _funktion(SQL_004, "angebot_sperre") == erwartet
+    erwartet_neu = _ersetzt(
+        _funktion(SQL, "angebot_neu_sperre").replace("CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1),
+        "                        NEW.zurueckgezogen_am) <> 0\n",
+        "                        NEW.zurueckgezogen_am, NEW.aussteller_name, NEW.aussteller_anschrift,\n"
+        "                        NEW.aussteller_mail, NEW.aussteller_hinweis) <> 0\n")
+    assert _funktion(SQL_004, "angebot_neu_sperre") == erwartet_neu
+
+
+def test_004_aendert_keine_rechte():
+    """Der Dienst darf das Angebot schon seit 001 als ganze Tabelle lesen, anlegen und aendern; CREATE OR
+    REPLACE laesst die Rechte an den Funktionen, wie sie sind."""
+    for text in (OHNE_KOMMENTAR_004, ZURUECK_004_OHNE_KOMMENTAR):
+        assert not re.search(r"\b(GRANT|REVOKE|ROLE|OWNER|PRIVILEGES|SECURITY)\b", text, flags=re.I)
+        assert not re.search(r"\b(CREATE|DROP) (TRIGGER|TABLE|SCHEMA)\b|\bCASCADE\b", text, flags=re.I)
+    assert "GRANT UPDATE ON abrechnung.kunde, abrechnung.angebot, abrechnung.zaehler TO abrechnung_dienst;" in SQL
+
+
+def test_rueckweg_004_prueft_zuerst():
+    pruefung = _erster_do_block(ZURUECK_004_OHNE_KOMMENTAR)
+    sperre = pruefung.index("LOCK TABLE abrechnung.angebot IN ACCESS EXCLUSIVE MODE;")
+    assert sperre < pruefung.index(
+        "RAISE EXCEPTION 'abrechnung 004 zurueck: verweigert, es gibt Angebote mit Aussteller.';")
+    assert _funktion(ZURUECK_004, "angebot_sperre") == _funktion(SQL_002, "angebot_sperre")
+    assert _funktion(ZURUECK_004, "angebot_neu_sperre") == _funktion(SQL, "angebot_neu_sperre").replace(
+        "CREATE FUNCTION", "CREATE OR REPLACE FUNCTION", 1)
+    assert re.findall(r"DROP (\w+) (\w+)", ZURUECK_004_OHNE_KOMMENTAR) == [
+        ("CONSTRAINT", "angebot_aussteller"), *(("COLUMN", name) for name in reversed(AUSSTELLER_SPALTEN))]
+
+
+def test_rueckweg_002_weigert_sich_mit_004():
+    """Der juengste Rueckweg kommt zuerst: 002 nennt 004 vor 003, und beides, ehe er etwas sperrt oder aendert."""
+    pruefung = _erster_do_block(ZURUECK_002_OHNE_KOMMENTAR)
+    flach = " ".join(pruefung.split())
+    assert ("WHERE attrelid = 'abrechnung.angebot'::regclass AND attname = 'aussteller_name' AND NOT attisdropped) THEN"
+            " RAISE EXCEPTION 'abrechnung 002 zurueck: zuerst den Rueckweg 004 einspielen.';") in flach
+    folge = ["zuerst den Rueckweg 004 einspielen", "zuerst den Rueckweg 003 einspielen", "LOCK TABLE"]
+    orte = [pruefung.index(stelle) for stelle in folge]
+    assert orte == sorted(orte)
+
+
+def test_verify_004_laesst_nichts_zurueck():
+    rein = VERIFY_004_OHNE_KOMMENTAR.strip()
+    assert rein.startswith("BEGIN;\n") and rein.endswith("\nROLLBACK;")
+    assert "COMMIT" not in rein
+    zeilen = rein.splitlines()
+    assert zeilen.index("SAVEPOINT probe;") < zeilen.index("SET ROLE abrechnung_dienst;")
+    # Das ok steht vor dem Zuruecknehmen: Danach ginge die Transaktion auch nach einer gescheiterten Probe weiter.
+    assert [z for z in zeilen if z][-4:] == [
+        "SELECT 'verify_004 ok';", "ROLLBACK TO SAVEPOINT probe;", "RESET ROLE;", "ROLLBACK;"]
+    # Der Zaehler der Angebotsnummern bleibt unberuehrt.
+    assert "zaehler" not in rein
+
+
+def test_anweisungen_achten_auf_bloecke():
+    """Der Helfer, mit dem die Pruefungen Anweisung fuer Anweisung laufen: Er trennt nur zwischen Anweisungen."""
+    assert pg.anweisungen("-- a; b\nBEGIN;\nDO $$\n-- c'\nBEGIN x := 'y;'; END\n$$;\nSELECT 'it''s; $$';\n") == [
+        "BEGIN;", "DO $$\n-- c'\nBEGIN x := 'y;'; END\n$$;", "SELECT 'it''s; $$';"]
+    einzeln = pg.anweisungen(VERIFY_004)
+    assert [a.split()[0] for a in einzeln] == [
+        "BEGIN;", "DO", "DO", "SAVEPOINT", "SET", "DO", "SELECT", "ROLLBACK", "RESET", "ROLLBACK;"]
+
+
+def test_004_dateien_lassen_sich_zusammenfuegen():
+    """Vor dem Einspielen laufen Migration, Pruefung und Rueckweg zusammen in einer Transaktion, ohne ihre
+    eigenen Zeilen BEGIN, COMMIT und ROLLBACK: Jede steht darum allein auf ihrer Zeile, und jede Datei endet
+    mit einem Zeilenende."""
+    for text, ende in ((SQL_004, "COMMIT;"), (VERIFY_004, "ROLLBACK;"), (ZURUECK_004, "COMMIT;")):
+        assert text.endswith(f"\n{ende}\n")
+        zeilen = text.splitlines()
+        assert zeilen.count("BEGIN;") == 1 and zeilen.count(ende) == 1
+        uebrig = "\n".join(z for z in zeilen if z not in ("BEGIN;", ende))
+        assert not re.search(r"^\s*(COMMIT|ABORT|ROLLBACK(?! TO SAVEPOINT probe;$))", uebrig, flags=re.I | re.M)

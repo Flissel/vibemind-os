@@ -55,6 +55,7 @@ LEEREN_001 = ["fassung_verworfen leeren gesperrt", "paket_ausgeblendet leeren ge
 LEEREN_GESPERRT = [*LEEREN_001, "vertrag leeren gesperrt"]
 SCHEMA_002 = "schema_002 eingespielt"
 SCHEMA_003 = "schema_003 eingespielt"
+SCHEMA_004 = "schema_004 eingespielt"
 # Die Spaltenrechte der Dienst-Rolle am Vertrag nach 003: die drei Spalten der Weitergabe ja, den Kunden nicht.
 RECHTE_003 = ["recht weitergegeben_am schreiben", "recht weitergabe_abgelehnt_am schreiben",
               "recht weitergabe_abgelehnt_grund schreiben", "kein recht kunde_id schreiben"]
@@ -82,7 +83,7 @@ def befuellen(s: PgSpeicher, org: str = ORG, vertrag: bool = True) -> None:
     s.paket_ausblenden(org, alt.id, M, T)
     k = s.kunde_anlegen(org, "Beispiel GmbH", "<Anschrift>", "", "", M, T)
     a = s.angebot_speichern(org, None, None, k.id, [ZeilenEingabe("beratung", 100)], 30, M, T)
-    s.angebot_senden(org, a.id, a.version, k.version, M, T)
+    s.angebot_senden(org, a.id, a.version, k.version, M, T, aussteller=AU)
     s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
     if vertrag:
         s.vertrag_unterschreiben(org, a.id, None, None, None, None, M, T)
@@ -113,6 +114,7 @@ def test_speicher_probe_gruen_und_ohne_reste(datenbank, dienst_pool):  # noqa: F
         "vertrag kunde aendern gesperrt", *LEEREN_GESPERRT]
     assert (SCHEMA_002, True) in ergebnis and ("vertraege lesen", True) in ergebnis
     assert (SCHEMA_003, True) in ergebnis and [n for n, _ in ergebnis if "recht" in n] == RECHTE_003
+    assert (SCHEMA_004, True) in ergebnis
     assert zeilen_je_tabelle(datenbank[0]) == vorher
 
 
@@ -273,15 +275,15 @@ def test_speicher_probe_main_gegen_die_datenbank(datenbank, tmp_path, capsys):  
     env = {"ABRECHNUNG_DSN_FILE": str(tmp_path / "dsn"), "VIBEMIND_ZUGANG_ORGANISATION": ORG}
     assert speicher_probe.main(env) == 3
     zeilen = capsys.readouterr().out.splitlines()
-    assert [z.split()[0] for z in zeilen] == ["ok"] * 16 + ["OFFEN"] * 3 + ["ok"] * 5
+    assert [z.split()[0] for z in zeilen] == ["ok"] * 17 + ["OFFEN"] * 3 + ["ok"] * 5
     assert zeilen[8] == "ok organisationen lesen"
     assert zeilen[9:11] == ["ok isolation read committed", f"ok {SCHEMA_002}"]
-    assert zeilen[11:16] == [f"ok {SCHEMA_003}", *(f"ok {n}" for n in RECHTE_003)]
+    assert zeilen[11:17] == [f"ok {SCHEMA_003}", *(f"ok {n}" for n in RECHTE_003), f"ok {SCHEMA_004}"]
     with pool_fuer(datenbank[1]) as pool:
         befuellen(PgSpeicher(pool))
     assert speicher_probe.main(env) == 0
     ausgabe = capsys.readouterr()
-    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 28
+    assert [z.split()[0] for z in ausgabe.out.splitlines()] == ["ok"] * 29
     assert "abrechnung_dienst" not in ausgabe.out + ausgabe.err and "127.0.0.1" not in ausgabe.out + ausgabe.err
 
 
@@ -292,7 +294,7 @@ def test_speicher_probe_ohne_vertrag_ist_nur_der_vertrag_offen(datenbank, dienst
     ergebnis = speicher_probe.probe(dienst_pool, ORG)
     assert [n for n, ok in ergebnis if not ok] == [
         f"{speicher_probe.NICHT_PRUEFBAR}vertrag aendern und loeschen (noch kein Eintrag)"]
-    assert ("vertrag leeren gesperrt", True) in ergebnis and len(ergebnis) == 26
+    assert ("vertrag leeren gesperrt", True) in ergebnis and len(ergebnis) == 27
     assert speicher_probe.ausgeben(ergebnis, io.StringIO()) == 3
 
 
@@ -311,6 +313,21 @@ def test_speicher_probe_auf_002_ohne_003_meldet_das_schema(vorlage):  # noqa: F8
             aus = io.StringIO()
             assert speicher_probe.ausgeben(ergebnis, aus) == 1
             assert f"FEHLER {SCHEMA_003}\n" in aus.getvalue()
+
+
+def test_speicher_probe_auf_003_ohne_004_meldet_das_schema(vorlage):  # noqa: F811
+    """Gegen eine Datenbank mit 001 bis 003, aber ohne 004: ein klarer FEHLER fuer das Schema 004, kein
+    Absturz. Nur die Angebote lassen sich dann nicht lesen; alles aus 001 bis 003 prueft sie weiter."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL, pg.SCHEMA_002_SQL, pg.SCHEMA_003_SQL) as (verwalter, dienst):
+        for dsn in (dienst, verwalter):
+            with pool_fuer(dsn) as pool:
+                ergebnis = speicher_probe.probe(pool, ORG)
+            assert [n for n, ok in ergebnis if not ok and not n.startswith(speicher_probe.NICHT_PRUEFBAR)] == [
+                "angebote lesen: Gestoert", "angebot lesen: Gestoert", SCHEMA_004]
+            assert [n for n, _ in ergebnis if "recht" in n] == RECHTE_003
+            aus = io.StringIO()
+            assert speicher_probe.ausgeben(ergebnis, aus) == 1
+            assert f"FEHLER {SCHEMA_004}\n" in aus.getvalue()
 
 
 def test_spaltenrechte_wie_in_der_anleitung(vorlage):  # noqa: F811

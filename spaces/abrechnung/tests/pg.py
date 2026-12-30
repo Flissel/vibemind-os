@@ -5,8 +5,9 @@ Fehlt sie, werden die Tests mit Grund uebersprungen; nennt sie einen anderen Rec
 Lauf ab, bevor irgendetwas verbunden wird.
 
 Die Fixture `vorlage` legt einmal je Lauf eine Vorlagen-Datenbank an, spielt dort alle
-Schema-Dateien ein (`db/001_abrechnung.sql`, `db/002_projekt_und_vertrag.sql`, dann
-`db/003_vertrag_weitergabe.sql`) und gibt der Rolle `abrechnung_dienst` ein zufaelliges Passwort.
+Schema-Dateien ein (`db/001_abrechnung.sql`, `db/002_projekt_und_vertrag.sql`,
+`db/003_vertrag_weitergabe.sql`, dann `db/004_aussteller_abbild.sql`) und gibt der Rolle
+`abrechnung_dienst` ein zufaelliges Passwort.
 Die Fixture `datenbank` kopiert daraus fuer jeden Test eine frische Datenbank und raeumt sie danach
 ab. `datenbank_mit` legt statt einer Kopie eine Datenbank nur mit den genannten Schema-Dateien an,
 etwa nur mit 001, um 002 auf einem alten Stand einzuspielen, oder mit 001 und 002 fuer 003. `datenbank_mit_sales` ist eine Kopie der Vorlage mit dem Ersatz des
@@ -34,6 +35,7 @@ import secrets
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import psycopg
 import pytest
@@ -49,8 +51,11 @@ SCHEMA_002_SQL = _DB / "002_projekt_und_vertrag.sql"
 RUECKWEG_002_SQL = _DB / "rueckweg" / "002_projekt_und_vertrag_zurueck.sql"
 SCHEMA_003_SQL = _DB / "003_vertrag_weitergabe.sql"
 RUECKWEG_003_SQL = _DB / "rueckweg" / "003_vertrag_weitergabe_zurueck.sql"
+SCHEMA_004_SQL = _DB / "004_aussteller_abbild.sql"
+RUECKWEG_004_SQL = _DB / "rueckweg" / "004_aussteller_abbild_zurueck.sql"
+VERIFY_004_SQL = _DB / "verify_004.sql"
 # Alle Schema-Dateien in der Reihenfolge, in der sie eingespielt werden.
-SCHEMA_DATEIEN = (SCHEMA_SQL, SCHEMA_002_SQL, SCHEMA_003_SQL)
+SCHEMA_DATEIEN = (SCHEMA_SQL, SCHEMA_002_SQL, SCHEMA_003_SQL, SCHEMA_004_SQL)
 # Ersatz des Sales-Schemas (Schema `sales_ersatz`); nur in einer Kopie der Vorlage, nie in der Vorlage.
 SALES_ERSATZ_SQL = Path(__file__).resolve().parent / "sales_ersatz.sql"
 EIGENER_RECHNER = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -134,6 +139,43 @@ def einspielen(dsn: str, *dateien: Path) -> None:
     with verbinden(dsn) as c:
         for datei in dateien:
             c.execute(datei.read_bytes())
+
+
+# Was in SQL zusammengehoert: ein Kommentar, ein Text in $$ oder in '...', sonst Zeichen fuer Zeichen.
+_STUECK = re.compile(r"--[^\n]*|(\$\w*\$).*?\1|'(?:[^']|'')*'|.", re.S)
+
+
+def anweisungen(text: str) -> list[str]:
+    """Zerlegt eine SQL-Datei in ihre Anweisungen, ohne Kommentare. Ein Semikolon in $$ oder in '...' trennt nicht."""
+    fertig, offen = [], ""
+    for treffer in _STUECK.finditer(text):
+        stueck = treffer.group()
+        if stueck.startswith("--"):
+            continue
+        offen += stueck
+        if stueck == ";":
+            fertig.append(offen.strip())
+            offen = ""
+    assert not offen.strip(), "Nach der letzten Anweisung fehlt das Semikolon."
+    return fertig
+
+
+def einzeln(dsn: str, datei: Path) -> tuple[list[tuple[Any, ...]], list[str]]:
+    """Schickt die Anweisungen der Datei einzeln und macht nach einem Fehler weiter, wie psql ohne ON_ERROR_STOP.
+    Zurueck kommen alle ausgegebenen Zeilen und die Meldungen der Fehler."""
+    zeilen: list[tuple[Any, ...]] = []
+    fehler: list[str] = []
+    with verbinden(dsn) as c:
+        for anweisung in anweisungen(datei.read_text(encoding="utf-8")):
+            try:
+                ergebnis = c.execute(anweisung.encode("utf-8"))
+            except psycopg.Error as f:
+                fehler.append(str(f.diag.message_primary))
+            else:
+                if ergebnis.description is not None:
+                    zeilen += ergebnis.fetchall()
+        assert c.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    return zeilen, fehler
 
 
 def loeschen(verwalter: str, name: str) -> None:

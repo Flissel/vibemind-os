@@ -23,10 +23,10 @@ import psycopg
 import pytest
 from psycopg import errors, sql
 
-from spaces.abrechnung.modell import MENGE_MAX, PREIS_MAX_CENT, Position, Urheber
+from spaces.abrechnung.modell import MENGE_MAX, PREIS_MAX_CENT, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.regeln import nummer
-from spaces.abrechnung.speicher import GUELTIG_TAGE_MAX, NAME_MAX, ZeilenEingabe
+from spaces.abrechnung.speicher import GUELTIG_TAGE_MAX, NAME_MAX
 from spaces.abrechnung.tests import pg
 from spaces.abrechnung.tests.hilfen import pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
@@ -1117,7 +1117,7 @@ def test_002_auf_datenbank_mit_daten(vorlage: pg.Vorlage):  # noqa: F811
     """Eine Datenbank, die mit 001 schon gearbeitet hat, nimmt 002 an. Jede Zeile bleibt, wie sie war,
     die alten Angebote zeigen auf kein Projekt, kein Kunde hat eine Steuernummer, und der Speicher
     liest alles. Angelegt wird mit SQL so, wie der Speicher vor 002 schrieb; der heutige Speicher
-    kennt schon die Spalten aus 002."""
+    liest auch die Spalten aus 004 und braucht darum danach 003 und 004."""
     with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (verwalter, dienst):
         with pg.verbinden(dienst) as c:
             fassung(c)
@@ -1148,10 +1148,12 @@ def test_002_auf_datenbank_mit_daten(vorlage: pg.Vorlage):  # noqa: F811
             assert c.execute("SELECT projekt_ref, kontakt_ref, kunde_id IS NOT NULL FROM abrechnung.angebot"
                              ).fetchall() == [("", "", True)] * 2
             assert c.execute("SELECT DISTINCT steuernummer FROM abrechnung.kunde").fetchall() == [("",)]
+        pg.einspielen(verwalter, pg.SCHEMA_003_SQL, pg.SCHEMA_004_SQL)
         with pool_fuer(dienst) as pool:
             sp = PgSpeicher(pool)
             assert sorted((a.stand, a.kunde_id, a.projekt_ref, a.kontakt_ref, len(a.zeilen)) for a in sp.angebote(ORG)) == [
                 ("angenommen", k.hex, "", "", 2), ("gesendet", k.hex, "", "", 2)]
+            assert [a.aussteller for a in sp.angebote(ORG)] == [None, None]
             assert [(x.rechnungsname, x.kontakt_ref, x.steuernummer) for x in sp.kunden(ORG)] == [
                 ("Beispiel GmbH", "kontakt-1", ""), ("Dritte GmbH", "", ""), ("Zweite GmbH", "", "")]
             assert [(x.kontakt_ref, x.steuernummer) for x in sp.kunden(ANDERE_ORG)] == [("kontakt-1", "")]
@@ -1327,7 +1329,7 @@ def test_kunde_kontakt_eindeutig(s: Sitzung):
 
 def test_rueckweg_002(vorlage: pg.Vorlage):  # noqa: F811
     """Ohne Vertrag, Projekt-Angebot und Steuernummer fuehrt der Rueckweg genau auf den Stand von 001
-    zurueck. Die Daten aus der Zeit von 001 bleiben. Die Vorlage hat auch 003: vorher dessen Rueckweg."""
+    zurueck. Die Daten aus der Zeit von 001 bleiben. Davor kommen die Rueckwege von 004 und 003."""
     with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (nur_001, _):
         with pg.verbinden(nur_001) as c:
             bild_001 = schema_bild(c)
@@ -1336,7 +1338,7 @@ def test_rueckweg_002(vorlage: pg.Vorlage):  # noqa: F811
             k = kunde(c, kontakt_ref="kontakt-1")
             aid = angenommen(c, k)
             assert schema_bild(c) != bild_001
-        pg.einspielen(verwalter, pg.RUECKWEG_003_SQL, pg.RUECKWEG_002_SQL)
+        pg.einspielen(verwalter, pg.RUECKWEG_004_SQL, pg.RUECKWEG_003_SQL, pg.RUECKWEG_002_SQL)
         with pg.verbinden(verwalter) as c:
             bild = schema_bild(c)
             assert bild["spalten"] == bild_001["spalten"]
@@ -1359,7 +1361,7 @@ def test_rueckweg_002_weigert_sich(datenbank: tuple[pg.Dsn, pg.Dsn], was: str, m
                          " UNION ALL SELECT 'kunde', id::text, steuernummer FROM abrechnung.kunde ORDER BY 1, 2"
                          ).fetchall()
 
-    pg.einspielen(verwalter, pg.RUECKWEG_003_SQL)       # die Vorlage hat auch 003
+    pg.einspielen(verwalter, pg.RUECKWEG_004_SQL, pg.RUECKWEG_003_SQL)      # die Vorlage hat auch 003 und 004
     with pg.verbinden(verwalter) as c:
         k = kunde(c)
         if was == "vertrag":
@@ -1400,31 +1402,31 @@ def weitergabe(c: psycopg.Connection, vid: UUID) -> tuple[bool, bool, str | None
 def test_003_auf_datenbank_mit_vertrag(vorlage: pg.Vorlage):  # noqa: F811
     """Eine Datenbank mit 001 und 002 und einem Vertrag zu einem Projekt-Angebot nimmt 003 an. Die
     Weitergabe ist danach leer; der Speicher liest den Vertrag und kann ihn weitergeben. Der Speicher
-    dieses Stands liest die Spalten aus 003 und braucht sie darum: Den Vertrag legt hier das SQL von 002
-    an, wie ihn der Speicher davor angelegt hat."""
+    dieses Stands liest die Spalten aus 003 und 004 und braucht sie darum: Angebot und Vertrag legt hier das
+    SQL von 002 an, wie sie der Speicher davor angelegt hat, und nach 003 kommt 004."""
     with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL, pg.SCHEMA_002_SQL) as (verwalter, dienst):
-        with pool_fuer(dienst) as pool:
-            sp = PgSpeicher(pool)
-            sp.fassung_anlegen(ORG, date(2026, 1, 1), [Position("beratung", "Beratung", "stunde", 12000, "")],
-                               MENSCH, T_SPEICHER)
-            a = sp.angebot_speichern(ORG, None, None, None, [ZeilenEingabe("beratung", 100)], 30, MENSCH, T_SPEICHER,
-                                     projekt_ref="probe-projekt", kontakt_ref="kontakt-1")
-            sp.angebot_senden(ORG, a.id, a.version, None, MENSCH, T_SPEICHER, empfaenger_name="Probe GmbH")
-            sp.angebot_entscheiden(ORG, a.id, "angenommen", "", MENSCH, T_SPEICHER)
-            k = sp.kunde_anlegen(ORG, "Probe GmbH", "Probeweg 1", "probe@example.org", "kontakt-1", MENSCH, T_SPEICHER)
-        with pg.verbinden(verwalter) as c:
-            vid = vertrag(c, UUID(hex=a.id), UUID(hex=k.id))
+        with pg.verbinden(dienst) as c:
+            fassung(c)
+            aid = eins(c, "INSERT INTO abrechnung.angebot (org, projekt_ref, kontakt_ref, stand, gueltig_tage,"
+                          " angelegt_am, angelegt_von_name, angelegt_von_art) VALUES (%s, 'probe-projekt', 'kontakt-1',"
+                          " 'entwurf', 30, %s, 'Fenja', 'mensch') RETURNING id", (ORG, JETZT))
+            c.execute(ZEILE, (aid, 1, 100, 12000, ""))
+            senden(c, aid)
+            entscheiden(c, aid, "angenommen")
+            k = kunde(c, kontakt_ref="kontakt-1")
+            vid = vertrag(c, aid, k)
 
         pg.einspielen(verwalter, pg.SCHEMA_003_SQL)
 
         with pg.verbinden(verwalter) as c:
             assert c.execute("SELECT weitergegeben_am, weitergabe_abgelehnt_am, weitergabe_abgelehnt_grund"
                              " FROM abrechnung.vertrag").fetchall() == [(None, None, None)]
+        pg.einspielen(verwalter, pg.SCHEMA_004_SQL)
         with pool_fuer(dienst) as pool:
             sp = PgSpeicher(pool)
             [v] = sp.vertraege(ORG)
             assert (v.id, v.angebot_id, v.kunde_id, v.unterschrieben_am, v.unterschrieben_von) == (
-                vid.hex, a.id, k.id, JETZT, MENSCH)
+                vid.hex, aid.hex, k.hex, JETZT, MENSCH)
             assert (v.weitergegeben_am, v.weitergabe_abgelehnt_am, v.weitergabe_abgelehnt_grund) == (None, None, None)
             assert sp.vertrag_weitergegeben(ORG, v.id, MENSCH, T_SPEICHER).weitergegeben_am == T_SPEICHER
 
@@ -1613,7 +1615,7 @@ def test_rueckweg_003(vorlage: pg.Vorlage):  # noqa: F811
     with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL, pg.SCHEMA_002_SQL) as (nur_002, _):
         with pg.verbinden(nur_002) as c:
             bild_002, ganz_002 = rueckweg_003_bild(c), schema_bild(c)
-    with pg.datenbank_mit(vorlage, *pg.SCHEMA_DATEIEN) as (verwalter, _):
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL, pg.SCHEMA_002_SQL, pg.SCHEMA_003_SQL) as (verwalter, _):
         with pg.verbinden(verwalter) as c:
             k = kunde(c)
             weiter = vertrag(c, angenommen(c, k, 1), k)
@@ -1646,11 +1648,380 @@ def test_rueckweg_003(vorlage: pg.Vorlage):  # noqa: F811
 
 def test_rueckweg_002_verlangt_erst_rueckweg_003(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
     verwalter = datenbank[0]
+    pg.einspielen(verwalter, pg.RUECKWEG_004_SQL)
     with pg.verbinden(verwalter) as c:
         vorher = schema_bild(c)
     einspielen_scheitert(verwalter, pg.RUECKWEG_002_SQL, ERST_RUECKWEG_003)
     with pg.verbinden(verwalter) as c:
         assert schema_bild(c) == vorher
+
+
+# --- Migration 004: Aussteller am gesendeten Angebot ------------------------------------------
+
+SCHON_EINGESPIELT_004 = "abrechnung 004: schon eingespielt."
+OHNE_003 = "abrechnung 004: zuerst 003 einspielen."
+ERST_RUECKWEG_004 = "abrechnung 002 zurueck: zuerst den Rueckweg 004 einspielen."
+MIT_AUSSTELLER = "abrechnung 004 zurueck: verweigert, es gibt Angebote mit Aussteller."
+BIS_003 = (pg.SCHEMA_SQL, pg.SCHEMA_002_SQL, pg.SCHEMA_003_SQL)
+# Was die vier Spalten hoechstens nehmen.
+AUSSTELLER_GRENZEN = {"aussteller_name": 300, "aussteller_anschrift": 1000, "aussteller_mail": 300,
+                      "aussteller_hinweis": 2000}
+AUSSTELLER_SPALTEN = tuple(AUSSTELLER_GRENZEN)
+ABBILD = {"aussteller_name": "Probe GmbH", "aussteller_anschrift": "Zeile 1\nZeile 2", "aussteller_mail": "",
+          "aussteller_hinweis": ""}
+OHNE_ABBILD = dict.fromkeys(AUSSTELLER_SPALTEN)
+
+
+def abbild(c: psycopg.Connection, aid: UUID) -> dict[str, str | None]:
+    zeile = c.execute("SELECT aussteller_name, aussteller_anschrift, aussteller_mail, aussteller_hinweis"
+                      " FROM abrechnung.angebot WHERE id = %s", (aid,)).fetchone()
+    assert zeile is not None
+    return dict(zip(AUSSTELLER_SPALTEN, zeile))
+
+
+def setzen(c: psycopg.Connection, aid: UUID, werte: dict[str, Any]) -> None:
+    c.execute(sql.SQL("UPDATE abrechnung.angebot SET {} WHERE id = %(id)s").format(sql.SQL(", ").join(
+        sql.SQL("{} = {}").format(sql.Identifier(sp), sql.Placeholder(sp)) for sp in werte)), {**werte, "id": aid})
+
+
+def test_senden_mit_und_ohne_abbild(s: Sitzung):
+    """Beim Senden haelt das Angebot den Aussteller fest; Mail und Hinweis duerfen leer sein. Ohne geht es
+    auch: So sendet ein Dienst, der die vier Spalten nicht kennt."""
+    k = kunde(s.c)
+    mit = ankommen(s.c, k, "gesendet", ABBILD, laufend=1)
+    ohne = entwurf(s.c, k)
+    assert abbild(s.c, ohne) == OHNE_ABBILD
+    senden(s.c, ohne, laufend=2)
+    assert (abbild(s.c, mit), abbild(s.c, ohne)) == (ABBILD, OHNE_ABBILD)
+    assert staende(s.c) == ["gesendet", "gesendet"]
+
+
+@pytest.mark.parametrize("abweichung", [*({name: None} for name in AUSSTELLER_SPALTEN), {"aussteller_name": ""}])
+def test_abbild_ganz_oder_gar_nicht(s: Sitzung, abweichung: dict[str, Any]):
+    """Drei von vier Spalten genuegen nicht, und der Name ist nicht leer."""
+    with pytest.raises(errors.CheckViolation) as fehler:
+        ankommen(s.c, kunde(s.c), "gesendet", {**ABBILD, **abweichung})
+    assert fehler.value.diag.constraint_name == "angebot_aussteller"
+    assert staende(s.c) == ["entwurf"]
+
+
+def test_abbild_in_den_grenzen(s: Sitzung):
+    k = kunde(s.c)
+    voll = {name: "x" * grenze for name, grenze in AUSSTELLER_GRENZEN.items()}
+    assert abbild(s.c, ankommen(s.c, k, "gesendet", voll)) == voll
+    for name in AUSSTELLER_SPALTEN:
+        with pytest.raises(errors.CheckViolation) as fehler:
+            ankommen(s.c, k, "gesendet", {**ABBILD, name: voll[name] + "x"}, laufend=2)
+        assert fehler.value.diag.constraint_name == f"angebot_{name}_check"
+
+
+def test_abbild_nur_beim_senden(s: Sitzung):
+    """Weder beim Anlegen noch am Entwurf noch beim Verwerfen laesst sich eine der vier Spalten fuellen."""
+    k = kunde(s.c)
+    for werte in ({"aussteller_name": "X"}, {"aussteller_anschrift": ""}, {"aussteller_mail": ""},
+                  {"aussteller_hinweis": "X"}, ABBILD):
+        with pytest.raises(errors.RaiseException):
+            s.c.execute(sql.SQL("INSERT INTO abrechnung.angebot (org, kunde_id, stand, gueltig_tage, angelegt_am,"
+                                " angelegt_von_name, angelegt_von_art, {}) VALUES (%(org)s, %(kunde_id)s, 'entwurf', 30,"
+                                " %(jetzt)s, 'Agent', 'agent', {})").format(
+                sql.SQL(", ").join(sql.Identifier(sp) for sp in werte),
+                sql.SQL(", ").join(sql.Placeholder(sp) for sp in werte)),
+                {**werte, "org": ORG, "kunde_id": k, "jetzt": JETZT})
+        assert staende(s.c) == []
+    aid = entwurf(s.c, k)
+    for werte in (*({name: "X"} for name in AUSSTELLER_SPALTEN), ABBILD):
+        with pytest.raises(errors.RaiseException):
+            setzen(s.c, aid, werte)
+        with pytest.raises(errors.RaiseException):
+            setzen(s.c, aid, {"stand": "verworfen", **werte})
+    assert abbild(s.c, aid) == OHNE_ABBILD and staende(s.c) == ["entwurf"]
+
+
+@pytest.mark.parametrize("anfang", [ABBILD, OHNE_ABBILD], ids=["mit", "ohne"])
+def test_abbild_nach_dem_senden_unveraenderlich(s: Sitzung, anfang: dict[str, Any]):
+    """Ab dem Senden aendert sich keine der vier Spalten mehr, auf keinem Weg: nicht fuer sich, nicht beim
+    Entscheiden, Zurueckziehen oder Berichtigen. Auch nachtragen laesst sich nichts. Die Wege selbst gehen
+    weiter und lassen das Abbild, wie es ist."""
+    aid = ankommen(s.c, kunde(s.c), "gesendet", anfang)
+    neu = [*({name: "Anders"} for name in AUSSTELLER_SPALTEN), dict.fromkeys(AUSSTELLER_SPALTEN, "Anders")]
+    if anfang["aussteller_name"] is not None:
+        neu += [*({name: None} for name in AUSSTELLER_SPALTEN), OHNE_ABBILD]
+
+    def gesperrt(weg: dict[str, Any]) -> None:
+        vorher = stand(s.c, aid)
+        for werte in neu:
+            with pytest.raises(errors.RaiseException):
+                setzen(s.c, aid, {**weg, **werte})
+        assert (stand(s.c, aid), abbild(s.c, aid)) == (vorher, anfang)
+
+    annehmen = {"stand": "angenommen", "entschieden_am": JETZT}
+    aufheben = {"stand": "gesendet", "entschieden_am": None, "berichtigung_grund": "Versehen"}
+    gesperrt({})
+    gesperrt(annehmen)
+    gesperrt({"stand": "abgelehnt", "entschieden_am": JETZT, "absage_grund": "Zu teuer"})
+    gesperrt({"stand": "zurueckgezogen", "zurueckgezogen_am": JETZT, "rueckzug_grund": "Versehen"})
+    setzen(s.c, aid, annehmen)
+    gesperrt({})
+    gesperrt(aufheben)
+    gesperrt({"stand": "abgelehnt", "absage_grund": "Zu teuer", "berichtigung_grund": "Zu teuer"})
+    setzen(s.c, aid, aufheben)
+    assert (stand(s.c, aid), abbild(s.c, aid)) == ("gesendet", anfang)
+    gesperrt({})
+    zurueckziehen(s.c, aid)
+    gesperrt({})
+
+
+def test_004_auf_datenbank_mit_daten(vorlage: pg.Vorlage):  # noqa: F811
+    """Eine Datenbank mit gesendeten und angenommenen Angeboten nimmt 004 an. Jede Zeile bleibt, wie sie war;
+    die vier Spalten sind ueberall leer und lassen sich nicht nachtragen."""
+    neu_in_004 = {"angebot": list(AUSSTELLER_SPALTEN)}
+    with pg.datenbank_mit(vorlage, *BIS_003) as (verwalter, _):
+        with pg.verbinden(verwalter) as c:
+            k = kunde(c)
+            entwurf(c, k)
+            alt = angenommen(c, k, 1)
+            senden(c, entwurf(c, k), 2)
+            vorher = daten_bild(c)
+        pg.einspielen(verwalter, pg.SCHEMA_004_SQL)
+        with pg.verbinden(verwalter) as c:
+            assert daten_bild(c, neu_in_004) == vorher and len(vorher["angebot"]) == 3
+            assert eins(c, "SELECT count(*) FROM abrechnung.angebot WHERE num_nonnulls(aussteller_name,"
+                           " aussteller_anschrift, aussteller_mail, aussteller_hinweis) = 0") == 3
+            with pytest.raises(errors.RaiseException):
+                setzen(c, alt, ABBILD)
+
+
+def test_004_zweimal_bricht_ab(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    verwalter = datenbank[0]
+    with pg.verbinden(verwalter) as c:
+        vorher = schema_bild(c)
+    einspielen_scheitert(verwalter, pg.SCHEMA_004_SQL, SCHON_EINGESPIELT_004)
+    with pg.verbinden(verwalter) as c:
+        assert schema_bild(c) == vorher
+
+
+@pytest.mark.parametrize("dateien", [BIS_003[:1], BIS_003[:2]], ids=["001", "002"])
+def test_004_ohne_003_bricht_ab(vorlage: pg.Vorlage, dateien: tuple[Path, ...]):  # noqa: F811
+    with pg.datenbank_mit(vorlage, *dateien) as (verwalter, _):
+        with pg.verbinden(verwalter) as c:
+            vorher = schema_bild(c)
+        einspielen_scheitert(verwalter, pg.SCHEMA_004_SQL, OHNE_003)
+        with pg.verbinden(verwalter) as c:
+            assert schema_bild(c) == vorher
+
+
+def angebote_zweier_organisationen(c: psycopg.Connection, mit: dict[str, Any]) -> None:
+    """Entwuerfe, gesendete und entschiedene Angebote in zwei Organisationen; gesendet wird mit dem Abbild `mit`."""
+    for org in (ORG, ANDERE_ORG):
+        k = kunde(c, org)
+        entwurf(c, k, org)
+        for laufend in (1, 2):
+            aid = entwurf(c, k, org)
+            c.execute("INSERT INTO abrechnung.zaehler (org, jahr, laufend) VALUES (%s, 2026, %s)"
+                      " ON CONFLICT (org, jahr) DO UPDATE SET laufend = EXCLUDED.laufend", (org, laufend))
+            setzen(c, aid, {"stand": "gesendet", "nummer": nummer(2026, laufend), "jahr": 2026, "laufend": laufend,
+                            "gesendet_am": JETZT, "gueltig_bis": date(2026, 4, 1), "empfaenger_name": "Beispiel GmbH",
+                            **mit})
+        entscheiden(c, aid, "angenommen")
+
+
+def ausgabe(dsn: str, text: str) -> list[tuple[Any, ...]]:
+    """Fuehrt den Text wie psql an einem Stueck aus und gibt alle Zeilen zurueck, die er ausgibt."""
+    zeilen_: list[tuple[Any, ...]] = []
+    with pg.verbinden(dsn) as c:
+        ergebnis = c.execute(text.encode("utf-8"))
+        while True:
+            if ergebnis.description is not None:
+                zeilen_ += ergebnis.fetchall()
+            if not ergebnis.nextset():
+                break
+        assert c.info.transaction_status == psycopg.pq.TransactionStatus.IDLE
+    return zeilen_
+
+
+def test_004_hin_pruefen_zurueck_und_wieder_hin(vorlage: pg.Vorlage):  # noqa: F811
+    with pg.datenbank_mit(vorlage, *BIS_003) as (verwalter, _):
+        with pg.verbinden(verwalter) as c:
+            angebote_zweier_organisationen(c, {})
+            bild_003, daten = schema_bild(c), daten_bild(c)
+        pg.einspielen(verwalter, pg.SCHEMA_004_SQL)
+        with pg.verbinden(verwalter) as c:
+            bild_004 = schema_bild(c)
+        assert ausgabe(verwalter, pg.VERIFY_004_SQL.read_text(encoding="utf-8")) == [("verify_004 ok",)]
+        with pg.verbinden(verwalter) as c:
+            assert schema_bild(c) == bild_004 != bild_003
+        pg.einspielen(verwalter, pg.RUECKWEG_004_SQL)
+        with pg.verbinden(verwalter) as c:
+            assert schema_bild(c) == bild_003 and daten_bild(c) == daten
+        pg.einspielen(verwalter, pg.SCHEMA_004_SQL, pg.VERIFY_004_SQL)
+        with pg.verbinden(verwalter) as c:
+            assert schema_bild(c)["funktionen"] == bild_004["funktionen"]
+            assert schema_bild(c)["pruefungen"] == bild_004["pruefungen"]
+            assert abbild(c, eins(c, "SELECT id FROM abrechnung.angebot WHERE stand = 'gesendet' LIMIT 1")) == OHNE_ABBILD
+
+
+def zusammen(*dateien: Path) -> str:
+    """Die Dateien in einer Transaktion, die am Ende zurueckgenommen wird, wie bei der Probe vor dem Einspielen:
+    ohne die Zeilen, die genau BEGIN;, COMMIT; oder ROLLBACK; heissen."""
+    rein = [z for datei in dateien for z in datei.read_text(encoding="utf-8").splitlines()
+            if z not in ("BEGIN;", "COMMIT;", "ROLLBACK;")]
+    assert not any(z.lstrip().upper().startswith("COMMIT") for z in rein)
+    return "\n".join(["BEGIN;", *rein, "ROLLBACK;", ""])
+
+
+@pytest.mark.parametrize("mit_daten", [False, True])
+def test_004_probe_in_einer_transaktion(vorlage: pg.Vorlage, mit_daten: bool):  # noqa: F811
+    """Migration, Pruefung und Rueckweg laufen in einer Transaktion durch, auch mit gesendeten Angeboten;
+    danach ist die Datenbank wie vorher."""
+    with pg.datenbank_mit(vorlage, *BIS_003) as (verwalter, _):
+        with pg.verbinden(verwalter) as c:
+            if mit_daten:
+                angebote_zweier_organisationen(c, {})
+            vorher = schema_bild(c), daten_bild(c)
+        text = zusammen(pg.SCHEMA_004_SQL, pg.VERIFY_004_SQL, pg.RUECKWEG_004_SQL)
+        assert ausgabe(verwalter, text) == [("verify_004 ok",)]
+        with pg.verbinden(verwalter) as c:
+            assert (schema_bild(c), daten_bild(c)) == vorher
+            assert eins(c, "SELECT count(*) FROM pg_attribute WHERE attrelid = 'abrechnung.angebot'::regclass"
+                           " AND attname LIKE 'aussteller%%' AND NOT attisdropped") == 0
+
+
+@pytest.mark.parametrize("mit", [ABBILD, {}], ids=["mit_abbild", "ohne_abbild"])
+def test_verify_004_auf_datenbank_mit_angeboten(datenbank: tuple[pg.Dsn, pg.Dsn], mit: dict[str, Any]):  # noqa: F811
+    """Vorhandene Angebote stoeren die Pruefung nicht, und sie laesst alles, wie es war, auch die Zaehler."""
+    verwalter = datenbank[0]
+    with pg.verbinden(verwalter) as c:
+        angebote_zweier_organisationen(c, mit)
+        vorher = daten_bild(c)
+    assert len(vorher["zaehler"]) == 2 and len(vorher["angebot"]) == 6
+    assert ausgabe(verwalter, pg.VERIFY_004_SQL.read_text(encoding="utf-8")) == [("verify_004 ok",)]
+    with pg.verbinden(verwalter) as c:
+        assert daten_bild(c) == vorher
+
+
+def funktion_ohne(name: str, teil: str) -> str:
+    """Die Funktion aus 004 ohne `teil`."""
+    [text] = re.findall(rf"CREATE OR REPLACE FUNCTION abrechnung\.{name}\(\).*?\n\$\$;",
+                        pg.SCHEMA_004_SQL.read_text(encoding="utf-8"), flags=re.S)
+    assert text.count(teil) == 1, teil
+    return text.replace(teil, "")
+
+
+@pytest.mark.parametrize("abweichung", [
+    "ALTER TABLE abrechnung.angebot DROP COLUMN aussteller_hinweis CASCADE",
+    "ALTER TABLE abrechnung.angebot ALTER COLUMN aussteller_mail SET DEFAULT ''",
+    "ALTER TABLE abrechnung.angebot ALTER COLUMN aussteller_mail TYPE varchar(300)",
+    "ALTER TABLE abrechnung.angebot DROP CONSTRAINT angebot_aussteller",
+    "ALTER TABLE abrechnung.angebot DROP CONSTRAINT angebot_aussteller_name_check",
+    "ALTER TABLE abrechnung.angebot DROP CONSTRAINT angebot_aussteller_hinweis_check",
+    "ALTER TABLE abrechnung.angebot ADD CHECK (char_length(aussteller_anschrift) < 1000)",
+    "ALTER TABLE abrechnung.angebot ADD CHECK (stand <> 'gesendet' OR aussteller_name IS NOT NULL)",
+    "GRANT SELECT (aussteller_name) ON abrechnung.angebot TO PUBLIC",
+    "REVOKE UPDATE ON abrechnung.angebot FROM abrechnung_dienst",
+    "ALTER TABLE abrechnung.angebot DISABLE TRIGGER nur_wege_des_kerns",
+    "ALTER TABLE abrechnung.angebot DISABLE TRIGGER nur_als_entwurf",
+    # Je eine Spalte, die der Weg nicht freigibt oder das Einfuegen nicht prueft.
+    ("angebot_sperre", ", 'aussteller_hinweis'"),
+    ("angebot_neu_sperre", ", NEW.aussteller_hinweis"),
+])
+def test_verify_004_bemerkt_eine_abweichung(datenbank: tuple[pg.Dsn, pg.Dsn],  # noqa: F811
+                                            abweichung: str | tuple[str, str]):
+    verwalter = datenbank[0]
+    satz = abweichung if isinstance(abweichung, str) else funktion_ohne(*abweichung)
+    with pg.verbinden(verwalter) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute(satz.encode("utf-8"))
+        vorher = daten_bild(c)
+    with pytest.raises(errors.RaiseException) as fehler:
+        pg.einspielen(verwalter, pg.VERIFY_004_SQL)
+    assert str(fehler.value.diag.message_primary).startswith("PROBE: ")
+    with pg.verbinden(verwalter) as c:
+        assert daten_bild(c) == vorher
+
+
+@pytest.mark.parametrize("weg", ["entscheiden", "zurueckziehen", "berichtigen"])
+def test_verify_004_bemerkt_einen_offenen_weg(datenbank: tuple[pg.Dsn, pg.Dsn], weg: str):  # noqa: F811
+    """Gibt einer der Wege nach dem Senden eine Spalte des Ausstellers frei, faellt es auf."""
+    verwalter = datenbank[0]
+    alt = {"entscheiden": "ARRAY['stand', 'entschieden_am', 'absage_grund']",
+           "zurueckziehen": "ARRAY['stand', 'zurueckgezogen_am', 'rueckzug_grund']",
+           "berichtigen": "ARRAY['stand', 'entschieden_am', 'absage_grund', 'berichtigung_grund']"}[weg]
+    text = pg.SCHEMA_004_SQL.read_text(encoding="utf-8")
+    [funktion] = re.findall(r"CREATE OR REPLACE FUNCTION abrechnung\.angebot_sperre\(\).*?\n\$\$;", text, flags=re.S)
+    assert funktion.count(alt) == 1
+    with pg.verbinden(verwalter) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute(funktion.replace(alt, alt[:-1] + ", 'aussteller_mail']").encode("utf-8"))
+    with pytest.raises(errors.RaiseException, match="^PROBE: "):
+        pg.einspielen(verwalter, pg.VERIFY_004_SQL)
+
+
+def test_verify_004_bemerkt_ein_offenes_zurueckgezogenes_angebot(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    verwalter = datenbank[0]
+    erster_weg = "        WHEN OLD.stand = 'entwurf' AND NEW.stand = 'entwurf'\n"
+    text = pg.SCHEMA_004_SQL.read_text(encoding="utf-8")
+    [funktion] = re.findall(r"CREATE OR REPLACE FUNCTION abrechnung\.angebot_sperre\(\).*?\n\$\$;", text, flags=re.S)
+    assert funktion.count(erster_weg) == 1
+    with pg.verbinden(verwalter) as c:       # nur in dieser Wegwerf-Datenbank
+        c.execute(funktion.replace(erster_weg, "        WHEN OLD.stand = 'zurueckgezogen' AND NEW.stand = 'zurueckgezogen'\n"
+                                               "            THEN ARRAY['aussteller_mail']\n" + erster_weg).encode("utf-8"))
+    with pytest.raises(errors.RaiseException, match="^PROBE: .*aussteller_mail.*zurueckgezogen"):
+        pg.einspielen(verwalter, pg.VERIFY_004_SQL)
+
+
+@pytest.mark.parametrize("schaden", [
+    None,
+    "ALTER TABLE abrechnung.angebot ALTER COLUMN aussteller_mail SET DEFAULT ''",       # Spalten
+    "GRANT SELECT (aussteller_name) ON abrechnung.angebot TO PUBLIC",                   # Rechte
+    "ALTER TABLE abrechnung.angebot DROP CONSTRAINT angebot_aussteller",                # Probe
+], ids=["heil", "spalten", "rechte", "probe"])
+def test_verify_004_einzeln_meldet_nur_bei_erfolg_ok(datenbank: tuple[pg.Dsn, pg.Dsn],  # noqa: F811
+                                                     schaden: str | None):
+    """Auch Anweisung fuer Anweisung geschickt, mit Weitermachen nach einem Fehler, kommt das ok nur, wenn jede
+    Probe bestanden ist. Zurueck bleibt in keinem Fall etwas."""
+    verwalter = datenbank[0]
+    with pg.verbinden(verwalter) as c:       # nur in dieser Wegwerf-Datenbank
+        if schaden is not None:
+            c.execute(schaden.encode("utf-8"))
+        vorher = schema_bild(c), daten_bild(c)
+    zeilen_, fehler = pg.einzeln(verwalter, pg.VERIFY_004_SQL)
+    if schaden is None:
+        assert (zeilen_, fehler) == ([("verify_004 ok",)], [])
+    else:
+        assert zeilen_ == [] and fehler[0].startswith("PROBE: ")
+    with pg.verbinden(verwalter) as c:
+        assert (schema_bild(c), daten_bild(c)) == vorher
+
+
+def test_rueckweg_004_weigert_sich(datenbank: tuple[pg.Dsn, pg.Dsn]):  # noqa: F811
+    """Ein einziges Angebot mit Aussteller genuegt, gleich in welcher Organisation; dann aendert sich nichts."""
+    verwalter = datenbank[0]
+    with pg.verbinden(verwalter) as c:
+        k = kunde(c)
+        senden(c, entwurf(c, k), 1)
+        ankommen(c, k, "angenommen", {}, laufend=2)
+        ankommen(c, k, "gesendet", ABBILD, laufend=3)
+        vorher = schema_bild(c), daten_bild(c)
+    einspielen_scheitert(verwalter, pg.RUECKWEG_004_SQL, MIT_AUSSTELLER)
+    with pg.verbinden(verwalter) as c:
+        assert (schema_bild(c), daten_bild(c)) == vorher
+
+
+def test_rueckweg_002_verlangt_erst_rueckweg_004(vorlage: pg.Vorlage):  # noqa: F811
+    """002 weigert sich, solange 004 da ist, auch wenn 003 schon zurueck ist. Der Rueckweg von 003 fasst das
+    Angebot nicht an und haengt nicht an 004: Auch in der Reihenfolge 003, 004, 002 kommt der Stand von 001
+    heraus."""
+    with pg.datenbank_mit(vorlage, pg.SCHEMA_SQL) as (nur_001, _), pg.verbinden(nur_001) as c:
+        bild_001 = schema_bild(c)
+    with pg.datenbank_mit(vorlage, *pg.SCHEMA_DATEIEN) as (verwalter, _):
+        einspielen_scheitert(verwalter, pg.RUECKWEG_002_SQL, ERST_RUECKWEG_004)
+        pg.einspielen(verwalter, pg.RUECKWEG_003_SQL)
+        with pg.verbinden(verwalter) as c:
+            vorher = schema_bild(c)
+        einspielen_scheitert(verwalter, pg.RUECKWEG_002_SQL, ERST_RUECKWEG_004)
+        with pg.verbinden(verwalter) as c:
+            assert schema_bild(c) == vorher
+        pg.einspielen(verwalter, pg.RUECKWEG_004_SQL, pg.RUECKWEG_002_SQL)
+        with pg.verbinden(verwalter) as c:
+            assert schema_bild(c) == bild_001
 
 
 # --- Rueckweg und Supabase-Rollen -----------------------------------------------------------
@@ -1693,7 +2064,7 @@ def test_supabase_rollen_bekommen_nichts(vorlage: pg.Vorlage):  # noqa: F811
                 for art in ("TABLES", "SEQUENCES", "FUNCTIONS"):
                     c.execute(sql.SQL("ALTER DEFAULT PRIVILEGES GRANT ALL ON {} TO anon, authenticated, PUBLIC")
                               .format(sql.SQL(art)))
-            pg.einspielen(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name), *pg.SCHEMA_DATEIEN)
+            pg.einspielen(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name), *pg.SCHEMA_DATEIEN, pg.VERIFY_004_SQL)
             with pg.verbinden(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name)) as c:
                 for rolle in (*pg.SUPABASE_ROLLEN, "public"):
                     assert not eins(c, "SELECT has_schema_privilege(%s, 'abrechnung', 'USAGE')", (rolle,)), rolle
@@ -1706,6 +2077,9 @@ def test_supabase_rollen_bekommen_nichts(vorlage: pg.Vorlage):  # noqa: F811
                     assert not eins(c, "SELECT bool_or(has_sequence_privilege(%s, k.oid, 'USAGE, SELECT, UPDATE'))"
                                        " FROM pg_class k WHERE k.relkind = 'S'"
                                        " AND k.relnamespace = 'abrechnung'::regnamespace", (rolle,)), rolle
+                c.execute("GRANT SELECT (aussteller_mail) ON abrechnung.angebot TO anon")
+            with pytest.raises(errors.RaiseException, match="^PROBE: anon hat Rechte an aussteller_mail"):
+                pg.einspielen(pg.dsn_fuer(vorlage.verwalter_dsn, dbname=name), pg.VERIFY_004_SQL)
         finally:
             pg.loeschen(vorlage.verwalter_dsn, name)
 

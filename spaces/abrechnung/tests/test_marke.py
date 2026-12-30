@@ -110,7 +110,7 @@ def einrichten(s: Speicher, org: str) -> dict[str, str]:
     def angebot(stand_: str) -> Angebot:
         a = s.angebot_speichern(org, None, None, k.id, [ZeilenEingabe("beratung", 100)], 30, M, T)
         if stand_ != "entwurf":
-            a = s.angebot_senden(org, a.id, a.version, k.version, M, T)
+            a = s.angebot_senden(org, a.id, a.version, k.version, M, T, aussteller=AU)
         if stand_ == "angenommen":
             a = s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
         return a
@@ -275,7 +275,7 @@ def _projekt_angebot(s: Speicher, org: str) -> Angebot:
     s.fassung_anlegen(org, date(2026, 1, 1), [BERATUNG], M, T)
     a = s.angebot_speichern(org, None, None, None, [ZeilenEingabe("beratung", 200)], 30, M, T,
                             projekt_ref=SLUG, kontakt_ref=KONTAKT)
-    a = s.angebot_senden(org, a.id, a.version, None, M, T, empfaenger_name="Probe GmbH")
+    a = s.angebot_senden(org, a.id, a.version, None, M, T, empfaenger_name="Probe GmbH", aussteller=AU)
     return s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
 
 
@@ -381,7 +381,7 @@ def _projekt_vertrag(s: Speicher, org: str, projekt: str) -> tuple[Angebot, Vert
     s.fassung_anlegen(org, date(2026, 1, 1), [BERATUNG], M, T)
     a = s.angebot_speichern(org, None, None, None, [ZeilenEingabe("beratung", 200)], 30, M, T,
                             projekt_ref=projekt, kontakt_ref="lead-1")
-    a = s.angebot_senden(org, a.id, a.version, None, M, T, empfaenger_name="Probe GmbH")
+    a = s.angebot_senden(org, a.id, a.version, None, M, T, empfaenger_name="Probe GmbH", aussteller=AU)
     a = s.angebot_entscheiden(org, a.id, "angenommen", "", M, T)
     v, _ = s.vertrag_unterschreiben(org, a.id, None, None, None, None, M, T)
     return a, v

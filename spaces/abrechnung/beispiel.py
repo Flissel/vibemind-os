@@ -21,13 +21,15 @@ from __future__ import annotations
 import dataclasses
 from datetime import date, datetime, timedelta, timezone
 
-from spaces.abrechnung.modell import PaketZeile, Position, Urheber
+from spaces.abrechnung.modell import Aussteller, PaketZeile, Position, Urheber
 from spaces.abrechnung.regeln import geschaeftstag
 from spaces.abrechnung.speicher import Speicher, SpeicherImGedaechtnis, ZeilenEingabe
 
 ORG = "beispiel"
 MENSCH = Urheber("Fenja", "mensch")
 AGENT = Urheber("Agent", "agent")
+AUSSTELLER = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "",
+                        "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.")
 
 GUELTIG_AB = date(2026, 1, 1)
 POSITIONEN = (
@@ -79,32 +81,32 @@ def fuellen(speicher: Speicher, jetzt: datetime, ersetzte_fassung: bool = False)
     # 1: zwei Stunden Beratung, angenommen.
     t = _vor(jetzt, 20)
     a1 = speicher.angebot_speichern(ORG, None, None, gmbh.id, [ZeilenEingabe("beratung", 200)], 30, MENSCH, t)
-    speicher.angebot_senden(ORG, a1.id, a1.version, gmbh.version, MENSCH, t)
+    speicher.angebot_senden(ORG, a1.id, a1.version, gmbh.version, MENSCH, t, aussteller=AUSSTELLER)
     speicher.angebot_entscheiden(ORG, a1.id, "angenommen", "", MENSCH, _vor(jetzt, 15))
 
     # 2: Paket Einstieg zum Listenpreis, gesendet und inzwischen abgelaufen.
     t = _vor(jetzt, 40)
     zeilen = [ZeilenEingabe(z.schluessel, z.menge_hundertstel) for z in einstieg.zeilen]
     a2 = speicher.angebot_speichern(ORG, None, None, soehne.id, zeilen, 30, MENSCH, t)
-    speicher.angebot_senden(ORG, a2.id, a2.version, soehne.version, MENSCH, t)
+    speicher.angebot_senden(ORG, a2.id, a2.version, soehne.version, MENSCH, t, aussteller=AUSSTELLER)
 
     # 3: vier Stunden Beratung unter Listenpreis, abgelehnt.
     t = _vor(jetzt, 10)
     a3 = speicher.angebot_speichern(ORG, None, None, gmbh.id, [ZeilenEingabe("beratung", 400, 10000, "Erstkunde")],
                                     30, MENSCH, t)
-    speicher.angebot_senden(ORG, a3.id, a3.version, gmbh.version, MENSCH, t)
+    speicher.angebot_senden(ORG, a3.id, a3.version, gmbh.version, MENSCH, t, aussteller=AUSSTELLER)
     speicher.angebot_entscheiden(ORG, a3.id, "abgelehnt", "zu teuer", MENSCH, _vor(jetzt, 5))
 
     # 4: zwoelf Monate Betrieb, 14 Tage gueltig, erst nach Ablauf angenommen (mit Bestaetigung).
     t = _vor(jetzt, 30)
     a4 = speicher.angebot_speichern(ORG, None, None, gmbh.id, [ZeilenEingabe("betrieb", 1200)], 14, MENSCH, t)
-    speicher.angebot_senden(ORG, a4.id, a4.version, gmbh.version, MENSCH, t)
+    speicher.angebot_senden(ORG, a4.id, a4.version, gmbh.version, MENSCH, t, aussteller=AUSSTELLER)
     speicher.angebot_entscheiden(ORG, a4.id, "angenommen", "", MENSCH, _vor(jetzt, 3), ablauf_bestaetigt=True)
 
     # 5: sechs Monate Betrieb, gesendet und zurueckgezogen.
     t = _vor(jetzt, 12)
     a5 = speicher.angebot_speichern(ORG, None, None, soehne.id, [ZeilenEingabe("betrieb", 600)], 30, MENSCH, t)
-    speicher.angebot_senden(ORG, a5.id, a5.version, soehne.version, MENSCH, t)
+    speicher.angebot_senden(ORG, a5.id, a5.version, soehne.version, MENSCH, t, aussteller=AUSSTELLER)
     speicher.angebot_zurueckziehen(ORG, a5.id, "Der Kunde bat um ein Angebot mit kürzerer Laufzeit.", MENSCH,
                                    _vor(jetzt, 8))
 

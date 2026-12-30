@@ -44,7 +44,7 @@ from spaces.abrechnung.speicher import (
     Speicher,
     ZeilenEingabe,
 )
-from spaces.abrechnung.tests.hilfen import pool_fuer
+from spaces.abrechnung.tests.hilfen import AU, pool_fuer
 from spaces.abrechnung.tests.pg import datenbank, vorlage  # noqa: F401  (Fixtures)
 from spaces.abrechnung.tests.pm_attrappe import TOKEN, URL, PmAttrappe
 from spaces.abrechnung.tests.test_pg_speicher import zugleich
@@ -108,7 +108,7 @@ def _projekt_vertrag(w: SimpleNamespace, projekt: str = SLUG, kontakt: str = "le
     """Ein Vertrag zu einem angenommenen Angebot an `projekt`, noch ohne Ausgang der Weitergabe."""
     a = w.s.angebot_speichern("o1", None, None, None, [ZeilenEingabe("beratung", 200)], 30, M, T,
                               projekt_ref=projekt, kontakt_ref=kontakt)
-    a = w.s.angebot_senden("o1", a.id, a.version, None, M, T, empfaenger_name="Probe GmbH")
+    a = w.s.angebot_senden("o1", a.id, a.version, None, M, T, empfaenger_name="Probe GmbH", aussteller=AU)
     a = w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, T)
     v, _ = w.s.vertrag_unterschreiben("o1", a.id, None, None, None, None, M, T)
     return a, v
@@ -117,7 +117,7 @@ def _projekt_vertrag(w: SimpleNamespace, projekt: str = SLUG, kontakt: str = "le
 def _kunden_vertrag(w: SimpleNamespace) -> tuple[Angebot, Vertrag]:
     """Ein Vertrag zu einem angenommenen Angebot an einen Kunden: nichts weiterzugeben."""
     a = w.s.angebot_speichern("o1", None, None, w.kunde.id, [ZeilenEingabe("beratung", 200)], 30, M, T)
-    a = w.s.angebot_senden("o1", a.id, a.version, w.kunde.version, M, T)
+    a = w.s.angebot_senden("o1", a.id, a.version, w.kunde.version, M, T, aussteller=AU)
     a = w.s.angebot_entscheiden("o1", a.id, "angenommen", "", M, T)
     v, _ = w.s.vertrag_unterschreiben("o1", a.id, None, None, None, None, M, T)
     return a, v

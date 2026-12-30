@@ -19,6 +19,8 @@ diese Probe nichts:
   nur dann die Spaltenrechte der Rolle des Dienstes am Vertrag (`has_column_privilege`, gefragt fuer
   `abrechnung_dienst`, gleich mit welcher Rolle die Probe laeuft): Die drei Spalten der Weitergabe darf
   sie schreiben, `kunde_id` nicht.
+- Zuletzt fragt sie, ob `db/004_aussteller_abbild.sql` eingespielt ist (`schema_004 eingespielt`). Fehlt
+  004, meldet sie das als FEHLER; die Angebote lassen sich dann nicht lesen.
 - In einer Transaktion, die immer zurueckgerollt wird, versucht sie, je einen vorhandenen Eintrag
   im Verlauf, eine vorhandene Fassung und einen vorhandenen Vertrag zu aendern und zu loeschen (am
   Vertrag zweimal aendern: den Namen und den Kunden), und
@@ -70,6 +72,10 @@ SCHEMA_002 = "schema_002 eingespielt"
 _SCHEMA_003 = ("select exists (select 1 from pg_catalog.pg_attribute where attrelid = to_regclass('abrechnung.vertrag')"
                " and attname = 'weitergegeben_am' and not attisdropped)")
 SCHEMA_003 = "schema_003 eingespielt"
+# Ob 004 eingespielt ist: Es legt am Angebot die Spalte `aussteller_name` an.
+_SCHEMA_004 = ("select exists (select 1 from pg_catalog.pg_attribute where attrelid = to_regclass('abrechnung.angebot')"
+               " and attname = 'aussteller_name' and not attisdropped)")
+SCHEMA_004 = "schema_004 eingespielt"
 # Spaltenrechte der Rolle des Dienstes am Vertrag nach 003: je Spalte, ob sie sie schreiben darf. Gefragt wird
 # immer fuer `abrechnung_dienst`, auch wenn die Probe als Verwalter laeuft.
 _RECHT = "select has_column_privilege('abrechnung_dienst', 'abrechnung.vertrag', %s::text, 'UPDATE')"
@@ -172,6 +178,13 @@ def _schema_003(pool: ConnectionPool) -> bool:
     return zeile is not None and zeile[0] is True
 
 
+def _schema_004(pool: ConnectionPool) -> bool:
+    """Ob `db/004_aussteller_abbild.sql` eingespielt ist (das Angebot hat `aussteller_name`)."""
+    with pool.connection() as conn:
+        zeile = conn.execute(_SCHEMA_004).fetchone()
+    return zeile is not None and zeile[0] is True
+
+
 def _recht_name(spalte: str, soll: bool) -> str:
     return f"recht {spalte} schreiben" if soll else f"kein recht {spalte} schreiben"
 
@@ -236,6 +249,10 @@ def probe(pool: ConnectionPool, org: str) -> list[tuple[str, bool]]:
             ergebnis += _rechte_003(pool)
         except Exception as fehler:  # noqa: BLE001
             ergebnis.append((f"rechte pruefen: {type(fehler).__name__}", False))
+    try:
+        ergebnis.append((SCHEMA_004, _schema_004(pool)))
+    except Exception as fehler:  # noqa: BLE001
+        ergebnis.append((f"schema_004 pruefen: {type(fehler).__name__}", False))
     try:
         ergebnis += _sperren(pool, org, mit_002)
     except Exception as fehler:  # noqa: BLE001

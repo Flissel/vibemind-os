@@ -1,5 +1,5 @@
 """Der Speicher in Postgres: `PgSpeicher` ueber das Schema `abrechnung` (db/001_abrechnung.sql,
-db/002_projekt_und_vertrag.sql und db/003_vertrag_weitergabe.sql).
+db/002_projekt_und_vertrag.sql, db/003_vertrag_weitergabe.sql und db/004_aussteller_abbild.sql).
 
 Jeder Aufruf ist genau eine Transaktion auf einer Verbindung aus dem Pool, den der Dienst von
 aussen baut. Die Pruefungen und ihre Reihenfolge kommen aus den Schritten in speicher.py; hier
@@ -55,6 +55,7 @@ from psycopg_pool import ConnectionPool
 
 from spaces.abrechnung.modell import (
     Angebot,
+    Aussteller,
     Fassung,
     Kunde,
     Paket,
@@ -95,7 +96,7 @@ from spaces.abrechnung.speicher import (
     zurueckgezogenes_angebot,
 )
 
-# Spalten je Tabelle, in der Reihenfolge der SQL-Dateien: erst wie in 001 angelegt, dahinter, was 002 und 003
+# Spalten je Tabelle, in der Reihenfolge der SQL-Dateien: erst wie in 001 angelegt, dahinter, was 002 bis 004
 # mit ADD COLUMN anfuegen. tests/test_schema.py haelt beide gleich.
 SPALTEN: dict[str, tuple[str, ...]] = {
     "fassung": ("id", "org", "gueltig_ab", "angelegt_am", "folge"),
@@ -108,7 +109,8 @@ SPALTEN: dict[str, tuple[str, ...]] = {
     "angebot": ("id", "org", "kunde_id", "stand", "gueltig_tage", "angelegt_am", "angelegt_von_name",
                 "angelegt_von_art", "nummer", "jahr", "laufend", "gesendet_am", "gueltig_bis", "empfaenger_name",
                 "empfaenger_anschrift", "entschieden_am", "absage_grund", "zurueckgezogen_am", "rueckzug_grund",
-                "berichtigung_grund", "version", "von_mensch_bearbeitet", "folge", "projekt_ref", "kontakt_ref"),
+                "berichtigung_grund", "version", "von_mensch_bearbeitet", "folge", "projekt_ref", "kontakt_ref",
+                "aussteller_name", "aussteller_anschrift", "aussteller_mail", "aussteller_hinweis"),
     "angebot_zeile": ("angebot_id", "platz", "schluessel", "name", "einheit", "text", "menge_hundertstel",
                       "einzelpreis_cent", "listenpreis_cent", "grund"),
     "zaehler": ("org", "jahr", "laufend"),
@@ -164,6 +166,13 @@ def _zeile(r: Reihe) -> Zeile:
                  r["einzelpreis_cent"], r["listenpreis_cent"], r["grund"])
 
 
+def _aussteller(r: Reihe) -> Aussteller | None:
+    """Das Abbild am Angebot. Die Datenbank haelt alle vier Spalten oder keine; keine heisst None."""
+    if r["aussteller_name"] is None:
+        return None
+    return Aussteller(r["aussteller_name"], r["aussteller_anschrift"], r["aussteller_mail"], r["aussteller_hinweis"])
+
+
 def _angebot(r: Reihe, zeilen: Sequence[Zeile]) -> Angebot:
     return Angebot(
         id=r["id"].hex,
@@ -187,6 +196,7 @@ def _angebot(r: Reihe, zeilen: Sequence[Zeile]) -> Angebot:
         berichtigung_grund=r["berichtigung_grund"],
         projekt_ref=r["projekt_ref"],
         kontakt_ref=r["kontakt_ref"],
+        aussteller=_aussteller(r),
     )
 
 
@@ -268,14 +278,16 @@ class PgSpeicher:
                             " angelegt_von_name, angelegt_von_art,"
                             " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
                             " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
-                            " von_mensch_bearbeitet from abrechnung.angebot"
+                            " von_mensch_bearbeitet, aussteller_name, aussteller_anschrift, aussteller_mail,"
+                            " aussteller_hinweis from abrechnung.angebot"
                             " where org = %s and id = %s for update", (org, kennung))
         else:
             r = _eine(conn, "select id, kunde_id, projekt_ref, kontakt_ref, stand, gueltig_tage, angelegt_am,"
                             " angelegt_von_name, angelegt_von_art,"
                             " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
                             " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
-                            " von_mensch_bearbeitet from abrechnung.angebot"
+                            " von_mensch_bearbeitet, aussteller_name, aussteller_anschrift, aussteller_mail,"
+                            " aussteller_hinweis from abrechnung.angebot"
                             " where org = %s and id = %s", (org, kennung))
         if r is None:
             return None
@@ -407,7 +419,8 @@ class PgSpeicher:
                       " angelegt_von_name, angelegt_von_art,"
                       " nummer, gesendet_am, gueltig_bis, empfaenger_name, empfaenger_anschrift, entschieden_am,"
                       " absage_grund, zurueckgezogen_am, rueckzug_grund, berichtigung_grund, version,"
-                      " von_mensch_bearbeitet from abrechnung.angebot"
+                      " von_mensch_bearbeitet, aussteller_name, aussteller_anschrift, aussteller_mail,"
+                      " aussteller_hinweis from abrechnung.angebot"
                       " where org = %s order by angelegt_am desc, folge desc", (org,))]
 
     def angebot(self, org: str, angebot_id: str) -> Angebot | None:
@@ -580,12 +593,12 @@ class PgSpeicher:
 
     def angebot_senden(self, org: str, angebot_id: str, version: int, kunde_version: int | None, urheber: Urheber,
                        jetzt: datetime, empfaenger_name: str | None = None,
-                       empfaenger_anschrift: str | None = None) -> Angebot:
+                       empfaenger_anschrift: str | None = None, aussteller: Aussteller | None = None) -> Angebot:
         """Schreibt den Entwurf in der `version` fest, die der Aufrufer gesehen hat, an den Kunden in
-        der `kunde_version`, die er gesehen hat, oder an den genannten Empfaenger eines Projekts. Ein
-        schon gesendetes Angebot kommt unveraendert zurueck, gleich welche Versionen und Angaben. Die
-        Nummer zaehlt `zaehler` in derselben Transaktion; die Zeile des Zaehlers bleibt bis zum Ende
-        gesperrt, darum senden zwei nacheinander."""
+        der `kunde_version`, die er gesehen hat, oder an den genannten Empfaenger eines Projekts, und haelt
+        den `aussteller` fest. Ein schon gesendetes Angebot kommt unveraendert zurueck, gleich welche
+        Versionen und Angaben. Die Nummer zaehlt `zaehler` in derselben Transaktion; die Zeile des
+        Zaehlers bleibt bis zum Ende gesperrt, darum senden zwei nacheinander."""
         jetzt = aufruf_pruefen(org, urheber, jetzt)
         kennung = _kennung(angebot_id)
         gezaehlt: list[tuple[int, int]] = []
@@ -603,15 +616,18 @@ class PgSpeicher:
 
             a = None if kennung is None else self._angebot_lesen(conn, org, kennung, sperren=True)
             g, e = gesendetes_angebot(a, version, kunde_version, kunde_von, self._fassungen(conn, org), zaehlen, jetzt,
-                                      empfaenger_name, empfaenger_anschrift)
+                                      empfaenger_name, empfaenger_anschrift, aussteller)
             if e is None:
                 return g
             [(jahr, laufend)] = gezaehlt
+            au = g.aussteller
+            assert au is not None           # ohne Aussteller schreibt der Schritt keinen Entwurf fest
             conn.execute("update abrechnung.angebot set stand = %s, nummer = %s, jahr = %s, laufend = %s,"
-                         " gesendet_am = %s, gueltig_bis = %s, empfaenger_name = %s, empfaenger_anschrift = %s"
-                         " where org = %s and id = %s",
+                         " gesendet_am = %s, gueltig_bis = %s, empfaenger_name = %s, empfaenger_anschrift = %s,"
+                         " aussteller_name = %s, aussteller_anschrift = %s, aussteller_mail = %s,"
+                         " aussteller_hinweis = %s where org = %s and id = %s",
                          (g.stand, g.nummer, jahr, laufend, g.gesendet_am, g.gueltig_bis, g.empfaenger_name,
-                          g.empfaenger_anschrift, org, kennung))
+                          g.empfaenger_anschrift, au.name, au.anschrift, au.mail, au.hinweis, org, kennung))
             self._eintragen(conn, org, jetzt, urheber, e)
             return g
 

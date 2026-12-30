@@ -4,7 +4,8 @@
 --
 -- Der Rueckweg loescht keine Daten, die nur 002 kennt: Gibt es einen Vertrag, ein Angebot an ein Projekt
 -- (ohne Kunden) oder einen Kunden mit Steuernummer, weigert er sich, ehe er etwas aendert.
--- Ist 003 eingespielt, weigert er sich ebenso: zuerst rueckweg/003_vertrag_weitergabe_zurueck.sql.
+-- Ist 004 oder 003 eingespielt, weigert er sich ebenso: zuerst rueckweg/004_aussteller_abbild_zurueck.sql,
+-- dann rueckweg/003_vertrag_weitergabe_zurueck.sql.
 -- Fasst nichts ausserhalb des Schemas `abrechnung` an; die Rolle des Dienstes bleibt.
 
 BEGIN;
@@ -12,6 +13,10 @@ BEGIN;
 -- Erst pruefen, dann aendern. Die Sperre haelt die drei Tabellen fest, bis die Transaktion endet.
 DO $$
 BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
+               WHERE attrelid = 'abrechnung.angebot'::regclass AND attname = 'aussteller_name' AND NOT attisdropped) THEN
+        RAISE EXCEPTION 'abrechnung 002 zurueck: zuerst den Rueckweg 004 einspielen.';
+    END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
                WHERE attrelid = 'abrechnung.vertrag'::regclass AND attname = 'weitergegeben_am' AND NOT attisdropped) THEN
         RAISE EXCEPTION 'abrechnung 002 zurueck: zuerst den Rueckweg 003 einspielen.';

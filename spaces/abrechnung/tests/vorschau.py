@@ -37,9 +37,8 @@ from fastapi.responses import RedirectResponse
 from psycopg_pool import ConnectionPool, PoolTimeout
 
 from spaces.abrechnung.auftraege import Auftraege
-from spaces.abrechnung.beispiel import AGENT, MENSCH, ORG, beispiel, fuellen
+from spaces.abrechnung.beispiel import AGENT, AUSSTELLER, MENSCH, ORG, beispiel, fuellen
 from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
-from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.pg_speicher import PgSpeicher
 from spaces.abrechnung.quellen import Quellen
 from spaces.abrechnung.speicher import Gestoert, NichtGefunden, Speicher
@@ -50,8 +49,6 @@ PORT = 8174
 COOKIE = "sicht"
 DSN_DATEI = "--dsn-datei"
 VERBINDEN_SEKUNDEN = 10.0       # so lange wartet der Start auf die erste Verbindung
-AUSSTELLER = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "",
-                        "Gemäß § 19 UStG wird keine Umsatzsteuer berechnet.")
 SICHTEN = {"mensch": Angemeldet(ORG, MENSCH), "agent": Angemeldet(ORG, AGENT)}
 _ZURUECK = re.compile(r"/angebot(\?id=[0-9a-f]{32})?|/pflege")    # nur dorthin fuehrt der Umschalter zurueck
 

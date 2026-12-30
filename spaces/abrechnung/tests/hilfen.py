@@ -10,11 +10,13 @@ from datetime import date, datetime
 
 from psycopg_pool import ConnectionPool
 
-from spaces.abrechnung.modell import Angebot, AngebotStand, Einheit, Fassung, Position, Zeile
+from spaces.abrechnung.modell import Angebot, AngebotStand, Aussteller, Einheit, Fassung, Position, Zeile
 from spaces.zugang.einlass import Einlass, Einstellungen
 
 _ANGELEGT = datetime(2026, 1, 1, 9, 0)
 _laufend = itertools.count(1)
+# Der Aussteller, mit dem die Tests senden; erfunden, mit zweizeiliger Anschrift.
+AU = Aussteller("Beispiel-Betrieb", "Am Hof 2\n00000 Beispielstadt", "", "Erfundener Hinweis zur Steuer.")
 
 
 def F(tag: date, **preise: int) -> Fassung:

@@ -969,7 +969,7 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         """Festgeschrieben wird nur die `version` des Entwurfs und die `kunde_version` des Kunden,
         die der Mensch gesehen hat; an ein Projekt mit dem Empfaenger, den er eingetragen hat."""
         a = speicher.angebot_senden(ich.org, angebot_id, ein.version, ein.kunde_version, ich.urheber, jetzt,
-                                    ein.empfaenger_name, ein.empfaenger_anschrift)
+                                    ein.empfaenger_name, ein.empfaenger_anschrift, aussteller)
         return voll(ich, a, jetzt)
 
     @weg("POST", "/v1/angebote/{angebot_id}/entscheidung", "angebot_entscheiden", EntscheidungEin)

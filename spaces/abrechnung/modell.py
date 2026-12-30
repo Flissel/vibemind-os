@@ -6,7 +6,7 @@ Geld sind ganze Cent, Mengen ganze Hundertstel (150 = 1,5). Nirgends eine Kommaz
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Literal, TypeGuard
 
@@ -99,6 +99,17 @@ class Zeile:
 
 
 @dataclass(frozen=True)
+class Aussteller:
+    """Wer das Angebot macht. `hinweis` ist der Satz zur Umsatzsteuer und kommt von aussen. Firmendaten
+    stehen nie in `repr`, auch nicht in dem eines Angebots."""
+
+    name: str = field(repr=False)
+    anschrift: str = field(repr=False)
+    mail: str = field(repr=False)
+    hinweis: str = field(repr=False)
+
+
+@dataclass(frozen=True)
 class Angebot:
     """Ein Angebot. Nummer, Empfaenger und `gueltig_bis` werden erst beim Festschreiben gesetzt.
     `version` zaehlt jedes Speichern, das etwas aendert (1 beim Anlegen); `von_mensch_bearbeitet`
@@ -109,7 +120,10 @@ class Angebot:
 
     Ein Angebot gehoert genau einem Kunden (`kunde_id`) oder genau einem Projekt (`projekt_ref`, der
     Slug von pm-claw, dann `kunde_id` None). `kontakt_ref` ist der Sales-Kontakt und steht nur an einem
-    Angebot an ein Projekt; sonst sind beide leer."""
+    Angebot an ein Projekt; sonst sind beide leer.
+
+    `aussteller` ist das Abbild dessen, der das Angebot beim Senden gemacht hat, und aendert sich danach
+    nicht mehr. None heisst: Entwurf, verworfen oder gesendet, bevor es das Abbild gab."""
 
     id: str
     kunde_id: str | None
@@ -132,6 +146,7 @@ class Angebot:
     berichtigung_grund: str = ""
     projekt_ref: str = ""
     kontakt_ref: str = ""
+    aussteller: Aussteller | None = None
 
 
 @dataclass(frozen=True)
