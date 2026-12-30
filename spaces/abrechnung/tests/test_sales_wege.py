@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -21,9 +22,10 @@ from spaces.abrechnung.beispiel import MENSCH, ORG, beispiel
 from spaces.abrechnung.dienst import (K4_BUDGET_S, KONTAKT_UNGUELTIG, WER_MAX, WER_UNGUELTIG, Angemeldet,
                                       NichtAngemeldet, SalesVertragEin, app_bauen, fester_kunde_von,
                                       gehoert_zu_kontakt)
-from spaces.abrechnung.modell import Angebot, Urheber
+from spaces.abrechnung.modell import Angebot, Aussteller, Urheber
 from spaces.abrechnung.speicher import (KUNDE_STEHT_FEST, NUR_ANGENOMMENES, Gestoert, SpeicherImGedaechtnis,
                                         ZeilenEingabe)
+from spaces.abrechnung.tests.hilfen import Quelle
 from spaces.abrechnung.tests.test_auftraege import AuftraegeAttrappe
 from spaces.abrechnung.tests.test_dienst import AU, _WER as _WER_DIENST
 from spaces.abrechnung.tests.test_quellen_wege import quellen_attrappen
@@ -64,12 +66,12 @@ class Welt:
     """Ein frischer Speicher aus den Beispieldaten, eine App darueber und die Attrappe von Auftraege."""
 
     def __init__(self, auftraege: Attrappe | None = None, mit_auftraege: bool = True,
-                 seiten_offen: bool = True) -> None:
+                 seiten_offen: bool = True, firmendaten: Quelle | None = None) -> None:
         self.s: SpeicherImGedaechtnis = beispiel(T)
         self.att = auftraege if auftraege is not None else Attrappe()
         self.app = app_bauen(self.s, _wer, AU, uhr=lambda: T, seiten_offen=seiten_offen,
                              quellen=quellen_attrappen(), auftraege=self.att if mit_auftraege else None,
-                             heim=ORG)
+                             heim=ORG, firmendaten=firmendaten)
 
     def c(self, art: str) -> TestClient:
         return TestClient(self.app, headers={"x-test-wer": art})
@@ -549,3 +551,22 @@ def test_sales_vertrag_auf_entwurf_oder_verworfenes_ist_404(w):
         r = w.vertrag(angebot_id)
         assert (r.status_code, r.json()) == (404, _FEHLT), angebot_id
     assert w.stand() == vorher
+
+
+# --- Der Druck fuer Sales braucht eine Nummer und fragt darum nie nach Firmendaten -------------------
+
+@pytest.mark.parametrize("mit_abbild", [True, False])
+def test_sales_druck_fragt_nie(mit_abbild):
+    """Mit Abbild steht es auf dem Blatt, ohne (vor der Umstellung gesendet) die Einstellung."""
+    quelle = Quelle(Aussteller("Andere Firma AG", "Neuweg 5", "", ""))
+    w = Welt(firmendaten=quelle)
+    a = w.projekt()
+    abbild = Aussteller("Abbild GmbH", "Abbildweg 3", "", "Abbildsatz") if mit_abbild else None
+    w.s._daten(ORG).angebote[a.id] = replace(a, aussteller=abbild)
+    r = w.c("sales").get(f"/v1/sales/angebote/{a.id}/druck", params={"kontakt_ref": "lead-1"})
+    assert r.status_code == 200
+    assert ("Abbild GmbH" in r.text, AU.name in r.text) == (mit_abbild, not mit_abbild)
+    entwurf = w.projekt(stand="entwurf")
+    assert w.c("sales").get(f"/v1/sales/angebote/{entwurf.id}/druck",
+                            params={"kontakt_ref": "lead-1"}).status_code == 409
+    assert "Andere Firma AG" not in r.text and quelle.rufe == []

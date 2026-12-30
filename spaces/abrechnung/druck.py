@@ -118,6 +118,23 @@ def _posten(nr: int, z: Zeile) -> str:
     )
 
 
+def hinweis_html(text: str) -> str:
+    """Eine kleine Seite mit nur diesem Satz: die Antwort der Druckansicht, die in einem eigenen Fenster steht,
+    wenn es kein Blatt gibt."""
+    return f"""<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="{CSP_BLATT}">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Angebot</title>
+<style>{_STIL}</style>
+</head>
+<body><main class="blatt"><p>{_text(text)}</p></main></body>
+</html>
+"""
+
+
 def angebot_html(a: Angebot, aussteller: Aussteller, kunde_name: str, kunde_anschrift: str) -> str:
     """Das Angebot als vollstaendiges HTML-Dokument mit eingebettetem Stil.
 

@@ -2,7 +2,8 @@
 Dienst nicht.
 
     ABRECHNUNG_DSN_FILE             Datei mit der Verbindung zur Datenbank (Pflicht)
-    ABRECHNUNG_AUSSTELLER_FILE      Datei mit einem JSON-Objekt: name, anschrift, mail, hinweis (Pflicht)
+    ABRECHNUNG_AUSSTELLER_FILE      Datei mit einem JSON-Objekt: name, anschrift, mail, hinweis (Pflicht); gilt fuer
+                                    die eingestellte Organisation, solange sie keine Firmendaten hat (aussteller.py)
     ABRECHNUNG_SCHLUESSEL_FILE      Datei mit dem eigenen Schluessel des Dienstes; Pflicht auf den Stufen
                                     `aus` und `melden`, mindestens 32 Zeichen, nur sichtbares ASCII
     VIBEMIND_ZUGANG_ORGANISATION    Kurzname der Organisation, in der jeder Angemeldete arbeitet (Pflicht)

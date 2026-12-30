@@ -353,6 +353,19 @@ def test_http_holen_gegen_ortsdienst(ortsdienst):
     assert [weg for weg, _ in ortsdienst.gesehen] == ["/v1/zugang?organization=acme"], "keiner Weiterleitung gefolgt"
 
 
+def test_http_holen_mit_anderem_weg(ortsdienst):
+    """Ein anderer fester Weg desselben Dienstes; ohne Angabe bleibt es die Auskunft."""
+    adresse = f"http://127.0.0.1:{ortsdienst.server_address[1]}"
+    assert einlass.http_holen(adresse, "acme", "w", "/v1/firmendaten") == (200, b'{"ok": true}')
+    assert einlass.http_holen(adresse, "acme", "w", weg="/v1/firmendaten")[0] == 200
+    assert einlass.http_holen(adresse, "acme", "w")[0] == 200
+    assert ortsdienst.gesehen == [("/v1/firmendaten?organization=acme", "Bearer w")] * 2 + [
+        ("/v1/zugang?organization=acme", "Bearer w")]
+    ortsdienst.art, ortsdienst.gesehen = 302, []
+    assert einlass.http_holen(adresse, "acme", "w", "/v1/firmendaten")[0] == 302
+    assert [weg for weg, _ in ortsdienst.gesehen] == ["/v1/firmendaten?organization=acme"], "keiner Weiterleitung gefolgt"
+
+
 def test_http_holen_netzfehler_ist_oserror():
     with pytest.raises(OSError):
         einlass.http_holen("http://127.0.0.1:9", "acme", "w")

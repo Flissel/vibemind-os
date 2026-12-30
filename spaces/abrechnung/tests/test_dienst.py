@@ -6,6 +6,7 @@ import logging
 import re
 import runpy
 import sys
+from dataclasses import replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -16,9 +17,10 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from spaces.abrechnung import dienst, zutritt
+from spaces.abrechnung.aussteller import AusstellerFehlt, AusstellerNichtDa, ZugangFirmendaten
 from spaces.abrechnung.beispiel import AGENT, MENSCH, ORG, beispiel
 from spaces.abrechnung.deploy import speicher_probe
-from spaces.abrechnung.dienst import Angemeldet, NichtAngemeldet, app_bauen
+from spaces.abrechnung.dienst import Abgelehnt, Angemeldet, NichtAngemeldet, app_bauen
 from spaces.abrechnung.druck import Aussteller
 from spaces.abrechnung.modell import Position, Urheber
 from spaces.abrechnung.pg_speicher import PgSpeicher
@@ -26,8 +28,9 @@ from spaces.abrechnung.pm_leser import PmLeser
 from spaces.abrechnung.quellen import Quellen
 from spaces.abrechnung.sales_leser import SalesLeser
 from spaces.abrechnung.rechte import HANDLUNGEN
-from spaces.abrechnung.speicher import GESTOERT, Gesperrt, Gestoert, SpeicherImGedaechtnis, Ungueltig
-from spaces.abrechnung.tests.hilfen import AU, Holen, auskunft, einlass_fuer
+from spaces.abrechnung.speicher import (GESTOERT, Gesperrt, Gestoert, SpeicherImGedaechtnis, Ungueltig,
+                                        ZeilenEingabe)
+from spaces.abrechnung.tests.hilfen import AU, Holen, Quelle, auskunft, einlass_fuer
 from spaces.abrechnung.tests.test_quellen_wege import KONTAKT, quellen_attrappen
 
 T = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
@@ -54,7 +57,7 @@ def _frisch():
     """Je Test ein frischer Speicher aus den Beispieldaten und eine App darueber."""
     global app, speicher
     speicher = beispiel(T)
-    app = app_bauen(speicher, _wer, AU, uhr=lambda: T)
+    app = app_bauen(speicher, _wer, AU, uhr=lambda: T, heim=ORG)
     yield
 
 
@@ -539,11 +542,176 @@ def test_senden_haelt_den_aussteller_der_einstellung_fest():
 def test_senden_mit_zu_langem_aussteller_ist_verstaendlich():                    # Review Focus 5
     a = entwurf_id()
     vorher = speicher.angebote(ORG)
-    lang = TestClient(app_bauen(speicher, _wer, Aussteller("x" * 301, "", "", ""), uhr=lambda: T),
+    lang = TestClient(app_bauen(speicher, _wer, Aussteller("x" * 301, "", "", ""), uhr=lambda: T, heim=ORG),
                       headers={"x-test-wer": "mensch"})
     r = lang.post(f"/v1/angebote/{a}/senden", json={"version": 1, "kunde_version": 1})
     assert (r.status_code, r.json()["fehler"]) == (422, "Die Firmendaten sind zu lang.")
     assert speicher.angebote(ORG) == vorher
+
+
+# Der Aussteller aus den Firmendaten der Organisation (aussteller.py). Eine Anmeldung traegt hier nur, wer ueber
+# `mit_firma` fragt; ohne sie gilt fuer die Heim-Marke die Einstellung.
+_ANMELDUNG = "anmeldung-der-kollegin"
+_NEU = Aussteller("Probe GmbH", "Probeweg 1\n00000 Probestadt", "probe@example.org", "Probesatz")
+
+
+def mit_firma(quelle, org: str = ORG, sp=None) -> TestClient:
+    """Ein angemeldeter Mensch von `org` und eine App, die `quelle` nach den Firmendaten fragt."""
+    ich = Angemeldet(org, MENSCH, anmeldung=_ANMELDUNG)
+    return TestClient(app_bauen(speicher if sp is None else sp, lambda _: ich, AU, uhr=lambda: T, heim=ORG,
+                                firmendaten=quelle))
+
+
+def entwurf_in(org: str) -> str:
+    """Ein Entwurf in `org`; eine andere Marke als ORG bekommt dafuer Preisliste und Kunden."""
+    if org == ORG:
+        return entwurf_id()
+    speicher.fassung_anlegen(org, date(2026, 1, 1), [Position("beratung", "Beratung", "stunde", 12000, "")], MENSCH, T)
+    k = speicher.kunde_anlegen(org, "Marke B Kunde", "Weg 1", "", "", MENSCH, T)
+    return speicher.angebot_speichern(org, None, None, k.id, [ZeilenEingabe("beratung", 100)], 30, MENSCH, T).id
+
+
+_SENDEN = {"version": 1, "kunde_version": 1}
+
+
+@pytest.mark.parametrize("org", [ORG, "markeb"])
+def test_gesendet_bleibt_wie_es_war(org):
+    quelle = Quelle(_NEU)
+    m, a = mit_firma(quelle, org), entwurf_in(org)
+    g = m.post(f"/v1/angebote/{a}/senden", json=_SENDEN)
+    assert g.status_code == 200 and speicher.angebot(org, a).aussteller == _NEU
+    assert "aussteller" not in g.json() and _NEU.name not in g.text
+    blatt = m.get(f"/v1/angebote/{a}/druck").text
+    assert "Probeweg 1" in blatt and "Probesatz" in blatt
+    assert quelle.rufe == [(org, _ANMELDUNG)]                    # nur beim Senden
+    for spaeter in (Aussteller("Anders AG", "Neuweg 5", "", ""), None, AusstellerNichtDa()):
+        quelle.antwort = spaeter
+        assert m.get(f"/v1/angebote/{a}/druck").text == blatt
+    # Auch angenommen und auf „gesendet“ berichtigt bleibt das Abbild (Review Focus 2).
+    assert m.post(f"/v1/angebote/{a}/entscheidung", json={"stand": "angenommen"}).status_code == 200
+    assert m.post(f"/v1/angebote/{a}/berichtigen", json={"stand": "gesendet", "grund": "vertippt"}).status_code == 200
+    assert m.get(f"/v1/angebote/{a}/druck").text == blatt
+    assert m.post(f"/v1/angebote/{a}/zurueckziehen", json={"grund": "falscher Kunde"}).status_code == 200
+    assert "Probeweg 1" in m.get(f"/v1/angebote/{a}/druck").text
+    assert quelle.rufe == [(org, _ANMELDUNG)]
+
+
+@pytest.mark.parametrize("org", [ORG, "markeb"])
+def test_altes_angebot_druckt_die_einstellung(org):
+    """Gesendet, bevor es das Abbild gab: die Einstellung, ohne Frage nach Firmendaten."""
+    a = entwurf_in(org)
+    g = speicher.angebot_senden(org, a, 1, 1, MENSCH, T, aussteller=_NEU)
+    speicher._daten(org).angebote[a] = replace(g, aussteller=None)
+    quelle = Quelle(_NEU)
+    r = mit_firma(quelle, org).get(f"/v1/angebote/{a}/druck")
+    assert r.status_code == 200 and AU.name in r.text and AU.hinweis in r.text and _NEU.name not in r.text
+    assert quelle.rufe == []
+
+
+def test_entwurf_zeigt_sofort_geaenderte_firmendaten():                           # Review Focus 2
+    quelle = Quelle(_NEU)
+    m, a = mit_firma(quelle), entwurf_id()
+    assert "Probeweg 1" in m.get(f"/v1/angebote/{a}/druck").text
+    quelle.antwort = Aussteller("Anders AG", "Neuweg 5", "", "")
+    blatt = m.get(f"/v1/angebote/{a}/druck").text
+    assert "Neuweg 5" in blatt and "Probeweg 1" not in blatt
+
+
+def test_verworfenes_angebot_druckt_wie_ein_entwurf_und_laesst_sich_nicht_senden():
+    quelle = Quelle(_NEU)
+    m, a = mit_firma(quelle), entwurf_id()
+    assert m.post(f"/v1/angebote/{a}/verwerfen", json={}).status_code == 200
+    r = m.post(f"/v1/angebote/{a}/senden", json=_SENDEN)
+    assert (r.status_code, r.json()) == (409, {"fehler": "Ein verworfenes Angebot lässt sich nicht senden."})
+    assert quelle.rufe == []
+    assert "Probeweg 1" in m.get(f"/v1/angebote/{a}/druck").text
+
+
+@pytest.mark.parametrize("fehler, status", [(AusstellerNichtDa(), 503), (Abgelehnt(503), 503), (Abgelehnt(401), 401),
+                                            (Abgelehnt(403), 403)])
+def test_stoerung_beim_senden(fehler, status):
+    vorher = _stand()
+    m, a = mit_firma(Quelle(fehler)), entwurf_id()
+    r = m.post(f"/v1/angebote/{a}/senden", json=_SENDEN)
+    assert r.status_code == status and set(r.json()) == {"fehler"}
+    if isinstance(fehler, AusstellerNichtDa):
+        assert r.json()["fehler"] == str(fehler)
+    d = m.get(f"/v1/angebote/{a}/druck")
+    assert d.status_code == status
+    assert AU.name not in r.text + d.text
+    assert speicher.angebot(ORG, a).stand == "entwurf" and _stand() == vorher
+
+
+def test_zweites_senden_ohne_zugangsdienst():                                      # Review Focus 3
+    quelle = Quelle(_NEU)
+    m, a = mit_firma(quelle), entwurf_id()
+    erst = m.post(f"/v1/angebote/{a}/senden", json=_SENDEN)
+    vorher = _stand()
+    quelle.antwort = AusstellerNichtDa()
+    nochmal = m.post(f"/v1/angebote/{a}/senden", json=_SENDEN)
+    assert (nochmal.status_code, nochmal.json()) == (200, erst.json())
+    assert len(quelle.rufe) == 1 and _stand() == vorher
+
+
+class _Dazwischen(Quelle):
+    """Die Firmendaten, waehrend deren Lesen ein anderer Aufruf (`tun`) schon fertig wird."""
+
+    def __init__(self, antwort, tun) -> None:
+        super().__init__(antwort)
+        self._tun = tun
+
+    def firmendaten(self, organisation: str, anmeldung: str) -> Aussteller | None:
+        self._tun()
+        return super().firmendaten(organisation, anmeldung)
+
+
+@pytest.mark.parametrize("antwort", [Aussteller("Anders AG", "Neuweg 5", "", ""), None, AusstellerNichtDa(),
+                                     Abgelehnt(401), Abgelehnt(403)])
+@pytest.mark.parametrize("org", [ORG, "markeb"])
+def test_zwei_senden_zugleich_geben_dasselbe_angebot(org, antwort):
+    """Der zweite Aufruf sah noch den Entwurf; waehrend er die Firmendaten liest, sendet der erste. Der zweite
+    bekommt das gesendete Angebot unveraendert, gleich was seine Frage ergab, und nie einen 500."""
+    a = entwurf_in(org)
+    quelle = _Dazwischen(antwort, lambda: speicher.angebot_senden(org, a, 1, 1, MENSCH, T, aussteller=_NEU))
+    r = mit_firma(quelle, org).post(f"/v1/angebote/{a}/senden", json=_SENDEN)
+    assert (r.status_code, r.json()["stand"]) == (200, "gesendet")
+    assert speicher.angebot(org, a).aussteller == _NEU
+    assert [e.art for e in speicher.verlauf(org, 500)].count("angebot_gesendet") == \
+        sum(x.nummer is not None for x in speicher.angebote(org))
+
+
+@pytest.mark.parametrize("antwort", [_NEU, None, AusstellerNichtDa()])
+def test_verwerfen_waehrend_des_sendens_ist_409(antwort):
+    a = entwurf_in("markeb")
+    quelle = _Dazwischen(antwort, lambda: speicher.angebot_verwerfen("markeb", a, MENSCH, T))
+    r = mit_firma(quelle, "markeb").post(f"/v1/angebote/{a}/senden", json=_SENDEN)
+    assert (r.status_code, r.json()) == (409, {"fehler": "Ein verworfenes Angebot lässt sich nicht senden."})
+
+
+def test_ohne_heim_gibt_es_keinen_rueckfall():
+    """Eine vergessene Heim-Marke fuehrt nie zu einem Aussteller, sondern zu 409."""
+    ohne = TestClient(app_bauen(speicher, _wer, AU, uhr=lambda: T), headers={"x-test-wer": "mensch"})
+    a = entwurf_id()
+    r = ohne.post(f"/v1/angebote/{a}/senden", json=_SENDEN)
+    assert (r.status_code, r.json()) == (409, {"fehler": str(AusstellerFehlt())})
+    assert ohne.get(f"/v1/angebote/{a}/druck").status_code == 409
+    assert ohne.get(f"/v1/angebote/{gesendet_id()}/druck").status_code == 200
+
+
+@pytest.mark.parametrize("feld", [{"org": "markeb"}, {"organisation": "markeb"}, {"aussteller": {"name": "x"}},
+                                  {"firmendaten": None}])
+def test_organisation_nicht_aus_dem_rumpf(feld):
+    quelle = Quelle(_NEU)
+    r = mit_firma(quelle).post(f"/v1/angebote/{entwurf_id()}/senden", json={**_SENDEN, **feld})
+    assert (r.status_code, r.json()) == (422, {"fehler": f"Unbekanntes Feld: {next(iter(feld))}."})
+    assert quelle.rufe == [] and speicher.angebot(ORG, entwurf_id()).stand == "entwurf"
+
+
+def test_firmendaten_ueber_den_grenzen_des_kerns_sind_verstaendlich():
+    a = entwurf_id()
+    r = mit_firma(Quelle(replace(_NEU, name="x" * 301))).post(f"/v1/angebote/{a}/senden", json=_SENDEN)
+    assert (r.status_code, r.json()) == (422, {"fehler": "Die Firmendaten sind zu lang."})
+    assert speicher.angebot(ORG, a).stand == "entwurf"
 
 
 def test_zweimal_senden_ueber_die_schnittstelle_gibt_eine_nummer_und_einen_eintrag():   # Review Focus 3
@@ -639,7 +807,7 @@ def test_fassung_gilt_ab_deutschem_tag():
     s.fassung_anlegen(ORG, date(2027, 1, 1), [Position("beratung", "Beratung", "stunde", 13000, "")], MENSCH,
                       datetime.fromisoformat("2026-12-01T09:00:00+00:00"))
     k = s.kunde_anlegen(ORG, "Beispiel GmbH", "", "", "", MENSCH, silvester)
-    nach_silvester = app_bauen(s, _wer, AU, uhr=lambda: silvester)
+    nach_silvester = app_bauen(s, _wer, AU, uhr=lambda: silvester, heim=ORG)
     m = TestClient(nach_silvester, headers={"x-test-wer": "mensch"})
     p = m.get("/v1/preisliste").json()
     assert (p["fassung"]["gueltig_ab"], p["kommende"]) == ("2027-01-01", [])
@@ -1155,7 +1323,8 @@ def test_main_baut_alles_zusammen(umgebung, ersetzt, capsys):
     speicher_, _wer_, aussteller_ = args
     assert isinstance(speicher_, PgSpeicher) and speicher_._pool is pool
     assert aussteller_ == Aussteller(**_AUSSTELLER)
-    assert kwargs["seiten_offen"] is False
+    assert kwargs["seiten_offen"] is False and kwargs["heim"] == ORG
+    assert isinstance(kwargs["firmendaten"], ZugangFirmendaten)
     [einlass] = ersetzt["einlaesse"]
     assert (einlass.einstellungen.dienst, einlass.einstellungen.stufe, einlass.einstellungen.organisation) == \
         ("abrechnung", "melden", ORG)
@@ -1247,6 +1416,10 @@ def test_main_warnt_beim_start_ohne_gueltige_adresse_des_zugangs(umgebung, erset
                                 "auf melden kommt nur der Dienst-Schlüssel hinein.")]
     else:
         assert warnungen == []
+    # Die Firmendaten kommen von derselben Adresse; ohne gueltige gibt es keine Quelle.
+    [(_args, kwargs)] = ersetzt["app_bauen"]
+    ohne_adresse = adresse in ("", "http://zugang.example.invalid", "https://zugang.example.invalid/?x=1")
+    assert (kwargs["firmendaten"] is None) == ohne_adresse
     text = " ".join(r.getMessage() for r in caplog.records)
     for verboten in (str(umgebung), "zugang.example.invalid", "127.0.0.1:8173", SCHLUESSEL, "geheimes-wort"):
         assert verboten not in text

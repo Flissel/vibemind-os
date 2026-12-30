@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from spaces.abrechnung.druck import Aussteller, angebot_html
+from spaces.abrechnung.druck import CSP_BLATT, Aussteller, angebot_html, hinweis_html
 from spaces.abrechnung.geld import euro
 from spaces.abrechnung.modell import Angebot, Zeile
 from spaces.abrechnung.tests.hilfen import A, AU, z
@@ -214,3 +214,13 @@ def test_blatt_als_pdf_wie_sales_auge():
     assert kurz.startswith(b"%PDF") and lang.startswith(b"%PDF")
     assert _seiten(kurz) == 1
     assert _seiten(lang) >= 2
+
+
+def test_hinweis_ist_eine_seite_mit_nur_diesem_satz():
+    seite = hinweis_html('Satz <b>"x"</b> & mehr')
+    assert seite.startswith("<!DOCTYPE html>") and '<html lang="de">' in seite
+    assert f'http-equiv="Content-Security-Policy" content="{CSP_BLATT}"' in seite
+    assert seite.count("Satz &lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; mehr") == 1 and "<b>" not in seite
+    rumpf = re.search(r"<body>(.*)</body>", seite, flags=re.S).group(1)
+    assert re.sub(r"<[^>]+>", "", rumpf).strip() == "Satz &lt;b&gt;&quot;x&quot;&lt;/b&gt; &amp; mehr"
+    assert "<script" not in seite and "http://" not in seite and "https://" not in seite

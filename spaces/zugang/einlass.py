@@ -228,11 +228,13 @@ def _koerper_lesen(datei, frist: float) -> bytes:
     return b"".join(teile)
 
 
-def http_holen(adresse: str, organisation: str, wert: str) -> "tuple[int, bytes]":
-    """Fragt die Auskunft. Liefert (Status, Koerper); ein Netzfehler ist ein OSError, ebenso ein Koerper, der
-    nach ZEITGRENZE_S (ab Beginn der Frage) noch nicht da ist."""
+def http_holen(adresse: str, organisation: str, wert: str, weg: str = "/v1/zugang") -> "tuple[int, bytes]":
+    """Fragt die Auskunft oder mit `weg` einen anderen lesenden Weg des Zugangsdienstes, der die Organisation
+    genauso nimmt; `weg` steht fest im Code des Aufrufers, nie aus einer Anfrage. Liefert (Status, Koerper); ein
+    Netzfehler ist ein OSError, ebenso ein Koerper, der nach ZEITGRENZE_S (ab Beginn der Frage) noch nicht da
+    ist."""
     frist = time.monotonic() + ZEITGRENZE_S
-    url = adresse + "/v1/zugang?" + urllib.parse.urlencode({"organization": organisation})
+    url = adresse + weg + "?" + urllib.parse.urlencode({"organization": organisation})
     anfrage = urllib.request.Request(url, method="GET", headers={
         "Authorization": "Bearer " + wert, "Accept": "application/json"})
     try:

@@ -21,6 +21,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from spaces.abrechnung import beispiel, einstellungen, zutritt
+from spaces.abrechnung.aussteller import FIRMENDATEN_WEG
 from spaces.abrechnung.deploy import db_abrechnung, einspielen, quellen_probe, speicher_probe
 from spaces.abrechnung.deploy import rauchprobe as rauch
 from spaces.abrechnung.dienst import app_bauen
@@ -1250,6 +1251,22 @@ def test_runbook_rueckweg_der_migration_004() -> None:
         assert f"„{MIGRATION_004}“" in kopf, name
     zurueck_002 = (DIENST / "db" / "rueckweg" / "002_projekt_und_vertrag_zurueck.sql").read_text(encoding="utf-8")
     assert "zuerst den Rueckweg 004 einspielen" in zurueck_002
+
+
+def test_runbook_aussteller_erst_der_zugangsdienst_dann_die_abrechnung() -> None:
+    """Der neue Stand liest die Firmendaten beim Zugangsdienst. Die Reihenfolge und wer eigene Firmendaten braucht,
+    steht vor den Schritten von Stufe 3; jeder Weg auf den neuen Stand verweist darauf."""
+    abschnitte = _abschnitte()
+    stufe3 = " ".join(abschnitte["Stufe 3: Aussteller, Schlüssel und Dienst"].split("\n1. ")[0].split())
+    assert (f"`GET {FIRMENDATEN_WEG}`" in stufe3 and "Jede andere Marke braucht eigene Firmendaten" in stufe3
+            and "409" in stufe3 and "503" in stufe3)
+    folge = ["zuerst den Zugangsdienst", "Firmendaten der anderen Marken eintragen",
+             "diesen Stand der Abrechnung starten"]
+    assert [stufe3.index(teil) for teil in folge] == sorted(stufe3.index(teil) for teil in folge)
+    zugang = (SPACES / "zugang" / "deploy" / "ausrollen.md").read_text(encoding="utf-8")
+    assert "„Ergänzung 004: Firmendaten“" in stufe3 and "\n## Ergänzung 004: Firmendaten\n" in zugang
+    for name in ("Migration 002", MIGRATION_003, MIGRATION_004):
+        assert "was Stufe 3 oben zum Aussteller sagt" in " ".join(abschnitte[name].split()), name
 
 
 def test_runbook_004_gehoert_zu_jedem_weg_auf_den_neuen_stand() -> None:

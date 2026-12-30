@@ -35,6 +35,10 @@ eine Anfrage einer anderen Marke sind die Quellen-Wege 404 (wie ein unbekanntes 
 Kontakt), ohne dass die Quelle gefragt wird; der Vorschlag hat keine Steuernummer aus K4, und die Weitergabe
 an Auftraege gilt als nicht eingerichtet (sie bleibt offen, nichts wird gemeldet).
 
+Der Aussteller eines Entwurfs kommt aus den Firmendaten der Organisation (aussteller.py), beim Drucken wie beim
+Senden: Fehlen sie, ist das 409, sind sie nicht lesbar, 503. Die Druckansicht zeigt den Satz dazu als kleine Seite.
+Ein Angebot mit Nummer druckt den Aussteller, den es beim Senden festgehalten hat; traegt es keinen, den eingestellten.
+
 Start als Dienst: `python -m spaces.abrechnung.dienst`, Einstellungen siehe einstellungen.py.
 """
 from __future__ import annotations
@@ -45,7 +49,7 @@ import os
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Awaitable, Callable, Literal, Mapping, Sequence, cast
@@ -62,8 +66,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from spaces.abrechnung.auftraege import (ERSATZGRUND, Auftraege, AuftraegeAbgelehnt, AuftraegeAndereNummer,
                                          AuftraegeNichtErreichbar, Nachholer, PmAuftraege, Weitergabe, nachholen_alle,
                                          weitergabe_stand, weitergabe_versuchen, weitergeben)
+from spaces.abrechnung.aussteller import (AusstellerFehlt, AusstellerNichtDa, FirmendatenQuelle, ZugangFirmendaten,
+                                          aussteller_fuer)
 from spaces.abrechnung.beleg import Beleg, belege, preis_stand
-from spaces.abrechnung.druck import CSP_BLATT, Aussteller, angebot_html
+from spaces.abrechnung.druck import CSP_BLATT, Aussteller, angebot_html, hinweis_html
 from spaces.abrechnung.geld import summe, zeilenbetrag
 from spaces.abrechnung.modell import (Angebot, Einheit, Fassung, Kunde, Paket, PaketZeile, Position, Urheber,
                                       Vertrag)
@@ -142,11 +148,14 @@ _log = logging.getLogger("abrechnung")
 @dataclass(frozen=True)
 class Angemeldet:
     """Wer fragt: die Organisation und der Mensch oder Agent dahinter. `sales` ist wahr nur fuer den
-    Programm-Schluessel von Sales (zutritt.py); er kommt auf keinen Weg ausser den Sales-Wegen."""
+    Programm-Schluessel von Sales (zutritt.py); er kommt auf keinen Weg ausser den Sales-Wegen. `anmeldung`
+    ist der Bearer-Wert der Anfrage, um damit die Firmendaten zu lesen; nur gesetzt, wenn die Auskunft des
+    Zugangsdienstes entschieden hat und es nicht Sales ist. Sie steht in keiner Darstellung."""
 
     org: str
     urheber: Urheber
     sales: bool = False
+    anmeldung: str | None = field(default=None, repr=False, compare=False)
 
 
 class Abgelehnt(Exception):
@@ -590,14 +599,17 @@ _HTTP_TEXTE = {404: "Nicht gefunden.", 405: "Diese Methode gibt es hier nicht."}
 def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], aussteller: Aussteller,
               uhr: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
               seiten_offen: bool = True, quellen: Quellen | None = None,
-              auftraege: Auftraege | None = None, heim: str | None = None) -> FastAPI:
+              auftraege: Auftraege | None = None, heim: str | None = None,
+              firmendaten: FirmendatenQuelle | None = None) -> FastAPI:
     """`seiten_offen=False`: die Seiten und ihre Dateien verlangen dieselbe Pruefung wie /v1.
     `quellen`: die Zugaenge zu pm-claw und Sales fuer `/v1/quellen/...`; ohne sie sind beide nicht
     eingerichtet (503). `auftraege`: der Anschluss an Auftraege (pm-claw) fuer die Weitergabe eines
     Vertrags und die Steuernummer im Vorschlag; ohne ihn bleibt die Weitergabe offen und die Steuernummer
     leer. `heim`: die Heim-Marke, die eingestellte Organisation; nur ihre Anfragen erreichen pm-claw und
     Sales. Wer `quellen` oder `auftraege` gibt, muss `heim` nennen (sonst `ValueError`): ohne Heim-Marke
-    gingen die Quellen an jede Marke."""
+    gingen die Quellen an jede Marke. `firmendaten`: woher der Aussteller eines Entwurfs kommt; `aussteller`
+    ist der eingestellte und gilt nur fuer die Heim-Marke ohne Firmendaten und fuer gesendete Angebote ohne
+    festgehaltenen. Ohne `heim` gilt er fuer keinen Entwurf."""
     if heim is None and (quellen is not None or auftraege is not None):
         raise ValueError("app_bauen: Mit Quellen oder Auftraegen braucht es die Heim-Marke (heim).")
     app = FastAPI(title="abrechnung", docs_url=None, redoc_url=None, openapi_url=None)
@@ -663,6 +675,15 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         _log.warning("Quelle %s nicht da: %s", "pm" if text in (PM_AUS, PM_GESTOERT) else "sales",
                      type(fehler).__name__)
         return _fehler(503, text)
+
+    # Beide Texte sind fest. Warum Firmendaten nicht lesbar sind, schreibt aussteller.py ins Log.
+    @app.exception_handler(AusstellerFehlt)
+    async def _409_aussteller(request: Request, fehler: Exception) -> JSONResponse:
+        return _fehler(409, str(fehler))
+
+    @app.exception_handler(AusstellerNichtDa)
+    async def _503_aussteller(request: Request, fehler: Exception) -> JSONResponse:
+        return _fehler(503, str(fehler))
 
     @app.exception_handler(ValueError)
     async def _500_im_dienst(request: Request, fehler: Exception) -> JSONResponse:
@@ -772,9 +793,30 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         if a.von_mensch_bearbeitet and not darf(ich.urheber.art, "preis_abweichen"):
             raise Verboten(MENSCHEN_ENTWURF)
 
-    def blatt_von(a: Angebot, k: Kunde | None) -> str:
-        """Die Druckansicht von `a`; `k` ist sein Kunde (None bei einem Angebot an ein Projekt)."""
-        return angebot_html(a, aussteller, k.rechnungsname if k else "", k.anschrift if k else "")
+    def aussteller_von(ich: Angemeldet) -> Aussteller:
+        """Der Aussteller eines Entwurfs, nur nach der Organisation der Anfrage (`ich.org`)."""
+        return aussteller_fuer(ich.org, ist_heim(ich.org), ich.anmeldung, firmendaten, aussteller)
+
+    def aussteller_zum_senden(ich: Angemeldet, angebot_id: str) -> Aussteller | None:
+        """Der Aussteller, den das Angebot beim Senden festhaelt, geholt vor der Transaktion des Speichers. None,
+        wenn es kein Entwurf mehr ist: Dann braucht der Speicher keinen, denn zum Entwurf wird ein Angebot nie
+        wieder. Hat ein anderer Aufruf es gesendet oder verworfen, waehrend das Holen scheiterte, gilt ebenso, was
+        der Speicher dazu sagt, nicht die Stoerung."""
+        if angebot_von(ich, angebot_id).stand != "entwurf":
+            return None
+        try:
+            return aussteller_von(ich)
+        except (AusstellerFehlt, AusstellerNichtDa, Abgelehnt):
+            if angebot_von(ich, angebot_id).stand != "entwurf":
+                return None
+            raise
+
+    def blatt_von(ich: Angemeldet, a: Angebot, k: Kunde | None) -> str:
+        """Die Druckansicht von `a`; `k` ist sein Kunde (None bei einem Angebot an ein Projekt). Mit Nummer steht
+        der festgehaltene Aussteller darauf, ohne festgehaltenen der eingestellte; nach Firmendaten fragt nur ein
+        Angebot ohne Nummer (Entwurf und verworfen)."""
+        von = aussteller_von(ich) if a.nummer is None else a.aussteller or aussteller
+        return angebot_html(a, von, k.rechnungsname if k else "", k.anschrift if k else "")
 
     def kunde_von(ich: Angemeldet, a: Angebot) -> Kunde | None:
         """Der Kunde des Angebots; None bei einem Angebot an ein Projekt."""
@@ -840,8 +882,15 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @weg("GET", "/v1/angebote/{angebot_id}/druck", "lesen")
     def druck(ich: Angemeldet, jetzt: datetime, angebot_id: str) -> Response:
+        """Die Druckansicht steht in einem eigenen Fenster: Gibt es keinen Aussteller, ist auch der Satz dazu eine
+        Seite und kein JSON."""
         a = angebot_von(ich, angebot_id)
-        return HTMLResponse(blatt_von(a, kunde_von(ich, a)), headers={"Content-Security-Policy": CSP_DRUCK})
+        status = 200
+        try:
+            seite = blatt_von(ich, a, kunde_von(ich, a))
+        except (AusstellerFehlt, AusstellerNichtDa) as fehler:
+            status, seite = 409 if isinstance(fehler, AusstellerFehlt) else 503, hinweis_html(str(fehler))
+        return HTMLResponse(seite, status_code=status, headers={"Content-Security-Policy": CSP_DRUCK})
 
     @weg("GET", "/v1/wartet", "lesen")
     def wartet(ich: Angemeldet, jetzt: datetime) -> list[dict[str, object]]:
@@ -967,9 +1016,11 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
     @weg("POST", "/v1/angebote/{angebot_id}/senden", "angebot_senden", SendenEin)
     def angebot_senden(ich: Angemeldet, jetzt: datetime, angebot_id: str, ein: SendenEin) -> dict[str, object]:
         """Festgeschrieben wird nur die `version` des Entwurfs und die `kunde_version` des Kunden,
-        die der Mensch gesehen hat; an ein Projekt mit dem Empfaenger, den er eingetragen hat."""
+        die der Mensch gesehen hat; an ein Projekt mit dem Empfaenger, den er eingetragen hat. Dazu haelt das
+        Angebot seinen Aussteller fest."""
+        von = aussteller_zum_senden(ich, angebot_id)
         a = speicher.angebot_senden(ich.org, angebot_id, ein.version, ein.kunde_version, ich.urheber, jetzt,
-                                    ein.empfaenger_name, ein.empfaenger_anschrift, aussteller)
+                                    ein.empfaenger_name, ein.empfaenger_anschrift, von)
         return voll(ich, a, jetzt)
 
     @weg("POST", "/v1/angebote/{angebot_id}/entscheidung", "angebot_entscheiden", EntscheidungEin)
@@ -1152,8 +1203,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
         if a.nummer is None:
             raise Gesperrt(DRUCK_ERST_NACH_SENDEN)
         k = None if a.kunde_id is None else nach_id.get(a.kunde_id)
-        return HTMLResponse(blatt_von(a, k), headers={"Content-Security-Policy": CSP_DRUCK,
-                                                      "Cache-Control": "no-store"})
+        return HTMLResponse(blatt_von(ich, a, k), headers={"Content-Security-Policy": CSP_DRUCK,
+                                                           "Cache-Control": "no-store"})
 
     # --- Seiten: leere Huellen; offen ohne `wer`, sonst mit derselben Pruefung wie /v1 ----------
     async def datei(request: Request, name: str) -> FileResponse:
@@ -1259,8 +1310,11 @@ def main(argv: list[str] | None = None) -> int:
         # gibt es nicht. Ohne pm keine Weitergabe und kein Nachholer.
         auftraege = None if quellen.pm is None else PmAuftraege(quellen.pm)
         wer = wer_bauen(einlass.Einlass(zugang), e.organisation, e.schluessel, e.sales_kennung)
+        # Die Firmendaten kommen von derselben Adresse wie die Auskunft. Ohne sie laesst der Einlass niemanden mit
+        # Anmeldung herein; der eigene Schluessel braucht keine.
+        firmendaten = ZugangFirmendaten(zugang.adresse) if zugang.adresse else None
         app = app_bauen(speicher, wer, e.aussteller, seiten_offen=False, quellen=quellen, auftraege=auftraege,
-                        heim=e.organisation)
+                        heim=e.organisation, firmendaten=firmendaten)
         if auftraege is not None:
             # Ohne feste Organisation: jeder Lauf bearbeitet jede Organisation mit Angeboten fuer sich; pm-claw
             # bekommt nur die Vertraege der Heim-Marke.

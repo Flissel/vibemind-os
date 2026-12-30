@@ -106,6 +106,24 @@ def test_schluessel_vergleich_ueber_compare_digest(monkeypatch):
     assert len(gesehen) == 2 and all(SCHLUESSEL.encode() in paar for paar in gesehen)
 
 
+@pytest.mark.parametrize("stufe", ["melden", "scharf"])
+def test_anmeldung_nur_wenn_die_auskunft_entschieden_hat(stufe):
+    """Den Wert der Anfrage traegt, wen die Auskunft eingelassen hat (Mitglied oder Schluessel), damit der Dienst
+    damit nach den Firmendaten fragen kann. Der eigene Schluessel des Dienstes und Sales tragen keinen."""
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen_mit()), ORG, SCHLUESSEL)
+    assert wer(bearer(MITGLIED)).anmeldung == MITGLIED
+    assert wer(bearer(PROGRAMM)).anmeldung == PROGRAMM
+    assert MITGLIED not in repr(wer(bearer(MITGLIED))) and PROGRAMM not in repr(wer(bearer(PROGRAMM)))
+    sales = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen_mit()), ORG, SCHLUESSEL, KEY)(bearer(PROGRAMM))
+    assert (sales.sales, sales.anmeldung) == (True, None)
+
+
+@pytest.mark.parametrize("stufe", ["aus", "melden"])
+def test_eigener_schluessel_traegt_keine_anmeldung(stufe):
+    wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen_mit()), ORG, SCHLUESSEL)
+    assert wer(bearer(SCHLUESSEL)).anmeldung is None
+
+
 # --- abgelehnt -------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("stufe", ["aus", "melden", "scharf"])

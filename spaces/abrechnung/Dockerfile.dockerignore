@@ -8,6 +8,7 @@
 !spaces/abrechnung/requirements.txt
 !spaces/abrechnung/__init__.py
 !spaces/abrechnung/auftraege.py
+!spaces/abrechnung/aussteller.py
 !spaces/abrechnung/beleg.py
 !spaces/abrechnung/dienst.py
 !spaces/abrechnung/druck.py

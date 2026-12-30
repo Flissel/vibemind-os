@@ -1,5 +1,6 @@
 """Kleine Bauhelfer fuer die Tests: Fassung, Angebot und Zeile mit erfundenen Werten, ein Pool fuer
-die Tests gegen Postgres und ein Einlass, der statt des Netzes eine eigene `holen`-Funktion fragt."""
+die Tests gegen Postgres, ein Einlass, der statt des Netzes eine eigene `holen`-Funktion fragt, und eine
+Quelle der Firmendaten ohne Netz."""
 from __future__ import annotations
 
 import itertools
@@ -118,3 +119,22 @@ def einlass_fuer(stufe: str, org: str, holen: Holen, ueber: str = "") -> Einlass
     """Ein Einlass des Dienstes `abrechnung` auf `stufe`, der nur `holen` fragt. `ueber`: die
     uebergeordnete Organisation (VIBEMIND_ZUGANG_UEBER); leer gilt nur die eingestellte Organisation."""
     return Einlass(Einstellungen("abrechnung", stufe, ZUGANG_ADRESSE, org, ueber), holen=holen)
+
+
+Firmenantwort = Aussteller | Exception | None
+
+
+class Quelle:
+    """Die Firmendaten in Tests: eine Antwort fuer jede Organisation oder ein dict je Organisation (was fehlt,
+    hat keine Daten). Eine Ausnahme wird geworfen. Merkt sich in `rufe` jede Frage mit ihrer Anmeldung."""
+
+    def __init__(self, antwort: Firmenantwort | dict[str, Firmenantwort]) -> None:
+        self.antwort = antwort
+        self.rufe: list[tuple[str, str]] = []
+
+    def firmendaten(self, organisation: str, anmeldung: str) -> Aussteller | None:
+        self.rufe.append((organisation, anmeldung))
+        antwort = self.antwort.get(organisation) if isinstance(self.antwort, dict) else self.antwort
+        if isinstance(antwort, Exception):
+            raise antwort
+        return antwort

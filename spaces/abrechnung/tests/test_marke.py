@@ -20,11 +20,12 @@ from fastapi.testclient import TestClient
 
 from spaces.abrechnung import zutritt
 from spaces.abrechnung.auftraege import nachholen_alle
-from spaces.abrechnung.dienst import WEITERGABE_NICHT_EINGERICHTET, app_bauen
-from spaces.abrechnung.modell import Angebot, PaketZeile, Position, Urheber, Vertrag
+from spaces.abrechnung.aussteller import AusstellerFehlt, AusstellerNichtDa
+from spaces.abrechnung.dienst import CSP_DRUCK, WEITERGABE_NICHT_EINGERICHTET, app_bauen
+from spaces.abrechnung.modell import Angebot, Aussteller, PaketZeile, Position, Urheber, Vertrag
 from spaces.abrechnung.quellen import KONTAKT_FEHLT, PROJEKT_FEHLT
 from spaces.abrechnung.speicher import Speicher, SpeicherImGedaechtnis, ZeilenEingabe
-from spaces.abrechnung.tests.hilfen import AU, Holen, auskunft, einlass_fuer
+from spaces.abrechnung.tests.hilfen import AU, Holen, Quelle, auskunft, einlass_fuer
 from spaces.abrechnung.tests.pm_attrappe import PmAttrappe
 from spaces.abrechnung.tests.test_auftraege import AuftraegeAttrappe
 from spaces.abrechnung.tests.test_quellen_wege import KONTAKT, SLUG, pm_antworten, quellen_attrappen, sales_attrappe
@@ -44,6 +45,9 @@ BERATUNG = Position("beratung", "Beratung", "stunde", 12000, "")
 KOMMEND_AB = date(2027, 1, 4)
 ZEILE = [{"schluessel": "beratung", "menge_hundertstel": 100}]
 KEIN_ZUGANG = {"fehler": "Kein Zugang zur Abrechnung."}
+# Die Firmendaten der beiden Marken; kein Feld kommt in der anderen oder in der Einstellung (`AU`) vor.
+FIRMA = {ORG: Aussteller("Heim Probe GmbH", "Heimweg 1\n00000 Heimstadt", "heim@example.org", "Heimsatz"),
+         MARKE: Aussteller("Marke Probe KG", "Markenweg 2\n00000 Markenstadt", "marke@example.org", "Markensatz")}
 
 
 def holen_beide() -> Holen:
@@ -68,15 +72,19 @@ class _Auftraege(AuftraegeAttrappe):
         return super().steuernummer(slug)
 
 
-def welt(stufe: str = "melden", holen: Holen | None = None, ueber: str = UEBER) -> SimpleNamespace:
+def welt(stufe: str = "melden", holen: Holen | None = None, ueber: str = UEBER,
+         firma: Quelle | None = None) -> SimpleNamespace:
     """Ein Speicher im Gedaechtnis und die App darueber, mit dem echten Zutritt und einem Einlass ohne Netz.
-    pm-claw, Sales und Auftraege sind Attrappen, die jeden Aufruf mitschreiben; Heim-Marke ist vibemind."""
+    pm-claw, Sales, Auftraege und die Firmendaten sind Attrappen, die jeden Aufruf mitschreiben; Heim-Marke ist
+    vibemind. Ohne `firma` hat jede der beiden Marken eigene Firmendaten."""
+    firma = firma if firma is not None else Quelle(dict(FIRMA))
     holen = holen if holen is not None else holen_beide()
     speicher = SpeicherImGedaechtnis()
     wer = zutritt.wer_bauen(einlass_fuer(stufe, ORG, holen, ueber), ORG, SCHLUESSEL, KEY)
     pm, sales, att = PmAttrappe(antworten=pm_antworten()), sales_attrappe(), _Auftraege()
-    app = app_bauen(speicher, wer, AU, uhr=lambda: T, quellen=quellen_attrappen(pm, sales), auftraege=att, heim=ORG)
-    return SimpleNamespace(s=speicher, holen=holen, app=app, pm=pm, sales=sales, att=att)
+    app = app_bauen(speicher, wer, AU, uhr=lambda: T, quellen=quellen_attrappen(pm, sales), auftraege=att, heim=ORG,
+                    firmendaten=firma)
+    return SimpleNamespace(s=speicher, holen=holen, app=app, pm=pm, sales=sales, att=att, firma=firma)
 
 
 def client(w: SimpleNamespace, wert: str, kopf: str | None = None) -> TestClient:
@@ -477,6 +485,89 @@ def test_quellen_ohne_heim_marke_lassen_sich_nicht_bauen():
         with pytest.raises(ValueError, match="heim"):
             app_bauen(SpeicherImGedaechtnis(), wer, AU, **angaben)          # type: ignore[arg-type]
     assert app_bauen(SpeicherImGedaechtnis(), wer, AU) is not None          # ohne Quellen braucht es keine
+
+
+# --- Der Aussteller kommt von der Marke der Anfrage ------------------------------------------------
+
+def _teile(au: Aussteller) -> list[str]:
+    """Woran man einen Aussteller auf dem Blatt erkennt: jede Zeile jedes Feldes, das er hat. Den Ort aus `AU`
+    traegt auch der Kunde aus `einrichten`; er zaehlt darum nicht."""
+    return [zeile for feld in (au.name, au.anschrift, au.mail, au.hinweis) for zeile in feld.splitlines()
+            if zeile and zeile != "00000 Beispielstadt"]
+
+
+def _zeigt_nur(text: str, au: Aussteller) -> None:
+    assert all(teil in text for teil in _teile(au))
+    for anderer in (*FIRMA.values(), AU):
+        if anderer != au:
+            assert not any(teil in text for teil in _teile(anderer))
+
+
+def test_jede_marke_druckt_ihre_firmendaten():
+    w = welt()
+    for org in (ORG, MARKE):
+        ids, c = einrichten(w.s, org), als(w, org)
+        entwurf = c.get(f"/v1/angebote/{ids['entwurf']}/druck")
+        assert entwurf.status_code == 200 and "Angebot (Entwurf)" in entwurf.text
+        _zeigt_nur(entwurf.text, FIRMA[org])
+        g = c.post(f"/v1/angebote/{ids['entwurf']}/senden", json={"version": 1, "kunde_version": 1})
+        assert (g.status_code, g.json()["nummer"]) == (200, "AN-2026-0004")
+        assert w.s.angebot(org, ids["entwurf"]).aussteller == FIRMA[org]
+        gesendet = c.get(f"/v1/angebote/{ids['entwurf']}/druck")
+        assert gesendet.status_code == 200 and "AN-2026-0004" in gesendet.text
+        _zeigt_nur(gesendet.text, FIRMA[org])
+    assert w.firma.rufe == [(ORG, MITGLIED)] * 2 + [(MARKE, MITGLIED)] * 2      # je Entwurf und Senden einmal
+
+
+def test_marke_ohne_firmendaten():
+    """Ohne Firmendaten hat eine andere Marke keinen Aussteller: 409 mit dem Satz, auch in der Druckansicht, und
+    nie der eingestellte. Der Entwurf bleibt, eine Nummer ist nicht verbraucht."""
+    w = welt(firma=Quelle({ORG: FIRMA[ORG]}))
+    ids, c, satz = einrichten(w.s, MARKE), als(w, MARKE), str(AusstellerFehlt())
+    vorher = stand(w.s)
+    r = c.post(f"/v1/angebote/{ids['entwurf']}/senden", json={"version": 1, "kunde_version": 1})
+    assert (r.status_code, r.json()) == (409, {"fehler": satz})
+    d = c.get(f"/v1/angebote/{ids['entwurf']}/druck")
+    assert (d.status_code, d.headers["content-type"]) == (409, "text/html; charset=utf-8")
+    assert d.headers["content-security-policy"] == CSP_DRUCK and d.headers["cache-control"] == "no-store"
+    assert satz in d.text
+    for text in (r.text, d.text):
+        assert not any(teil in text for au in (AU, FIRMA[ORG]) for teil in _teile(au))
+    assert stand(w.s) == vorher
+    # Mit Firmendaten geht dasselbe Senden durch, mit der naechsten Nummer.
+    w.firma.antwort = dict(FIRMA)
+    g = c.post(f"/v1/angebote/{ids['entwurf']}/senden", json={"version": 1, "kunde_version": 1})
+    assert (g.status_code, g.json()["nummer"]) == (200, "AN-2026-0004")
+
+
+def test_heim_marke_ohne_firmendaten_nimmt_die_einstellung():
+    w = welt(firma=Quelle(None))
+    ids, c = einrichten(w.s, ORG), als(w, ORG)
+    _zeigt_nur(c.get(f"/v1/angebote/{ids['entwurf']}/druck").text, AU)
+    assert c.post(f"/v1/angebote/{ids['entwurf']}/senden", json={"version": 1, "kunde_version": 1}).status_code == 200
+    assert w.s.angebot(ORG, ids["entwurf"]).aussteller == AU
+
+
+def test_eigener_schluessel_nimmt_die_einstellung_und_fragt_nicht():
+    w = welt()
+    ids, c = einrichten(w.s, ORG), client(w, SCHLUESSEL)
+    _zeigt_nur(c.get(f"/v1/angebote/{ids['entwurf']}/druck").text, AU)
+    assert c.post(f"/v1/angebote/{ids['entwurf']}/senden", json={"version": 1, "kunde_version": 1}).status_code == 200
+    assert w.s.angebot(ORG, ids["entwurf"]).aussteller == AU and w.firma.rufe == []
+
+
+@pytest.mark.parametrize("org", [ORG, MARKE])
+def test_stoerung_der_firmendaten_ist_nie_die_einstellung(org):
+    w = welt(firma=Quelle(AusstellerNichtDa()))
+    ids, c, satz = einrichten(w.s, org), als(w, org), str(AusstellerNichtDa())
+    vorher = stand(w.s)
+    r = c.post(f"/v1/angebote/{ids['entwurf']}/senden", json={"version": 1, "kunde_version": 1})
+    assert (r.status_code, r.json()) == (503, {"fehler": satz})
+    d = c.get(f"/v1/angebote/{ids['entwurf']}/druck")
+    assert (d.status_code, d.headers["content-type"]) == (503, "text/html; charset=utf-8")
+    assert d.headers["content-security-policy"] == CSP_DRUCK and satz in d.text
+    assert not any(teil in r.text + d.text for teil in _teile(AU))
+    assert stand(w.s) == vorher
 
 
 # --- Kein Zwischenspeicher ueber Marken hinweg ----------------------------------------------------

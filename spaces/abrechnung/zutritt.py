@@ -23,6 +23,10 @@ Sales ruft die Abrechnung mit einem eigenen Programm-Schluessel. Ist `sales_kenn
 `Angemeldet(org, Urheber("Sales", "agent", "key:<kennung>"), sales=True)`. `dienst.pruefen` sperrt
 Sales auf allen anderen Wegen und Seiten; die Art `agent` ist nur die sichere Vorgabe, falls ein
 Fehler diese Sperre umgeht. Ein Mitglied (`member:`) und der eigene Schluessel sind nie Sales.
+
+`Angemeldet.anmeldung` ist der Wert der Anfrage, damit der Dienst mit ihm die Firmendaten der Organisation lesen
+kann (aussteller.py). Sie steht nur bei einem Mitglied oder Schluessel, den die Auskunft eingelassen hat, nie beim
+eigenen Schluessel und nie bei Sales.
 """
 from __future__ import annotations
 
@@ -65,8 +69,8 @@ def _urheber(organisation: str, subjekt: str) -> Urheber | None:
 
 
 def _angemeldet(entscheidung: Entscheidung, eigener: bool, organisation: str,
-                sales_subjekt: str | None) -> Angemeldet:
-    """`organisation` ist die Organisation der Anfrage, nicht die eingestellte."""
+                sales_subjekt: str | None, wert: str | None) -> Angemeldet:
+    """`organisation` ist die Organisation der Anfrage, nicht die eingestellte; `wert` ihr Bearer-Wert."""
     if not entscheidung.durch:
         raise Abgelehnt(entscheidung.status)
     if eigener and entscheidung.ueber == "alt":
@@ -77,7 +81,7 @@ def _angemeldet(entscheidung: Entscheidung, eigener: bool, organisation: str,
         if urheber is not None:
             if sales_subjekt is not None and subjekt == sales_subjekt:
                 return Angemeldet(organisation, Urheber(SALES_NAME, "agent", subjekt), sales=True)
-            return Angemeldet(organisation, urheber)
+            return Angemeldet(organisation, urheber, anmeldung=wert)
     _log.warning("Zutritt: Die Auskunft passt zu keinem Urheber; abgelehnt mit 503.")
     raise Abgelehnt(503)
 
@@ -107,6 +111,6 @@ def wer_bauen(einlass: Einlass, organisation: str, schluessel: str | None,
         org = organisation_der_anfrage(entscheidung, kopf, organisation)
         if org is None:
             raise Abgelehnt(403)
-        return _angemeldet(entscheidung, eigener, org, sales_subjekt)
+        return _angemeldet(entscheidung, eigener, org, sales_subjekt, wert)
 
     return wer

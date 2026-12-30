@@ -157,13 +157,23 @@ Compose hängt drei Dateien in den Container: `laufzeit/dsn` (Stufe 2), `laufzei
 `laufzeit/schluessel`. Alle drei liegen bereit, bevor in dieser Stufe ein Container startet; fehlt eine, bricht der
 Dienst den Start ab und nennt den Namen der Einstellung.
 
+Wer auf einem Angebot als Aussteller steht: Druckt oder sendet jemand mit Anmeldung einen Entwurf, liest der Dienst
+die Firmendaten der Organisation beim Zugangsdienst (`GET /v1/firmendaten`). Hat `<kurzname>` dort keine, gilt
+`laufzeit/aussteller.json`; für den Dienst-Schlüssel gilt sie immer. Jede andere Marke braucht eigene Firmendaten,
+bevor sie druckt oder sendet: Ein Admin trägt sie auf der Verwaltungsseite des Zugangsdienstes ein, sonst antwortet
+der Dienst mit 409 und einem Satz dazu. Darum zuerst den Zugangsdienst auf den Stand mit Firmendaten bringen
+(`spaces/zugang/deploy/ausrollen.md`, „Ergänzung 004: Firmendaten“), dann die Firmendaten der anderen Marken
+eintragen lassen, dann diesen Stand der Abrechnung starten. Sind die Firmendaten nicht lesbar, antwortet er auf
+Drucken und Senden eines Entwurfs mit 503. Ein gesendetes Angebot behält den Aussteller, mit dem es gesendet wurde;
+eines ohne festgehaltenen Aussteller druckt `laufzeit/aussteller.json`.
+
 1. **Diesen Schritt führt der Betreiber selbst aus:** die Angaben des Ausstellers ablegen, auf dem Mini-PC:
    `( umask 077; cp -n deploy/aussteller.beispiel.json laufzeit/aussteller.json )`, dann in
    `laufzeit/aussteller.json` die vier Felder mit den echten Angaben füllen: `name` (nicht leer), `anschrift`
    (Zeilen mit `\n` getrennt), `mail` (darf leer sein) und `hinweis` (der Satz zur Umsatzsteuer). Die Datei
-   `laufzeit/aussteller.json` kommt vom Betreiber und gehört nie ins Repo; sie steht auf jedem Angebot. Zum Senden
-   gelten Grenzen: `name` höchstens 300 Zeichen, `anschrift` 1000, `mail` 300 und `hinweis` 2000, dazu keine
-   Tabulatoren und keine anderen Steuerzeichen; Zeilenumbrüche sind in Ordnung. Was darüber liegt, druckt der Dienst
+   `laufzeit/aussteller.json` kommt vom Betreiber und gehört nie ins Repo; wann sie auf einem Angebot steht,
+   sagt der Absatz oben. Zum Senden gelten Grenzen: `name` höchstens 300 Zeichen, `anschrift` 1000, `mail` 300 und
+   `hinweis` 2000, dazu keine Tabulatoren und keine anderen Steuerzeichen; Zeilenumbrüche sind in Ordnung. Was darüber liegt, druckt der Dienst
    im Entwurf, das Senden lehnt er mit einer Meldung ab. Liegt die Datei schon, prüft der Betreiber sie daran, bevor
    der neue Stand startet. Dieser Befehl nennt je Feld nur `ok` oder `passt nicht`, nie den Inhalt:
    `python3 -c "import json, re; d = json.load(open('laufzeit/aussteller.json', encoding='utf-8')); [print(f, 'ok' if len(d[f].strip()) <= n and not re.search(r'[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]', d[f].strip()) else 'passt nicht') for f, n in (('name', 300), ('anschrift', 1000), ('mail', 300), ('hinweis', 2000))]"`.
@@ -370,7 +380,8 @@ Projekt, mit je einem Telegram aus pm-claw. Sales kommt erst mit „Migration 00
    anhalten und klären. Dieser Schritt liest nur und ändert nichts.
 6. **Eigenes Ja des Betreibers:** Abbild mit dem neuen Stand bauen, auf dem Mini-PC, während dort nichts anderes baut:
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`. Das legt nur das Abbild
-   `abrechnung/dienst:<Git-Kurz-SHA>` an; das Abbild mit `<voriger-Tag>` bleibt für den Rückweg.
+   `abrechnung/dienst:<Git-Kurz-SHA>` an; das Abbild mit `<voriger-Tag>` bleibt für den Rückweg. Bevor Schritt 7 es
+   startet, muss gelten, was Stufe 3 oben zum Aussteller sagt.
 7. **Eigenes Ja des Betreibers:** Container mit dem neuen Abbild neu erzeugen:
    `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Stufe und Einstellungen in
    `laufzeit/werte.env` bleiben, wie sie sind.
@@ -588,7 +599,8 @@ Platzhalter dieses Abschnitts:
 6. **Eigenes Ja des Betreibers:** Abbild mit dem neuen Stand bauen und den Container damit neu erzeugen, auf dem
    Mini-PC, während dort nichts anderes baut: `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose build abrechnung`,
    danach `ABRECHNUNG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps abrechnung`. Das Abbild mit `<voriger-Tag>`
-   bleibt für den Rückweg. Ohne 003 liefe das neue Abbild nicht: Verträge lesen und schreiben scheiterte dann mit
+   bleibt für den Rückweg. Bevor es startet, muss gelten, was Stufe 3 oben zum Aussteller sagt. Ohne 003 liefe das
+   neue Abbild nicht: Verträge lesen und schreiben scheiterte dann mit
    „gestört“. Weil `ABRECHNUNG_PM_URL` gesetzt ist, startet jetzt auch der Nachholer: Er gibt alle fünf Minuten
    jeden noch offenen Vertrag zu einem Angebot an ein Projekt an Aufträge weiter, das erste Mal eine Minute nach dem
    Start. Verträge, die vor 003 entstanden sind, meldet er dabei alle, mit je einem Telegram aus pm-claw.
@@ -693,7 +705,8 @@ vorhandenes Angebot ändert sich, und nachtragen lässt sich dort nichts. Neue R
 oben gilt auch hier. Von Schritt 2 bis Schritt 7 ist die Abrechnung nicht erreichbar. Der vorige Stand des Dienstes
 läuft mit 004 weiter, auch das Senden: Schritt 7 startet ihn wieder. Den neuen Stand bringen danach Bauen und Starten
 wie in Migration 002, Schritt 6 und 7, jeder Schritt mit eigenem Ja; er braucht 004. Vorher prüft der Betreiber die
-vorhandene `laufzeit/aussteller.json` an den Grenzen aus Stufe 3, Schritt 1. Wer 004 schon mit Stufe 2,
+vorhandene `laufzeit/aussteller.json` an den Grenzen aus Stufe 3, Schritt 1, und es muss gelten, was Stufe 3 oben zum
+Aussteller sagt (zuerst der Zugangsdienst, dann die Firmendaten der anderen Marken). Wer 004 schon mit Stufe 2,
 Migration 002 oder Migration 003 eingespielt hat, lässt diesen Abschnitt aus. Der Weg zurück steht am Ende dieses
 Abschnitts.
 
