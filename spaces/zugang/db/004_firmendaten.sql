@@ -15,11 +15,15 @@
 -- an die Rolle des Dienstes und ohne DELETE: Eine Zeile faellt nur mit ihrer
 -- Organisation weg.
 --
+-- Der Fremdschluessel sperrt kurz `zugang.organisation`. Kommt die Sperre nicht
+-- binnen fuenf Sekunden, bricht die Datei ab und laesst sich erneut einspielen.
+--
 -- Reihenfolge: erst 004 einspielen, dann den neuen Stand des Dienstes starten.
 -- Pruefung: verify_004.sql. Rueckweg-Datei: rueckweg/004_firmendaten_zurueck.sql
 -- ============================================================================
 
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE zugang.firmendaten (
     org_id uuid PRIMARY KEY REFERENCES zugang.organisation (id) ON DELETE CASCADE,

@@ -26,6 +26,17 @@ ROLLEN = ("zugang_dienst", *pg.SUPABASE_ROLLEN)
 KONTO = "11111111-1111-4111-8111-111111111111"
 
 
+def reste_entfernen(verwalter: str) -> None:
+    """Reste eines abgebrochenen Laufs: erst seine Test-Datenbank, sonst haengen die Rollen noch an ihr, dann die
+    Rollen mit Vermerk. Eine Vorlage der Abrechnung bleibt, sie kann im selben Lauf noch gebraucht werden."""
+    with pg.verbinden(verwalter) as c:
+        namen = [str(z[0]) for z in c.execute("SELECT datname FROM pg_database").fetchall()]
+    for name in namen:
+        if pg.eigener_name(name) and name.startswith("abrechnung_test_"):
+            pg.loeschen(verwalter, name)
+    pg.rollen_entfernen(verwalter, ROLLEN)
+
+
 @pytest.fixture()
 def dsn() -> Iterator[pg.Dsn]:
     """Eine frische Datenbank mit 001 bis 004."""
@@ -35,6 +46,7 @@ def dsn() -> Iterator[pg.Dsn]:
         pytest.exit(str(fehler), returncode=2)
     if verwalter is None:
         pytest.skip(f"{pg.TEST_DSN_NAME} ist nicht gesetzt: die Tests gegen Postgres laufen nicht.")
+    reste_entfernen(verwalter)
     name = pg.neuer_name("test")
     # Erst die Datenbank weg, dann die Rollen: Solange es ihre Rechte gibt, lassen sie sich nicht entfernen.
     with pg.rollen_auf_zeit(verwalter, ROLLEN):

@@ -13,6 +13,7 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 from collections import OrderedDict, deque
 from pathlib import Path
 from typing import Callable, ClassVar
@@ -56,6 +57,8 @@ _KURZNAME = re.compile(r"[a-z][a-z0-9-]{1,62}")
 _KENNUNG = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _MAIL = re.compile(r"[^\s@\x00-\x1f\x7f]{1,64}@[^\s@\x00-\x1f\x7f]{1,255}")
 _STEUERZEICHEN = re.compile(r"[\x00-\x1f\x7f]")
+# Fuer Firmendaten, die gedruckt werden: dazu die Steuerzeichen \x80 bis \x9f und die Zeilentrenner von Unicode.
+_STEUERZEICHEN_DRUCK = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _BEARER = re.compile(r"[\x21-\x7e]+")
 # Kennung eines Custom Space (Coding-Dienst: custom_ablage.APP_ID, etwas strenger, und APP_ID_MAX). Eigene
 # Kopie, denn der Zugangsdienst wird ohne den Coding-Dienst gebaut. Eingebaute Bereiche passen nie darauf.
@@ -74,10 +77,11 @@ class _Streng(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # Felder, in denen ein Zeilenumbruch (nur \n) erlaubt ist.
     _MIT_ZEILEN: ClassVar[frozenset[str]] = frozenset()
+    _VERBOTEN: ClassVar[re.Pattern[str]] = _STEUERZEICHEN
 
     @classmethod
     def _hat_steuerzeichen(cls, feld: str, text: str) -> bool:
-        return _STEUERZEICHEN.search(text.replace("\n", "") if feld in cls._MIT_ZEILEN else text) is not None
+        return cls._VERBOTEN.search(text.replace("\n", "") if feld in cls._MIT_ZEILEN else text) is not None
 
     @model_validator(mode="after")
     def _ohne_steuerzeichen(self):
@@ -180,6 +184,7 @@ class FirmendatenEin(_Streng):
     """Alle fuenf Felder, denn das Speichern ersetzt die ganze Zeile. Grenzen wie in db/004_firmendaten.sql."""
 
     _MIT_ZEILEN: ClassVar[frozenset[str]] = frozenset({"anschrift", "hinweis"})
+    _VERBOTEN: ClassVar[re.Pattern[str]] = _STEUERZEICHEN_DRUCK
 
     firma: str = Field(min_length=1, max_length=200, repr=False)
     anschrift: str = Field(min_length=1, max_length=500, repr=False)
@@ -199,6 +204,14 @@ class FirmendatenEin(_Streng):
             return wert
         text = wert.replace("\r\n", "\n") if info.field_name in cls._MIT_ZEILEN else wert
         return wert if cls._hat_steuerzeichen(info.field_name, text) else text.strip()
+
+    @field_validator("firma", "anschrift")
+    @classmethod
+    def _sichtbar(cls, wert: str) -> str:
+        """Mindestens ein sichtbares Zeichen: weder Zwischenraum (Z), Steuer- oder Formatzeichen (C) noch Akzent (M)."""
+        if all(unicodedata.category(zeichen)[0] in "ZCM" for zeichen in wert):
+            raise ValueError("Der Text ist leer")
+        return wert
 
 
 class Bremse:

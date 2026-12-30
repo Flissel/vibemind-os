@@ -223,8 +223,8 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
 - **Eigenes Ja des Betreibers:** der Rolle die Anmeldung wieder nehmen:
   `printf '%s\n' 'ALTER ROLE zugang_dienst WITH NOLOGIN PASSWORD NULL;' | <psql>`, danach `rm laufzeit/dsn`.
 - **Eigenes Ja des Betreibers:** Schema und Rolle entfernen: `<psql> < db/rueckweg/001_zugang_zurueck.sql`. Das
-  löscht **alle** Organisationen, Mitglieder, Schlüssel, Regeln, Einladungen und Firmendaten. Ist schon jemand eingeladen oder
-  hängt eine App an der Auskunft, vorher klären.
+  löscht **alle** Organisationen, Mitglieder, Schlüssel, Regeln, Einladungen und Firmendaten. Ist schon jemand
+  eingeladen oder hängt eine App an der Auskunft, vorher klären.
 - **Eigenes Ja des Betreibers:** Konten entfernen, die über diesen Dienst in der Anmeldung der Supabase entstanden
   sind (in ihrer Verwaltung, einzeln). Konten, die es vorher gab, bleiben.
 - **Eigenes Ja des Betreibers:** `rm laufzeit/supabase-schluessel`, danach den Ordner `~/zugang-build` und das Abbild

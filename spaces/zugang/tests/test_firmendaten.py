@@ -181,6 +181,34 @@ def test_sperre_wirkt_sofort(w, ebene):
     assert antwort.status_code == 403 and antwort.json() == {"detail": "Kein Zugang zu dieser Organisation"}
 
 
+@pytest.mark.parametrize("stelle", ["marke", "ueber", "admin", "schluessel"])
+def test_sperre_auf_dem_weg_der_uebergeordneten(ueber, stelle):
+    """Jede Sperre auf dem Weg ueber die Mitarbeit schliesst beide Lesewege, auch fuer den Schluessel des Admins."""
+    w = ueber
+    hinterlegen(w, w.markeb, VOLL_B)
+    klartext, sid = schluessel_fuer(w, w.plattform, w.ben)
+
+    def staende() -> dict[str, int]:
+        return {"mensch": lesen(w, w.als(w.ben), "markeb").status_code,
+                "verwaltung": w.client.get(VB, headers=w.als(w.ben)).status_code,
+                "schluessel": lesen(w, w.mit(klartext), "markeb").status_code,
+                "schluessel verwaltung": w.client.get(VB, headers=w.mit(klartext)).status_code,
+                "direkter admin": lesen(w, w.als(w.dee), "markeb").status_code}
+
+    offen = {"mensch": 200, "verwaltung": 200, "schluessel": 200, "schluessel verwaltung": 401, "direkter admin": 200}
+    assert staende() == offen
+    org, ebene, betrifft = {"marke": (w.markeb, "organization", w.markeb.id),
+                            "ueber": (w.plattform, "organization", w.plattform.id),
+                            "admin": (w.plattform, "member", w.ben), "schluessel": (w.plattform, "key", sid)}[stelle]
+    w.speicher.regel_setzen(org.id, ebene, betrifft, True, ["abrechnung", "ideas"], "")
+    zu = {"schluessel": 403}
+    if stelle != "schluessel":          # die Sperre des Schluessels trifft den Menschen nicht
+        zu |= {"mensch": 403, "verwaltung": 403}
+    if stelle == "marke":               # was oben gesperrt ist, trifft den Admin der Marke selbst nicht
+        zu |= {"direkter admin": 403}
+    assert staende() == {**offen, **zu}
+
+
 # --- Eingaben ------------------------------------------------------------------------------------
 
 def test_zeilen_und_steuerzeichen(w):
@@ -193,23 +221,26 @@ def test_zeilen_und_steuerzeichen(w):
     assert gespeichert.anschrift == "Am Hof 2\n00000 Ort"
     assert gespeichert.hinweis == "Satz 1\n\nSatz 2" and gespeichert.firma == "Beispiel GmbH"
     for feld in VOLL:
-        for zeichen in ("\x00", "\t", "\r", "\x7f"):
+        for zeichen in ("\x00", "\t", "\r", "\x7f", "\x80", "\x85", "\x9f", "\u2028", "\u2029"):
             for wert in (f"Am{zeichen}Hof", f"Am Hof{zeichen}", f"{zeichen}Am Hof"):
                 assert senden(**{feld: wert}).status_code == 422, (feld, wert)
     for feld in ("firma", "mail", "steuernummer"):
         for wert in ("Am\nHof", "Am Hof\n", "Am\r\nHof"):
             assert senden(**{feld: wert}).status_code == 422, (feld, wert)
     assert w.speicher.firmendaten(w.acme.id) == gespeichert
-    # Andere Modelle nehmen weiter keine Zeilen.
-    assert w.client.post("/v1/verwaltung/acme/teams", json={"kurzname": "laden1", "name": "Laden\n1"},
-                         headers=w.als(w.ada)).status_code == 422
+    # Andere Modelle nehmen weiter keine Zeilen; die strengere Liste gilt nur fuer die Firmendaten.
+    for name, status in (("Laden\n1", 422), ("Laden\u20281", 201)):
+        assert w.client.post("/v1/verwaltung/acme/teams", json={"kurzname": "laden1", "name": name},
+                             headers=w.als(w.ada)).status_code == status
 
 
 @pytest.mark.parametrize("feld", ["firma", "anschrift"])
-@pytest.mark.parametrize("leer", ["", "   ", " \u00a0 "])
+@pytest.mark.parametrize("leer", ["", "   ", " \u00a0 ", "\u200b", " \u200b \ufeff\u200d"])
 def test_leere_pflichtfelder(w, feld, leer):
     assert w.client.put(V, json={**VOLL, feld: leer}, headers=w.als(w.ada)).status_code == 422
     assert w.speicher.firmendaten(w.acme.id) is None
+    # Ein sichtbares Zeichen genuegt.
+    assert w.client.put(V, json={**VOLL, feld: leer + "7"}, headers=w.als(w.ada)).status_code == 200
 
 
 @pytest.mark.parametrize("feld, grenze", [("firma", 200), ("anschrift", 500), ("mail", 200), ("hinweis", 1000),
@@ -241,13 +272,19 @@ def test_log_ohne_inhalt(w, caplog):
     assert w.client.put(V, json=VOLL, headers=w.als(w.ada)).status_code == 200
     assert w.client.get(V, headers=w.als(w.ada)).status_code == 200
     assert lesen(w, w.als(w.ada)).status_code == 200
-    abgelehnt = w.client.put(V, json={**VOLL, "firma": VOLL["firma"] + "\t"}, headers=w.als(w.ada))
-    assert abgelehnt.status_code == 422
+    abgelehnt = [w.client.put(V, json={**VOLL, **anders}, headers=w.als(w.ada)) for anders in (
+        {"firma": VOLL["firma"] + "\t"},                      # Steuerzeichen
+        {"firma": VOLL["firma"] * 50},                        # zu lang
+        {"firma": [VOLL["firma"]]}, {"mail": {"x": VOLL["mail"]}},      # falscher Typ
+        {"mehr": VOLL["firma"]},                              # unbekanntes Feld
+        {"firma": "\u200b"})]                                 # nichts Sichtbares
+    assert [a.status_code for a in abgelehnt] == [422] * 6
     eigene = [e.getMessage() for e in caplog.records if e.name == "zugang"]
     assert len(eigene) == 1 and "acme" in eigene[0] and w.ada in eigene[0]
     for wert in VOLL.values():
         for stueck in wert.split("\n"):
-            assert stueck not in caplog.text and stueck not in abgelehnt.text
+            assert stueck not in caplog.text
+            assert not [a.text for a in abgelehnt if stueck in a.text]
 
 
 def test_repr_ohne_inhalt():

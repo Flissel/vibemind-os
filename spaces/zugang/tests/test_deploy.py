@@ -267,8 +267,8 @@ def test_runbook_reihenfolge_der_gefaehrlichen_schritte() -> None:
 def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     punkte = _schritte(_abschnitte()["Rückweg"], r"- ")
     assert len(punkte) == 8 and all(p.startswith("- " + JA) for p in punkte)
-    folge = ["db/rueckweg/004_firmendaten_zurueck.sql", "db/rueckweg/003_teams_zurueck.sql", "tailscale serve --https=8173 off", "docker compose down",
-             "NOLOGIN PASSWORD NULL", "db/rueckweg/001_zugang_zurueck.sql", "Konten entfernen", "~/zugang-build"]
+    folge = ["db/rueckweg/004_firmendaten_zurueck.sql", "db/rueckweg/003_teams_zurueck.sql",
+             "tailscale serve --https=8173 off", "docker compose down", "NOLOGIN PASSWORD NULL", "db/rueckweg/001_zugang_zurueck.sql", "Konten entfernen", "~/zugang-build"]
     for punkt, stelle in zip(punkte, folge):
         assert stelle in punkt, stelle
     assert "**alle**" in punkte[5]

@@ -199,6 +199,13 @@ def test_004_legt_nur_an():
     assert re.findall(r"CREATE TABLE zugang\.(\w+)", rein) == ["firmendaten"]
 
 
+def test_004_und_rueckweg_warten_nicht_lange_auf_sperren():
+    # Der Fremdschluessel und das DROP sperren auch zugang.organisation: lieber abbrechen als den Dienst aufhalten.
+    for text in (SQL_004, ZURUECK_004):
+        zeilen = [z for z in _ohne_kommentar(text).splitlines() if z.strip()]
+        assert zeilen[:2] == ["BEGIN;", "SET LOCAL lock_timeout = '5s';"]
+
+
 def test_rueckweg_004_verweigert_mit_daten():
     rein = _ohne_kommentar(ZURUECK_004)
     block = re.search(r"DO \$\$.*?\n\$\$;", rein, flags=re.S)
