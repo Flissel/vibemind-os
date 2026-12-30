@@ -1,0 +1,122 @@
+"""db/004_firmendaten.sql gegen ein echtes Postgres: einspielen, pruefen, zurueck.
+
+Laeuft nur mit der DSN eines Test-Postgres am eigenen Rechner; Wache und Helfer stehen in
+spaces/abrechnung/tests/pg.py. Jeder Test bekommt eine eigene Datenbank und raeumt sie wieder ab,
+danach auch die Rollen, die er angelegt hat.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+import psycopg
+import pytest
+
+from spaces.abrechnung.tests import pg
+from spaces.zugang.speicher import Firmendaten, PgSpeicher
+from spaces.zugang.tests.test_firmendaten import VOLL, VOLL_B
+
+DB = Path(__file__).resolve().parents[1] / "db"
+BIS_003 = (DB / "001_zugang.sql", DB / "002_ueber_marke.sql", DB / "003_teams.sql")
+SQL_004 = DB / "004_firmendaten.sql"
+VERIFY_004 = DB / "verify_004.sql"
+ZURUECK_004 = DB / "rueckweg" / "004_firmendaten_zurueck.sql"
+ROLLEN = ("zugang_dienst", *pg.SUPABASE_ROLLEN)
+KONTO = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.fixture()
+def dsn() -> Iterator[pg.Dsn]:
+    """Eine frische Datenbank mit 001 bis 004."""
+    try:
+        verwalter = pg.verwalter_dsn()
+    except pg.NichtLokal as fehler:
+        pytest.exit(str(fehler), returncode=2)
+    if verwalter is None:
+        pytest.skip(f"{pg.TEST_DSN_NAME} ist nicht gesetzt: die Tests gegen Postgres laufen nicht.")
+    name = pg.neuer_name("test")
+    # Erst die Datenbank weg, dann die Rollen: Solange es ihre Rechte gibt, lassen sie sich nicht entfernen.
+    with pg.rollen_auf_zeit(verwalter, ROLLEN):
+        pg.anlegen(verwalter, name)
+        try:
+            ziel = pg.dsn_fuer(verwalter, dbname=name)
+            pg.einspielen(ziel, *BIS_003, SQL_004)
+            yield ziel
+        finally:
+            pg.loeschen(verwalter, name)
+
+
+def wert(dsn: str, satz: str):
+    with pg.verbinden(dsn) as c:
+        return c.execute(satz).fetchone()[0]
+
+
+def tun(dsn: str, *saetze: str) -> None:
+    with pg.verbinden(dsn) as c:
+        for satz in saetze:
+            c.execute(satz)
+
+
+class DienstPool:
+    """Wie der Pool des Dienstes: jede Verbindung eine Transaktion, als Rolle `zugang_dienst`."""
+
+    def __init__(self, dsn: str) -> None:
+        self._dsn = dsn
+
+    @contextmanager
+    def connection(self) -> Iterator[psycopg.Connection]:
+        with pg.verbinden(self._dsn) as c:
+            c.execute("SET ROLE zugang_dienst")
+            with c.transaction():
+                yield c
+
+
+def test_004_hin_pruefen_zurueck(dsn):
+    pg.einspielen(dsn, VERIFY_004)
+    assert wert(dsn, "SELECT count(*) FROM zugang.organisation") == 0
+    assert wert(dsn, "SELECT count(*) FROM zugang.firmendaten") == 0
+    pg.einspielen(dsn, ZURUECK_004)
+    assert wert(dsn, "SELECT to_regclass('zugang.firmendaten')") is None
+    assert wert(dsn, "SELECT to_regclass('zugang.organisation')") is not None
+    pg.einspielen(dsn, SQL_004, VERIFY_004)
+    assert wert(dsn, "SELECT to_regclass('zugang.firmendaten')") is not None
+
+
+def test_rueckweg_mit_daten_verweigert(dsn):
+    tun(dsn, "INSERT INTO zugang.organisation (kurzname, name) VALUES ('probe004', 'Probe')",
+        "INSERT INTO zugang.firmendaten (org_id, firma, anschrift, geaendert_am, geaendert_von)"
+        " SELECT id, 'Probe', 'Probe', now(), id FROM zugang.organisation")
+    with pytest.raises(psycopg.errors.RaiseException,
+                       match="zugang 004 zurueck: verweigert, es gibt Firmendaten."):
+        pg.einspielen(dsn, ZURUECK_004)
+    assert wert(dsn, "SELECT count(*) FROM zugang.firmendaten") == 1
+
+
+@pytest.mark.parametrize("zu_viel", ["GRANT DELETE ON zugang.firmendaten TO zugang_dienst",
+                                     "GRANT SELECT ON zugang.firmendaten TO anon",
+                                     "GRANT SELECT (firma) ON zugang.firmendaten TO authenticated",
+                                     "GRANT SELECT ON zugang.firmendaten TO PUBLIC",
+                                     "ALTER TABLE zugang.firmendaten ADD COLUMN mehr text"])
+def test_verify_004_bemerkt_eine_abweichung(dsn, zu_viel):
+    tun(dsn, zu_viel)
+    with pytest.raises(psycopg.errors.RaiseException, match="PROBE: "):
+        pg.einspielen(dsn, VERIFY_004)
+
+
+def test_speicher_schreibt_und_liest_als_dienst(dsn):
+    speicher = PgSpeicher(DienstPool(dsn))
+    org = speicher.organisation_anlegen("probe004", "Probe")
+    andere = speicher.organisation_anlegen("markeb", "Marke B")
+    assert speicher.firmendaten(org.id) is None
+    speicher.firmendaten_setzen(org.id, **VOLL, konto_kennung=KONTO, jetzt=1000.0)
+    speicher.firmendaten_setzen(andere.id, **VOLL_B, konto_kennung=KONTO, jetzt=1000.0)
+    assert speicher.firmendaten(org.id) == Firmendaten(org.id, **VOLL, geaendert_am=1000.0)
+    neu = {**VOLL, "firma": "Neu GmbH", "hinweis": ""}
+    speicher.firmendaten_setzen(org.id, **neu, konto_kennung=KONTO, jetzt=2000.0)
+    assert speicher.firmendaten(org.id) == Firmendaten(org.id, **neu, geaendert_am=2000.0)
+    assert speicher.firmendaten(andere.id) == Firmendaten(andere.id, **VOLL_B, geaendert_am=1000.0)
+    assert str(wert(dsn, "SELECT DISTINCT geaendert_von FROM zugang.firmendaten")) == KONTO
+    # Die Rolle des Dienstes darf die Zeile nicht loeschen; mit der Organisation faellt sie trotzdem.
+    speicher.organisation_loeschen(org.id)
+    assert speicher.firmendaten(org.id) is None and speicher.firmendaten(andere.id) is not None

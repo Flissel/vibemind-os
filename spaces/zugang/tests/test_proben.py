@@ -34,7 +34,7 @@ def test_speicher_probe_gruen_und_ohne_reste():
     assert speicher.organisationen() == [] and speicher._mitglieder == {} and speicher._regeln == {}
     assert speicher._schluessel == {} and speicher._einladungen == {}
     assert speicher._teams == {} and speicher._team_mitglieder == set()
-    assert speicher._kanaele == {} and speicher._kanal_codes == {}
+    assert speicher._kanaele == {} and speicher._kanal_codes == {} and speicher._firmendaten == {}
 
 
 def test_speicher_probe_ruft_jede_methode_des_speichers():

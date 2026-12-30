@@ -12,6 +12,8 @@ Teams, Kanaele und Codes (db/003): Nummer und Telegram-Kennung sind je Lauf fris
 +490000 und sechs Zufallsziffern, Telegram-Kennung 9 und fuenfzehn Zufallsziffern) und fallen mit der
 Probe-Organisation wieder weg.
 
+Firmendaten (db/004): Eine Zeile mit erfundenem Inhalt, nur an der Probe-Organisation; sie faellt mit ihr weg.
+
 Aufruf (im Abbild des Dienstes, liest ZUGANG_DSN_FILE; legt kurz Zeilen im Schema `zugang` an):
     python -m spaces.zugang.deploy.speicher_probe
 
@@ -28,7 +30,7 @@ from typing import Callable
 
 from spaces.zugang import schluessel as schluessel_form
 from spaces.zugang.regeln import Regel
-from spaces.zugang.speicher import GibtEsSchon, Kanal, KontoIstAdmin, Speicher
+from spaces.zugang.speicher import Firmendaten, GibtEsSchon, Kanal, KontoIstAdmin, Speicher
 
 
 def _doppelt(tun: Callable[[], object]) -> bool:
@@ -252,6 +254,14 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
                 and speicher.einladung_nach_hash(hashes[7]).verbraucht)  # type: ignore[union-attr]
         schritt("schon vorher admin: wieder freigeben", speicher.einladung_freigeben(e4.id, True))  # type: ignore[union-attr]
 
+        schritt("firmendaten lesen: ohne zeile nichts", speicher.firmendaten(org.id) is None)
+        speicher.firmendaten_setzen(org.id, "Probe", "Zeile 1\nZeile 2", "probe@example.invalid", "Probe", "0", k1, jetzt)
+        schritt("firmendaten setzen und lesen", speicher.firmendaten(org.id) == Firmendaten(
+            org.id, "Probe", "Zeile 1\nZeile 2", "probe@example.invalid", "Probe", "0", jetzt))
+        speicher.firmendaten_setzen(org.id, "Probe neu", "Zeile 1", "", "", "", k1, jetzt + 1)
+        schritt("firmendaten ersetzen", speicher.firmendaten(org.id)
+                == Firmendaten(org.id, "Probe neu", "Zeile 1", "", "", "", jetzt + 1))
+
         speicher.mitglied_loeschen(org.id, k1)
         schritt("mitglied loeschen nimmt alles mit", speicher.mitglied(org.id, k1) is None
                 and speicher.schluessel_liste(org.id) == []
@@ -267,7 +277,8 @@ def probe(speicher: Speicher, uhr: Callable[[], float] = time.time) -> list[tupl
         speicher.organisation_loeschen(org.id)
         org_id = None
         schritt("organisation loeschen nimmt alles mit", speicher.organisation(kurz) is None
-                and speicher.organisationen_von(k2) == [] and speicher.einladung_nach_hash(hashes[4]) is None)
+                and speicher.organisationen_von(k2) == [] and speicher.einladung_nach_hash(hashes[4]) is None
+                and speicher.firmendaten(org.id) is None)
     except AssertionError:
         pass
     except Exception as fehler:  # noqa: BLE001 - die Probe meldet nur die Art des Fehlers

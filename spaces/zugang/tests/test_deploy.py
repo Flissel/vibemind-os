@@ -195,7 +195,7 @@ def test_runbook_stufen_in_der_richtigen_reihenfolge() -> None:
     assert list(_abschnitte())[1:] == [
         "Stufe 1: Prüfen, Code übertragen, Probe gegen die Anmeldung", "Stufe 2: Datenbank",
         "Stufe 3: Dienst starten und erreichbar machen", "Stufe 4: Erste Organisation und Betreiber",
-        "Ergänzung 003: Teams und Kanäle", "Rückweg", "Nicht geprüft, offene Punkte"]
+        "Ergänzung 003: Teams und Kanäle", "Ergänzung 004: Firmendaten", "Rückweg", "Nicht geprüft, offene Punkte"]
     kopf = _abschnitte()[""]
     assert "002_Koordination_Live.md" in kopf and "WORKBOARD.md" in kopf and "öffentlich" in kopf
 
@@ -266,17 +266,22 @@ def test_runbook_reihenfolge_der_gefaehrlichen_schritte() -> None:
 
 def test_runbook_rueckweg_ist_eine_liste_mit_ja_an_jedem_punkt() -> None:
     punkte = _schritte(_abschnitte()["Rückweg"], r"- ")
-    assert len(punkte) == 7 and all(p.startswith("- " + JA) for p in punkte)
-    folge = ["db/rueckweg/003_teams_zurueck.sql", "tailscale serve --https=8173 off", "docker compose down",
+    assert len(punkte) == 8 and all(p.startswith("- " + JA) for p in punkte)
+    folge = ["db/rueckweg/004_firmendaten_zurueck.sql", "db/rueckweg/003_teams_zurueck.sql", "tailscale serve --https=8173 off", "docker compose down",
              "NOLOGIN PASSWORD NULL", "db/rueckweg/001_zugang_zurueck.sql", "Konten entfernen", "~/zugang-build"]
     for punkt, stelle in zip(punkte, folge):
         assert stelle in punkt, stelle
-    assert "**alle**" in punkte[4]
+    assert "**alle**" in punkte[5]
+    # 004: erst der Dienst auf den Stand davor, dann die Tabelle; mit Firmendaten verweigert das SQL.
+    neuester = re.sub(r"\s+", " ", punkte[0])
+    assert (neuester.index("docker compose up -d --no-deps zugang")
+            < neuester.index("<psql> < db/rueckweg/004_firmendaten_zurueck.sql"))
+    assert "verweigert" in neuester
     # Erst nur die Team-Schluessel widerrufen, dann der Dienst auf den Stand vor 003, dann der Rest der
     # Datenbank. Der Satz zum Widerrufen ist derselbe wie im Rueckweg-SQL.
     widerrufen = next(z for z in (DIENST / "db/rueckweg/003_teams_zurueck.sql").read_text(encoding="utf-8").splitlines()
                       if z.startswith("UPDATE zugang.schluessel SET widerrufen_am"))
-    erster = re.sub(r"\s+", " ", punkte[0])
+    erster = re.sub(r"\s+", " ", punkte[1])
     assert f"`printf '%s\\n' '{widerrufen}' | <psql>`" in erster
     assert (erster.index(widerrufen) < erster.index("docker compose up -d --no-deps zugang")
             < erster.index("<psql> < db/rueckweg/003_teams_zurueck.sql"))
@@ -293,6 +298,18 @@ def test_runbook_ergaenzung_003_in_der_richtigen_reihenfolge() -> None:
     assert "speicher_probe" in schritte[4]
     assert SELBST in schritte[5] and "Team-Auskunft" in schritte[5] and len(schritte) == 6
     assert "003 ist nie auf der echten Datenbank gelaufen." in _abschnitte()["Nicht geprüft, offene Punkte"]
+
+
+def test_runbook_ergaenzung_004_in_der_richtigen_reihenfolge() -> None:
+    schritte = _schritte(_abschnitte()["Ergänzung 004: Firmendaten"], r"\d+\. ")
+    assert len(schritte) == 5 and all(JA in s for s in schritte)
+    assert "ROLLBACK;" in schritte[0] and "db/004_firmendaten.sql" in schritte[0]
+    assert "<psql> < db/004_firmendaten.sql" not in schritte[0]
+    assert "<psql> < db/004_firmendaten.sql" in schritte[1] and "**bevor**" in schritte[1]
+    assert "<psql> < db/verify_004.sql" in schritte[2] and "verify_004 ok" in schritte[2]
+    assert "docker compose build zugang" in schritte[3] and "docker compose up -d --no-deps zugang" in schritte[3]
+    assert "speicher_probe" in schritte[4]
+    assert "004 ist nie auf der echten Datenbank gelaufen." in _abschnitte()["Nicht geprüft, offene Punkte"]
 
 
 def test_runbook_nennt_nur_dateien_die_es_gibt() -> None:

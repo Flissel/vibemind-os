@@ -9,14 +9,14 @@ der echten Datenbank laeuft, zeigt deploy/speicher_probe.py.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol, Sequence
 
 from spaces.zugang.kanaele import KANAELE, NUMMER, TELEGRAM_KENNUNG
 from spaces.zugang.regeln import Ebene, Regel
 
 # Spalten je Tabelle; ein Test haelt diese Liste und db/001_zugang.sql samt db/002_ueber_marke.sql
-# samt db/003_teams.sql im Gleichstand.
+# samt db/003_teams.sql samt db/004_firmendaten.sql im Gleichstand.
 SPALTEN = {
     "organisation": ("id", "kurzname", "name", "angelegt_am", "art", "ueber_mitarbeit"),
     "mitglied": ("org_id", "konto_kennung", "mail", "admin", "angelegt_am", "aktiviert_am"),
@@ -28,6 +28,8 @@ SPALTEN = {
     "team_mitglied": ("org_id", "team", "konto_kennung"),
     "mitglied_kanal": ("org_id", "konto_kennung", "kanal", "kennung", "bestaetigt_am"),
     "kanal_code": ("id", "org_id", "konto_kennung", "sha256", "gueltig_bis", "verbraucht_am"),
+    "firmendaten": ("org_id", "firma", "anschrift", "mail", "hinweis", "steuernummer", "geaendert_am",
+                    "geaendert_von"),
 }
 _EBENE_DB = {"organization": "org", "member": "member", "key": "key"}
 
@@ -143,6 +145,19 @@ class Einladung:
     verbraucht: bool
 
 
+@dataclass(frozen=True)
+class Firmendaten:
+    """Firmendaten einer Organisation. Ihr Inhalt steht nie in Log, Fehlertext oder repr."""
+
+    org_id: str
+    firma: str = field(repr=False)
+    anschrift: str = field(repr=False)      # mehrzeilig, Zeilen mit \n getrennt
+    mail: str = field(repr=False)
+    hinweis: str = field(repr=False)        # Satz zur Umsatzsteuer, mehrzeilig erlaubt
+    steuernummer: str = field(repr=False)
+    geaendert_am: float     # Sekunden seit 1970
+
+
 class Speicher(Protocol):
     def organisation(self, kurzname: str) -> Org | None: ...
     def organisationen(self) -> list[Org]: ...
@@ -190,6 +205,9 @@ class Speicher(Protocol):
     def kanal_code_nach_hash(self, org_id: str, sha256: str) -> KanalCode | None: ...
     def telegram_verknuepfen(self, org_id: str, code_id: str, konto_kennung: str, kennung: str,
                              jetzt: float) -> bool: ...
+    def firmendaten(self, org_id: str) -> Firmendaten | None: ...
+    def firmendaten_setzen(self, org_id: str, firma: str, anschrift: str, mail: str, hinweis: str,
+                           steuernummer: str, konto_kennung: str, jetzt: float) -> None: ...
 
 
 def kette_von(speicher: Speicher, org_id: str, konto_kennung: str | None,
@@ -599,3 +617,22 @@ class PgSpeicher:
             if gesetzt.fetchone() is None:
                 raise GibtEsSchon()
             return True
+
+    # --- Firmendaten ----------------------------------------------------------------------
+    def firmendaten(self, org_id: str) -> Firmendaten | None:
+        z = self._eine(
+            "select org_id, firma, anschrift, mail, hinweis, steuernummer, extract(epoch from geaendert_am)"
+            " from zugang.firmendaten where org_id = %s::uuid", (org_id,))
+        return Firmendaten(str(z[0]), z[1], z[2], z[3], z[4], z[5], float(z[6])) if z else None
+
+    def firmendaten_setzen(self, org_id: str, firma: str, anschrift: str, mail: str, hinweis: str,
+                           steuernummer: str, konto_kennung: str, jetzt: float) -> None:
+        # Ersetzt die ganze Zeile. Die Grenzen der Spalten prueft vorher der Dienst (FirmendatenEin): Lehnte die
+        # Datenbank die Zeile ab, nennte ihre Meldung den Inhalt.
+        self._tun(
+            "insert into zugang.firmendaten (org_id, firma, anschrift, mail, hinweis, steuernummer, geaendert_am,"
+            " geaendert_von) values (%s::uuid, %s, %s, %s, %s, %s, to_timestamp(%s), %s::uuid)"
+            " on conflict (org_id) do update set firma = excluded.firma, anschrift = excluded.anschrift,"
+            " mail = excluded.mail, hinweis = excluded.hinweis, steuernummer = excluded.steuernummer,"
+            " geaendert_am = excluded.geaendert_am, geaendert_von = excluded.geaendert_von",
+            (org_id, firma, anschrift, mail, hinweis, steuernummer, jetzt, konto_kennung))

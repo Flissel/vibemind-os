@@ -15,12 +15,12 @@ import threading
 import time
 from collections import OrderedDict, deque
 from pathlib import Path
-from typing import Callable
+from typing import Callable, ClassVar
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 
 from spaces.zugang import kanaele as kanal_form
 from spaces.zugang import schluessel as schluessel_form
@@ -34,8 +34,8 @@ from spaces.zugang.regeln import (
     wirksam_mitglied_schluessel,
     wirksam_ueber,
 )
-from spaces.zugang.speicher import (MARKE_KURZNAME, TEAM_KURZNAME, GibtEsSchon, KontoIstAdmin, KurznameUngueltig,
-                                    Kanal, Mitglied, Org, Schluessel, Speicher, Team, kette_von)
+from spaces.zugang.speicher import (MARKE_KURZNAME, TEAM_KURZNAME, Firmendaten, GibtEsSchon, KontoIstAdmin,
+                                    KurznameUngueltig, Kanal, Mitglied, Org, Schluessel, Speicher, Team, kette_von)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, SupabaseAuth,
                                          SupabaseNichtErreichbar)
 
@@ -61,6 +61,8 @@ _BEARER = re.compile(r"[\x21-\x7e]+")
 # Kopie, denn der Zugangsdienst wird ohne den Coding-Dienst gebaut. Eingebaute Bereiche passen nie darauf.
 _CUSTOM_KENNUNG = re.compile(r"custom-[a-z0-9-]+")
 CUSTOM_KENNUNG_MAX = 40
+# Wer einen dieser Bereiche hat, liest die Firmendaten der Organisation (GET /v1/firmendaten).
+FIRMENDATEN_BEREICHE = frozenset({"abrechnung"})
 _CSP = "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 
 KEIN_ZUGANG = "Kein Zugang zu dieser Organisation"
@@ -70,6 +72,12 @@ UNGUELTIG = "Anmeldung ungueltig"
 
 class _Streng(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    # Felder, in denen ein Zeilenumbruch (nur \n) erlaubt ist.
+    _MIT_ZEILEN: ClassVar[frozenset[str]] = frozenset()
+
+    @classmethod
+    def _hat_steuerzeichen(cls, feld: str, text: str) -> bool:
+        return _STEUERZEICHEN.search(text.replace("\n", "") if feld in cls._MIT_ZEILEN else text) is not None
 
     @model_validator(mode="after")
     def _ohne_steuerzeichen(self):
@@ -79,7 +87,7 @@ class _Streng(BaseModel):
             if name.startswith("passwort"):
                 continue
             for text in (wert if isinstance(wert, list) else [wert]):
-                if isinstance(text, str) and _STEUERZEICHEN.search(text):
+                if isinstance(text, str) and self._hat_steuerzeichen(name, text):
                     raise ValueError("Steuerzeichen sind nicht erlaubt")
         return self
 
@@ -166,6 +174,31 @@ class WhatsappEin(_Streng):
 class TelegramEinloesen(_Streng):
     kennung: str = Field(min_length=1, max_length=16)
     code: str = Field(min_length=1, max_length=40)
+
+
+class FirmendatenEin(_Streng):
+    """Alle fuenf Felder, denn das Speichern ersetzt die ganze Zeile. Grenzen wie in db/004_firmendaten.sql."""
+
+    _MIT_ZEILEN: ClassVar[frozenset[str]] = frozenset({"anschrift", "hinweis"})
+
+    firma: str = Field(min_length=1, max_length=200, repr=False)
+    anschrift: str = Field(min_length=1, max_length=500, repr=False)
+    mail: str = Field(max_length=200, repr=False)
+    hinweis: str = Field(max_length=1000, repr=False)
+    steuernummer: str = Field(max_length=50, repr=False)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _raender(cls, wert: object, info: ValidationInfo) -> object:
+        """Vor den Grenzen: Zeilenenden aus Windows vereinheitlichen, Raender weg.
+
+        Ein Text mit anderen Steuerzeichen bleibt, wie er ist: Sonst verschwaende ein Tabulator am Rand,
+        statt abgelehnt zu werden.
+        """
+        if not isinstance(wert, str) or info.field_name is None:
+            return wert
+        text = wert.replace("\r\n", "\n") if info.field_name in cls._MIT_ZEILEN else wert
+        return wert if cls._hat_steuerzeichen(info.field_name, text) else text.strip()
 
 
 class Bremse:
@@ -432,10 +465,11 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
     def gesund() -> dict:
         return {"gesund": True}
 
-    @app.get("/v1/zugang")
-    def auskunft(request: Request, organization: str = Query(min_length=1, max_length=63)) -> dict:
-        wer = wer_fragt(request)
-        org = org_oder_403(organization)
+    def zugang_von(wer: Konto | Schluessel, org: Org) -> tuple[Zugang, dict]:
+        """Der Zugang des Fragenden in `org` und sein `subject` in der Auskunft; ohne Weg dorthin 403.
+
+        Eine Sperre ergibt hier kein 403, sie steht im Zugang.
+        """
         # 1. Direkt: Schluessel oder Mitglied dieser Organisation. Dann gilt nur dieser Weg, auch gesperrt.
         # 2. Sonst bei einer Marke mit Mitarbeit: Schluessel oder Mitglied der uebergeordneten.
         ueber = ueber_fuer(org)
@@ -474,6 +508,13 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
                 via = "ueber"
             # Die hinterlegte Adresse, nicht die aus der Anmeldung: die kann der Mensch selbst aendern.
             subjekt = {"kind": "member", "id": wer.kennung, "mail": mitglied.mail, "via": via}
+        return zugang, subjekt
+
+    @app.get("/v1/zugang")
+    def auskunft(request: Request, organization: str = Query(min_length=1, max_length=63)) -> dict:
+        wer = wer_fragt(request)
+        org = org_oder_403(organization)
+        zugang, subjekt = zugang_von(wer, org)
         gesperrt = None
         if zugang.gesperrt is not None:
             gesperrt = {"reason": "blocked", "level": zugang.gesperrt.ebene, "message": zugang.gesperrt.meldung}
@@ -484,6 +525,21 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
                 organisation["ueber"] = oben.kurzname
         return {"organization": organisation, "subject": subjekt,
                 "access": {"blocked": gesperrt, "spaces": list(zugang.bereiche)}}
+
+    def firmendaten_oeffentlich(f: Firmendaten) -> dict:
+        """Was auf einem Schriftstueck der Organisation steht; die Steuernummer gehoert nicht dazu."""
+        return {"firma": f.firma, "anschrift": f.anschrift, "mail": f.mail, "hinweis": f.hinweis}
+
+    @app.get("/v1/firmendaten")
+    def firmendaten_lesen(request: Request, organization: str = Query(min_length=1, max_length=63)) -> dict:
+        """Die Firmendaten fuer andere Dienste, mit der Anmeldung oder dem Schluessel des Fragenden."""
+        wer = wer_fragt(request)
+        org = org_oder_403(organization)
+        zugang, _ = zugang_von(wer, org)
+        if zugang.gesperrt is not None or not FIRMENDATEN_BEREICHE & set(zugang.bereiche):
+            raise _fehler(403, KEIN_ZUGANG)
+        f = speicher.firmendaten(org.id)
+        return {"organization": org.kurzname, "firmendaten": None if f is None else firmendaten_oeffentlich(f)}
 
     @app.get("/v1/organisationen")
     def meine_organisationen(request: Request) -> dict:
@@ -702,6 +758,28 @@ def app_bauen(speicher: Speicher, pruefer: Pruefer, auth: SupabaseAuth, einstell
         neu = speicher.organisation(o.kurzname) or o
         log.info("Mitarbeit geaendert: org=%s an=%s durch=%s", o.kurzname, ein.ueber_mitarbeit, wer.kennung)
         return {"organization": org_bild(neu)}
+
+    # --- Verwaltung: Firmendaten ----------------------------------------------------------------
+    def firmendaten_bild(konto: Konto, o: Org) -> dict:
+        # `aendern`: Der Admin der uebergeordneten sieht die Firmendaten der Marke, aendert sie aber nicht.
+        f = speicher.firmendaten(o.id)
+        return {"firmendaten": None if f is None else {
+                    **firmendaten_oeffentlich(f), "steuernummer": f.steuernummer, "geaendert_am": int(f.geaendert_am)},
+                "aendern": kann_admin_vergeben(konto, o)}
+
+    @app.get("/v1/verwaltung/{org}/firmendaten")
+    def firmendaten_ansehen(request: Request, org: str) -> dict:
+        konto, o = verwalter(request, org)
+        return firmendaten_bild(konto, o)
+
+    @app.put("/v1/verwaltung/{org}/firmendaten")
+    def firmendaten_setzen(request: Request, org: str, ein: FirmendatenEin) -> dict:
+        # Unter welchem Namen eine Marke auftritt, entscheidet sie selbst (oder der Betreiber).
+        wer, o = direkter_verwalter(request, org)
+        speicher.firmendaten_setzen(o.id, ein.firma, ein.anschrift, ein.mail, ein.hinweis, ein.steuernummer,
+                                    wer.kennung, uhr())
+        log.info("Firmendaten geaendert: org=%s durch=%s", o.kurzname, wer.kennung)
+        return firmendaten_bild(wer, o)
 
     # --- Verwaltung: Mitglieder -----------------------------------------------------------------
     @app.get("/v1/verwaltung/{org}/mitglieder")

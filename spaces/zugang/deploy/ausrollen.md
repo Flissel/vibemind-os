@@ -170,10 +170,42 @@ stört sich an den neuen Tabellen nicht, der neue braucht sie.
    „Team-Auskunft“ für genau dieses Team anlegen (ohne Mitglied, ohne Bereiche). Der Klartext erscheint einmal und
    geht direkt in die Geheimnis-Datei des Ladens, nie in Chat, Log oder Repo.
 
+## Ergänzung 004: Firmendaten
+
+Nur für einen Dienst, der schon mit 003 läuft. `db/004_firmendaten.sql` ist rein zusätzlich: eine neue Tabelle
+`firmendaten` mit höchstens einer Zeile je Organisation; bestehende Tabellen und Zeilen ändert es nicht. Erst 004
+einspielen, dann den neuen Stand des Dienstes starten: Der alte Stand stört sich an der neuen Tabelle nicht, der neue
+braucht sie.
+
+1. **Eigenes Ja des Betreibers:** Probe-Lauf auf der echten Datenbank, in **einer** Transaktion mit `ROLLBACK`, auf
+   dem Mini-PC:
+   `( printf 'BEGIN;\n'; grep -v -x -e 'BEGIN;' -e 'COMMIT;' db/004_firmendaten.sql; printf 'ROLLBACK;\n' ) | <psql>`.
+   Erwartung: kein Fehler, letzte Zeile `ROLLBACK`. Bei einem Fehler: anhalten, nichts einspielen.
+2. **Eigenes Ja des Betreibers:** `db/004_firmendaten.sql` einspielen, auf dem Mini-PC:
+   `<psql> < db/004_firmendaten.sql`, **bevor** der neue Stand des Dienstes startet.
+3. **Eigenes Ja des Betreibers:** Nachweise auf der echten Datenbank: `<psql> < db/verify_004.sql`. Das prüft Spalten
+   und Rechte (für `anon` und `authenticated` keine, für `zugang_dienst` genau Lesen, Anlegen und Ändern), legt dann
+   als `zugang_dienst` eine Probe-Organisation samt Zeile an, prüft die Grenzen und nimmt alles in derselben
+   Transaktion zurück. Erwartung: kein Fehler, in der Ausgabe steht `verify_004 ok`, letzte Zeile `ROLLBACK`. Bei
+   einem Fehler: den Rückweg der Ergänzung gehen und klären.
+4. **Eigenes Ja des Betreibers:** neuen Stand bauen und starten: den Code des neuen `<commit>` übertragen wie in
+   Stufe 1 Schritt 5, dann auf dem Mini-PC `ZUGANG_TAG=<Git-Kurz-SHA> docker compose build zugang` (wie Stufe 1
+   Schritt 8) und `ZUGANG_TAG=<Git-Kurz-SHA> docker compose up -d --no-deps zugang` (wie Stufe 3 Schritt 1). Den
+   bisherigen Tag vorher notieren: Der Rückweg braucht ihn. Danach wie Stufe 3 Schritt 2 prüfen.
+5. **Eigenes Ja des Betreibers:** Probe des Speichers wie in Stufe 2 Schritt 5:
+   `ZUGANG_TAG=<Git-Kurz-SHA> docker compose run --rm --no-deps zugang python -m spaces.zugang.deploy.speicher_probe`.
+   Sie legt jetzt auch erfundene Firmendaten an ihrer Probe-Organisation an und liest sie; mit der Organisation
+   fallen sie wieder weg. Erwartung: nur Zeilen mit `ok`. Bei `FEHLER`: anhalten und den Rückweg der Ergänzung klären.
+
 ## Rückweg
 
 Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreicht wurde, entfällt.
 
+- **Eigenes Ja des Betreibers:** Ergänzung 004 zurücknehmen, in dieser Reihenfolge. Zuerst den Dienst auf den Stand
+  vor 004 setzen, auf dem Mini-PC `ZUGANG_TAG=<Tag-vor-004> docker compose up -d --no-deps zugang`, dann
+  `<psql> < db/rueckweg/004_firmendaten_zurueck.sql`. Das entfernt nur die Tabelle `firmendaten`, und es verweigert,
+  solange dort eine Zeile steht. Dann bleibt die Tabelle einfach stehen: Der alte Stand stört sich nicht an ihr. Wer
+  sie trotzdem entfernen will, sichert die Zeilen vorher und nimmt sie von Hand heraus (eigenes Ja).
 - **Eigenes Ja des Betreibers:** Ergänzung 003 zurücknehmen, in dieser Reihenfolge. Zuerst nur die Team-Schlüssel
   widerrufen:
   `printf '%s\n' 'UPDATE zugang.schluessel SET widerrufen_am = now() WHERE team_auskunft IS NOT NULL AND widerrufen_am IS NULL;' | <psql>`.
@@ -191,7 +223,7 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
 - **Eigenes Ja des Betreibers:** der Rolle die Anmeldung wieder nehmen:
   `printf '%s\n' 'ALTER ROLE zugang_dienst WITH NOLOGIN PASSWORD NULL;' | <psql>`, danach `rm laufzeit/dsn`.
 - **Eigenes Ja des Betreibers:** Schema und Rolle entfernen: `<psql> < db/rueckweg/001_zugang_zurueck.sql`. Das
-  löscht **alle** Organisationen, Mitglieder, Schlüssel, Regeln und Einladungen. Ist schon jemand eingeladen oder
+  löscht **alle** Organisationen, Mitglieder, Schlüssel, Regeln, Einladungen und Firmendaten. Ist schon jemand eingeladen oder
   hängt eine App an der Auskunft, vorher klären.
 - **Eigenes Ja des Betreibers:** Konten entfernen, die über diesen Dienst in der Anmeldung der Supabase entstanden
   sind (in ihrer Verwaltung, einzeln). Konten, die es vorher gab, bleiben.
@@ -203,6 +235,7 @@ Von hinten nach vorn, jeder Punkt für sich. Ein Punkt, dessen Stufe nie erreich
 - Diese Anleitung ist noch nie gelaufen. Die Probe in Stufe 1 ist der erste Kontakt mit der echten Anmeldung, die
   Probe in Stufe 2 der erste Lauf des SQL auf der echten Datenbank.
 - 003 ist nie auf der echten Datenbank gelaufen.
+- 004 ist nie auf der echten Datenbank gelaufen.
 - Die Anmelde-Bremse (fünf Versuche in fünf Minuten je Adresse) lebt im Speicher des Dienstes und beginnt nach einem
   Neustart von vorn.
 - Der Dienst liest DSN und Verwaltungs-Schlüssel nur beim Start. Nach `deploy/db_zugang.sh` oder einem neuen

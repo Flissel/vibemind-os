@@ -62,8 +62,8 @@ import uuid  # noqa: E402
 from dataclasses import replace  # noqa: E402
 
 from spaces.zugang.regeln import Regel  # noqa: E402
-from spaces.zugang.speicher import (Einladung, GibtEsSchon, Kanal, KanalCode, KontoIstAdmin,  # noqa: E402
-                                    Mitglied, Org, Schluessel, Team, art_pruefen, kanal_pruefen,
+from spaces.zugang.speicher import (Einladung, Firmendaten, GibtEsSchon, Kanal, KanalCode,  # noqa: E402
+                                    KontoIstAdmin, Mitglied, Org, Schluessel, Team, art_pruefen, kanal_pruefen,
                                     kurzname_pruefen, team_kurzname_pruefen)
 from spaces.zugang.supabase_auth import (AnmeldungAbgelehnt, KontoGibtEsSchon, Sitzung,  # noqa: E402
                                          SupabaseNichtErreichbar)
@@ -82,6 +82,7 @@ class SpeicherImGedaechtnis:
         self._team_mitglieder: set[tuple[str, str, str]] = set()           # (org, team, konto)
         self._kanaele: dict[tuple[str, str, str], Kanal] = {}              # (org, konto, kanal) -> Kanal
         self._kanal_codes: dict[str, tuple[KanalCode, str]] = {}           # id -> (Zeile, Hash)
+        self._firmendaten: dict[str, Firmendaten] = {}                     # org -> Zeile
 
     def organisation(self, kurzname):
         return next((o for o in self.orgs.values() if o.kurzname == kurzname), None)
@@ -116,6 +117,7 @@ class SpeicherImGedaechtnis:
         self._team_mitglieder = {z for z in self._team_mitglieder if z[0] != org_id}
         self._kanaele = {k: v for k, v in self._kanaele.items() if k[0] != org_id}
         self._kanal_codes = {k: v for k, v in self._kanal_codes.items() if v[0].org_id != org_id}
+        self._firmendaten.pop(org_id, None)         # wie die Kaskade in db/004
 
     def ueber_organisation(self):
         return next((o for o in self.orgs.values() if o.art == "ueber"), None)
@@ -338,6 +340,15 @@ class SpeicherImGedaechtnis:
         self._kanal_codes[code_id] = (replace(eintrag[0], verbraucht=True), eintrag[1])
         self._kanaele[(org_id, konto_kennung, "telegram")] = Kanal(org_id, konto_kennung, "telegram", kennung, jetzt)
         return True
+
+    # --- Firmendaten (db/004) -------------------------------------------------------------------
+    def firmendaten(self, org_id):
+        return self._firmendaten.get(org_id)
+
+    def firmendaten_setzen(self, org_id, firma, anschrift, mail, hinweis, steuernummer, konto_kennung, jetzt):
+        if org_id not in self.orgs:
+            raise ValueError("Organisation fehlt")      # wie der Fremdschluessel auf zugang.organisation
+        self._firmendaten[org_id] = Firmendaten(org_id, firma, anschrift, mail, hinweis, steuernummer, jetzt)
 
 
 class FalscheAuth:

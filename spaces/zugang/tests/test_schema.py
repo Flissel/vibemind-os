@@ -20,6 +20,9 @@ SQL_002 = (DIENST / "db" / "002_ueber_marke.sql").read_text(encoding="utf-8")
 ZURUECK_002 = (DIENST / "db" / "rueckweg" / "002_ueber_marke_zurueck.sql").read_text(encoding="utf-8")
 SQL_003 = (DIENST / "db" / "003_teams.sql").read_text(encoding="utf-8")
 ZURUECK_003 = (DIENST / "db" / "rueckweg" / "003_teams_zurueck.sql").read_text(encoding="utf-8")
+SQL_004 = (DIENST / "db" / "004_firmendaten.sql").read_text(encoding="utf-8")
+ZURUECK_004 = (DIENST / "db" / "rueckweg" / "004_firmendaten_zurueck.sql").read_text(encoding="utf-8")
+VERIFY_004 = (DIENST / "db" / "verify_004.sql").read_text(encoding="utf-8")
 
 
 def _ohne_kommentar(text: str) -> str:
@@ -31,9 +34,9 @@ _KEIN_SPALTENNAME = {"PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"}
 
 
 def tabellen() -> dict[str, tuple[str, ...]]:
-    """Spalten nach 001 und den Ergaenzungen aus 002 und 003 (ADD COLUMN haengt hinten an)."""
+    """Spalten nach 001 und den Ergaenzungen aus 002, 003 und 004 (ADD COLUMN haengt hinten an)."""
     gefunden: dict[str, tuple[str, ...]] = {}
-    for text in (SQL, SQL_002, SQL_003):
+    for text in (SQL, SQL_002, SQL_003, SQL_004):
         rein = _ohne_kommentar(text)
         for name, rumpf in re.findall(r"CREATE TABLE zugang\.(\w+) \((.*?)\n\);", rein, flags=re.S):
             spalten = [z.split()[0] for z in rumpf.splitlines() if z.strip()]
@@ -48,6 +51,8 @@ def test_spalten_im_gleichstand_mit_dem_code():
     assert speicher.SPALTEN["organisation"] == ("id", "kurzname", "name", "angelegt_am", "art", "ueber_mitarbeit")
     assert speicher.SPALTEN["schluessel"][-1] == "team_auskunft"
     assert set(speicher.SPALTEN) >= {"team", "team_mitglied", "mitglied_kanal", "kanal_code"}
+    assert speicher.SPALTEN["firmendaten"] == ("org_id", "firma", "anschrift", "mail", "hinweis", "steuernummer",
+                                               "geaendert_am", "geaendert_von")
 
 
 def test_jede_tabelle_traegt_die_organisation():
@@ -116,7 +121,7 @@ def test_kein_kennwort_und_keine_anmeldung_im_sql():
 
 
 def test_eine_transaktion():
-    for text in (SQL, SQL_002, ZURUECK_002, SQL_003, ZURUECK_003):
+    for text in (SQL, SQL_002, ZURUECK_002, SQL_003, ZURUECK_003, SQL_004, ZURUECK_004):
         rein = _ohne_kommentar(text).strip()
         assert rein.startswith("BEGIN;") and rein.endswith("COMMIT;")
 
@@ -179,6 +184,39 @@ def test_rueckweg_003_entfernt_genau_die_ergaenzung():
         "ALTER TABLE zugang.schluessel DROP COLUMN team_auskunft;",
         "DROP TABLE zugang.kanal_code;", "DROP TABLE zugang.mitglied_kanal;",
         "DROP TABLE zugang.team_mitglied;", "DROP TABLE zugang.team;", "COMMIT;"]
+
+
+def test_004_rechte_nur_dem_dienst():
+    rechte = [z.strip() for z in _ohne_kommentar(SQL_004).splitlines() if re.match(r"\s*(GRANT|REVOKE)\b", z)]
+    assert rechte == ["REVOKE ALL ON zugang.firmendaten FROM PUBLIC, anon, authenticated;",
+                      "GRANT SELECT, INSERT, UPDATE ON zugang.firmendaten TO zugang_dienst;"]
+
+
+def test_004_legt_nur_an():
+    rein = _ohne_kommentar(SQL_004)
+    assert not re.search(r"(?m)^\s*(DROP|DELETE|UPDATE|TRUNCATE|ALTER TABLE)\b", rein)   # "ON DELETE CASCADE" bleibt erlaubt
+    assert not re.search(r"CREATE ROLE|password", rein, flags=re.I)
+    assert re.findall(r"CREATE TABLE zugang\.(\w+)", rein) == ["firmendaten"]
+
+
+def test_rueckweg_004_verweigert_mit_daten():
+    rein = _ohne_kommentar(ZURUECK_004)
+    block = re.search(r"DO \$\$.*?\n\$\$;", rein, flags=re.S)
+    assert block is not None
+    assert "RAISE EXCEPTION 'zugang 004 zurueck: verweigert, es gibt Firmendaten.';" in block.group()
+    assert "IF EXISTS (SELECT 1 FROM zugang.firmendaten) THEN" in block.group()
+    # Nach der Pruefung faellt genau die eine Tabelle, sonst nichts.
+    danach = [z.strip() for z in rein[block.end():].splitlines() if z.strip()]
+    assert danach == ["DROP TABLE zugang.firmendaten;", "COMMIT;"]
+
+
+def test_verify_004_laesst_nichts_zurueck():
+    rein = _ohne_kommentar(VERIFY_004).strip()
+    assert rein.startswith("BEGIN;\n") and rein.endswith("\nROLLBACK;")
+    assert "COMMIT" not in rein
+    zeilen = rein.splitlines()
+    assert zeilen.index("SAVEPOINT probe;") < zeilen.index("ROLLBACK TO SAVEPOINT probe;") < zeilen.index("RESET ROLE;")
+    assert zeilen[-2] == "SELECT 'verify_004 ok';"
 
 
 def test_speicher_im_gedaechtnis_hat_dieselben_methoden():
