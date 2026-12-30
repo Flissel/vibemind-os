@@ -222,8 +222,10 @@ def test_verify_004_laesst_nichts_zurueck():
     assert rein.startswith("BEGIN;\n") and rein.endswith("\nROLLBACK;")
     assert "COMMIT" not in rein
     zeilen = rein.splitlines()
-    assert zeilen.index("SAVEPOINT probe;") < zeilen.index("ROLLBACK TO SAVEPOINT probe;") < zeilen.index("RESET ROLE;")
-    assert zeilen[-2] == "SELECT 'verify_004 ok';"
+    assert zeilen.index("SAVEPOINT probe;") < zeilen.index("ROLLBACK TO SAVEPOINT probe;")
+    # Das ok steht vor dem Zuruecknehmen: Danach ginge die Transaktion auch nach einer gescheiterten Probe weiter.
+    assert [z for z in zeilen if z][-4:] == [
+        "SELECT 'verify_004 ok';", "ROLLBACK TO SAVEPOINT probe;", "RESET ROLE;", "ROLLBACK;"]
 
 
 def test_speicher_im_gedaechtnis_hat_dieselben_methoden():

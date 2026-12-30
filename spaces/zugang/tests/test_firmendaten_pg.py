@@ -116,6 +116,25 @@ def test_verify_004_bemerkt_eine_abweichung(dsn, zu_viel):
         pg.einspielen(dsn, VERIFY_004)
 
 
+@pytest.mark.parametrize("schaden", [
+    None,
+    "ALTER TABLE zugang.firmendaten ADD COLUMN mehr text",                              # Spalten
+    "GRANT SELECT ON zugang.firmendaten TO anon",                                       # Rechte
+    "ALTER TABLE zugang.firmendaten DROP CONSTRAINT firmendaten_firma_check",           # Probe
+], ids=["heil", "spalten", "rechte", "probe"])
+def test_verify_004_einzeln_meldet_nur_bei_erfolg_ok(dsn, schaden):
+    """Auch Anweisung fuer Anweisung geschickt, mit Weitermachen nach einem Fehler, kommt das ok nur, wenn jede
+    Probe bestanden ist. Zurueck bleibt in keinem Fall etwas."""
+    if schaden is not None:
+        tun(dsn, schaden)
+    zeilen, fehler = pg.einzeln(dsn, VERIFY_004)
+    if schaden is None:
+        assert (zeilen, fehler) == ([("verify_004 ok",)], [])
+    else:
+        assert zeilen == [] and fehler[0].startswith("PROBE: ")
+    assert wert(dsn, "SELECT count(*) FROM zugang.organisation") == 0
+
+
 def test_speicher_schreibt_und_liest_als_dienst(dsn):
     speicher = PgSpeicher(DienstPool(dsn))
     org = speicher.organisation_anlegen("probe004", "Probe")

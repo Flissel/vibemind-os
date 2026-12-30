@@ -1,6 +1,6 @@
 -- verify_004.sql: Nachweise fuer 004_firmendaten.sql. Laeuft in einer Transaktion und nimmt am Ende alles
 -- zurueck; aendert nichts. Bricht bei der ersten Abweichung mit einer Meldung ab, die mit 'PROBE: ' beginnt.
--- Letzte Ausgabe: verify_004 ok
+-- Letzte Ausgabe, nur wenn jede Probe bestanden ist: verify_004 ok
 BEGIN;
 
 -- 0) Die Spalten: Name, Typ, Pflicht, in dieser Reihenfolge
@@ -98,8 +98,10 @@ BEGIN
 END
 $$;
 
+-- Das ok kommt vor dem Zuruecknehmen: Ist eine Probe gescheitert, lehnt die Transaktion es ab. Nach dem Sicherungspunkt
+-- ginge sie weiter.
+SELECT 'verify_004 ok';
+
 ROLLBACK TO SAVEPOINT probe;
 RESET ROLE;
-
-SELECT 'verify_004 ok';
 ROLLBACK;
