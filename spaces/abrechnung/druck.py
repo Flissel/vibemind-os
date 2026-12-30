@@ -119,8 +119,8 @@ def _posten(nr: int, z: Zeile) -> str:
 
 
 def hinweis_html(text: str) -> str:
-    """Eine kleine Seite mit nur diesem Satz: die Antwort der Druckansicht, die in einem eigenen Fenster steht,
-    wenn es kein Blatt gibt."""
+    """Eine kleine Seite mit nur diesem Satz: die Antwort der Druckansicht, wenn es kein Blatt gibt. Sie ist eine
+    eigene Seite, kein Aufruf aus dem Skript, und braucht darum auch dann HTML."""
     return f"""<!DOCTYPE html>
 <html lang="de">
 <head>

@@ -882,8 +882,8 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
 
     @weg("GET", "/v1/angebote/{angebot_id}/druck", "lesen")
     def druck(ich: Angemeldet, jetzt: datetime, angebot_id: str) -> Response:
-        """Die Druckansicht steht in einem eigenen Fenster: Gibt es keinen Aussteller, ist auch der Satz dazu eine
-        Seite und kein JSON."""
+        """Die Druckansicht ist eine eigene Seite, die ein Verweis oeffnet, kein Aufruf aus dem Skript: Gibt es
+        keinen Aussteller, ist auch der Satz dazu eine Seite und kein JSON."""
         a = angebot_von(ich, angebot_id)
         status = 200
         try:

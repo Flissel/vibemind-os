@@ -173,9 +173,10 @@ eines ohne festgehaltenen Aussteller druckt `laufzeit/aussteller.json`.
    (Zeilen mit `\n` getrennt), `mail` (darf leer sein) und `hinweis` (der Satz zur Umsatzsteuer). Die Datei
    `laufzeit/aussteller.json` kommt vom Betreiber und gehört nie ins Repo; wann sie auf einem Angebot steht,
    sagt der Absatz oben. Zum Senden gelten Grenzen: `name` höchstens 300 Zeichen, `anschrift` 1000, `mail` 300 und
-   `hinweis` 2000, dazu keine Tabulatoren und keine anderen Steuerzeichen; Zeilenumbrüche sind in Ordnung. Was darüber liegt, druckt der Dienst
-   im Entwurf, das Senden lehnt er mit einer Meldung ab. Liegt die Datei schon, prüft der Betreiber sie daran, bevor
-   der neue Stand startet. Dieser Befehl nennt je Feld nur `ok` oder `passt nicht`, nie den Inhalt:
+   `hinweis` 2000, dazu keine Tabulatoren und keine anderen Steuerzeichen; Zeilenumbrüche sind in Ordnung. Was darüber
+   liegt, druckt der Dienst im Entwurf, das Senden lehnt er mit einer Meldung ab. Liegt die Datei schon, prüft der
+   Betreiber sie daran, bevor der neue Stand startet. Dieser Befehl nennt je Feld nur `ok` oder `passt nicht`, nie den
+   Inhalt:
    `python3 -c "import json, re; d = json.load(open('laufzeit/aussteller.json', encoding='utf-8')); [print(f, 'ok' if len(d[f].strip()) <= n and not re.search(r'[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]', d[f].strip()) else 'passt nicht') for f, n in (('name', 300), ('anschrift', 1000), ('mail', 300), ('hinweis', 2000))]"`.
 2. **Diesen Schritt führt der Betreiber selbst aus:** den Dienst-Schlüssel erzeugen, auf dem Mini-PC:
    `( umask 077; openssl rand -hex 32 > laufzeit/schluessel )`. Der Wert erscheint nirgends. Danach zeigt
@@ -752,8 +753,9 @@ sich, solange 004 eingespielt ist:
   `<psql> < db/rueckweg/004_aussteller_abbild_zurueck.sql`. Das entfernt die vier Spalten und stellt die Sperren des
   Angebots wieder her; die Angebote bleiben. Die Datei weigert sich, ehe sie etwas ändert, sobald ein Angebot mit
   Aussteller gesendet ist: Diese Angaben stehen nirgends sonst. Dann bleibt 004 eingespielt, und nur der nächste Punkt
-  gilt; der vorige Stand läuft auch mit 004, er liest die vier Spalten nicht. Die Sicherung aus Schritt 3 bleibt
-  liegen.
+  gilt; der vorige Stand läuft auch mit 004. Die vier Spalten liest er nicht, also zeigt er den festgehaltenen
+  Aussteller nicht: Bis der neue Stand wieder läuft, keine Druckansicht eines gesendeten Angebots weitergeben. Die
+  Sicherung aus Schritt 3 bleibt liegen.
 - **Eigenes Ja des Betreibers:** Abbild des vorigen Stands starten:
   `ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung` (`<voriger-Tag>` aus Schritt 2 oder, kam 004
   mit Migration 002 oder 003, aus dem Schritt dort, der den Dienst anhält). Danach die Rauchprobe wie in Migration 002,

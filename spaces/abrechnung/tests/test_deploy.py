@@ -1245,6 +1245,7 @@ def test_runbook_rueckweg_der_migration_004() -> None:
     assert "`<psql> < db/rueckweg/004_aussteller_abbild_zurueck.sql`" in punkte[1]
     assert "weigert sich" in punkte[1] and "bleibt 004 eingespielt" in punkte[1]
     assert "Sicherung aus Schritt 3 bleibt" in punkte[1]
+    assert "keine Druckansicht eines gesendeten Angebots weitergeben" in punkte[1]
     assert "`ABRECHNUNG_TAG=<voriger-Tag> docker compose up -d --no-deps abrechnung`" in punkte[2]
     for name in (RUECKWEG_003, "Rückweg"):
         kopf = " ".join(abschnitte[name].split("\n- ")[0].split())

@@ -638,6 +638,8 @@ def test_stoerung_beim_senden(fehler, status):
         assert r.json()["fehler"] == str(fehler)
     d = m.get(f"/v1/angebote/{a}/druck")
     assert d.status_code == status
+    for antwort in (r, d):
+        assert antwort.headers.get("WWW-Authenticate") == ('Bearer realm="abrechnung"' if status == 401 else None)
     assert AU.name not in r.text + d.text
     assert speicher.angebot(ORG, a).stand == "entwurf" and _stand() == vorher
 
