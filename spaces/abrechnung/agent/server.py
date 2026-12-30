@@ -1,7 +1,7 @@
 """stdio-Server des Abrechnungs-Agenten: `python -m spaces.abrechnung.agent.server`.
 
 Spricht MCP (JSON-RPC 2.0, eine Nachricht je Zeile) mit Claude Code ueber den Abo-Wrapper und reicht
-die sieben Werkzeuge aus `werkzeuge` durch. Eingabe wird als UTF-8 aus dem Byte-Puffer von stdin
+die acht Werkzeuge aus `werkzeuge` durch. Eingabe wird als UTF-8 aus dem Byte-Puffer von stdin
 gelesen, jede Antwort ist eine reine ASCII-Zeile (`ensure_ascii=True`). So haengt nichts an der
 Kodierung der Konsole (ohne `PYTHONIOENCODING` unter Windows nicht UTF-8), und ein U+2028 in fremdem
 Text trennt keine Zeile.

@@ -56,6 +56,7 @@ WEGE: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("GET", re.compile(r"/v1/preisliste")),
     ("GET", re.compile(r"/v1/angebote")),
     ("GET", re.compile(rf"/v1/angebote/{ANGEBOT_MUSTER}")),
+    ("GET", re.compile(r"/v1/quellen/projekte")),
     ("GET", re.compile(rf"/v1/quellen/projekte/{PROJEKT_MUSTER}")),
     ("GET", re.compile(rf"/v1/quellen/kontakte/{KONTAKT_MUSTER}")),
     ("GET", re.compile(rf"/v1/quellen/kontakte/{KONTAKT_MUSTER}/mails")),

@@ -115,7 +115,7 @@ def test_probe_drei_mal_ok(capsys, umgebung: dict[str, str]) -> None:
     dienst = Dienst()
     sender = Mitschrift(dienst.sender)
     code, zeilen, alles = _lauf(capsys, umgebung, sender)
-    assert zeilen == ["ok ich agent", "ok werkzeuge 7", "ok preisliste"]
+    assert zeilen == ["ok ich agent", "ok werkzeuge 8", "ok preisliste"]
     assert code == 0
     assert URL not in alles and SCHLUESSEL not in alles and "127.0.0.1" not in alles
     # Nur lesend: ausschliesslich GET auf /v1/ich und /v1/preisliste.
@@ -150,7 +150,7 @@ def test_probe_ohne_gueltige_preisliste(capsys, umgebung: dict[str, str]) -> Non
     attrappe = Attrappe({("GET", "/v1/ich"): (200, ICH_AGENT),
                          ("GET", "/v1/preisliste"): (200, {"fassung": None, "pakete": []})})
     code, zeilen, _ = _lauf(capsys, umgebung, attrappe.senden)
-    assert zeilen == ["ok ich agent", "ok werkzeuge 7", f"FEHLER preisliste: {probe.KEINE_FASSUNG}"]
+    assert zeilen == ["ok ich agent", "ok werkzeuge 8", f"FEHLER preisliste: {probe.KEINE_FASSUNG}"]
     assert code == 1
     assert {m for m, _, _ in attrappe.anfragen} == {"GET"}
 

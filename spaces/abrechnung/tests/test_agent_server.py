@@ -45,6 +45,7 @@ ARGUMENTE = {
     "angebotsentwurf_anlegen": {"projekt_ref": "probe-projekt", "zeilen": [ZEILE]},
     "angebotsentwurf_aendern": {"angebot_id": A1, "version": 1, "projekt_ref": "probe-projekt", "zeilen": [ZEILE]},
     "mails_pruefen": {},
+    "projekte_auflisten": {},
 }
 
 
@@ -289,7 +290,7 @@ def test_ohne_einstellung_liste_ja_aufruf_nein() -> None:
     server = Server({}, senden_bauen=lambda e: gebaut.append(e))  # type: ignore[arg-type,return-value]
 
     liste = json.loads(server.antwort(zeile("tools/list")))
-    assert [w["name"] for w in liste["result"]["tools"]] == list(NAMEN) and len(NAMEN) == 7
+    assert [w["name"] for w in liste["result"]["tools"]] == list(NAMEN) and len(NAMEN) == 8
 
     ergebnis = aufruf(server, "preisliste_lesen", {}, 2)
     assert ergebnis["isError"] is True

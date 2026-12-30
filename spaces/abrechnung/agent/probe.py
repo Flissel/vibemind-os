@@ -4,11 +4,11 @@ Nur lesend, in drei Schritten, mit derselben Umgebung wie der Server (`ABRECHNUN
 `ABRECHNUNG_AGENT_SCHLUESSEL_DATEI`, optional `ABRECHNUNG_AGENT_CA_DATEI`):
 
 1. `ich`: `GET /v1/ich`; der Schluessel muss einem Agenten gehoeren.
-2. `werkzeuge`: `tools/list` ueber den `Server`; genau die sieben Werkzeuge.
+2. `werkzeuge`: `tools/list` ueber den `Server`; genau die acht Werkzeuge.
 3. `preisliste`: `preisliste_lesen` ueber den `Server` (dieser fragt vorher selbst `GET /v1/ich`); es
    muss eine gueltige Fassung geben.
 
-Ausgabe: je Schritt eine Zeile, `ok ich agent`, `ok werkzeuge 7`, `ok preisliste`. Beim ersten Fehler
+Ausgabe: je Schritt eine Zeile, `ok ich agent`, `ok werkzeuge 8`, `ok preisliste`. Beim ersten Fehler
 steht statt der Zeile `FEHLER <schritt>: <Text>` und die Probe endet. Rueckgabe 0 nur bei drei `ok`.
 Die Texte sind feste deutsche Saetze, der Name einer Variablen oder der eigene Text des Dienstes; nie
 die Adresse, nie der Schluessel, nie ein Stacktrace.

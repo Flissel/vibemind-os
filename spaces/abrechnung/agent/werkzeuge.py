@@ -1,4 +1,4 @@
-"""Die sieben Werkzeuge des Abrechnungs-Agenten: lesen, Angebotsentwuerfe an ein Projekt anlegen und
+"""Die acht Werkzeuge des Abrechnungs-Agenten: lesen, Angebotsentwuerfe an ein Projekt anlegen und
 aendern, Sales-Mails auf Hinweise pruefen.
 
 Was es hier nicht gibt, kann der Agent nicht: senden, entscheiden, zurueckziehen, berichtigen,
@@ -37,7 +37,8 @@ from spaces.abrechnung.agent.anschluss import (
 from spaces.abrechnung.agent.mails import hinweise, mails_aus, offene_angebote
 
 NAMEN: tuple[str, ...] = ("preisliste_lesen", "projekt_lesen", "kontakt_lesen", "angebote_lesen",
-                          "angebotsentwurf_anlegen", "angebotsentwurf_aendern", "mails_pruefen")
+                          "angebotsentwurf_anlegen", "angebotsentwurf_aendern", "mails_pruefen",
+                          "projekte_auflisten")
 
 # Eigene Kopie von `spaces.abrechnung.quellen.GELD_SCHLUESSEL` (Teil B): Der Server laedt nur die
 # Standardbibliothek. Ein Test haelt beide gleich.
@@ -62,6 +63,9 @@ KONTAKTE_MAX = 20
 # Fehler beim Abruf der Mails, die nicht an einem Kontakt liegen (5xx, Netz, Zeitlimit, Schluessel):
 # `mails_pruefen` bricht dann ab, statt jeden weiteren Kontakt in denselben Fehler laufen zu lassen.
 _ABBRUCH = frozenset({NICHT_ERREICHBAR, SCHLUESSEL_ABGELEHNT})
+
+# Was die Uebersicht je Projekt nennt: diese einfachen Werte und dazu `angebote`, die Zahl je Zustand.
+_PROJEKT_WERTE = ("slug", "phase", "phase_vorschlag", "felder_offen", "mail_entwuerfe_offen", "warnungen_offen")
 
 _NAME_ZEIGBAR = re.compile(r"[a-z_]{1,40}")
 _ANGEBOT = re.compile(ANGEBOT_MUSTER)
@@ -144,6 +148,12 @@ _KATALOG: tuple[tuple[str, str, dict[str, Any]], ...] = (
      "ein Hinweis ändert nichts, entscheiden muss ein Mensch. Fällt Sales aus, bricht die Prüfung ab und "
      "`abgebrochen` nennt, wie viele Kontakte ungeprüft blieben.",
      _schema({"tage": {"type": "integer", "minimum": TAGE_MIN, "maximum": TAGE_MAX, "default": TAGE_VORGABE}})),
+    ("projekte_auflisten",
+     "Liest die Übersicht aller laufenden Projekte der eigenen Marke: Kurzbezeichnung (`slug`), Phase, "
+     "vorgeschlagene nächste Phase, offene Pflichtfelder, wartende Mail-Entwürfe des Projekt-Bots, offene "
+     "Warnungen und unter `angebote` die Zahl der Angebote je Zustand (leer = kein Angebot). Ohne Geld. "
+     "`abgeschnitten` sagt, ob die Liste gekürzt ist. Einzelheiten zu einem Projekt mit projekt_lesen.",
+     _schema({})),
 )
 
 
@@ -386,6 +396,28 @@ def _mails_pruefen(angaben: dict, abrechnung: Abrechnung, uhr: Uhr) -> object:
     return ergebnis
 
 
+def _einfach(wert: object) -> object:
+    if isinstance(wert, (dict, list)):
+        raise _Kaputt()
+    return wert
+
+
+def _projekte_auflisten(angaben: dict, abrechnung: Abrechnung, uhr: Uhr) -> object:
+    """Je Projekt genau `_PROJEKT_WERTE` und `angebote`. Andere Schluessel fallen weg; fehlt einer der
+    sieben oder steckt in ihm etwas anderes als erwartet, ist die ganze Antwort kaputt."""
+    _nur(angaben, ())
+    roh = _objekt(_anfragen(abrechnung, "GET", "/v1/quellen/projekte"))
+    projekte: list[dict[str, object]] = []
+    for p in map(_objekt, _liste(roh.get("projekte"))):
+        if any(s not in p for s in _PROJEKT_WERTE):
+            raise _Kaputt()
+        angebote = _objekt(p.get("angebote"))
+        if any(not _ganzzahl(n) or n < 0 for n in angebote.values()):
+            raise _Kaputt()
+        projekte.append({**{s: _einfach(p[s]) for s in _PROJEKT_WERTE}, "angebote": angebote})
+    return {"projekte": projekte, "abgeschnitten": roh.get("abgeschnitten") is True}
+
+
 _WERKZEUGE: dict[str, Callable[[dict, Abrechnung, Uhr], object]] = {
     "preisliste_lesen": _preisliste_lesen,
     "projekt_lesen": _projekt_lesen,
@@ -394,6 +426,7 @@ _WERKZEUGE: dict[str, Callable[[dict, Abrechnung, Uhr], object]] = {
     "angebotsentwurf_anlegen": _entwurf_anlegen,
     "angebotsentwurf_aendern": _entwurf_aendern,
     "mails_pruefen": _mails_pruefen,
+    "projekte_auflisten": _projekte_auflisten,
 }
 
 

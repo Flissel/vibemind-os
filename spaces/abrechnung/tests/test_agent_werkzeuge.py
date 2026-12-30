@@ -1,4 +1,4 @@
-"""Tests fuer die sieben Werkzeuge des Abrechnungs-Agenten (Pipeline Teil C, Aufgabe 3).
+"""Tests fuer die acht Werkzeuge des Abrechnungs-Agenten (Pipeline Teil C, Aufgabe 3).
 
 Zwei Arten von Sender: eine Woerterbuch-Attrappe `(methode, pfad) -> (status, json)`, die jede Anfrage
 mitschreibt, und der echte Dienst ueber `TestClient` als Agent. Die Lesewege `/v1/quellen/...` kommen
@@ -22,6 +22,7 @@ from spaces.abrechnung.agent.werkzeuge import (
     INTERN,
     NAMEN,
     PREIS_NUR_LISTE,
+    UNBEKANNTE_ANGABE,
     ausfuehren,
     katalog,
 )
@@ -127,9 +128,12 @@ def _eigenschaften(schema: object) -> list[str]:
     return namen
 
 
-def test_waechter_genau_sieben_werkzeuge():
+def test_waechter_genau_acht_werkzeuge():
     assert NAMEN == ("preisliste_lesen", "projekt_lesen", "kontakt_lesen", "angebote_lesen",
-                     "angebotsentwurf_anlegen", "angebotsentwurf_aendern", "mails_pruefen")
+                     "angebotsentwurf_anlegen", "angebotsentwurf_aendern", "mails_pruefen", "projekte_auflisten")
+    assert len(NAMEN) == 8 and NAMEN[-1] == "projekte_auflisten"
+    assert [n for n in NAMEN if n.startswith("angebotsentwurf_")] == ["angebotsentwurf_anlegen",
+                                                                      "angebotsentwurf_aendern"]
     assert [w["name"] for w in katalog()] == list(NAMEN)
     verboten = ("send", "annehm", "entscheid", "vertrag", "pflege", "phase", "kunde",
                 "zurueckzieh", "berichtig", "verwerf", "preisliste_aender", "paket_anleg")
@@ -398,6 +402,76 @@ def test_angebote_lesen():
     with pytest.raises(Abgelehnt) as fehler:
         d.lauf("angebote_lesen", {"angebot_id": "0" * 32})
     assert fehler.value.text == "Angebot nicht gefunden."
+
+
+# --- Uebersicht der Projekte ------------------------------------------------------------------------
+
+PROJEKTE = ("GET", "/v1/quellen/projekte")
+
+
+def _eintrag(**mehr: object) -> dict:
+    """Ein Eintrag der Uebersicht, wie ihn `GET /v1/quellen/projekte` liefert."""
+    return {"slug": "probe-projekt", "phase": "umsetzung", "phase_vorschlag": None, "felder_offen": 2,
+            "mail_entwuerfe_offen": 1, "warnungen_offen": 0, "angebote": {"entwurf": 1, "gesendet": 2}, **mehr}
+
+
+def _ohne(schluessel: str) -> dict:
+    return {s: wert for s, wert in _eintrag().items() if s != schluessel}
+
+
+def test_projekte_auflisten_form():
+    fremd = _eintrag(budget_eur=4321, kundin_name="Erika Probe")
+    a = Attrappe({PROJEKTE: (200, {"projekte": [fremd], "abgeschnitten": False, "hinweis": "x"})})
+    assert lauf("projekte_auflisten", {}, a) == {"projekte": [_eintrag()], "abgeschnitten": False}
+    assert a.anfragen == [(*PROJEKTE, None)]
+
+
+@pytest.mark.parametrize("wert,erwartet", [(True, True), (False, False), (None, False), ("ja", False), (1, False)])
+def test_projekte_auflisten_abgeschnitten_nur_bei_true(wert, erwartet):
+    a = Attrappe({PROJEKTE: (200, {"projekte": [], "abgeschnitten": wert})})
+    r = lauf("projekte_auflisten", None, a)
+    assert r["projekte"] == [] and r["abgeschnitten"] is erwartet
+
+
+def test_projekte_auflisten_keine_angaben():
+    a = Attrappe({PROJEKTE: (200, {"projekte": [], "abgeschnitten": False})})
+    assert abgelehnt("projekte_auflisten", {"slug": "x"}, a) == UNBEKANNTE_ANGABE.format(name="slug")
+    assert a.anfragen == []
+
+
+@pytest.mark.parametrize("antwort", [
+    [], None, {}, {"projekte": None}, {"projekte": "x"}, {"projekte": {}}, {"projekte": [7]},
+    {"projekte": [_eintrag(), "x"]},
+    *({"projekte": [_ohne(s)]} for s in _eintrag()),
+    *({"projekte": [_eintrag(**{s: fremd})]} for s in _eintrag() if s != "angebote"
+      for fremd in ({"budget_eur": 1}, ["x"])),
+    *({"projekte": [_eintrag(angebote=wert)]} for wert in
+      (None, "x", 3, [], {"entwurf": "1"}, {"entwurf": True}, {"entwurf": -1}, {"entwurf": 1.0}, {"entwurf": None},
+       {"entwurf": {"budget_eur": 1}})),
+])
+def test_projekte_auflisten_falsche_form(antwort):
+    assert abgelehnt("projekte_auflisten", {}, Attrappe({PROJEKTE: (200, antwort)})) == NICHT_ERREICHBAR
+
+
+def test_projekte_auflisten_dienst_lehnt_ab():
+    """Wie bei `projekt_lesen`: Aus einem 503 wird `NICHT_ERREICHBAR`, der Text des Dienstes kommt nicht durch."""
+    gestoert = (503, {"fehler": quellen.PM_GESTOERT})
+    a = Attrappe({PROJEKTE: gestoert, ("GET", "/v1/quellen/projekte/probe-projekt"): gestoert})
+    text = abgelehnt("projekte_auflisten", {}, a)
+    assert text == NICHT_ERREICHBAR and quellen.PM_GESTOERT not in text
+    assert abgelehnt("projekt_lesen", {"slug": "probe-projekt"}, a) == text
+
+
+def test_projekte_auflisten_ende_zu_ende():
+    d = Dienst()
+    d.lauf("angebotsentwurf_anlegen", {"projekt_ref": "probe-projekt",
+                                       "zeilen": [{"schluessel": "beratung", "menge_hundertstel": 100}]})
+    r = d.lauf("projekte_auflisten", {})
+    assert r["abgeschnitten"] is False
+    [eintrag] = r["projekte"]
+    assert set(eintrag) == set(_eintrag())
+    assert eintrag["slug"] == "probe-projekt" and eintrag["angebote"] == {"entwurf": 1}
+    assert d.lauf("projekt_lesen", {"slug": eintrag["slug"]})["slug"] == "probe-projekt"
 
 
 # --- Entwuerfe --------------------------------------------------------------------------------------

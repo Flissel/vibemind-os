@@ -254,6 +254,9 @@ def test_nur_erlaubte_wege(dienst: _Attrappe, schluessel_datei: Path) -> None:
         ("GET", "/v1/ich/", None),
         ("get", "/v1/ich", None),
         ("GET", "/v1/quellen/projekte/Ab_c", None),
+        ("GET", "/v1/quellen/projekte/", None),
+        ("GET", "/v1/quellen/projekte?alle=1", None),
+        ("POST", "/v1/quellen/projekte", {}),
         ("GET", "/v1/quellen/kontakte/../x", None),
         ("GET", "/v1/quellen/kontakte/..", None),
         ("GET", "/v1/quellen/kontakte/../mails", None),
@@ -278,6 +281,7 @@ def test_erlaubte_wege_gehen_raus(dienst: _Attrappe, schluessel_datei: Path) -> 
         ("GET", "/v1/preisliste", None),
         ("GET", "/v1/angebote", None),
         ("GET", f"/v1/angebote/{ANGEBOT_ID}", None),
+        ("GET", "/v1/quellen/projekte", None),
         ("GET", "/v1/quellen/projekte/probe-projekt", None),
         ("GET", f"/v1/quellen/kontakte/{kontakt}", None),
         ("GET", f"/v1/quellen/kontakte/{kontakt}/mails", None),
@@ -287,10 +291,10 @@ def test_erlaubte_wege_gehen_raus(dienst: _Attrappe, schluessel_datei: Path) -> 
     for methode, pfad, rumpf in erlaubt:
         abrechnung.anfragen(methode, pfad, rumpf)
     assert [(m, p) for m, p, _, _ in dienst.anfragen] == [(m, p) for m, p, _ in erlaubt]
-    _, _, kopf, koerper = dienst.anfragen[7]
+    _, _, kopf, koerper = dienst.anfragen[8]
     assert kopf["content-type"] == "application/json"
     assert json.loads(koerper.decode("utf-8")) == {"projekt_ref": "probe-projekt", "titel": "Grüße"}
-    assert len(anschluss.WEGE) == 9
+    assert len(anschluss.WEGE) == 10
     assert {m for m, _ in anschluss.WEGE} == {"GET", "POST", "PUT"}
 
 
