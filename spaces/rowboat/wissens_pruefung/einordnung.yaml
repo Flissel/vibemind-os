@@ -1,0 +1,15 @@
+# Zusatzregeln der Ordnungs-Karte fuer Ordner, die das Profil `vibemind` nicht kennt (Format wie
+# ../schema/profiles/*.yaml). Sie gelten nach den Regeln des Profils; die erste passende Regel gewinnt.
+# Rueckweg: Datei entfernen. Der naechste Lauf rechnet dann nur mit dem Profil.
+company: VibeMind
+rules:
+  - {match: "Doku/Index",                type: Products}
+  - {match: "Doku/Aufbau/VibeMind",      type: Components, parent: "Doku/Index"}
+  - {match: "Doku/Aufbau/{s}/*",         type: Components, parent: "Doku/Aufbau/{s}"}
+  - {match: "Doku/Aufbau/*",             type: Components, parent: "Doku/Aufbau/VibeMind"}
+  - {match: "Doku/**",                   type: Components, parent: "Doku/Index"}
+  - {match: "companys/{c}/Bereiche/*",   type: Segments}
+  - {match: "companys/{c}/Kontakte/**",  type: Leads}
+  - {match: "companys/{c}/Termine/**",   type: Meetings}
+  - {match: "companys/{c}/**",           type: Topics}
+  - {match: "Mitschriften/**",           type: Meetings}

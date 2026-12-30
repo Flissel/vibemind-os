@@ -20,7 +20,9 @@ Notizen weder `parent:` noch einen Platz in der Karte haben (steigt diese Zahl, 
 Rowboat läuft am PC im Fern-Modus und liest die Karte aus `~/rowboat-data/config/vault-map.json` auf der VM.
 `start_desktop.py` erneuert sie am PC nur außerhalb des Fern-Modus; deshalb erneuert sie auf der VM
 `rowboat-vault-map.timer` alle 10 Minuten. `karte.py` ruft `ehl_schema` aus `spaces/rowboat/schema` (Sync-Kopie,
-nie von Hand ändern) wie `ehl_schema.cli map --profile vibemind` auf. Die Karte wird nur bei inhaltlicher
+nie von Hand ändern) wie `ehl_schema.cli map --profile vibemind` auf und ergänzt zweierlei: die Zusatzregeln
+aus `einordnung.yaml` (Doku, Firmen, Mitschriften; sie gelten nach denen des Profils) und die Ebenen, damit jede
+Notiz unter ihrer Eltern-Notiz liegt. Ohne `einordnung.yaml` gelten nur die Regeln des Profils. Die Karte wird nur bei inhaltlicher
 Änderung geschrieben. Fehlende Strukturnotizen werden angelegt, bestehende Notizen nie geändert. Ins Journal
 geht eine Zeile je Lauf. Der VM-Checkout braucht dafür `spaces/rowboat/schema` im Sparse-Checkout.
 
