@@ -611,25 +611,30 @@
   // da sind: Ein leeres Formular ueberschriebe sonst die echten.
   const FIRMA_FELDER = Object.freeze({ firma: "firma-name", anschrift: "firma-anschrift", mail: "firma-mail",
     hinweis: "firma-hinweis", steuernummer: "firma-steuernummer" });
-  let firmaVon = null;           // die Organisation, deren Daten im Formular stehen (null: noch keine)
-  let firmaGespeichert = null;   // diese Daten als Text; weicht das Formular davon ab, ist eine Eingabe offen
+  let firmaVon = null;           // die Organisation, zu der das Formular gehoert
+  let firmaDa = false;           // ihre Daten stehen im Formular
+  let firmaLeer = false;         // der Dienst hat noch keine Firmendaten
+  let firmaGespeichert = null;   // die Daten als Text; weicht das Formular davon ab, ist eine Eingabe offen
   let firmaAendern = false;      // erst wahr, wenn die Daten da sind und das Konto sie aendern darf
-  let firmaSpeichert = false;    // ein Speichern zur Zeit
+  let firmaRunde = 0;            // steigt mit jedem Leeren: Antworten von vorher gelten nicht mehr
   let firmaAbfrage = 0;          // zaehlt die Abfragen, nur die Antwort der letzten gilt
+  const firmaLaeuft = new Map(); // Kurzname -> laufendes Speichern (ein Promise), je Organisation hoechstens eines
   const firmaWerte = () => Object.fromEntries(Object.entries(FIRMA_FELDER).map(([name, kennung]) => [name, $(kennung).value]));
 
   function firmendatenStand() {
-    const da = firmaVon !== null;
+    const leer = (kennung) => $(kennung).value.trim() === "";
+    const unberuehrt = firmaLeer && Object.values(FIRMA_FELDER).every(leer);
     for (const kennung of Object.values(FIRMA_FELDER)) $(kennung).disabled = !firmaAendern;
-    $("firmendaten-speichern").disabled = !firmaAendern || firmaSpeichert;
-    $("firmendaten-nur-lesen").hidden = !da || firmaAendern;
-    $("firmendaten-ohne-hinweis").hidden = !da || $("firma-hinweis").value.trim() !== "";
+    $("firmendaten-speichern").disabled = !firmaAendern || firmaLaeuft.has(firmaVon);
+    $("firmendaten-nur-lesen").hidden = !firmaDa || firmaAendern;
+    $("firmendaten-leer").hidden = !firmaDa || !firmaLeer;
+    $("firmendaten-ohne-hinweis").hidden = !firmaDa || unberuehrt || !leer("firma-hinweis");
   }
 
   function firmendatenLeeren() {
-    firmaVon = null; firmaGespeichert = null; firmaAendern = false;
+    firmaRunde += 1;
+    firmaVon = org; firmaDa = false; firmaLeer = false; firmaGespeichert = null; firmaAendern = false;
     $("firmendaten-form").reset();
-    $("firmendaten-leer").hidden = true;
     firmendatenStand();
   }
 
@@ -637,8 +642,9 @@
   // laeuft nach jeder Aktion der Seite. `gesendet`: was gerade gespeichert wurde, das ist nicht mehr offen.
   function firmendatenZeigen(daten, gesendet) {
     const jetzt = JSON.stringify(firmaWerte());
-    const offeneEingabe = firmaVon === org && daten.aendern && jetzt !== firmaGespeichert && jetzt !== gesendet;
-    firmaVon = org;
+    const offeneEingabe = firmaDa && daten.aendern && jetzt !== firmaGespeichert && jetzt !== gesendet;
+    firmaDa = true;
+    firmaLeer = !daten.firmendaten;
     firmaAendern = Boolean(daten.aendern);
     if (offeneEingabe) {
       if (gesendet) firmaGespeichert = gesendet;
@@ -646,36 +652,48 @@
       for (const [name, kennung] of Object.entries(FIRMA_FELDER)) $(kennung).value = daten.firmendaten ? daten.firmendaten[name] : "";
       firmaGespeichert = JSON.stringify(firmaWerte());
     }
-    $("firmendaten-leer").hidden = Boolean(daten.firmendaten);
     firmendatenStand();
   }
 
+  // Laeuft fuer diese Organisation noch ein Speichern (auch eines von vor einem Wechsel), wartet die Abfrage
+  // darauf: Sonst kaeme der alte Stand ins Formular, und das naechste Speichern schriebe ihn ueber den neuen.
   async function firmendatenLaden() {
-    const fuer = org;
-    const abfrage = ++firmaAbfrage;
-    const daten = await ruf("GET", "/v1/verwaltung/" + fuer + "/firmendaten");
-    if (fuer !== org) return;
-    if (abfrage !== firmaAbfrage) return;
-    firmendatenZeigen(daten);
+    const fuer = org, runde = firmaRunde, abfrage = ++firmaAbfrage;
+    const ueberholt = () => fuer !== org || runde !== firmaRunde || abfrage !== firmaAbfrage;
+    await firmaLaeuft.get(fuer);
+    if (ueberholt()) return;
+    try {
+      const daten = await ruf("GET", "/v1/verwaltung/" + fuer + "/firmendaten");
+      if (ueberholt()) return;
+      firmendatenZeigen(daten);
+    } catch (fehler) {
+      if (!ueberholt()) throw fehler;
+    }
   }
 
-  $("firma-hinweis").addEventListener("input", firmendatenStand);
+  for (const kennung of Object.values(FIRMA_FELDER)) $(kennung).addEventListener("input", firmendatenStand);
   $("firmendaten-form").addEventListener("submit", (ereignis) => {
     ereignis.preventDefault();
     versuchen(async () => {
-      const fuer = org;
-      if (firmaVon !== fuer || !firmaAendern || firmaSpeichert) return;
-      const werte = firmaWerte();
-      firmaSpeichert = true;
+      const fuer = org, runde = firmaRunde;
+      const ueberholt = () => fuer !== org || runde !== firmaRunde;
+      if (firmaVon !== fuer || !firmaAendern || firmaLaeuft.has(fuer)) return;
+      const werte = firmaWerte(), name = orgDaten.name;
+      let fertig;
+      firmaLaeuft.set(fuer, new Promise((erfuellen) => { fertig = erfuellen; }));
       firmendatenStand();
       try {
         const daten = await ruf("PUT", "/v1/verwaltung/" + fuer + "/firmendaten", werte);
-        if (fuer !== org) return;
+        if (ueberholt()) return;
         firmaAbfrage += 1;       // eine Abfrage von vorher kennt den neuen Stand vielleicht nicht
         firmendatenZeigen(daten, JSON.stringify(werte));
         melden("Firmendaten gespeichert.", false);
+      } catch (fehler) {
+        if (!ueberholt()) throw fehler;
+        throw rufFehler("Firmendaten von „" + name + "“ nicht gespeichert: " + fehler.message, fehler.status);
       } finally {
-        firmaSpeichert = false;
+        firmaLaeuft.delete(fuer);
+        fertig();                // auch nach einem Fehler: Eine wartende Abfrage geht dann los
         firmendatenStand();
       }
     });
