@@ -3,7 +3,9 @@
 Schrittfolge mit Rückweg für den Abrechnungs-Agenten (`abrechnung`): ein Programm-Schlüssel beim Zugangsdienst, zwei
 bis drei Zeilen in der Root-`.env` des äußeren Repos, der OpenFang-Agent aus `agent/openfang-agent.beispiel.toml` und
 der Chat im Reiter „Abrechnung“ der App. Die Abrechnung selbst rollt `deploy/ausrollen.md` aus; diese Anleitung setzt
-sie voraus und ändert am Mini-PC nichts.
+sie voraus. Die Schritte des Einrichtens und ihr Rückweg ändern am Mini-PC nichts, vom Widerruf des Schlüssels beim
+Zugangsdienst abgesehen, und bewegen den Betriebs-Checkout nicht; die Ausnahme ist der Abschnitt „Umstellen auf den
+Verwaltungs-Agenten“: Er ersetzt den Dienst auf dem Mini-PC und bewegt den Betriebs-Checkout.
 
 Kennzeichen wie in `deploy/ausrollen.md`: Jeder Schritt, der etwas ändert, startet oder einen Abo-Aufruf kostet, trägt
 **Eigenes Ja des Betreibers:** und braucht sein eigenes Ja. Das gilt auch für jede Aktion des Rückwegs. Reine
@@ -25,20 +27,22 @@ Platzhalter:
 - `<pfad-der-datei>`: der volle Pfad der Schlüssel-Datei aus Schritt 3.
 - `<agent-id>`: die Kennung, die OpenFang dem Agenten in Schritt 7 gibt.
 
-Vorab: Claim in `002_Koordination_Live.md` (OpenFang am PC, Root-`.env`) und im `WORKBOARD.md` setzen und sofort
-committen; bei fremdem aktivem Claim nichts anfassen und nachfragen. Befehle am PC laufen in PowerShell im Ordner
-`<PFAD-ZUM-AEUSSEREN-REPO>`, wenn nichts anderes dabeisteht.
+Vorab: Claim in `002_Koordination_Live.md` (OpenFang am PC, Root-`.env`; für das Umstellen mehr, siehe dort) und
+im `WORKBOARD.md` setzen und sofort committen; bei fremdem aktivem Claim nichts anfassen und nachfragen. Befehle am
+PC laufen in PowerShell im Ordner `<PFAD-ZUM-AEUSSEREN-REPO>`, wenn nichts anderes dabeisteht.
 
 ## Schritte
 
 1. **Vorbedingungen prüfen:** Die Abrechnung steht auf `melden` oder `scharf`, Migration 002 und die Lesewege
-   (Teil B) sind nach `deploy/ausrollen.md` ausgerollt. Am PC in Git Bash im `<betriebs-checkout>`:
+   (Teil B) sind nach `deploy/ausrollen.md` ausgerollt, und der Dienst läuft auf einem Stand mit dem Weg
+   `GET /v1/quellen/projekte`. Ohne ihn antwortet das achte Werkzeug mit einem Fehler, obwohl die Probe in Schritt 5
+   `ok werkzeuge 8` zeigt; auch die Rauchprobe prüft ihn nicht. Am PC in Git Bash im `<betriebs-checkout>`:
    `ABRECHNUNG_ADRESSE=https://<name-des-mini-pc-im-tailnet>:8176 python -m spaces.abrechnung.deploy.rauchprobe`
    (`python` mit `httpx`, etwa das des äußeren Repos) zeigt nur Zeilen mit `ok`. Fehlt etwas davon, anhalten und zuerst ausrollen. Dieser Schritt liest nur und ändert
    nichts.
 2. **Code des Agenten im Betriebs-Checkout prüfen:**
-   `Test-Path <betriebs-checkout>\spaces\abrechnung\agent\server.py` zeigt `True`. Zeigt es `False`: anhalten. Diese
-   Anleitung bewegt den Betriebs-Checkout nicht; ihn und den Gitlink im äußeren Repo nachzuziehen ist ein eigener
+   `Test-Path <betriebs-checkout>\spaces\abrechnung\agent\server.py` zeigt `True`. Zeigt es `False`: anhalten. Das
+   Einrichten bewegt den Betriebs-Checkout nicht; ihn und den Gitlink im äußeren Repo nachzuziehen ist ein eigener
    Schritt des Ausrollens mit eigenem Ja. Dieser Schritt liest nur und ändert nichts.
 3. **Diesen Schritt führt der Betreiber selbst aus:** Programm-Schlüssel anlegen, auf der Verwaltungsseite des
    Zugangsdienstes (`https://<name-des-mini-pc-im-tailnet>:8173/verwaltung`, als Betreiber angemeldet) in der
@@ -117,8 +121,9 @@ Dieser Abschnitt gilt, wenn der Agent `abrechnung` schon mit der früheren Vorla
 Werkzeuge). Bei einem neuen Einrichten entfällt er, denn Schritt 7 nimmt gleich die neue Vorlage. Als
 Verwaltungs-Agent bekommt er eine neue Anleitung und das achte Werkzeug `projekte_auflisten`; Name, Starter,
 Programm-Schlüssel und Root-`.env` bleiben. Jeder Schritt läuft nur mit Ja des Betreibers, ebenso jede Aktion des
-Rückwegs, und zwar in dieser Reihenfolge; der Claim von oben gilt auch hier. „Schritt 5“ bis „Schritt 8“ meinen die
-Schritte des Einrichtens.
+Rückwegs, und zwar in dieser Reihenfolge. Der Claim von oben gilt auch hier und umfasst dazu den Dienst auf dem
+Mini-PC mit seinem Port 8176 und den Betriebs-Checkout am PC. „Schritt 5“ bis „Schritt 8“ meinen die Schritte des
+Einrichtens.
 
 Platzhalter dieses Abschnitts:
 
@@ -131,11 +136,14 @@ Die Schritte:
 
 1. **Eigenes Ja des Betreibers:** zuerst der Dienst: die Abrechnung auf dem Mini-PC auf einen Stand mit dem Weg
    `GET /v1/quellen/projekte` bringen, wie in `deploy/ausrollen.md`, Abschnitt „Teil E: Druck für Sales“, Schritte 1
-   bis 3 (Code, Abbild, Container; jeder dort mit eigenem Ja). Voraussetzung: Die Datenbank steht schon auf dem Stand
-   des Codes, also mit `db/004_aussteller_abbild.sql`. Fehlt 004, zuerst `deploy/ausrollen.md`, Abschnitt „Migration
-   004“ gehen, denn der neue Stand des Dienstes braucht sie; ist es unklar, anhalten und klären. Der Weg selbst
-   braucht keine Migration. Ohne ihn meldet das achte Werkzeug nur einen Fehler; darum beginnt der zweite Schritt
-   erst danach.
+   bis 3 (Code, Abbild, Container; jeder dort mit eigenem Ja). Erste Voraussetzung: Die Datenbank steht schon auf
+   dem Stand des Codes, also mit `db/004_aussteller_abbild.sql`. Fehlt 004, zuerst `deploy/ausrollen.md`, Abschnitt
+   „Migration 004“ gehen, denn der neue Stand des Dienstes braucht sie; ist es unklar, anhalten und klären. Der Weg
+   selbst braucht keine Migration. Zweite Voraussetzung, aus dem Abschnitt „Stufe 3: Aussteller, Schlüssel und Dienst“ dort:
+   Der Zugangsdienst steht schon auf dem Stand mit Firmendaten, und die Firmendaten der Marken sind so eingetragen,
+   wie es dort steht. Sonst antwortet der neue Stand auf Drucken und Senden eines Entwurfs mit 503 (Firmendaten nicht
+   lesbar) oder 409 (keine eingetragen). Ohne den Weg meldet das achte Werkzeug nur einen Fehler; darum beginnt der
+   zweite Schritt erst danach.
 2. **Eigenes Ja des Betreibers:** dann im selben Schritt der Code des Agenten und die Tabelle des Wächters: den
    Betriebs-Checkout auf den Stand mit acht Werkzeugen bringen und das äußere Repo auf den Stand, in dem
    `AGENT_AUSSTATTUNG` (`scripts/claude_subscription_policy.py`) dieselben acht nennt. Beide Listen müssen gleich
@@ -144,6 +152,8 @@ Die Schritte:
 3. **Eigenes Ja des Betreibers:** dann den Agenten in OpenFang neu anlegen, nicht ändern: den alten löschen, samt
    Vorlage-Ordner, wie im ersten Punkt des Rückwegs oben, dann Schritt 7 mit der neuen Vorlage und Schritt 8. Kein
    `PATCH`: Es verwirft die Systemanweisung. Die Antwort nennt eine neue `<agent-id>`; die alte gilt nicht mehr.
+   Dieses eine Ja gilt für Löschen und Neuanlegen zusammen, weil es den Agenten dazwischen nicht gibt; der bisherige
+   Gesprächsverlauf geht dabei voraussichtlich verloren (in OpenFang nicht geprüft).
 4. **Eigenes Ja des Betreibers:** (ein Abo-Aufruf) der erste echte Satz an den neuen Agenten gehört dem Betreiber
    selbst: Er schreibt ihn in der Chat-Spalte der App. Vorher schickt niemand einen Satz, auch nicht zur Probe.
 

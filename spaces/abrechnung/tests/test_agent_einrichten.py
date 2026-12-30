@@ -209,6 +209,9 @@ def test_einrichten_kennzeichen() -> None:
     kopf = abschnitte[""]
     assert "002_Koordination_Live.md" in kopf and "WORKBOARD.md" in kopf and "öffentlich" in kopf
     assert "<…>" in kopf
+    # Am Mini-PC aendert nur das Umstellen etwas; der Kopf nennt die Ausnahme.
+    ausnahme = " ".join(kopf.split()).split("ändern am Mini-PC nichts", 1)[1].split(". ", 1)[0]
+    assert f"„{UMSTELLEN}“" in ausnahme
 
     schritte = _schritte(abschnitte["Schritte"], r"\d+\. ")
     assert [int(s.split(".")[0]) for s in schritte] == list(range(1, 11))
@@ -231,6 +234,7 @@ def test_einrichten_kennzeichen() -> None:
 
     # Reihenfolge: erst lesen, dann der Schluessel, dann .env, Probe, Agent, App, Abo-Aufruf.
     assert "rauchprobe" in schritte[0] and "agent\\server.py" in schritte[1]
+    assert "`GET /v1/quellen/projekte`" in schritte[0]
     assert "ABRECHNUNG_AGENT_URL=" in schritte[3] and ".env.vor-abrechnung-agent" in schritte[3]
     assert "spaces.abrechnung.agent.probe" in schritte[4] and "--pruefen" in schritte[5]
     assert f"`ok werkzeuge {len(NAMEN)}`" in schritte[4]
@@ -243,6 +247,8 @@ def test_einrichten_hat_umstellen() -> None:
     """Dienst, dann Code und Tabelle des Waechters zusammen, dann der Agent neu; jeder Punkt mit eigenem Ja."""
     text = _abschnitte()[UMSTELLEN]
     assert "nur mit Ja des Betreibers" in " ".join(text.split())
+    claim = " ".join(text.split()).split("Der Claim von oben gilt auch hier", 1)[1].split(". ", 1)[0]
+    assert "Mini-PC" in claim and "Port 8176" in claim and "Betriebs-Checkout" in claim
 
     schritte = _schritte(text, r"\d+\. ")
     assert [int(s.split(".")[0]) for s in schritte] == [1, 2, 3, 4]
@@ -252,6 +258,11 @@ def test_einrichten_hat_umstellen() -> None:
     assert "Voraussetzung" in schritte[0] and "Abschnitt „Migration 004“" in schritte[0]
     assert re.search(r"^## Migration 004$", AUSROLLEN.read_text(encoding="utf-8"), flags=re.M)
     assert "Der Weg selbst braucht keine Migration" in schritte[0]
+    # Dazu die Firmendaten beim Zugangsdienst, wie Stufe 3 sie verlangt.
+    assert "Firmendaten" in schritte[0] and "„Stufe 3: Aussteller, Schlüssel und Dienst“" in schritte[0]
+    assert "409" in schritte[0] and "503" in schritte[0]
+    assert re.search(r"^## Stufe 3: Aussteller, Schlüssel und Dienst$", AUSROLLEN.read_text(encoding="utf-8"),
+                     flags=re.M)
     assert "AGENT_AUSSTATTUNG" in schritte[1] and "Betriebs-Checkout" in schritte[1]
     assert f"`ok werkzeuge {len(NAMEN)}`" in schritte[1]
     assert "löschen" in schritte[2] and "neu anlegen" in schritte[2] and "Kein `PATCH`" in schritte[2]

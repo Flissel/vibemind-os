@@ -201,7 +201,8 @@ FREMDE_WEGE = [
      None, PROGRAMM),
 ]
 # Die Quellen-Wege lesen pm-claw und Sales, die bis Welle 1c nur der Heim-Marke gehoeren: Fuer jede andere Marke
-# sind sie 404, ohne dass die Quelle gefragt wird (test_quellen_nur_fuer_die_heim_marke).
+# sind sie 404, ohne dass die Quelle gefragt wird (test_quellen_nur_fuer_die_heim_marke). Ausnahme ist die
+# Uebersicht der Projekte (`GET /v1/quellen/projekte`, ohne Kennung): Sie ist dort eine leere Liste.
 QUELLEN_WEGE = [
     ("/v1/quellen/projekte/{slug}", f"/v1/quellen/projekte/{SLUG}", PROJEKT_FEHLT),
     ("/v1/quellen/kontakte/{kontakt_ref}", f"/v1/quellen/kontakte/{KONTAKT}", KONTAKT_FEHLT),
