@@ -3,9 +3,9 @@
 Schrittfolge mit Rückweg für den Abrechnungs-Agenten (`abrechnung`): ein Programm-Schlüssel beim Zugangsdienst, zwei
 bis drei Zeilen in der Root-`.env` des äußeren Repos, der OpenFang-Agent aus `agent/openfang-agent.beispiel.toml` und
 der Chat im Reiter „Abrechnung“ der App. Die Abrechnung selbst rollt `deploy/ausrollen.md` aus; diese Anleitung setzt
-sie voraus. Die Schritte des Einrichtens und ihr Rückweg ändern am Mini-PC nichts, vom Widerruf des Schlüssels beim
-Zugangsdienst abgesehen, und bewegen den Betriebs-Checkout nicht; die Ausnahme ist der Abschnitt „Umstellen auf den
-Verwaltungs-Agenten“: Er ersetzt den Dienst auf dem Mini-PC und bewegt den Betriebs-Checkout.
+sie voraus. Die Schritte des Einrichtens und ihr Rückweg ändern am Mini-PC nichts, vom Anlegen und Widerrufen des
+Schlüssels beim Zugangsdienst abgesehen, und bewegen den Betriebs-Checkout nicht; die Ausnahme ist der Abschnitt
+„Umstellen auf den Verwaltungs-Agenten“: Er ersetzt den Dienst auf dem Mini-PC und bewegt den Betriebs-Checkout.
 
 Kennzeichen wie in `deploy/ausrollen.md`: Jeder Schritt, der etwas ändert, startet oder einen Abo-Aufruf kostet, trägt
 **Eigenes Ja des Betreibers:** und braucht sein eigenes Ja. Das gilt auch für jede Aktion des Rückwegs. Reine
@@ -140,10 +140,10 @@ Die Schritte:
    dem Stand des Codes, also mit `db/004_aussteller_abbild.sql`. Fehlt 004, zuerst `deploy/ausrollen.md`, Abschnitt
    „Migration 004“ gehen, denn der neue Stand des Dienstes braucht sie; ist es unklar, anhalten und klären. Der Weg
    selbst braucht keine Migration. Zweite Voraussetzung, aus dem Abschnitt „Stufe 3: Aussteller, Schlüssel und Dienst“ dort:
-   Der Zugangsdienst steht schon auf dem Stand mit Firmendaten, und die Firmendaten der Marken sind so eingetragen,
-   wie es dort steht. Sonst antwortet der neue Stand auf Drucken und Senden eines Entwurfs mit 503 (Firmendaten nicht
-   lesbar) oder 409 (keine eingetragen). Ohne den Weg meldet das achte Werkzeug nur einen Fehler; darum beginnt der
-   zweite Schritt erst danach.
+   Der Zugangsdienst steht schon auf dem Stand mit Firmendaten, und die Firmendaten der anderen Marken sind
+   eingetragen. Sonst antwortet der neue Stand auf Drucken und Senden eines Entwurfs mit 503 (Firmendaten nicht
+   lesbar) oder 409 (für eine andere Marke keine eingetragen). Ohne den Weg meldet das achte Werkzeug nur einen
+   Fehler; darum beginnt der zweite Schritt erst danach.
 2. **Eigenes Ja des Betreibers:** dann im selben Schritt der Code des Agenten und die Tabelle des Wächters: den
    Betriebs-Checkout auf den Stand mit acht Werkzeugen bringen und das äußere Repo auf den Stand, in dem
    `AGENT_AUSSTATTUNG` (`scripts/claude_subscription_policy.py`) dieselben acht nennt. Beide Listen müssen gleich
