@@ -422,18 +422,9 @@ class TalkerModule:
 
         # ── Priority 1: Augmented answer from external sources ──
         if augmented_answer and len(augmented_answer) > 20:
+            # The answer is complete on its own. key_facts are raw thread and
+            # memory fragments: in any language, often rephrasing the answer.
             parts['main'] = augmented_answer
-            # Add supplementary key_facts that don't duplicate the augmented answer
-            if key_facts:
-                aug_lower = augmented_answer.lower()
-                unique_facts = [
-                    f for f in key_facts[:5]
-                    if len(f) > 30 and f[:40].lower() not in aug_lower
-                ]
-                if unique_facts:
-                    parts['examples'] = "I also know: " + " ".join(
-                        f[:120] for f in unique_facts[:3]
-                    )
             return parts
 
         if not narrative:
@@ -479,8 +470,6 @@ class TalkerModule:
         # ── Priority 2: External knowledge injected into narrative ──
         if external_knowledge and len(external_knowledge) > 20:
             parts['main'] = external_knowledge
-            if known_facts_raw:
-                parts['examples'] = "Related: " + "; ".join(known_facts_raw[:2])
             return parts
 
         # ── Priority 3: Known facts from internal store ──
@@ -514,15 +503,6 @@ class TalkerModule:
             parts['main'] = clean if clean else "I don't have specific information about that."
         else:
             parts['main'] = "I don't have specific information about that."
-
-        # Add examples if plan requires and facts available
-        if plan.include_examples and key_facts:
-            main_lower = parts.get('main', '').lower()
-            unique = [f for f in key_facts[:5] if f[:40].lower() not in main_lower]
-            if unique:
-                parts['examples'] = "Related:\n" + "\n".join(
-                    f"• {f}" for f in unique[:3]
-                )
 
         # Memory context
         if memory_info and "No strong" not in memory_info:

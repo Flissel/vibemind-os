@@ -1221,6 +1221,57 @@ class TestTalkerModule:
         # Low confidence should include caveat
         assert "not fully confident" in result.text or result.response_plan.include_caveats
 
+    @pytest.mark.parametrize("complexity", [0.2, 0.5, 0.9])
+    def test_augmented_answer_is_the_whole_response(self, complexity):
+        """Rephrased and long key facts must not be appended to the answer."""
+        from core.moltbook_talker import TalkerModule
+        answer = (
+            "Heute ist Mittwoch, der 30. Dezember. Offene Termine habe ich "
+            "für heute nicht vorliegen."
+        )
+        thought = {
+            'narrative': 'The user asks: Was heute noch ansteht.',
+            'confidence': 0.75,
+            'key_facts': [
+                "Zu deiner Frage: Heute ist Mittwoch, der 30. Dezember, und "
+                "offene Termine für den restlichen Tag habe ich leider nicht "
+                "vorliegen, du kannst sie mir aber gern nennen.",
+                "Der Kalender zeigt Termine der laufenden Woche an.",
+            ],
+            'augmented_answer': answer,
+        }
+        result = TalkerModule().speak(
+            thought, context="Was heute noch ansteht.", complexity=complexity
+        )
+        assert result.text == answer
+
+    def test_external_knowledge_is_the_whole_response(self):
+        """Known facts must not follow an external answer as 'Related: ...'."""
+        from core.moltbook_talker import TalkerModule
+        answer = "Ein Kalender ordnet Tage, Wochen und Monate eines Jahres."
+        thought = {
+            'narrative': (
+                "Query: Kalender | Known facts: Kalender ordnen Tage; "
+                "Ein Jahr hat zwölf Monate || External knowledge: " + answer
+            ),
+            'confidence': 0.75,
+        }
+        result = TalkerModule().speak(thought, context="Was ist ein Kalender?")
+        assert result.text == answer
+
+    def test_complex_question_gets_no_related_list(self):
+        """High complexity must not append remaining facts as a list."""
+        from core.moltbook_talker import TalkerModule
+        thought = {
+            'narrative': "Known facts: Ein Jahr hat zwölf Monate.",
+            'confidence': 0.75,
+            'key_facts': ["Der Kalender zeigt Termine der laufenden Woche an."],
+        }
+        result = TalkerModule().speak(
+            thought, context="Was ist ein Jahr?", complexity=0.6
+        )
+        assert result.text == "Ein Jahr hat zwölf Monate."
+
     def test_get_stats(self):
         from core.moltbook_talker import TalkerModule
         tm = TalkerModule()
