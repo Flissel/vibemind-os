@@ -32,8 +32,9 @@ abgelehnte Weitergaben.
 
 pm-claw und Sales gehoeren bis Welle 1c nur der Heim-Marke, der eingestellten Organisation (`heim`). Fuer
 eine Anfrage einer anderen Marke sind die Quellen-Wege 404 (wie ein unbekanntes Projekt oder ein unbekannter
-Kontakt), ohne dass die Quelle gefragt wird; der Vorschlag hat keine Steuernummer aus K4, und die Weitergabe
-an Auftraege gilt als nicht eingerichtet (sie bleibt offen, nichts wird gemeldet).
+Kontakt), nur die Uebersicht der Projekte ist eine leere Liste; die Quelle wird dabei nie gefragt. Der
+Vorschlag hat keine Steuernummer aus K4, und die Weitergabe an Auftraege gilt als nicht eingerichtet (sie
+bleibt offen, nichts wird gemeldet).
 
 Der Aussteller eines Entwurfs kommt aus den Firmendaten der Organisation (aussteller.py), beim Drucken wie beim
 Senden: Fehlen sie, ist das 409, sind sie nicht lesbar, 503. Die Druckansicht zeigt den Satz dazu als kleine Seite.
@@ -73,8 +74,8 @@ from spaces.abrechnung.druck import CSP_BLATT, Aussteller, angebot_html, hinweis
 from spaces.abrechnung.geld import summe, zeilenbetrag
 from spaces.abrechnung.modell import (Angebot, Einheit, Fassung, Kunde, Paket, PaketZeile, Position, Urheber,
                                       Vertrag)
-from spaces.abrechnung.quellen import (KONTAKT_FEHLT, PM_AUS, PM_GESTOERT, PROJEKT_FEHLT, Quellen, QuelleNichtDa,
-                                       kontakt_lesen, mails_lesen, projekt_lesen)
+from spaces.abrechnung.quellen import (KONTAKT_FEHLT, PM_AUS, PM_GESTOERT, PROJEKT_FEHLT, PROJEKTE_HOECHSTENS, Quellen,
+                                       QuelleNichtDa, kontakt_lesen, mails_lesen, projekt_lesen, projekte_auflisten)
 from spaces.abrechnung.rechte import HANDLUNGEN, Handlung, darf
 from spaces.abrechnung.regeln import abweichungen, anzeige_stand, geschaeftstag, gueltige_fassung
 from spaces.abrechnung.speicher import (
@@ -936,7 +937,24 @@ def app_bauen(speicher: Speicher, wer: Callable[[Request], Angemeldet], ausstell
                  "art": e.art, "bezug": e.bezug, "alt": e.alt, "neu": e.neu}
                 for e in speicher.verlauf(ich.org, VERLAUF_HOECHSTENS)]
 
-    # --- Quellen: pm-claw und Sales, nur lesend, bis Welle 1c nur fuer die Heim-Marke (sonst 404) ----------
+    # --- Quellen: pm-claw und Sales, nur lesend, bis Welle 1c nur fuer die Heim-Marke (sonst 404,
+    # die Uebersicht der Projekte leer) ----------------------------------------------------------
+    @weg("GET", "/v1/quellen/projekte", "lesen")
+    def quelle_projekte(ich: Angemeldet, jetzt: datetime) -> dict[str, object]:
+        """Die Projekte aus pm-claw, je mit der Zahl der eigenen Angebote nach gespeichertem Stand. Eine
+        andere Marke hat hier keine Projekte: Sie bekommt die leere Liste, und pm-claw wird nicht gefragt."""
+        if not ist_heim(ich.org):
+            return {"projekte": [], "abgeschnitten": False}
+        projekte = projekte_auflisten(q.pm)
+        angebote: dict[str, dict[str, int]] = {}
+        for a in speicher.angebote(ich.org):
+            if a.projekt_ref:
+                je_stand = angebote.setdefault(a.projekt_ref, {})
+                je_stand[a.stand] = je_stand.get(a.stand, 0) + 1
+        return {"projekte": [{**p, "angebote": angebote.get(str(p["slug"]), {})}
+                             for p in projekte[:PROJEKTE_HOECHSTENS]],
+                "abgeschnitten": len(projekte) > PROJEKTE_HOECHSTENS}
+
     @weg("GET", "/v1/quellen/projekte/{slug}", "lesen")
     def quelle_projekt(ich: Angemeldet, jetzt: datetime, slug: str) -> dict[str, object]:
         if not ist_heim(ich.org):           # eine andere Marke fragt pm-claw nie

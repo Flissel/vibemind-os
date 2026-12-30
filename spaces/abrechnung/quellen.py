@@ -8,11 +8,11 @@ Eine Quelle, die nicht eingerichtet oder gerade nicht erreichbar ist, ergibt 503
 Texte, und der Rest der Abrechnung laeuft weiter. Ein Projekt oder Kontakt, den es nicht gibt, ergibt
 404.
 
-Die drei Lesefunktionen `projekt_lesen`, `kontakt_lesen` und `mails_lesen` stehen hinter den Wegen
-`/v1/quellen/...`. Ihre Antworten entstehen aus Erlaubnislisten, nie durch Weiterreichen: Aus pm-claw
-kommt kein Geld durch (kein Schluessel aus `GELD_SCHLUESSEL`, nur die Felder `PM_FELDER`), und wo ein
-einfacher Wert stehen soll, steht nur ein einfacher Wert. Eine Antwort, die dazu nicht passt, ist eine
-Stoerung der Quelle (503), nie ein 500 und nie ein Text der Quelle.
+Die vier Lesefunktionen `projekte_auflisten`, `projekt_lesen`, `kontakt_lesen` und `mails_lesen` stehen
+hinter den Wegen `/v1/quellen/...`. Ihre Antworten entstehen aus Erlaubnislisten, nie durch
+Weiterreichen: Aus pm-claw kommt kein Geld durch (kein Schluessel aus `GELD_SCHLUESSEL`, nur die Felder
+`PM_FELDER`), und wo ein einfacher Wert stehen soll, steht nur ein einfacher Wert. Eine Antwort, die dazu
+nicht passt, ist eine Stoerung der Quelle (503), nie ein 500 und nie ein Text der Quelle.
 """
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ KONTAKT_FEHLT = "Diesen Sales-Kontakt gibt es nicht."
 _TEXTE_503 = frozenset({PM_AUS, PM_GESTOERT, SALES_AUS, SALES_GESTOERT})
 
 MAILS_TAGE = 90                                  # fest; die Wege kennen keinen Parameter dafuer
+PROJEKTE_HOECHSTENS = 200                        # so viele Projekte nennt die Uebersicht hoechstens
 # Die Felder, die die Abrechnung aus pm-claw liest; kein Feld mit `geld: true` (V1, V2, V3, Z8).
 PM_FELDER = ("K1", "K2", "K3", "K4")
 # Schluessel, die nie aus pm-claw durchkommen (Entscheidung 2). Die Antwort entsteht ohnehin aus einer
@@ -88,9 +89,9 @@ class Quellen:
     sales: SalesZugang | None = None
 
 
-# --- Die drei Lesefunktionen -----------------------------------------------------------------------
-# Reihenfolge je Funktion: erst die Kennung (passt sie nicht, 404 ohne die Quelle zu fragen,
-# Entscheidung 9), dann ob die Quelle eingerichtet ist (503), dann die Quelle selbst.
+# --- Die vier Lesefunktionen -----------------------------------------------------------------------
+# Reihenfolge je Funktion: erst die Kennung, wenn es eine gibt (passt sie nicht, 404 ohne die Quelle zu
+# fragen, Entscheidung 9), dann ob die Quelle eingerichtet ist (503), dann die Quelle selbst.
 
 _PROJEKT = re.compile(PROJEKT_MUSTER)          # derselbe Slug wie `projekt_ref` aus Teil A
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -134,6 +135,48 @@ def _auswahl(wert: object, schluessel: tuple[str, ...]) -> dict[str, object]:
     """Genau diese Schluessel des Objekts, je mit einem einfachen Wert; was fehlt, ist null."""
     obj = _objekt(wert)
     return {s: _einfach(obj.get(s)) for s in schluessel}
+
+
+def _text(wert: object) -> str:
+    if not isinstance(wert, str):
+        raise TypeError("kein Text")
+    return wert
+
+
+def _anzahl(wert: object) -> int:
+    """Eine ganze Zahl ab 0; `true` gilt nicht als 1."""
+    if type(wert) is not int or wert < 0:
+        raise TypeError("keine Anzahl")
+    return wert
+
+
+def projekte_auflisten(pm: PmZugang | None) -> list[dict[str, object]]:
+    """Alle Projekte aus pm-claw mit Phase und offenen Punkten, in der Reihenfolge von pm-claw, ungekuerzt.
+    Ein Projekt, dessen Slug nicht die Form von `projekt_ref` hat, faellt weg: Kein Weg kann es nennen."""
+    if pm is None:
+        raise QuelleNichtDa(PM_AUS)
+    antwort = pm.werkzeug("digest", {})
+    if not isinstance(antwort, dict) or "fehler" in antwort:
+        raise QuelleNichtDa(PM_GESTOERT)
+    eintraege = antwort.get("projekte")
+    if not isinstance(eintraege, list):          # anders als bei `_liste` ist auch null eine Stoerung
+        raise QuelleNichtDa(PM_GESTOERT)
+    projekte: list[dict[str, object]] = []
+    try:
+        for roh in eintraege:
+            p = _objekt(roh)
+            slug = _text(p.get("slug"))
+            if _PROJEKT.fullmatch(slug) is None:
+                continue
+            vorschlag = p.get("phase_vorschlag")
+            projekte.append({"slug": slug, "phase": _text(p.get("phase")),
+                             "phase_vorschlag": None if vorschlag is None else _text(vorschlag),
+                             "felder_offen": _anzahl(p.get("p1_offen")),
+                             "mail_entwuerfe_offen": _anzahl(p.get("entwuerfe_offen")),
+                             "warnungen_offen": _anzahl(p.get("warnungen_offen"))})
+    except TypeError:
+        raise QuelleNichtDa(PM_GESTOERT) from None
+    return projekte
 
 
 def _pm(pm: PmZugang, werkzeug: str, argumente: Mapping[str, object], slug: str) -> Mapping[str, object]:
