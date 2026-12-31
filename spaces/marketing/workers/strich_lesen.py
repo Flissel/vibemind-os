@@ -12,12 +12,16 @@ danach erneut kopieren. Das Lesen des Blocks kommt aus ``konzept_lesen`` (``kl``
 Die Auftragsdatei::
 
   {"titel", "thema"?, "ton"?, "ziel"?,
-   "rollen":  {NAME: {"art", "farbe": [r, g, b], "ton"?, "tempo"?}},
-   "sketche": [{"szene"?, "figuren": {NAME: {"x", "pose"?}}, "ablauf": [Eintrag, ...], "halten"?}],
+   "rollen":  {NAME: {"art", "farbe": [r, g, b], "ton"?, "tempo"?, "hut"?, "waffe"?, "schild"?}},
+   "sketche": [{"szene"?, "figuren": {NAME: {"x", "pose"?, "hut"?, "waffe"?}}, "ablauf": [Eintrag, ...], "halten"?,
+                "spiel"?, "leben"?, "chat"?}],
    "schluss": {"gross", "danach", "frage", "klein", "marke"?}}
 
   Eintrag: genau eines von {"wer", "text"}, {"tafel", "dauer"}, {"stille"}, {"knall", "dauer"}; dazu freiwillig
   "posen", "x", "blick" (je Figur), "pause", "sfx", "sfx_ende". In "gross" steht {s} fuer die Sekunden des Films.
+  Mit "spiel": true sieht der Sketch aus wie ein erfundenes Online-Spiel (Schilder, Lebensbalken, Knopfleiste, Chat). Nur
+  dort gibt es "leben" ({NAME: 0 bis 1}) und "chat" (am Sketch eine Liste, im Eintrag eine Zeile), im Eintrag auch "schweb"
+  ({NAME: kurzes Wort, das neben der Figur aufsteigt}).
   "ton" und "ziel" sind Reste der ersten Fassung: erlaubt, aber ohne Wirkung.
 
 Oeffentlich: ``lesen(html, kl)``, ``pruefen(auftrag, zeichen_max)`` (alle Fehlersaetze, leer heisst gueltig; wirft nie),
@@ -28,8 +32,11 @@ import math
 import re
 
 ARTEN = ("tim", "uwe", "lisa", "arzt", "kind", "erster")
-POSEN = ("normal", "jubel", "zeigen", "hoch", "handy", "selfie", "foto", "foto_runter", "foto_hoch", "schulter", "tot")
-SZENEN = ("tisch", "meteor", "grab")
+POSEN = ("normal", "jubel", "zeigen", "hoch", "handy", "selfie", "foto", "foto_runter", "foto_hoch", "schulter", "tot",
+         "hacken")
+SZENEN = ("tisch", "meteor", "grab", "mine", "arena")
+HUETE = ("helm", "spitzhut")
+WAFFEN = ("schwert", "stab", "hacke")
 KLAENGE = ("plopp", "klick", "bumm")
 ZEICHEN_VORGABE = 600                    # so viele gesprochene Zeichen je Reel, wenn der Ort nichts anderes einstellt
 ZEICHEN_HOECHST = 2000                   # mehr nimmt das Format nie, egal was eingestellt ist
@@ -46,6 +53,9 @@ X_MIN, X_MAX = 120, 960
 SCHLUSS_FELDER = (("gross", 3, 26), ("danach", 2, 24), ("frage", 3, 30), ("klein", 3, 40), ("marke", 1, 24))
 TAFEL = (3, 18)                          # Zeilen, Zeichen je Zeile
 KNALL_MAX = 8
+SCHILD_MAX = 18                          # Text ueber dem Kopf im Spiel
+CHAT_START_MAX, CHAT_MAX = 4, 48         # Chatzeilen am Anfang eines Sketches, Zeichen je Zeile
+SCHWEB_MAX = 10
 
 _NAME = re.compile("[A-Z\u00c4\u00d6\u00dc][A-Z0-9\u00c4\u00d6\u00dc]{1,11}")
 _DATEI = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,59}(?:\.mp4)?")
@@ -58,11 +68,12 @@ _KEIN_ENDE = re.compile(r"(?:(?<!\w)(?:\d{1,2}|\w|ca|nr|dr|bzw|ggf|inkl|usw))\.$
 _STEUERZEICHEN = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 
 _OBEN = ("titel", "thema", "ton", "ziel", "rollen", "sketche", "schluss")
-_ROLLE = ("art", "farbe", "ton", "tempo")
-_SKETCH = ("szene", "figuren", "ablauf", "halten")
-_FIGUR = ("x", "pose")
+_ROLLE = ("art", "farbe", "ton", "tempo", "hut", "waffe", "schild")
+_SKETCH = ("szene", "figuren", "ablauf", "halten", "spiel", "leben", "chat")
+_FIGUR = ("x", "pose", "hut", "waffe")
 _KERN = ("wer", "tafel", "stille", "knall")
-_ZUSATZ = ("posen", "x", "blick", "pause", "sfx", "sfx_ende")
+_ZUSATZ = ("posen", "x", "blick", "pause", "sfx", "sfx_ende", "leben", "chat", "schweb")
+_NUR_IM_SPIEL = ("leben", "chat", "schweb")
 _EINTRAG = {"wer": ("wer", "text"), "tafel": ("tafel", "dauer"), "stille": ("stille",), "knall": ("knall", "dauer")}
 
 
@@ -164,6 +175,18 @@ def _eines_von(w, werte: tuple[str, ...]) -> bool:
     return isinstance(w, str) and w in werte
 
 
+def _ausruestung(d: dict, was: str) -> None:
+    for k, werte in (("hut", HUETE), ("waffe", WAFFEN)):
+        if k in d and not _eines_von(d[k], werte):
+            raise _Fehler(f'{was}: "{k}" muss einer von {_oder(werte)} sein.')
+
+
+def _spielfelder(d: dict, spiel: bool) -> None:
+    for k in _NUR_IM_SPIEL:
+        if k in d and not spiel:
+            raise _Fehler(f'"{k}" gibt es nur in einem Sketch mit "spiel": true.')
+
+
 def _kopf(a: dict) -> None:
     _nur(a, _OBEN, "Der Auftrag")
     if not _einzeilig(a.get("titel"), TITEL_MIN, TITEL_MAX):
@@ -193,6 +216,9 @@ def _rollen(rollen) -> None:
             _erwarte_zahl(r, "tempo", 0.7, 1.3)
         except _Fehler as e:
             raise _Fehler(f"{was}: {e}") from None
+        _ausruestung(r, was)
+        if "schild" in r and not _einzeilig(r["schild"], 1, SCHILD_MAX):
+            raise _Fehler(f'{was}: "schild" muss eine Zeile mit h\u00f6chstens {SCHILD_MAX} Zeichen sein.')
     if sum(r["art"] == "erster" for r in rollen.values()) > 1:
         raise _Fehler('"rollen": Die Art "erster" gibt es h\u00f6chstens einmal.')
 
@@ -230,7 +256,16 @@ def _je_figur(e: dict, k: str, figuren: dict, passt, satz: str) -> None:
             raise _Fehler(f'"{k}" {satz}')
 
 
-def _eintrag(e, rollen: dict, figuren: dict, nach_knall: bool) -> str:
+def _leben(d: dict, figuren: dict) -> None:
+    _je_figur(d, "leben", figuren, lambda w: _zahl(w, 0, 1), "muss von 0 bis 1 gehen.")
+
+
+def _chatzeile(w) -> None:
+    if not _einzeilig(w, 1, CHAT_MAX):
+        raise _Fehler(f'"chat": Eine Zeile hat 1 bis {CHAT_MAX} Zeichen.')
+
+
+def _eintrag(e, rollen: dict, figuren: dict, nach_knall: bool, spiel: bool) -> str:
     """Prueft einen Eintrag im Ablauf und gibt seine Art zurueck."""
     if not isinstance(e, dict):
         raise _Fehler("Ein Eintrag muss ein Objekt sein.")
@@ -265,6 +300,12 @@ def _eintrag(e, rollen: dict, figuren: dict, nach_knall: bool) -> str:
     _je_figur(e, "x", figuren, lambda w: _zahl(w, X_MIN, X_MAX), f"muss von {X_MIN} bis {X_MAX} gehen.")
     _je_figur(e, "blick", figuren, lambda w: _zahl(w, -1, 1) and w != 0 and float(w).is_integer(),
               "muss -1 (links) oder 1 (rechts) sein.")
+    _spielfelder(e, spiel)
+    _leben(e, figuren)
+    if "chat" in e:
+        _chatzeile(e["chat"])
+    _je_figur(e, "schweb", figuren, lambda w: _einzeilig(w, 1, SCHWEB_MAX),
+              f"nennt je Figur ein Wort mit h\u00f6chstens {SCHWEB_MAX} Zeichen.")
     for k in ("sfx", "sfx_ende"):
         if k in e and not _eines_von(e[k], KLAENGE):
             raise _Fehler(f'"{k}" muss einer von {_oder(KLAENGE)} sein.')
@@ -287,13 +328,24 @@ def _sketch(s, rollen: dict) -> None:
         _erwarte_zahl(f, "x", X_MIN, X_MAX, True)
         if "pose" in f and not _eines_von(f["pose"], POSEN):
             raise _Fehler(f'"pose" muss einer von {_oder(POSEN)} sein.')
+        _ausruestung(f, f'"figuren": "{name}"')
+    if "spiel" in s and not isinstance(s["spiel"], bool):
+        raise _Fehler('"spiel" muss true oder false sein.')
+    spiel = s.get("spiel", False)
+    _spielfelder(s, spiel)
+    _leben(s, figuren)
+    if "chat" in s:
+        if not isinstance(s["chat"], list) or not 1 <= len(s["chat"]) <= CHAT_START_MAX:
+            raise _Fehler(f'"chat" muss eine Liste mit 1 bis {CHAT_START_MAX} Zeilen sein.')
+        for z in s["chat"]:
+            _chatzeile(z)
     ablauf = s.get("ablauf")
     if not isinstance(ablauf, list) or not 1 <= len(ablauf) <= EINTRAEGE_MAX:
         raise _Fehler(f'"ablauf" muss eine Liste mit 1 bis {EINTRAEGE_MAX} Eintr\u00e4gen sein.')
     arten: list[str] = []
     for nr, e in enumerate(ablauf, start=1):
         try:
-            arten.append(_eintrag(e, rollen, figuren, "knall" in arten))
+            arten.append(_eintrag(e, rollen, figuren, "knall" in arten, spiel))
         except _Fehler as f:
             raise _Fehler(f"Eintrag {nr}: {f}") from None
     if not 1 <= arten.count("wer") <= ZEILEN_MAX:

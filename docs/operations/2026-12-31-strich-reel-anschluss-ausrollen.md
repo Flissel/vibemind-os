@@ -9,7 +9,7 @@ ab. In der Seite erscheint der Knopf „Video ansehen“. Veröffentlicht wird n
 
 Keine Datenbank-Änderung, kein neuer Zugang, kein neuer Port, kein Eintrag in `mcp.json`.
 
-**Reihenfolge: Werkbank-Arbeiter am PC, Sales, Dienst, Skill, dann einschalten.** Zurück in umgekehrter Reihenfolge.
+**Reihenfolge: Werkbank-Arbeiter am PC, Sales, Dienst, Skill, Werkbank-Bote, dann einschalten.** Zurück in umgekehrter Reihenfolge.
 
 **Voraussetzung: Kurzvideo Stufe 4** (`2026-12-31-kurzvideo-stufe-4-uebergabe-ausrollen.md`). Das Strich-Reel ist eine
 Form des Kurzvideos und baut auf deren Zweigen auf (`cc/kurzvideo-uebergabe`, in Sales `cc/kurzvideo-annahme`). Stufe 4 muss
@@ -50,22 +50,18 @@ in die Benutzer-Umgebung von Windows, nie in dieses Repo.
 1. Vorher sehen, dass kein Video in Arbeit ist (Marketing → Lange Videos).
 2. Diese Dateien unter `spaces/marketing/workers/` im PC-Betrieb auf `<commit>` bringen, auf dem dort üblichen Weg:
    neu `strich_lesen.py`, `strichfilm.py`, `strich_stimmen.py`, `werkbank_strich.py`; geändert `werkbank_arbeiter.py`,
-   `werkbank_ablage.py`, `konto_stimmen.py`, `video_rueckweg.py`; dazu der Stand von Stufe 4 (`werkbank_kurzform.py`).
-3. Den Dienst, der `video_rueckweg` ausführt (`werkbank_bote`), und den Werkbank-Arbeiter beenden. Der Starter startet nur
-   fehlende Dienste:
+   `werkbank_ablage.py`, `konto_stimmen.py`; dazu der Stand von Stufe 4 (`werkbank_kurzform.py`).
+3. Den Prozess des Werkbank-Arbeiters beenden (der Starter startet nur fehlende Dienste), dann:
 
 ```
 powershell -File spaces/marketing/claw/scripts/marketing-dienste-starten.ps1 -Nur marketing_werkbank_arbeiter
 ```
 
-Den Boten startet sein üblicher Weg. **Startet neu:** Werkbank-Arbeiter und Bote. Der Marketing-Wächter zählt auch geplante
+**Startet neu:** nur der Werkbank-Arbeiter. Der Marketing-Wächter zählt auch geplante
 Neustarts; mit anderen Neustarts bündeln. **Prüfen:** `/healthz` des Arbeiters, Startzeit nach dem Umstellen. Der Schalter
 `WERKBANK_STRICH` bleibt hier noch leer.
 
-**Beachten:** Mit dem neuen Rückweg bekommen auch schon fertige Kurzvideos aus Rowboat ihre Notiz „Video ansehen“. Vorher
-las die Abfrage nur den Pfad langer Konzepte.
-
-**Rückweg:** die vorigen Fassungen der Dateien, beide neu starten. Nur, solange kein Strich-Reel offen ist: Ein alter
+**Rückweg:** die vorigen Fassungen der Dateien, Arbeiter neu starten. Nur, solange kein Strich-Reel offen ist: Ein alter
 Arbeiter gibt es auf.
 
 ## Schritt 2: Sales
@@ -119,7 +115,24 @@ ssh <host> 'mkdir -p <Arbeitsordner>/skills/strich-reel && cat > <Arbeitsordner>
 
 **Rückweg:** `ssh <host> 'rm <Arbeitsordner>/skills/strich-reel/SKILL.md && rmdir <Arbeitsordner>/skills/strich-reel'`
 
-## Schritt 5: Einschalten
+## Schritt 5: Werkbank-Bote auf `<host>`
+
+Er schreibt die Notiz mit dem Knopf „Video ansehen“. Ohne diesen Schritt wird das Reel gebaut, in Rowboat erscheint aber
+nichts. Eine Datei: `spaces/marketing/workers/video_rueckweg.py` im Arbeitsordner des Boten auf `<commit>` bringen, auf dem
+dort üblichen Weg (`2026-12-15-video-rueckweg-ausrollen.md`), die alte Fassung daneben sichern. Dann auf `<host>`:
+
+```
+sudo systemctl restart marketing-werkbank-bote.service
+```
+
+**Startet neu:** nur der Werkbank-Bote. **Prüfen:** Der Dienst ist `active`, sein Protokoll zeigt keinen Fehler.
+
+**Beachten:** Damit bekommen auch schon fertige Kurzvideos aus Rowboat ihre Notiz. Vorher las die Abfrage nur den Pfad
+langer Konzepte.
+
+**Rückweg:** die gesicherte Fassung zurück, denselben Dienst neu starten. Geschriebene Notizen bleiben liegen.
+
+## Schritt 6: Einschalten
 
 Erst hier kann etwas Geld kosten. Mit eigenem Ja, in dieser Reihenfolge:
 
@@ -133,7 +146,7 @@ Erst hier kann etwas Geld kosten. Mit eigenem Ja, in dieser Reihenfolge:
 **Rückweg (Not-Aus):** `STRICH_REEL_BESTELLEN` leeren und beide Container neu anlegen: Es kommt nichts mehr an. `WERKBANK_STRICH`
 leeren und den Arbeiter neu starten: Schon angelegte Reels warten, gesprochen wird nichts.
 
-## Schritt 6: Probe
+## Schritt 7: Probe
 
 **Das legt einen echten Auftrag an, kostet Stimme (höchstens 600 Zeichen) und zählt zur Tagesgrenze.** Nur mit eigenem Ja.
 

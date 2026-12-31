@@ -114,3 +114,48 @@ def test_streng(pfad, wert, teil):
                                    {**STRICH, "rollen": {"TIM": None}}, {**STRICH, "schluss": []}])
 def test_wirft_nie(muell):
     assert sl.pruefen(muell)
+
+
+def im_spiel() -> dict:
+    a = copy.deepcopy(STRICH)
+    a["rollen"]["TIM"].update(hut="helm", waffe="schwert", schild="Tim · Stufe 60")
+    a["sketche"].append({
+        "spiel": True, "szene": "mine", "leben": {"TIM": 0.03}, "chat": ["[System] Du baust Erz ab."],
+        "figuren": {"TIM": {"x": 660, "pose": "hacken", "waffe": "hacke"}, "UWE": {"x": 170, "hut": "spitzhut"}},
+        "ablauf": [{"wer": "TIM", "text": "Bin schon Meister.", "schweb": {"TIM": "MEISTER!"}, "leben": {"TIM": 1},
+                    "chat": "[System] Tim ist jetzt Meister im Bergbau."}]})
+    return a
+
+
+def test_sketch_im_spiel_ist_gueltig():
+    assert sl.pruefen(im_spiel()) == []
+    assert "Meister im Bergbau" not in " ".join(sl.sprecher_texte(im_spiel()).values())      # der Chat kostet nichts
+
+
+@pytest.mark.parametrize("pfad, wert, teil", [
+    (("rollen", "TIM", "hut"), "krone", '"hut"'),
+    (("rollen", "TIM", "schild"), "x" * 19, '"schild"'),
+    (("sketche", 2, "spiel"), ..., 'gibt es nur in einem Sketch mit "spiel"'),
+    (("sketche", 2, "spiel"), "ja", "true oder false"),
+    (("sketche", 2, "leben"), {"TIM": 1.5}, '"leben"'),
+    (("sketche", 2, "leben"), {"ERSTER": 1}, '"leben" nennt'),
+    (("sketche", 2, "chat"), "eine Zeile", '"chat" muss eine Liste'),
+    (("sketche", 2, "chat"), ["x"] * 5, '"chat" muss eine Liste'),
+    (("sketche", 2, "chat"), ["x" * 49], "48 Zeichen"),
+    (("sketche", 2, "figuren", "TIM", "waffe"), "axt", '"waffe"'),
+    (("sketche", 2, "figuren", "TIM", "schild"), "x", "kein Feld"),
+    (("sketche", 2, "ablauf", 0, "chat"), ["x"], '"chat"'),
+    (("sketche", 2, "ablauf", 0, "schweb"), {"TIM": "x" * 11}, '"schweb"'),
+    (("sketche", 2, "ablauf", 0, "leben"), {"TIM": True}, '"leben"'),
+])
+def test_spielfelder_streng(pfad, wert, teil):
+    a = im_spiel()
+    ziel = a
+    for k in pfad[:-1]:
+        ziel = ziel[k]
+    if wert is ...:
+        del ziel[pfad[-1]]
+    else:
+        ziel[pfad[-1]] = wert
+    saetze = sl.pruefen(a)
+    assert saetze and teil in saetze[0], saetze

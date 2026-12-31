@@ -62,7 +62,8 @@ hat höchstens 20.000 Zeichen. Unbekannte Schlüssel sind ein Fehler. Das Objekt
   - `art`: `tim` (die Hauptfigur, immer am Handy), `uwe` (Mütze, fragt trocken nach), `lisa` (Zopf), `arzt`
     (Stirnspiegel), `kind` (klein), `erster` (höchstens einmal, nur für „Erster!“).
 - `sketche`: Liste. Je Sketch:
-  - `szene` (freiwillig): `tisch` (Esstisch), `grab` (Grabstein), `meteor` (Himmel mit Meteor). Ohne Angabe leeres Papier.
+  - `szene` (freiwillig): `tisch` (Esstisch), `grab` (Grabstein), `meteor` (Himmel mit Meteor), `mine` (Fels rechts,
+    Figuren links von 700), `arena` (Zaun mit Publikum). Ohne Angabe leeres Papier.
   - `figuren`: 1 bis 3 Figuren mit `x` (Platz, 120 links bis 960 rechts, mindestens 350 Abstand) und freiwillig `pose`.
     Die Figur `erster` steht nie hier, sie springt von selbst ins Bild.
   - `ablauf`: höchstens 12 Einträge. Jeder hat genau eines davon: `wer` mit `text` (gesprochen) · `tafel` mit `dauer`
@@ -70,7 +71,14 @@ hat höchstens 20.000 Zeichen. Unbekannte Schlüssel sind ein Fehler. Das Objekt
     Zeichen; danach spricht nur noch `erster`).
   - Dazu freiwillig in jedem Eintrag: `posen`, `x` und `blick` (-1 links, 1 rechts) je Figur, `pause` davor (0 bis 2),
     `sfx` und `sfx_ende` (`plopp`, `klick`, `bumm`). `halten` am Sketch: Sekunden am Ende (0 bis 2).
-  - `pose`: `normal`, `jubel`, `zeigen`, `hoch`, `handy`, `selfie`, `foto`, `foto_runter`, `foto_hoch`, `schulter`, `tot`.
+  - `pose`: `normal`, `jubel`, `zeigen`, `hoch`, `handy`, `selfie`, `foto`, `foto_runter`, `foto_hoch`, `schulter`, `tot`,
+    `hacken`.
+  - An Rolle oder Figur freiwillig `hut` (`helm`, `spitzhut`) und `waffe` (`schwert`, `stab`, `hacke`).
+- **Sketch im Online-Spiel:** `"spiel": true` am Sketch gibt Kulisse, Namensschild mit Lebensbalken, Knopfleiste und Chat.
+  Nur dort: `leben` (je Figur 0 bis 1, am Sketch oder im Eintrag), `chat` (am Sketch eine Liste mit höchstens 4 Zeilen, im
+  Eintrag eine Zeile; je höchstens 48 Zeichen, etwa `[System] Tim ist gestorben.`), im Eintrag `schweb` (je Figur ein Wort bis
+  10 Zeichen, etwa `-9999`). An der Rolle `schild`, bis 18 Zeichen (`Tim · Stufe 60`). **Es ist ein erfundenes Spiel:** kein
+  Name, keine Figuren und keine Bilder eines echten Spiels, auch nicht in `chat` und `schild`.
 - `schluss`: die Schlusstafel, Zeilen mit `\n` getrennt: `gross` (3 Zeilen zu 26 Zeichen, `{s}` wird zur Zahl der
   Sekunden), `danach` (2 zu 24), `frage` (3 zu 30), `klein` (3 zu 40). `marke` weglassen: Die Werkbank setzt sie ein.
 
@@ -246,6 +254,6 @@ h2 { font-size: 1rem; margin: 0 0 .4rem; color: var(--akzent); }
 - [ ] Fünf bis sieben Sketche, je drei bis fünf gesprochene Zeilen, kein Satz über sechs Wörter.
 - [ ] Alle `text` zusammen gezählt: höchstens 600 Zeichen.
 - [ ] „Erster!“ kehrt wieder und steht am Schluss.
-- [ ] Kein echter Name, keine Marke, nichts Abgeschautes, kein Kind als Opfer.
+- [ ] Kein echter Name, keine Marke, nichts Abgeschautes, kein Kind als Opfer, kein echtes Spiel.
 - [ ] Jeder Name in `wer`, `figuren`, `posen`, `x` und `blick` steht in `rollen`; Datenblock ist gültiges JSON.
 - [ ] Neue Datei unter `knowledge/Konzepte/Strich/`, Titel zweimal gleich.

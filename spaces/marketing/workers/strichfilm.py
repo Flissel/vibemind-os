@@ -45,12 +45,14 @@ PAPIER = (251, 248, 240)
 TINTE = (24, 24, 28)
 ROT = (212, 30, 30)
 HANDY = (58, 62, 74)
+HOLZ, STAHL, WIESE = (132, 92, 52), (150, 156, 168), (226, 236, 208)
 BODEN_Y = 1500
 MASS = 1.28                             # alle Figuren so viel groesser
 TEMPO = 1.3                             # schneller gesprochen als geliefert
 STRICH = 11
 VORLAUF, LUECKE_SATZ, LUECKE_ZEILE = 0.3, 0.05, 0.1
 HALTEN, SCHNITT, SCHLUSS_S = 0.4, 1 / 12, 3.8
+SCHWEB_S = 1.1                          # so lange ist ein aufsteigendes Wort zu sehen
 FILM_MAX_S = 90.0
 ZEITLIMIT_S = 900
 SCHRIFTEN_ENV = "WERKBANK_STRICH_SCHRIFTEN"        # Ordner mit den drei Schriften, sonst der von Windows
@@ -62,7 +64,8 @@ SAETZE_DATEI = "saetze.json"
 RUHE = (14, 8)
 ARM_VORN = {"normal": RUHE, "jubel": (150, 168), "zeigen": (95, 92), "hoch": (155, 170), "handy": (35, 140),
             "selfie": (120, 128), "foto": (70, 100), "foto_runter": (45, 70), "foto_hoch": (150, 160),
-            "schulter": (55, 150), "tot": (30, 20)}
+            "schulter": (55, 150), "tot": (30, 20), "hacken": (120, 135)}
+HACKEN_UNTEN = (72, 84)                 # beim Hacken schlaegt der Arm auf und ab
 ARM_HINTEN = {"jubel": (150, 168), "schulter": (55, 150), "selfie": (150, 172), "tot": (70, 60)}
 MIT_HANDY = {"handy", "selfie", "foto", "foto_runter", "foto_hoch"}
 
@@ -119,8 +122,9 @@ def _passend(d: ImageDraw.ImageDraw, text: str, px: int, breite: float, name: st
     return px
 
 
-def text_mitte(d: ImageDraw.ImageDraw, text: str, y: float, px: int, farbe=TINTE, rand: int = 7) -> None:
-    d.multiline_text((B / 2 * S, y * S), text, font=schrift(_passend(d, text, px, B - 60)), fill=farbe, anchor="ma",
+def text_mitte(d: ImageDraw.ImageDraw, text: str, y: float, px: int, farbe=TINTE, rand: int = 7,
+               x: float = B / 2) -> None:
+    d.multiline_text((x * S, y * S), text, font=schrift(_passend(d, text, px, B - 60)), fill=farbe, anchor="ma",
                      align="center", spacing=10 * S, stroke_width=rand * S, stroke_fill=PAPIER)
 
 
@@ -136,6 +140,25 @@ def umbrechen(text: str, grenze: int) -> str:
 
 
 # --- Zeichnen: Figuren und Szenen ---------------------------------------------------------------------------------------
+
+def waffe(d: ImageDraw.ImageDraw, ort, art: str, hand: tuple, seite: int, farbe, m: float) -> None:
+    """Was eine Figur in der Hand haelt: schwert, stab oder hacke. Eigene, einfache Formen."""
+    hx, hy = hand
+    if art == "stab":
+        linie(d, [ort(hx + seite * 8, hy + 190), ort(hx + seite * 8, hy - 330)], HOLZ, 10)
+        kreis(d, ort(hx + seite * 8, hy - 352), 26 * m, farbe, TINTE, 7)
+    elif art == "schwert":
+        spitze = (hx + seite * 46, hy - 210)
+        linie(d, [ort(hx, hy + 14), ort(*spitze)], TINTE, 17)
+        linie(d, [ort(hx, hy + 14), ort(*spitze)], STAHL, 11)
+        linie(d, [ort(hx - 32, hy - 24), ort(hx + 36, hy - 38)], HOLZ, 11)
+    else:                                                                                   # hacke
+        sx, sy = hx + seite * 30, hy - 190
+        linie(d, [ort(hx, hy + 20), ort(sx, sy)], HOLZ, 10)
+        kopf = [ort(sx - 62, sy + 34), ort(sx, sy - 8), ort(sx + 62, sy + 34)]
+        linie(d, kopf, TINTE, 17)
+        linie(d, kopf, STAHL, 11)
+
 
 def figur(d: ImageDraw.ImageDraw, name: str, rolle: dict, x: float, boden_y: float, pose: str, blick: int, auf: float,
           bild_nr: int, mass: float = 1.0, dreh: float = 0.0) -> None:
@@ -170,19 +193,35 @@ def figur(d: ImageDraw.ImageDraw, name: str, rolle: dict, x: float, boden_y: flo
     if art == "arzt":                                                                      # Kreuz auf der Brust
         linie(d, [ort(blick * 34 - 20, -318), ort(blick * 34 + 20, -318)], ROT, 9)
         linie(d, [ort(blick * 34, -338), ort(blick * 34, -298)], ROT, 9)
-    hinten, _ = arm(-blick, ARM_HINTEN.get(pose, RUHE), 7)
-    vorn, hand = arm(blick, ARM_VORN.get(pose, RUHE), 10)
+    hut, in_der_hand = None if tot else rolle.get("hut"), rolle.get("waffe")
+    winkel_vorn = ARM_VORN.get(pose, RUHE)
+    if pose == "hacken" and (bild_nr // 3) % 2 == 0:
+        winkel_vorn = HACKEN_UNTEN
+    hinten, hand_hinten = arm(-blick, ARM_HINTEN.get(pose, RUHE), 7)
+    vorn, hand = arm(blick, winkel_vorn, 10)
     linie(d, hinten)
+    if in_der_hand and pose != "hacken":
+        waffe(d, ort, in_der_hand, hand_hinten, -blick, farbe, m)
     kopf = ort(0, -474 + wippen, 13)
     r = 78 * m
     if art == "lisa":                                                                      # Zopf
         linie(d, [ort(-blick * 58, -520 + wippen), ort(-blick * 122, -486 + wippen),
                   ort(-blick * 108, -410 + wippen)], farbe, 13)
     kreis(d, kopf, r)
-    if art == "tim":                                                                       # drei Haare
+    if hut == "helm":                                                                      # Helm mit Busch
+        kx, ky = kopf
+        d.pieslice(((kx - r - 7) * S, (ky - r - 9) * S, (kx + r + 7) * S, (ky + r) * S), 180, 360, fill=(170, 176, 188),
+                   outline=TINTE, width=8 * S)
+        linie(d, [ort(0, -560 + wippen), ort(-blick * 26, -606 + wippen)], ROT, 14)
+    if hut == "spitzhut":                                                                  # Zauberhut
+        ecken = [ort(-88, -524 + wippen), ort(88, -524 + wippen), ort(-blick * 24, -630 + wippen)]
+        d.polygon([(px * S, py * S) for px, py in ecken], fill=farbe)
+        linie(d, ecken + [ecken[0]], TINTE, 8)
+        linie(d, [ort(-116, -522 + wippen), ort(116, -522 + wippen)], TINTE, 12)
+    if art == "tim" and not hut:                                                                       # drei Haare
         for k in (-1, 0, 1):
             linie(d, [ort(k * 22, -548 + wippen), ort(k * 40, -592 + wippen)], TINTE, 8)
-    if art == "uwe":                                                                       # Muetze mit Schirm
+    if art == "uwe" and not hut:                                                           # Muetze mit Schirm
         kx, ky = kopf
         d.pieslice(((kx - r) * S, (ky - r) * S, (kx + r) * S, (ky + r) * S), 200, 340, fill=farbe, outline=TINTE,
                    width=8 * S)
@@ -213,6 +252,8 @@ def figur(d: ImageDraw.ImageDraw, name: str, rolle: dict, x: float, boden_y: flo
     else:
         linie(d, [ort(mx - 17, my), ort(mx + 17, my + (6 if tot else 0))], TINTE, 7)
     linie(d, vorn)
+    if in_der_hand and pose == "hacken":
+        waffe(d, ort, in_der_hand, hand, blick, farbe, m)
     if pose in MIT_HANDY:                                                                  # das Handy in der Hand
         hx, hy = ort(hand[0], hand[1] - 20, 12)
         bw, bh = (40, 24) if pose == "foto_hoch" and art == "uwe" else (24, 40)            # einer filmt immer quer
@@ -252,6 +293,96 @@ def grab(d: ImageDraw.ImageDraw) -> None:
         fx = 540 + k * 150
         linie(d, [(fx, BODEN_Y), (fx + k * 6, BODEN_Y - 70)], (40, 130, 70), 7)
         kreis(d, (fx + k * 6, BODEN_Y - 84), 17, (236, 190, 40), TINTE, 5)
+
+
+def spielfeld(d: ImageDraw.ImageDraw) -> None:
+    """Blasse Kulisse fuer Sketche im Online-Spiel: Huegel, eine kleine Burg, Wiese unter der Bodenlinie."""
+    huegel, stein, rand = (212, 226, 192), (224, 220, 212), (190, 186, 178)
+    for links, hoehe, rechts in ((-360, 250, 420), (640, 190, 1460), (200, 330, 880)):
+        d.ellipse((links * S, (BODEN_Y - hoehe) * S, rechts * S, (BODEN_Y + hoehe) * S), fill=huegel)
+    o = BODEN_Y - 330
+    for links, hoch in ((462, 150), (584, 150), (500, 96)):              # zwei Tuerme, ein Mittelbau
+        breit = 34 if hoch == 150 else 80
+        d.rectangle((links * S, (o - hoch) * S, (links + breit) * S, (o + 10) * S), fill=stein, outline=rand,
+                    width=4 * S)
+    d.polygon([(479 * S, (o - 150) * S), (479 * S, (o - 214) * S), (520 * S, (o - 196) * S), (479 * S, (o - 180) * S)],
+              fill=(226, 150, 150))
+    d.rectangle((0, BODEN_Y * S, B * S, H * S), fill=WIESE)
+
+
+def mine(d: ImageDraw.ImageDraw, bild_nr: int) -> None:
+    fels = [(800, BODEN_Y + 4), (836, BODEN_Y - 400), (910, BODEN_Y - 610), (1010, BODEN_Y - 720),
+            (B + 30, BODEN_Y - 760), (B + 30, BODEN_Y + 4)]
+    d.polygon([(px * S, py * S) for px, py in fels], fill=(160, 154, 148))
+    linie(d, fels[:-1], TINTE, 9)
+    for n, (gx, gy) in enumerate(((900, 190), (985, 400), (935, 520), (1030, 150), (880, 340), (1040, 600))):
+        blink = 4 if (bild_nr // 4 + n) % 3 == 0 else 0
+        kreis(d, (gx, BODEN_Y - gy), 20 + blink, (240, 196, 50), TINTE, 5)
+
+
+def arena(d: ImageDraw.ImageDraw, bild_nr: int) -> None:
+    zaun = BODEN_Y - 205
+    for n in range(13):                                                                     # Zuschauer hinter dem Zaun
+        zx, zy = 20 + n * 88, zaun - 36 + (7 if (bild_nr // 4 + n) % 2 else -7)
+        kreis(d, (zx, zy), 31, (238, 234, 226), (150, 150, 156), 6)
+        for k in (-1, 1):
+            kreis(d, (zx + k * 11, zy - 4), 4, (110, 110, 118), (110, 110, 118), 1)
+    for y in (zaun, zaun + 96):
+        linie(d, [(-20, y), (B + 20, y)], HOLZ, 13)
+    for n in range(7):
+        linie(d, [(30 + n * 170, zaun - 14), (30 + n * 170, BODEN_Y)], HOLZ, 11)
+    x, weh = 64, 12 if (bild_nr // 3) % 2 else 0                                           # eine Fahne am Rand
+    linie(d, [(x, BODEN_Y), (x, BODEN_Y - 740)], HOLZ, 10)
+    d.polygon([(x * S, (BODEN_Y - 740) * S), ((x + 130) * S, (BODEN_Y - 700 + weh) * S), (x * S, (BODEN_Y - 650) * S)],
+              fill=ROT, outline=TINTE)
+
+
+def namensschild(d: ImageDraw.ImageDraw, text: str, x: float, oben: float, leben: float) -> None:
+    """Name und Lebensbalken ueber dem Kopf, wie man es aus Online-Rollenspielen kennt."""
+    f = schrift(_passend(d, text, 30, 300, SCHRIFT_FETT), SCHRIFT_FETT)
+    d.text((x * S, (oben - 46) * S), text, font=f, fill=(34, 120, 62), anchor="mm", stroke_width=5 * S,
+           stroke_fill=PAPIER)
+    links = x - 82
+    d.rectangle((links * S, (oben - 24) * S, (links + 164) * S, (oben - 4) * S), fill=(70, 70, 78), outline=TINTE,
+                width=4 * S)
+    voll = max(0.0, min(1.0, leben))
+    if voll > 0:
+        d.rectangle(((links + 5) * S, (oben - 19) * S, (links + 5 + max(9, 154 * voll)) * S, (oben - 9) * S),
+                    fill=(52, 170, 84) if voll > 0.3 else ROT)
+
+
+def leiste(d: ImageDraw.ImageDraw) -> None:
+    """Die Knopfleiste am unteren Rand mit einem Erfahrungsbalken darueber."""
+    n, k, luecke, oben = 8, 78, 10, 1742
+    links = (B - (n * k + (n - 1) * luecke)) / 2
+    d.rectangle((links * S, (oben - 24) * S, (B - links) * S, (oben - 10) * S), fill=(70, 70, 78), outline=TINTE,
+                width=3 * S)
+    d.rectangle(((links + 3) * S, (oben - 21) * S, (links + (B - 2 * links) * 0.62) * S, (oben - 13) * S),
+                fill=(136, 84, 190))
+    f = schrift(20, SCHRIFT_FETT)
+    farben = (ROT, (30, 84, 176), (240, 196, 50), (52, 170, 84), (196, 40, 124), (222, 112, 20),
+              STAHL, (136, 84, 190))
+    for i in range(n):
+        x = links + i * (k + luecke)
+        d.rounded_rectangle((x * S, oben * S, (x + k) * S, (oben + k) * S), radius=10 * S, fill=HANDY, outline=TINTE,
+                            width=5 * S)
+        kreis(d, (x + k / 2, oben + k / 2 + 4), 19, farben[i], TINTE, 4)
+        d.text(((x + 8) * S, (oben + 4) * S), str(i + 1), font=f, fill=(230, 230, 236))
+
+
+def chatfenster(d: ImageDraw.ImageDraw, zeilen: list) -> None:
+    """Die letzten vier Zeilen des Chats; [Gilde] gruen, [System] orange."""
+    for n, z in enumerate(zeilen[-4:]):
+        farbe = (34, 120, 62) if z.startswith("[Gilde]") else (176, 104, 10) if z.startswith("[System]") else (84, 84, 92)
+        f = schrift(_passend(d, z, 34, B - 120, SCHRIFT_FEIN), SCHRIFT_FEIN)
+        d.text((60 * S, (1548 + n * 40) * S), z, font=f, fill=farbe, stroke_width=4 * S, stroke_fill=WIESE)
+
+
+def schweben(d: ImageDraw.ImageDraw, wort: str, x: float, seit: float, eng: bool) -> None:
+    """Ein Wort oder eine Zahl steigt neben der Figur auf, zur Mitte hin; mit Minus davor in Rot."""
+    zur_mitte = 1 if x < B / 2 else -1
+    text_mitte(d, wort, BODEN_Y - 500 - 170 * min(1.0, seit / 0.7), 52 if eng or len(wort) > 6 else 64,
+               ROT if wort.startswith(("-", "\u2212")) else (196, 132, 8), 6, x + zur_mitte * (150 if eng else 205))
 
 
 def meteor(d: ImageDraw.ImageDraw, anteil: float, bild_nr: int) -> None:
@@ -508,14 +639,16 @@ def _untertitel(d: ImageDraw.ImageDraw, plan: Plan, nr: int, jetzt: float, auf_z
         ende = min(ende, plan.saetze[nr + 1].ab)
     if jetzt >= ende:
         return
-    worte = umbrechen(s.text, 16)
+    worte, px = umbrechen(s.text, 16), 90
+    if worte.count("\n") >= 2:           # nie drei Zeilen: kleiner und breiter
+        worte, px = umbrechen(s.text, 22), 76
     if auf_zettel:                      # vor dem Meteor: ein Zettel, damit man es lesen kann
-        px = _passend(d, worte, 90, B - 60)
+        px = _passend(d, worte, px, B - 60)
         li, ob, re, un = d.multiline_textbbox((B / 2 * S, 320 * S), worte, font=schrift(px), anchor="ma",
                                               align="center", spacing=10 * S)
         d.rounded_rectangle((li - 34 * S, ob - 26 * S, re + 34 * S, un + 30 * S), radius=30 * S, fill=PAPIER,
                             outline=TINTE, width=7 * S)
-    text_mitte(d, worte, 320, 90, tuple(int(w) for w in plan.auftrag["rollen"][s.wer]["farbe"]))
+    text_mitte(d, worte, 320, px, tuple(int(w) for w in plan.auftrag["rollen"][s.wer]["farbe"]))
 
 
 def _sketch_zeichnen(bild: Image.Image, plan: Plan, a: Abschnitt, nr: int, jetzt: float) -> None:
@@ -524,6 +657,8 @@ def _sketch_zeichnen(bild: Image.Image, plan: Plan, a: Abschnitt, nr: int, jetzt
     posen = {wer: f.get("pose", "normal") for wer, f in sketch["figuren"].items()}
     xs = {wer: f["x"] for wer, f in sketch["figuren"].items()}
     blicke: dict[str, int] = {}
+    spiel, leben, chat = sketch.get("spiel", False), dict(sketch.get("leben", {})), list(sketch.get("chat", []))
+    schwebend: list[tuple[dict, float]] = []
     tafel = knall = erster = None
     nach_knall, erster_seit, satz_nr = False, 0.0, -1
     spricht = None
@@ -535,6 +670,11 @@ def _sketch_zeichnen(bild: Image.Image, plan: Plan, a: Abschnitt, nr: int, jetzt
         posen.update(e.get("posen", {}))
         xs.update(e.get("x", {}))
         blicke.update(e.get("blick", {}))
+        leben.update(e.get("leben", {}))
+        if "chat" in e:
+            chat.append(e["chat"])
+        if "schweb" in e and jetzt - s.ab < SCHWEB_S:
+            schwebend.append((e["schweb"], jetzt - s.ab))
         if "tafel" in e and jetzt < s.bis:
             tafel = e["tafel"]
         if "knall" in e:
@@ -559,8 +699,14 @@ def _sketch_zeichnen(bild: Image.Image, plan: Plan, a: Abschnitt, nr: int, jetzt
         d.multiline_text((B / 2 * S, 820 * S), knall[0], font=schrift(_passend(d, knall[0], 230, B - 80)), fill=ROT,
                          anchor="ma", stroke_width=14 * S, stroke_fill=rand)
         return
+    if spiel:
+        spielfeld(d)
+    if szene == "arena":
+        arena(d, nr)
     boden(d, nr, krater=nach_knall)
-    if szene == "tisch":
+    if szene == "mine":
+        mine(d, nr)
+    elif szene == "tisch":
         tisch(d, nr)
     elif szene == "grab":
         grab(d)
@@ -575,8 +721,19 @@ def _sketch_zeichnen(bild: Image.Image, plan: Plan, a: Abschnitt, nr: int, jetzt
             blick = 1 if (sum(andere) / len(andere) if andere else B) >= x else -1
             if szene == "tisch" and posen[wer] in ("foto_runter", "tot"):
                 blick = 1 if x < 570 else -1
-            figur(d, wer, rollen[wer], x, BODEN_Y, posen[wer], int(blicke.get(wer, blick)),
+            eigen = {k: v for k, v in sketch["figuren"][wer].items() if k in ("hut", "waffe")}
+            figur(d, wer, {**rollen[wer], **eigen}, x, BODEN_Y, posen[wer], int(blicke.get(wer, blick)),
                   auf if spricht == wer else 0.0, nr)
+    if spiel:                           # Schilder, aufsteigende Zahlen, Leiste, Chat
+        for wer, x in ({} if nach_knall else xs).items():
+            hut = sketch["figuren"][wer].get("hut", rollen[wer].get("hut"))
+            oben = BODEN_Y - {"spitzhut": 655, "helm": 590}.get(hut, 610) * MASS
+            namensschild(d, rollen[wer].get("schild", wer.title()), x, oben, leben.get(wer, 1.0))
+        for texte, seit in ([] if nach_knall else schwebend):
+            for wer, wort in texte.items():
+                schweben(d, wort, xs[wer], seit, len(xs) > 2)
+        leiste(d)
+        chatfenster(d, chat)
     if erster:                          # platzt von unten ins Bild, nach dem Knall steigt die Figur aus dem Krater
         hoch = (300, 90, -20)[min(2, int(erster_seit * BILDER_S))]
         weit = max(auf if spricht == erster else 0.0, 0.5 if erster_seit < 0.5 else 0.0)

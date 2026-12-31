@@ -63,12 +63,13 @@ def test_regeln_der_reihe_stehen_da():
                  "wie sinnlos soziale Medien sind", "Ein Gag kehrt wieder", "Eigene Figuren und eigene Witze",
                  "Nichts aus Reihen, Filmen oder Videos anderer", "Keine echten Menschen, Marken oder Parteien",
                  "Keine sexuelle Gewalt", "Kinder sind nie Opfer", "ohne Rückfrage nach dem Preis",
+                 "ein erfundenes Spiel", "kein Name, keine Figuren und keine Bilder eines echten Spiels",
                  "Veröffentlicht wird damit nichts"):
         assert satz in FLACH, satz
 
 
 def test_zahlen_und_werte_wie_im_pruefprogramm():
-    for name in (*sl.ARTEN, *sl.POSEN, *sl.SZENEN, *sl.KLAENGE):
+    for name in (*sl.ARTEN, *sl.POSEN, *sl.SZENEN, *sl.KLAENGE, *sl.HUETE, *sl.WAFFEN):
         assert f"`{name}`" in FLACH, name
     grenzen = {k: (h, b) for k, h, b in sl.SCHLUSS_FELDER}
     for satz in (f"höchstens {sl.ZEICHEN_VORGABE} Zeichen", f"höchstens {sl.TEXT_MAX} Zeichen",
@@ -78,6 +79,8 @@ def test_zahlen_und_werte_wie_im_pruefprogramm():
                  f"ein Wort bis {sl.KNALL_MAX} Zeichen",
                  "`gross` ({} Zeilen zu {} Zeichen".format(*grenzen["gross"]), "`danach` ({} zu {})".format(*grenzen["danach"]),
                  "`frage` ({} zu {})".format(*grenzen["frage"]), "`klein` ({} zu {})".format(*grenzen["klein"]),
+                 f"höchstens {sl.CHAT_START_MAX} Zeilen", f"je höchstens {sl.CHAT_MAX} Zeichen",
+                 f"ein Wort bis {sl.SCHWEB_MAX} Zeichen", f"bis {sl.SCHILD_MAX} Zeichen",
                  "höchstens 20.000 Zeichen"):
         assert satz in FLACH, satz
     assert kl.BLOCK_MAX == 20000 and sl.WORTE_MAX == 6
@@ -111,7 +114,8 @@ def test_ausroll_liste():
     datei = HEADLESS.parents[3] / "docs" / "operations" / "2026-12-31-strich-reel-anschluss-ausrollen.md"
     text = datei.read_text(encoding="utf-8")
     schritte = [text.index(f"## Schritt {n}: {name}") for n, name in
-                ((1, "Werkbank"), (2, "Sales"), (3, "Dienst"), (4, "Skill"), (5, "Einschalten"), (6, "Probe"))]
+                ((1, "Werkbank"), (2, "Sales"), (3, "Dienst"), (4, "Skill"), (5, "Werkbank-Bote"), (6, "Einschalten"),
+                 (7, "Probe"))]
     assert schritte == sorted(schritte)
     for anfang, ende in zip(schritte, schritte[1:]):
         assert "**Rückweg" in text[anfang:ende] and "**Startet neu:**" in text[anfang:ende], text[anfang:anfang + 40]

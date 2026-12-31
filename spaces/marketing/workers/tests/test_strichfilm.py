@@ -154,3 +154,52 @@ def test_kommandozeile_prueft_den_auftrag(tmp_path, capsys):
     datei.write_text(json.dumps(schlecht), encoding="utf-8")
     assert strichfilm.main([str(datei)]) == 1 and '"szene"' in capsys.readouterr().out
     assert strichfilm.main([]) == 2
+
+
+SPIEL = {
+    "spiel": True, "leben": {"TIM": 0.1}, "chat": ["[Gilde] 40 von 40 sind da."],
+    "figuren": {"TIM": {"x": 660, "pose": "hacken", "waffe": "hacke"}, "UWE": {"x": 200, "hut": "spitzhut", "waffe": "stab"}},
+    "ablauf": [{"wer": "TIM", "text": "Bin schon Meister.", "schweb": {"TIM": "+1 Erz"}, "chat": "[System] Tim ist Meister."},
+               {"stille": 1.5, "leben": {"TIM": 1.0}}]}
+
+
+@pytest.fixture(scope="module")
+def spielplan(tmp_path_factory):
+    a = auftrag(sketche=[copy.deepcopy({**SPIEL, "szene": sz}) for sz in ("mine", "arena")])
+    return strichfilm.planen(a, aufnahmen_erzeugen(tmp_path_factory.mktemp("spiel"), a))
+
+
+def _bild(plan, abschnitt, t, **sketch):
+    """Ein Bild des Abschnitts; mit `sketch` wird er fuer dieses eine Bild geaendert (None nimmt das Feld heraus)."""
+    a = plan.abschnitte[abschnitt]
+    vorher = a.sketch
+    a.sketch = {k: v for k, v in {**vorher, **sketch}.items() if v is not None}
+    try:
+        return strichfilm.bild_zeichnen(plan, int((a.ab + t) * strichfilm.BILDER_S) + 1)
+    finally:
+        a.sketch = vorher
+
+
+@pytest.mark.parametrize("abschnitt", [0, 1])
+def test_spiel_zeigt_szene_leiste_schild_und_chat(spielplan, abschnitt):
+    mit = _bild(spielplan, abschnitt, 0.4)
+    for ohne in ({"spiel": None}, {"szene": None}, {"leben": {"TIM": 1.0}}, {"chat": None},
+                 {"figuren": {**SPIEL["figuren"], "UWE": {"x": 200}}}):
+        assert _bild(spielplan, abschnitt, 0.4, **ohne).tobytes() != mit.tobytes(), ohne
+
+
+def test_wort_steigt_auf_und_verschwindet(spielplan):
+    def orange(bild):                                    # Farbe des Wortes, nur zwischen den Figuren gesucht
+        stueck = np.asarray(bild.crop((330, 780, 570, 1100))).astype(int)
+        return int((np.abs(stueck - (196, 132, 8)).sum(axis=2) < 30).sum())
+    assert orange(_bild(spielplan, 0, 0.5)) > 100 > orange(_bild(spielplan, 0, 1.6))
+
+
+def test_untertitel_mit_drei_zeilen_wird_kleiner_und_zweizeilig(spielplan, monkeypatch):
+    gesetzt = []
+    monkeypatch.setattr(strichfilm, "text_mitte", lambda d, text, y, px, *a: gesetzt.append((text.count("\n") + 1, px)))
+    for text in ("Bin schon Meister.", "Schlachtzug beginnt heute abend pünktlich."):
+        spielplan.saetze[0].text, alt = text, spielplan.saetze[0].text
+        strichfilm._untertitel(None, spielplan, 0, spielplan.saetze[0].ab, False)
+        spielplan.saetze[0].text = alt
+    assert gesetzt == [(2, 90), (2, 76)]
