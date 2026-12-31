@@ -1,6 +1,8 @@
 """MCP-Dienst ``rowboat-auftraege`` (Container ``rowboat-auftraege`` auf dem Mini-PC).
 
-Genau ein Werkzeug, ``video_auftrag_aus_konzept(pfad, marke=None)``: liest ein fertiges Videokonzept
+Genau zwei Werkzeuge mit demselben Ablauf; was sie unterscheidet, steht je Werkzeug in einer ``Form``.
+
+``video_auftrag_aus_konzept(pfad, marke=None)``: liest ein fertiges Videokonzept
 (``knowledge/Konzepte/**/*.html``, hoechstens 1 MB) selbst aus dem nur lesend eingehaengten Wissensordner, prueft den
 Datenblock wie die Rowboat-App (``konzept_lesen``, Nachbau von ``readKonzept``/``checkVideoKonzept``) und uebergibt
 es an Sales (``POST /api/auftraege/video``). Seit dem Selbstlauf (Werkbank-Spec 2026-12-10, 5.1) legt Sales den
@@ -12,6 +14,11 @@ der Kern. Sie muss ein Kurzname sein (``^[a-z][a-z0-9]{1,30}$``, geprueft vor de
 ``konzept.firma`` und als eigenes Feld ``konzept.marke`` im Rumpf, egal was das Konzept nennt (nur fuer dieses Feld
 liest Sales seine Freigabeliste). Nennt das Konzept eine andere, nicht leere ``firma``, traegt
 das Ergebnis bei "angelegt" einen ``hinweis``. Ohne ``marke`` ist der Rumpf byte-gleich zu vorher.
+
+``kurzvideo_auftrag_aus_konzept(pfad, marke=None)`` (Kurzvideo Stufe 4) uebergibt ein Kurzvideo-Konzept (Reel) an
+``POST /api/auftraege/kurzvideo``: Rumpf ``{thema, zielgruppe, sekunden, kurzvideo, pfad, name, marke?}``, das Objekt
+``kurzvideo`` geprueft mit ``kurzvideo_lesen``. Hier setzt Rowboat die Marke NICHT: der Agent
+traegt sie ein, wenn der Betreiber sie nennt; welche Marken gehen, begrenzt die Freigabeliste in Sales. Ein ``hinweis`` entfaellt, ein Kurzvideo-Konzept nennt keine ``firma``.
 
 Sales antwortet ``200 {"status": "angelegt", "auftrag": "<8 hex>", "marke"?: "<kurzname>", "link"?: "<URL>"}``
 (``marke`` fehlt bei einem aelteren Sales und dann auch im Ergebnis; Link auf die Werkbank-Seite
@@ -30,7 +37,7 @@ der Datei in ``SALES_SCHLUESSEL_DATEI``. Beide Dateien werden beim START gelesen
 fehlt eine oder ist sie leer, startet der Dienst nicht. Kein Schluessel steht je im Log, im ``repr`` oder in einer
 Antwort. Protokoll ``AUFTRAEGE_LOG``: je Aufruf eine Zeile mit Zeit, Pfad, Ergebnis (``angelegt <auftrag>``,
 ``vorbereitet <vorgang>`` oder Fehlerart) und zuletzt ``marke=<kurzname>`` bzw. ``marke=-`` (ohne oder ungueltige
-Marke), nie Konzeptinhalt, nie ein Link. Kein Wiederholen: "unklar" heisst es
+Marke), beim Kurzvideo davor ``form=kurzvideo``, nie Konzeptinhalt, nie ein Link. Kein Wiederholen: "unklar" heisst es
 nur, wenn die Anfrage moeglicherweise gesendet wurde (Zeitlimit oder Abbruch danach; das Zeitlimit gilt fuer
 Verbinden, Kopf und Koerper zusammen); jeder Fehler davor sagt, dass nichts vorbereitet wurde.
 """
@@ -59,6 +66,7 @@ from typing import Annotated, Any, Callable, Mapping, NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import konzept_lesen  # noqa: E402
+import kurzvideo_lesen  # noqa: E402
 # Abhaengigkeit von mcp; auf Modulebene, weil FastMCP die (Zeichenketten-)Annotationen erst spaeter aufloest.
 from pydantic import Field  # noqa: E402
 
@@ -68,6 +76,7 @@ HOST = "127.0.0.1"
 PORT_VORGABE = 8156
 SALES_URL_VORGABE = "http://127.0.0.1:8791"
 ANNAHME_PFAD = "/api/auftraege/video"
+ANNAHME_PFAD_KURZVIDEO = "/api/auftraege/kurzvideo"
 ZEITLIMIT_S = 20                 # EIN Budget: Verbinden + Senden + Antwortkopf + Antwortkoerper, einmal gemessen
 DATEI_MAX = 1_048_576
 PFAD_MAX = 500                   # wie Sales (pfad/name hoechstens 500 UTF-16-Einheiten)
@@ -80,6 +89,13 @@ BESCHREIBUNG = ("Übergibt das Konzept an die Video-Werkbank des Ladens {laden}.
                 "Der Auftrag entsteht sofort, die Werkbank baut ein erstes Video. "
                 "Die Antwort nennt die Marke, an die das Video geht.")
 BESCHREIBUNG_MARKE = "Setzt Rowboat selbst aus der aktiven Marke der App. Nicht ausfüllen."
+WERKZEUG_KURZVIDEO = "kurzvideo_auftrag_aus_konzept"
+BESCHREIBUNG_KURZVIDEO = ("Übergibt ein Kurzvideo-Konzept (Reel, 20 bis 90 Sekunden) an die Video-Werkbank des Ladens "
+                          "{laden}. Nur auf ausdrückliche Bitte des Betreibers. "
+                          "Der Auftrag entsteht sofort, die Werkbank baut ein erstes Video. "
+                          "Die Antwort nennt die Marke, an die das Video geht.")
+BESCHREIBUNG_MARKE_KURZVIDEO = ("Kurzname der Marke, nur wenn der Betreiber sie im Gespräch nennt. Sonst weglassen, "
+                                "dann gilt die Marke des Ladens.")
 # Was der Agent bei "angelegt" sagt; steht wortgleich in der Rowboat-Faehigkeit konzept (skill.ts, Schritt 5).
 SATZ_ANGELEGT = "Auftrag angelegt. Die Werkbank baut ein erstes Video. Ansehen und verbessern in Marketing."
 
@@ -92,6 +108,7 @@ SATZ_NICHT_GEFUNDEN = "Die Konzeptdatei wurde nicht gefunden."
 SATZ_NICHT_LESBAR = "Die Konzeptdatei lässt sich nicht lesen."
 SATZ_ZU_GROSS = "Die Konzeptdatei ist größer als 1 MB."
 SATZ_KEIN_BLOCK = "In der Datei steht kein Datenblock eines Videokonzepts."
+SATZ_KEIN_BLOCK_KURZVIDEO = "In der Datei steht kein Datenblock eines Kurzvideo-Konzepts."
 SATZ_ZEICHEN = "Das Konzept enthält ungültige Zeichen (ein einzelnes Surrogat). Es wurde nichts vorbereitet."
 SATZ_NUL = "Das Konzept enthält ein unzulässiges Zeichen. Bitte die Datei prüfen."
 SATZ_NICHT_BEREIT = ("Sales ist gerade nicht bereit. Ist die Übergabe dort schon gespeichert, wird sie von selbst "
@@ -323,6 +340,10 @@ def marke_gueltig(marke: object) -> bool:
     return isinstance(marke, str) and _MARKE.fullmatch(marke) is not None
 
 
+def _name_aus(pfad: str) -> str:
+    return pfad.rsplit("/", 1)[-1][: -len(".html")]
+
+
 def rumpf_bauen(video: dict, pfad: str, marke: str | None = None) -> dict:
     """Rumpf von ``POST /api/auftraege/video``: nur bekannte Felder. Getrimmt wird wie in der App
     (``konzept_lesen.js_trim`` = ``String.prototype.trim``): ``beschreibung`` = trim(kernaussage) + Leerzeile +
@@ -330,7 +351,6 @@ def rumpf_bauen(video: dict, pfad: str, marke: str | None = None) -> dict:
     ``konzept.marke`` diese Marke, egal was das Konzept nennt; ohne bleibt der Rumpf byte-gleich wie vor Welle 1c.
     ``konzept.steuerung`` gibt es nur, wenn das Konzept sie traegt, dann mit genau ihren acht Schluesseln."""
     trim = konzept_lesen.js_trim
-    datei = pfad.rsplit("/", 1)[-1]
     konzept: dict[str, Any] = {
         "thema": video["thema"], "zielgruppe": video["zielgruppe"], "minuten": int(video["minuten"]),
         "hook": video["hook"], "kernaussage": video["kernaussage"],
@@ -350,9 +370,57 @@ def rumpf_bauen(video: dict, pfad: str, marke: str | None = None) -> dict:
     elif "firma" in video:
         konzept["firma"] = video["firma"]
     konzept["pfad"] = pfad
-    konzept["name"] = datei[: -len(".html")]
+    konzept["name"] = _name_aus(pfad)
     return {"thema": trim(video["thema"]), "minuten": konzept["minuten"], "zielgruppe": trim(video["zielgruppe"]),
             "beschreibung": trim(video["kernaussage"]) + "\n\n" + trim(video["abschluss"]), "konzept": konzept}
+
+
+def kurzvideo_rumpf_bauen(kurzvideo: dict, pfad: str, marke: str | None = None) -> dict:
+    """Rumpf von ``POST /api/auftraege/kurzvideo``. ``kurzvideo`` ist schon geprueft (unbekannte Felder sind dort ein
+    Fehler) und geht so hinaus, wie es ist; nur ``version`` und ``sekunden`` werden zu ganzen Zahlen (30.0 -> 30)."""
+    trim = konzept_lesen.js_trim
+    sekunden = int(kurzvideo["sekunden"])
+    rumpf: dict[str, Any] = {
+        "thema": trim(kurzvideo["thema"]), "zielgruppe": trim(kurzvideo["zielgruppe"]), "sekunden": sekunden,
+        "kurzvideo": {**kurzvideo, "version": int(kurzvideo["version"]), "sekunden": sekunden},
+        "pfad": pfad, "name": _name_aus(pfad),
+    }
+    if marke is not None:
+        rumpf["marke"] = marke
+    return rumpf
+
+
+# --- Die zwei Formen eines Konzepts -------------------------------------------------------------------------------
+
+def _video_lesen(text: str) -> tuple[dict | None, str | None]:
+    daten, satz = konzept_lesen.lesen(text)
+    if daten is None:
+        return None, satz or SATZ_KEIN_BLOCK
+    satz = konzept_lesen.video_pruefen(daten)
+    return (None, satz) if satz else (daten, None)
+
+
+def _kurzvideo_lesen(text: str) -> tuple[dict | None, str | None]:
+    kurzvideo, satz = kurzvideo_lesen.lesen(text, konzept_lesen)
+    if kurzvideo is None:
+        return None, satz or SATZ_KEIN_BLOCK_KURZVIDEO
+    saetze = kurzvideo_lesen.pruefen(kurzvideo)
+    return (None, saetze[0]) if saetze else (kurzvideo, None)
+
+
+@dataclass(frozen=True)
+class Form:
+    """Worin sich die Werkzeuge unterscheiden; Pfad, Datei, Zeitbudget und Antwort sind gemeinsam."""
+
+    annahme_pfad: str
+    lesen: Callable[[str], tuple[dict | None, str | None]]       # Text der Seite -> (gepruefte Daten, None) | (None, Satz)
+    konzept: Callable[[dict], dict]                              # Daten -> das Konzept darin
+    rumpf: Callable[[dict, str, str | None], dict]               # (Konzept, pfad, marke) -> Rumpf fuer Sales
+    protokoll: str = ""                                          # Zusatz vor "marke=" in der Protokollzeile
+
+
+VIDEO = Form(ANNAHME_PFAD, _video_lesen, lambda daten: daten["video"], rumpf_bauen)
+KURZVIDEO = Form(ANNAHME_PFAD_KURZVIDEO, _kurzvideo_lesen, lambda daten: daten, kurzvideo_rumpf_bauen, "form=kurzvideo ")
 
 
 # --- HTTP zu Sales -----------------------------------------------------------------------------------------
@@ -528,10 +596,10 @@ class Dienst:
             h.close()
             self.protokoll.removeHandler(h)
 
-    def uebergeben(self, pfad: str, marke: str | None = None) -> dict:
+    def uebergeben(self, pfad: str, marke: str | None = None, form: Form = VIDEO) -> dict:
         lauf = {"gesendet": False}
         try:
-            ergebnis, art = self._uebergeben(pfad, marke, lauf)
+            ergebnis, art = self._uebergeben(pfad, marke, form, lauf)
         except Exception as fehler:  # noqa: BLE001 - nie eine Ausnahme (mit Text) an den Agenten
             if lauf["gesendet"]:
                 ergebnis, art = {"fehler": SATZ_INTERN_UNKLAR}, f"fehler intern unklar {type(fehler).__name__}"
@@ -539,11 +607,11 @@ class Dienst:
                 ergebnis, art = {"fehler": SATZ_INTERN}, f"fehler intern {type(fehler).__name__}"
         zeigen = pfad[:300] if isinstance(pfad, str) else type(pfad).__name__
         # json.dumps: eine Zeile, ASCII. Die Marke nur als gueltiger Kurzname, sonst "-".
-        self.protokoll.info("pfad=%s ergebnis=%s marke=%s", json.dumps(zeigen), art,
+        self.protokoll.info("pfad=%s ergebnis=%s %smarke=%s", json.dumps(zeigen), art, form.protokoll,
                             marke if marke_gueltig(marke) else "-")
         return ergebnis
 
-    def _uebergeben(self, pfad: str, marke: str | None, lauf: dict) -> tuple[dict, str]:
+    def _uebergeben(self, pfad: str, marke: str | None, form: Form, lauf: dict) -> tuple[dict, str]:
         if marke is not None and not marke_gueltig(marke):        # vor dem Lesen der Datei
             return {"fehler": SATZ_MARKE_UNGUELTIG}, "fehler marke"
         teile, satz = pfad_pruefen(pfad)
@@ -553,14 +621,14 @@ class Dienst:
         if satz:
             return {"fehler": satz}, "fehler pfad" if satz == SATZ_PFAD_UNGUELTIG else "fehler datei"
         # Wie die App: UTF-8, kaputte Folgen als U+FFFD, BOM bleibt Teil des Textes.
-        daten, satz = konzept_lesen.lesen(roh.decode("utf-8", errors="replace"))
-        satz = (satz or SATZ_KEIN_BLOCK) if daten is None else konzept_lesen.video_pruefen(daten)
+        daten, satz = form.lesen(roh.decode("utf-8", errors="replace"))
         if satz:
             return {"fehler": satz}, "fehler konzept"
         if _hat_nul(daten):
             return {"fehler": SATZ_NUL}, "fehler zeichen"
+        konzept = form.konzept(daten)
         try:
-            rumpf = json.dumps(rumpf_bauen(daten["video"], pfad, marke), ensure_ascii=False).encode("utf-8")
+            rumpf = json.dumps(form.rumpf(konzept, pfad, marke), ensure_ascii=False).encode("utf-8")
         except UnicodeEncodeError:
             return {"fehler": SATZ_ZEICHEN}, "fehler zeichen"
         if len(rumpf) > RUMPF_MAX:
@@ -569,14 +637,14 @@ class Dienst:
                 "Accept": "application/json"}
         lauf["gesendet"] = True              # ab hier koennte Sales etwas vorbereitet haben
         try:
-            status, antwort = self.senden(self.e.sales_url + ANNAHME_PFAD, kopf, rumpf, self.zeitlimit)
+            status, antwort = self.senden(self.e.sales_url + form.annahme_pfad, kopf, rumpf, self.zeitlimit)
         except NichtVerbunden:
             return {"fehler": SATZ_NICHT_ERREICHBAR}, "fehler nicht_erreichbar"
         except Unklar:
             return {"fehler": SATZ_UNKLAR_ZEIT}, "fehler unklar"
         ergebnis, art = antwort_deuten(status, antwort, self.e.sales_anzeige, self.e.marketing_anzeige)
         if marke is not None and ergebnis.get("status") == "angelegt":
-            hinweis = hinweis_bilden(daten["video"].get("firma"), marke)
+            hinweis = hinweis_bilden(konzept.get("firma"), marke)
             if hinweis:
                 ergebnis["hinweis"] = hinweis
         return ergebnis, art
@@ -632,7 +700,7 @@ class Aufbau(NamedTuple):
 
 def bauen(umgebung: Mapping[str, str] = os.environ, *, senden: HttpSenden = http_senden,
           zeitlimit: float = ZEITLIMIT_S) -> Aufbau:
-    """Server mit genau einem Werkzeug. StartFehler, wenn eine Einstellung oder Schluesseldatei fehlt."""
+    """Server mit genau zwei Werkzeugen. StartFehler, wenn eine Einstellung oder Schluesseldatei fehlt."""
     from mcp.server.fastmcp import FastMCP
     from starlette.responses import JSONResponse
 
@@ -646,9 +714,18 @@ def bauen(umgebung: Mapping[str, str] = os.environ, *, senden: HttpSenden = http
     ) -> dict:
         return dienst.uebergeben(pfad, marke)
 
+    def kurzvideo_auftrag_aus_konzept(
+        pfad: Annotated[str, Field(description="Pfad der Konzeptdatei im Arbeitsordner, z. B. "
+                                               "knowledge/Konzepte/Name.html")],
+        marke: Annotated[str | None, Field(description=BESCHREIBUNG_MARKE_KURZVIDEO)] = None,
+    ) -> dict:
+        return dienst.uebergeben(pfad, marke, KURZVIDEO)
+
     mcp = FastMCP("rowboat-auftraege", host=HOST, port=e.port, log_level="WARNING",
                   stateless_http=True, json_response=True, streamable_http_path="/mcp")
     mcp.tool(name=WERKZEUG, description=BESCHREIBUNG.format(laden=e.laden_anzeige))(im_thread(video_auftrag_aus_konzept))
+    mcp.tool(name=WERKZEUG_KURZVIDEO, description=BESCHREIBUNG_KURZVIDEO.format(laden=e.laden_anzeige))(
+        im_thread(kurzvideo_auftrag_aus_konzept))
 
     @mcp.custom_route("/health", methods=["GET"])
     async def _gesund(_request):  # noqa: ANN001

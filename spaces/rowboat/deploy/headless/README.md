@@ -712,8 +712,9 @@ dunkel):
 `docs/03_RUNBOOK.md`, Abschnitt „Not-Aus für Rowboat-Übergaben" (danach antwortet Sales mit 401, der Dienst meldet
 „Schlüssel nicht angenommen"; offene Übergaben verfallen nach 24 h oder lassen sich mit „Nein" verwerfen).
 
-MCP-Server `rowboat-auftraege` (Streamable HTTP, `http://127.0.0.1:8156/mcp`, dazu `GET /health`) mit genau einem
-Werkzeug, `video_auftrag_aus_konzept(pfad, marke=None)`: Er liest ein Videokonzept `knowledge/Konzepte/**/*.html`
+MCP-Server `rowboat-auftraege` (Streamable HTTP, `http://127.0.0.1:8156/mcp`, dazu `GET /health`) mit genau zwei
+Werkzeugen, `video_auftrag_aus_konzept(pfad, marke=None)` und `kurzvideo_auftrag_aus_konzept(pfad, marke=None)`
+(Reel, s. „Kurzvideo“ unten; Pfadregel, Zeitbudget, Antworten und Protokoll sind gemeinsam). Er liest ein Videokonzept `knowledge/Konzepte/**/*.html`
 (höchstens 1 MB, nie unter `knowledge/Kanal/`) selbst aus dem nur lesend eingehängten Wissensordner, prüft den
 Datenblock wie die App (`auftraege/konzept_lesen.py`, Nachbau von `readKonzept`/`checkVideoKonzept`, gemessen an
 den 236 Fällen in `tests/konzept_vektoren.json`, das Feld `steuerung` an `tests/steuerung_vektoren.json`)
@@ -738,6 +739,14 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
   an Sales. Bei `angelegt` reicht der Dienst `marke` aus der Antwort von Sales durch (z. B. `vibemind`; fehlt bei
   einem älteren Sales) und ergänzt `hinweis`, wenn das Konzept eine andere Marke nennt („Das Konzept nennt
   die Marke … Das Video geht an die aktive Marke markeb.").
+- **Kurzvideo (Stufe 4):** `kurzvideo_auftrag_aus_konzept` nimmt nur Seiten der Fähigkeit `kurzvideo-konzept` (Objekt
+  `kurzvideo` im Datenblock, geprüft mit `auftraege/kurzvideo_lesen.py` an `tests/kurzvideo_vektoren.json`); bei
+  einem ungültigen Konzept nennt es genau einen Satz und sendet nichts. Es schickt
+  `{thema, zielgruppe, sekunden, kurzvideo, pfad, name, marke?}` an `POST /api/auftraege/kurzvideo`. **Die Marke
+  setzt Rowboat hier nicht selbst:** Der Agent füllt `marke` nur aus, wenn der Betreiber sie im Gespräch nennt; sonst
+  gilt die Marke des Ladens, auch wenn in der App eine andere aktiv ist. Welche Marken gehen, begrenzt die
+  Freigabeliste in Sales. Das Werkzeug steht nicht in `vertraute-mcp-werkzeuge.ts`: Jeder Aufruf braucht in Rowboat
+  eine Erlaubnis. Im Auto-Modus (der Vorgabe im Chat) erteilt sie ein Modell, sonst der Betreiber. Die Antwort nennt die Marke, an die das Video geht; einen `hinweis` gibt es nicht. Im Protokoll steht `form=kurzvideo`.
 - **Steuerung (freiwillig):** Das Videokonzept darf unter `video` das Objekt `steuerung` tragen: acht Vorgaben für Ton
   und Aufbau (`vorwissen`, `ziel`, `ton`, `anrede`, `humor`, `spannung`, `erzaehlform`, `belege`; erlaubte Werte in
   `konzept_lesen.STEUERUNG_WERTE`). Fehlt es, bleibt der Rumpf an Sales wie bisher. Ist es da, müssen alle acht gültig
@@ -757,10 +766,10 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
 - **Mit Anmeldung:** außer `GET /health` braucht jede Anfrage `Authorization: Bearer <Dienstschlüssel>`, sonst 401.
   Der Agent erreicht den Dienst (der Schlüssel steht in Rowboats `config/mcp.json`). **Jeder Aufruf legt in Sales
   direkt einen echten Auftrag an**, ohne Klick von Felix. Was bleibt: Der Agent übergibt nur auf ausdrücklichen
-  Wunsch (Fähigkeit `konzept`); solange ein Auftrag aus demselben Konzept läuft, kommt kein zweiter (Doppelschutz,
+  Wunsch (Fähigkeiten `konzept` und `kurzvideo-konzept`); solange ein Auftrag aus demselben Konzept läuft, kommt kein zweiter (Doppelschutz,
   409); je Laden gilt die Tagesgrenze (429). Den Dienstschlüssel darum wie jeden Schlüssel schützen: wer ihn hat,
   kann Aufträge anlegen.
-- **Nie in einer Kanal-Freigabeliste:** `video_auftrag_aus_konzept` gehört weder in die Fork-Vorgabe
+- **Nie in einer Kanal-Freigabeliste:** `video_auftrag_aus_konzept` und `kurzvideo_auftrag_aus_konzept` gehören weder in die Fork-Vorgabe
   `DEFAULT_CHANNEL_READ_ONLY_MCP_TOOLS` noch in `~/rowboat-data/config/channels.json` -> `readOnlyMcpTools`
   (aus Telegram/WhatsApp gibt es keine Übergabe). `tests/test_zentrale_skill.py` prüft die Vorgabe.
 - **Kein Wiederholen:** Der Dienst sendet höchstens einmal. Keine Verbindung -> „Die Annahme ist gerade nicht

@@ -620,11 +620,45 @@ def test_auftraege_dockerfile():
     text = (AUFTRAEGE / "Dockerfile").read_text(encoding="utf-8")
     assert text.splitlines()[0] == "FROM python:3.12-slim"
     assert "pip install --no-cache-dir mcp==1.27.0" in text
-    assert "COPY server.py konzept_lesen.py /opt/auftraege/" in text
+    assert "COPY server.py konzept_lesen.py kurzvideo_lesen.py /opt/auftraege/" in text
     assert "USER 1000:1000" in text
     assert 'CMD ["python3", "/opt/auftraege/server.py"]' in text
     befehle = "\n".join(z for z in text.splitlines() if not z.lstrip().startswith("#"))
     assert not re.search(r"(?i)auftraege-zugang|sales-schluessel|auftraege\.env|token\s*=", befehle)
+
+
+def test_auftraege_eigene_module_sind_im_image_und_im_kontext():
+    # Fehlt eines, startet der Container nicht (ImportError), und die Suite hier merkt es sonst nicht.
+    quelle = (AUFTRAEGE / "server.py").read_text(encoding="utf-8")
+    module = {p.name for p in AUFTRAEGE.glob("*.py") if re.search(rf"^import {p.stem}\b", quelle, re.M)}
+    assert module == {"konzept_lesen.py", "kurzvideo_lesen.py"}
+    dockerfile = (AUFTRAEGE / "Dockerfile").read_text(encoding="utf-8")
+    kopiert = next(z for z in dockerfile.splitlines() if z.startswith("COPY ")).split()
+    skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
+    dateien = re.search(r"^\$auftraegeDateien = @\((.*)\)$", skript, re.M).group(1)
+    for name in module | {"server.py"}:
+        assert name in kopiert and f"'{name}'" in dateien, name
+
+
+def test_kurzvideo_stufe_4_ausrollen_ohne_shim_und_ohne_adressen():
+    datei = HEADLESS.parents[3] / "docs" / "operations" / "2026-12-31-kurzvideo-stufe-4-uebergabe-ausrollen.md"
+    text = datei.read_text(encoding="utf-8")
+    schritte = [text.index(f"## Schritt {n}: {name}") for n, name in
+                ((1, "Werkbank"), (2, "Sales"), (3, "Dienst"), (4, "Skill"))]
+    assert schritte == sorted(schritte)
+    for i, start in enumerate(schritte):
+        teil = text[start:(schritte + [text.index("## Schritt 5")])[i + 1]]
+        assert "**Rückweg:**" in teil and "**Startet neu:**" in teil, teil[:40]
+    befehle = "\n".join(re.findall(r"```\n(.*?)```", text, re.S))
+    assert "bauen.ps1" not in befehle and "shim" not in befehle.lower() and "budget" not in befehle.lower()
+    for zeile in befehle.splitlines():
+        for teil in zeile.split("&&"):
+            if "docker compose" in teil:
+                assert "--profile auftraege" in teil and "rowboat-auftraege" in teil, teil
+    kopiert = next(z for z in befehle.splitlines() if "scp " in z)
+    for name in ("Dockerfile", "server.py", "konzept_lesen.py", "kurzvideo_lesen.py"):
+        assert name in kopiert
+    assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", text) and "@" not in text
 
 
 def test_dockerignore_haelt_auftraege_schluessel_fern():
@@ -636,7 +670,7 @@ def test_dockerignore_haelt_auftraege_schluessel_fern():
 def test_bauen_kopiert_auftraege_kontext():
     skript = (HEADLESS / "bauen.ps1").read_text(encoding="utf-8")
     assert "[switch]$NurAuftraege" in skript
-    assert "$auftraegeDateien = @('Dockerfile', 'server.py', 'konzept_lesen.py')" in skript
+    assert "$auftraegeDateien = @('Dockerfile', 'server.py', 'konzept_lesen.py', 'kurzvideo_lesen.py')" in skript
     assert "$basis/auftraege" in skript and "mkdir -p -m 0700 $basis/auftraege-log" in skript
     zweig = skript.index("if ($NurAuftraege)")
     assert zweig < skript.index("Invoke-Schritt $Quelle @('npm', 'run', 'deps')")
@@ -654,7 +688,8 @@ def test_bauen_kopiert_auftraege_kontext():
 def test_readme_auftraege():
     readme = (HEADLESS / "README.md").read_text(encoding="utf-8")
     teil = readme.split("## Aufträge `rowboat-auftraege` (127.0.0.1:8156)", 1)[1].split("\n## ", 1)[0]
-    for wort in ("127.0.0.1:8156/mcp", "video_auftrag_aus_konzept", "auftraege-zugang", "sales-schluessel",
+    for wort in ("127.0.0.1:8156/mcp", "`video_auftrag_aus_konzept(", "`kurzvideo_auftrag_aus_konzept(", "auftraege-zugang",
+                 "sales-schluessel",
                  "AUFTRAEGE_LADEN_ANZEIGE", "SALES_UI_ANZEIGE_URL", "umask 077", "stty -echo", "mcp.json", "Rückweg",
                  "/health", "401", "readOnlyMcpTools", "auftraege.log", "Neustart", "--profile auftraege",
                  "vorbereitet", "500 Zeichen", "O_EXCL"):

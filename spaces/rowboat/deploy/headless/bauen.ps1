@@ -27,8 +27,8 @@
      Dienstschluessel erzeugt werkzeuge-dienstschluessel.sh erst auf dem Rechner der Zentrale, README
      "Dienstschluessel einrichten").
   7. Ohne -NurBauen ausserdem den Bau-Kontext des Auftraege-Containers (rowboat-auftraege) nach
-     ~/rowboat-headless/auftraege/ (Dockerfile, server.py, konzept_lesen.py) und legt ~/rowboat-headless/auftraege-log
-     (0700) fuer das Protokoll an. Schluesseldateien und auftraege.env legt dieses Skript NIE an (README "Auftraege").
+     ~/rowboat-headless/auftraege/ (Dockerfile, server.py, konzept_lesen.py, kurzvideo_lesen.py) und legt
+     ~/rowboat-headless/auftraege-log (0700) fuer das Protokoll an. Schluesseldateien und auftraege.env legt dieses Skript NIE an (README "Auftraege").
      Schluesseldateien heissen ueberall auftraege-zugang und sales-schluessel. Reihenfolge beim Ausrollen: SQL in Sales,
      Sales-Code, dieser Dienst mit --profile auftraege, zuletzt der mcp.json-Eintrag (README "Reihenfolge beim Ausrollen").
   8. Ohne -NurBauen ausserdem den Bau-Kontext der Vorbilder-Suche (rowboat-vorbilder) nach
@@ -100,7 +100,7 @@ function Test-WerkzeugeKontext {
 
 # Auftraege-Container (Konzept-Flaeche Teil B): Bau-Kontext unter ~/rowboat-headless/auftraege/, Protokoll-Ordner daneben.
 $auftraegeOrdner = Join-Path $PSScriptRoot 'auftraege'
-$auftraegeDateien = @('Dockerfile', 'server.py', 'konzept_lesen.py')
+$auftraegeDateien = @('Dockerfile', 'server.py', 'konzept_lesen.py', 'kurzvideo_lesen.py')
 function Test-AuftraegeKontext {
     foreach ($datei in $auftraegeDateien) {
         if (-not (Test-Path (Join-Path $auftraegeOrdner $datei))) { throw "Auftraege-Kontext unvollstaendig: $auftraegeOrdner/$datei" }

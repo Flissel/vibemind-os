@@ -41,16 +41,24 @@ def test_kanal_vorgabe_kennt_alle_werkzeuge():
 
 
 def test_auftraege_werkzeug_in_keiner_kanal_freigabeliste():
-    """Gegenprobe (Konzept-Flaeche Teil B): aus Telegram/WhatsApp gibt es keine Uebergabe an die Werkbank. Das
-    schreibende Werkzeug von rowboat-auftraege steht weder in der Fork-Vorgabe noch in einer channels.json-Vorlage."""
+    """Gegenprobe (Konzept-Flaeche Teil B): aus Telegram/WhatsApp gibt es keine Uebergabe an die Werkbank. Die
+    schreibenden Werkzeuge von rowboat-auftraege stehen weder in der Fork-Vorgabe noch in einer channels.json-Vorlage."""
     text = KANAL_VORGABE.read_text(encoding="utf-8")
     vorgabe = text.split("DEFAULT_CHANNEL_READ_ONLY_MCP_TOOLS", 1)[1].split("];", 1)[0]
     assert '"vibemind-werkzeuge:github_repos"' in vorgabe          # die Liste wurde wirklich gefunden
+    # "video_auftrag_aus_konzept" steckt auch in "kurzvideo_auftrag_aus_konzept": die Probe gilt fuer beide.
+    assert "video_auftrag_aus_konzept" in "kurzvideo_auftrag_aus_konzept"
     assert "video_auftrag_aus_konzept" not in vorgabe and "rowboat-auftraege" not in vorgabe
     for datei in HEADLESS.parent.rglob("*.json"):
         inhalt = datei.read_text(encoding="utf-8")
         if "readOnlyMcpTools" in inhalt or datei.name.startswith("channels"):
             assert "video_auftrag_aus_konzept" not in inhalt, datei
+
+
+def test_kurzvideo_uebergabe_ist_nicht_vertraut():
+    """Rowboat setzt die Marke beim Kurzvideo nicht selbst; darum laeuft das Werkzeug nie an der Rechtepruefung vorbei."""
+    vertraut = KANAL_VORGABE.with_name("vertraute-mcp-werkzeuge.ts").read_text(encoding="utf-8")
+    assert "video_auftrag_aus_konzept" in vertraut and "kurzvideo_auftrag_aus_konzept" not in vertraut
 
 
 def test_nur_chat_werkzeuge_in_keiner_kanal_freigabe():
