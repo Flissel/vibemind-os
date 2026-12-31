@@ -8,6 +8,8 @@ Kennung ohne Bindestriche):
   ueber diesen Ordner (``video_bild.finden(..., auftrag_ordner=...)``), nie ueber einen eingerichteten Bildordner.
 - ``<aid8>/ton/s<NN>``: Ton einer Reel-Szene nach dem Hochladen (alle WAV-Dateien, ``ablauf.json`` und ``ton.json``),
   damit die Szene spaeter mit einem neuen Bild gerendert werden kann, ohne neu zu sprechen.
+- ``<aid8>/strich``: bezahlter Ton eines Strich-Reels je Rolle mit dem Vermerk ``gesendet.txt`` (``strich_stimmen``).
+  ``aufraeumen`` laesst ihn liegen: ohne ihn wuerde ein neuer Lauf noch einmal bezahlen.
 - ``<aid8>/personen.json``: Vermerk der Personen (nur Kennung und Fassung), deren Szene fuer diesen Auftrag gemeldet
   wurde; der Arbeiter vergleicht ihn vor dem Zusammenfuegen mit den gueltigen Personen (Schlusswelle F19).
 
@@ -63,6 +65,11 @@ def _aid8(aid: str) -> str:
 def auftrag_ordner(aid: str) -> Path:
     """Ordner der Bilder aus Motiven dieses Auftrags: ``wurzel() / aid8 / "auftrag"``."""
     return wurzel() / _aid8(aid) / AUFTRAG
+
+
+def strich_ordner(aid: str) -> Path:
+    """Bezahlter Ton eines Strich-Reels: ``wurzel() / aid8 / "strich"``. Wird nie automatisch geloescht."""
+    return wurzel() / _aid8(aid) / "strich"
 
 
 def ton_ordner(aid: str, nr: int) -> Path:

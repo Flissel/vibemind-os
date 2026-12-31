@@ -96,6 +96,10 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
   0 bis 1; `aus` sendet keine Einstellung, dann gilt die der Stimme im Konto. Rueckweg auf den Klang davor:
   `ELEVENLABS_MODELL=eleven_multilingual_v2` und `ELEVENLABS_STABILITAET=aus`, danach die Arbeiter neu starten, die
   sprechen. Jeder Satz geht fuer sich hinaus; den Anschluss an die Nachbarsaetze geben `previous_text`/`next_text`.
+- Strich-Reel (seit 31.12.2026, Vorgabe aus): eine Form des Kurzvideos, die der Werkbank-Arbeiter ohne Modell und ohne
+  bestellte Bilder zeichnet. `workers/strich_lesen.py` (Auftragsdatei), `strichfilm.py` (Film), `strich_stimmen.py`
+  (Stimme je Figur, nichts wird zweimal bezahlt), `werkbank_strich.py` (Schalter und Grenzen). Variablen und Ausrollen:
+  `docs/operations/2026-12-31-strich-reel-anschluss-ausrollen.md`.
 - Tagesgrenze fuer ElevenLabs (seit 15.12.2026): `WERKBANK_ELEVENLABS_TAG` am Werkbank-Arbeiter ist die Hoechstzahl
   der Szenen am Tag ueber ElevenLabs (ganze Zahl ab 0, Standard 40; ungueltig gilt ebenfalls 40). Gezaehlt wird in
   `%LOCALAPPDATA%\VibeMind\elevenlabs_tag\<JJJJ-MM-TT>.jsonl` (eine Datei je Tag, ohne Text und Schluessel). An der

@@ -171,6 +171,26 @@ def test_fertige_lesen_sql_und_parameter():
         assert verboten not in sql.upper()
 
 
+def test_fertige_lesen_kennt_beide_orte_des_pfads():
+    """Lange Form: eingabe.konzept.pfad; Kurzvideo und Strich-Reel: eingabe.kurzvideo.pfad. Vorher fielen beide
+    kurzen Formen aus der Abfrage, ihre Notiz kam nie."""
+    db = FakeDB([])
+    vr.fertige_lesen(db, MANDANT)
+    sql = " ".join(db.aufrufe[0][0].split())
+    pfad = "coalesce(a.eingabe->'konzept'->>'pfad', a.eingabe->'kurzvideo'->>'pfad')"
+    assert f"{pfad} AS konzept_pfad" in sql and f"left({pfad}, 19) = 'knowledge/Konzepte/'" in sql
+
+
+def test_strich_reel_bekommt_notiz_und_verweis(tmp_path):
+    name = "Strich/Folge 3"
+    block = '{"art": "konzept", "bezuege": [], "strich": {"titel": "Folge 3"}}'
+    rpc = FakeRPC({kpfad(name): seite(block)})
+    assert lauf(FakeDB([zeile(name=name)]), rpc, tmp_path / "m.json") == Z(notizen=1, konzepte=1)
+    text = rpc.dateien["knowledge/Konzepte/Strich/Folge 3 \u2013 Video.md"][0]
+    assert "[Video ansehen](" + URL in text
+    assert "Konzepte/Strich/Folge 3 \u2013 Video]]" in rpc.dateien[kpfad(name)][0]
+
+
 def test_fertige_lesen_filtert_mandant_in_python():
     db = FakeDB([zeile(mandant=FREMD), zeile(auftrag=AID2, mandant=None), zeile(auftrag=AID2, name="B")])
     assert [f.konzept_pfad for f in vr.fertige_lesen(db, MANDANT)] == [kpfad("B")]

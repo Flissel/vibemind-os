@@ -136,11 +136,12 @@ services:
       start_period: 30s
       retries: 3
 
-  # Auftraege (Konzept-Flaeche Teil B): MCP rowboat-auftraege nur auf 127.0.0.1:8156/mcp mit genau zwei Werkzeugen,
-  # video_auftrag_aus_konzept (Videokonzept aus knowledge/Konzepte -> Sales-Annahme POST /api/auftraege/video) und
-  # kurzvideo_auftrag_aus_konzept (Kurzvideo-Konzept, Reel -> POST /api/auftraege/kurzvideo).
+  # Auftraege (Konzept-Flaeche Teil B): MCP rowboat-auftraege nur auf 127.0.0.1:8156/mcp mit genau drei Werkzeugen,
+  # video_auftrag_aus_konzept (Videokonzept aus knowledge/Konzepte -> Sales-Annahme POST /api/auftraege/video),
+  # kurzvideo_auftrag_aus_konzept (Kurzvideo-Konzept, Reel -> POST /api/auftraege/kurzvideo) und
+  # strich_auftrag_aus_konzept (Strich-Reel -> POST /api/auftraege/strich).
   # Jeder Aufruf legt in Sales sofort einen echten Auftrag an (kein Klick mehr); die Werkbank in Marketing baut
-  # ein erstes Video. Schutz: Uebergabe nur auf ausdruecklichen Wunsch (Faehigkeiten konzept und kurzvideo-konzept), Doppelschutz,
+  # ein erstes Video. Schutz: Uebergabe nur auf ausdruecklichen Wunsch (Faehigkeiten konzept, kurzvideo-konzept, strich-reel), Doppelschutz,
   # Tagesgrenze je Laden - und der Dienstschluessel.
   # Jede MCP-Anfrage braucht den Dienstschluessel (./auftraege-zugang, 0600); den Sales-Schluessel liest der Dienst
   # aus ./sales-schluessel (0600). Beide als nur lesende Datei-Mounts ohne create_host_path: fehlt eine Datei, legt

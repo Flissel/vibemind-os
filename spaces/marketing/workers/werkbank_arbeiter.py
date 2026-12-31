@@ -39,8 +39,8 @@ from spaces.marketing.claw import (markenprofil, markenwissen, stil_werkbank, to
                                    video_slides, video_steuerung, video_texte, video_vorgabe)
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import konto_stimmen as konto_liste
-from spaces.marketing.workers import (kurzform_probe, lippen, video_rendern, video_stimme, video_takt,
-                                      werkbank_ablage, werkbank_kurzform)
+from spaces.marketing.workers import (kurzform_probe, lippen, strich_stimmen, strichfilm, video_rendern, video_stimme,
+                                      video_takt, werkbank_ablage, werkbank_kurzform, werkbank_strich)
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
@@ -353,8 +353,15 @@ class _Lauf:
 
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
                  stimme_bereit=None, tageszaehler=None, stimmen=None, konto_stimmen=None, lippen_bereit=None,
-                 figur_felder=None, personen=None, ordner_namen=None, marken_profil=None):
+                 figur_felder=None, personen=None, ordner_namen=None, marken_profil=None, deutsche_stimmen=None,
+                 strich_zaehler=None):
         self.stimme_bereit = stimme_bereit
+        # Strich-Reel: im Betrieb (echtes szene_sprechen) die fertigen deutschen Stimmen des Anbieters und der eigene
+        # Zaehler; mit eingespritztem `sprechen` (Tests) nichts davon, dann gilt keine fremde Stimme als erlaubt.
+        if sprechen is szene_sprechen:
+            deutsche_stimmen = deutsche_stimmen or konto_liste.deutsche_fertige
+            strich_zaehler = strich_zaehler or werkbank_strich.zaehler()
+        self.deutsche_stimmen, self.strich_zaehler = deutsche_stimmen, strich_zaehler
         # Profil der Marke (Video-Vorgaben, Zielgruppe): im Betrieb (echtes szene_sprechen) aus ihrer Marke.md; mit
         # eingespritztem `sprechen` ohne eingespritzten Leser (Tests) wird nichts gelesen.
         if marken_profil is None and sprechen is szene_sprechen:
@@ -726,6 +733,11 @@ def _ist_reel(werk: dict) -> bool:
     return isinstance(eingabe, dict) and "kurzvideo" in eingabe
 
 
+def _ist_strich(werk: dict) -> bool:
+    """Ein Strich-Reel: ein Reel, dessen `kurzvideo` die Form `strich` nennt (werkbank_strich)."""
+    return _ist_reel(werk) and werkbank_strich.ist_strich(werk["eingabe"]["kurzvideo"])
+
+
 def _figur_gross_fuer(werk: dict, figur: dict | None = None) -> Callable[[int, int], bool]:
     """figur_gross(nr, anzahl) fuer die Pruefung der Kurzform: dieselbe Figur wie spaeter der Render (hochkant, mit
     `anzahl` Szenen im Werk, Bildart slide). figur: die Figur der Marke (_figur), None wie bisher."""
@@ -742,6 +754,8 @@ def _kurzform_bauen(c: _Lauf, werk: dict) -> werkbank_kurzform.Kurzform | None:
     aid = str(werk["auftrag"])
     wunsch = str(werk.get("gliederung_wunsch") or "").strip()
     try:
+        if _ist_strich(werk):
+            return werkbank_strich.kurzform(werk["eingabe"]["kurzvideo"])
         return werkbank_kurzform.kurzform(aid, werk["eingabe"]["kurzvideo"], _figur_gross_fuer(werk, _figur(c, werk)),
                                           bild_ordner=_ordner_der_marke(werk)[0])
     except (KurzformFehler, ValueError) as f:
@@ -767,7 +781,10 @@ def _kurzform(c: _Lauf, werk: dict) -> str | None:
     aid = str(werk["auftrag"])
     wunsch = str(werk.get("gliederung_wunsch") or "").strip()
     schluessel = _gliederung_schluessel(werk)
-    if _figur_fehlt_haelt(_figur(c, werk)) or _ordner_wartet(c, werk):
+    if _ist_strich(werk):                 # keine Figur und keine Bilder der Marke: nur der Schalter zaehlt
+        if not werkbank_strich.an():
+            return _strich_wartet(c, aid, "aus", werkbank_strich.SATZ_AUS)
+    elif _figur_fehlt_haelt(_figur(c, werk)) or _ordner_wartet(c, werk):
         # der Plan wird nur einmal gebaut: nicht gegen eine andere Figur als die spaeter gerenderte. Der naechste
         # Durchlauf versucht es (ohne eigenen Hinweis). Schon bestellte Motive laufen weiter (Frist, Holen), damit
         # kein bezahltes Bild ungenutzt verfaellt; bestellt wird dabei nichts
@@ -1466,6 +1483,10 @@ def _satz_fuer(phase: str, e: Exception) -> str:
     art = type(e).__name__
     if isinstance(e, OrdnerPasstNicht):
         return SATZ_SZENE_ORDNER
+    if isinstance(e, (strichfilm.FilmFehler, strich_stimmen.StrichStimmenFehler)):
+        return e.grund                    # feste Saetze ohne Pfad und ohne Kennung
+    if isinstance(e, KurzformFehler):
+        return e.satz
     if phase == "sprechen" and _bezahlt_trotz_schalter(e):
         return SATZ_BEZAHLT_TROTZ_SCHALTER
     if isinstance(e, TimeoutError) or art == "TimeoutExpired":
@@ -2764,7 +2785,150 @@ def _quellenzeile(c: _Lauf, werk: dict, zeile: dict) -> str:
         return ""
 
 
+# --- Strich-Reel (31.12.2026): beide Szenen zeichnet strichfilm aus der Auftragsdatei --------------------------------
+# Gesprochen wird je Rolle einmal fuer das ganze Reel, vor der ersten Szene; die zweite Szene und jeder Neubau nehmen
+# denselben Ton (werkbank_ablage.strich_ordner). Alles, was fehlt (Schalter, Stimme, Tagesgrenze), laesst das Reel VOR
+# dem Nehmen einer Szene warten: keine Leihe, nichts gesprochen, nichts gezaehlt.
+
+def _strich_wartet(c: _Lauf, aid: str, grund: str, satz: str) -> str:
+    """Das Reel wartet, mit einem Hinweis je Werk, Grund und Tag."""
+    _tag_hinweis(c, aid, f"strich_{grund}_{c.heute():%Y_%m_%d}", satz)
+    return "wartet"
+
+
+def _strich_grenzen_frei(c: _Lauf, aid: str, offen: int, begonnen: bool) -> str | None:
+    """None = `offen` Rollen duerfen jetzt sprechen, sonst das Ergebnis des Schritts. Zwei Grenzen: Strich-Reels am Tag
+    (ein schon begonnenes zaehlt nicht noch einmal) und die gemeinsame Grenze der bezahlten Stimme. Das ganze Reel muss
+    hineinpassen, damit es nicht halb gesprochen liegen bleibt. Ein kaputter Zaehler haelt an."""
+    try:
+        for z in (c.strich_zaehler, c.tageszaehler):
+            if z is not None:
+                z.schreibbar()
+        reels = c.strich_zaehler.stand()[0] if c.strich_zaehler is not None and not begonnen else 0
+        rollen = c.tageszaehler.stand()[0] if c.tageszaehler is not None else 0
+    except ZaehlerFehler as e:
+        _zaehler_kaputt(c, e)
+        _zaehler_hinweis(c, aid)
+        return "wartet"
+    c.gedaechtnis["zaehler_kaputt"] = False
+    n, grenze = werkbank_strich.tagesgrenze(), tagesgrenze()
+    if c.strich_zaehler is not None and not begonnen and reels >= n:
+        _strich_wartet(c, aid, f"tag_g{n}", werkbank_strich.SATZ_TAG.format(n=n))
+        return "tagesgrenze"
+    if c.tageszaehler is not None and rollen + offen > grenze:
+        _strich_wartet(c, aid, f"stimme_g{grenze}", SATZ_TAGESGRENZE.format(n=grenze))
+        return "tagesgrenze"
+    return None
+
+
+def _strich_fertige(c: _Lauf) -> frozenset:
+    """Die fertigen deutschen Stimmen des Anbieters, hoechstens alle KONTO_FEHLER_ABSTAND_S gelesen (auch nach einem
+    Fehler): ein wartendes Reel fragt sonst in jedem Durchlauf nach."""
+    stand = c.gedaechtnis.get("strich_fertige")
+    if stand is None or c.jetzt() - stand[0] >= KONTO_FEHLER_ABSTAND_S:
+        try:
+            liste = frozenset(c.deutsche_stimmen()) if c.deutsche_stimmen is not None else None
+        except Exception as e:  # noqa: BLE001 - ohne Liste spricht keine fremde Stimme
+            LOG.warning("Liste der fertigen Stimmen nicht lesbar: %s", type(e).__name__)
+            liste = None
+        stand = c.gedaechtnis["strich_fertige"] = (c.jetzt(), liste)
+    if stand[1] is None:
+        raise LookupError("Stimmenliste")
+    return stand[1]
+
+
+def _strich_stimmen_bereit(c: _Lauf, aid: str, auftrag: dict, ordner: Path) -> tuple[dict[str, str], str | None]:
+    """(Stimme je Rolle, None), wenn jetzt gesprochen werden darf oder der Ton schon da ist; sonst ({}, Ergebnis)."""
+    try:
+        offen = strich_stimmen.offene_rollen(auftrag, ordner)
+    except strich_stimmen.StrichStimmenFehler:
+        return {}, None                   # unklar bezahlt: die Szene wird genommen und scheitert mit diesem Satz
+    if not offen:
+        return {}, None
+    if nur_lokal() or not direkt_elevenlabs():
+        return {}, _strich_wartet(c, aid, "stimmweg", werkbank_strich.SATZ_WEG)
+    if c.sprechen is szene_sprechen and not video_stimme._schluessel_laden():   # sonst scheiterte es nach dem Vermerk
+        return {}, _strich_wartet(c, aid, "schluessel", werkbank_strich.SATZ_SCHLUESSEL)
+    wartet = _strich_grenzen_frei(c, aid, len(offen), strich_stimmen.begonnen(auftrag, ordner))
+    if wartet is not None:
+        return {}, wartet
+    try:
+        return strich_stimmen.stimmen_fuer(auftrag, lambda: _strich_fertige(c)), None
+    except strich_stimmen.StrichStimmenFehler as e:
+        return {}, _strich_wartet(c, aid, "stimme", e.grund + " Das Reel wartet.")
+
+
+def _erzeugen_strich(c: _Lauf, werk: dict) -> str | None:
+    """Hoechstens eine Szene eines Strich-Reels: sprechen, was noch fehlt, den Teil zeichnen, hochladen, melden."""
+    aid = str(werk["auftrag"])
+    _fehler_nachmelden(c, werk)
+    if _naechste_szene(c, werk) is None:
+        return None
+    if not werkbank_strich.an():
+        return _strich_wartet(c, aid, "aus", werkbank_strich.SATZ_AUS)
+    ton, stimmen, auftrag, fehler = werkbank_ablage.strich_ordner(aid), {}, None, None
+    try:
+        auftrag = werkbank_strich.auftrag(werk["eingabe"]["kurzvideo"])
+    except KurzformFehler as e:           # etwa eine inzwischen kleinere Zeichengrenze: die Szene scheitert mit dem Satz
+        fehler = e
+    else:
+        stimmen, wartet = _strich_stimmen_bereit(c, aid, auftrag, ton)
+        if wartet is not None:
+            return wartet
+    zeile = c.api.szene_nehmen(aid)
+    if not zeile:
+        return None
+    sid, nr, variante = str(zeile["id"]), int(zeile["nr"]), int(zeile.get("variante") or 0)
+    if sid in c.gedaechtnis["fehler_offen"]:
+        return "fehler"
+    if fehler is not None:
+        return _szene_scheitert(c, sid, "vorbereiten", fehler)
+    aid8 = aid.replace("-", "")[:8]
+    ordner = Path(c.ordner(aid8, nr))
+    ziel = ordner / f"wb-{aid8}-s{nr:02d}-f{variante}.mp4"
+    begonnen = strich_stimmen.begonnen(auftrag, ton)
+
+    def buchen(rolle: int) -> None:
+        """Vor jedem Aufruf der bezahlten Stimme; ohne gebuchte Zeile geht nichts hinaus."""
+        if rolle == 1 and not begonnen and c.strich_zaehler is not None:
+            c.strich_zaehler.buchen("sprechen", aid8, nr, "strich", "begonnen")
+        if c.tageszaehler is not None:
+            c.tageszaehler.buchen("sprechen", aid8, nr, "direkt", "begonnen")
+
+    phase = "vorbereiten"
+    try:
+        texte = strichfilm.sprechtexte(auftrag)
+        if nr not in (1, 2) or str(zeile.get("sprechtext") or "") != texte[nr - 1]:
+            raise KurzformFehler(werkbank_strich.SATZ_TEXT)
+        shutil.rmtree(ordner, ignore_errors=True)   # hoechstens der letzte Versuch je Szene bleibt liegen
+        ordner.mkdir(parents=True, exist_ok=True)
+        phase = "sprechen"
+        aufnahmen = strich_stimmen.sprechen(auftrag, ton, stimmen, c.sprechen, buchen, firmen_aussprache(werk))
+        phase = "rendern"
+        plan = strichfilm.planen(auftrag, aufnahmen)
+        dauer = strichfilm.rendern(plan, ziel, nr, str(werk.get("mandant_name") or "").strip())
+        phase = "hochladen"
+        c.api.hochladen(aid, ziel.name, ziel)
+        phase = "melden"
+        c.api.szene_clip(sid, variante, ziel.name, round(dauer, 2), werkbank_strich.FORM, "elevenlabs")
+        c.selbst(aid)                     # Selbstlauf (112): der Clip-Vorschlag wird sofort entschieden
+    except ZaehlerFehler as e:            # nicht gebucht, also nicht gesendet: die Szene wartet, ihre Leihe laeuft ab
+        _zaehler_kaputt(c, e)
+        _zaehler_hinweis(c, aid)
+        return None
+    except Exception as e:  # noqa: BLE001 - jede Ausnahme gehoert dieser einen Szene
+        if phase == "melden" and isinstance(e, ApiFehler) and e.code == 409 and STALE_CLIP in e.grund:
+            LOG.warning("Clip nicht mehr gebraucht (409)")
+            shutil.rmtree(ordner, ignore_errors=True)
+            return None
+        return _szene_scheitert(c, sid, phase, e)
+    shutil.rmtree(ordner, ignore_errors=True)
+    return "clip"
+
+
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
+    if _ist_strich(werk):
+        return _erzeugen_strich(c, werk)
     aid = str(werk["auftrag"])
     _fehler_nachmelden(c, werk)
     naechste = _naechste_szene(c, werk)
@@ -3083,7 +3247,7 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
                   stimmen=None, konto_stimmen=None, lippen_bereit=None, figur_felder=None, personen=None,
-                  ordner_namen=None, marken_profil=None) -> str:
+                  ordner_namen=None, marken_profil=None, deutsche_stimmen=None, strich_zaehler=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, neue Bilder eines Reels einsetzen (_motive), hoechstens eine Szene erzeugen, fertigstellen.
     Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, motiv, clip, video, wartet, deckel, tagesgrenze,
@@ -3095,12 +3259,13 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     konto_stimmen.liste, siehe _konto_feststellen). Figur der Marke (Aufgabe 9), einspritzbar fuer Tests:
     `lippen_bereit()` -> bool (Vorgabe lippen_laufzeit_bereit), `figur_felder(werte, holen_bild, holen_clip)` (Vorgabe
     lippen.figur_felder) und `personen()` -> frozenset oder None (Vorgabe api.personen, siehe _personen_aufraeumen).
+    `deutsche_stimmen()` und `strich_zaehler`: Stimmenliste und Tageszaehler der Strich-Reels (_erzeugen_strich).
     `ordner_namen()` -> (Bild-Namen, Code-Namen) dieses Rechners (im Betrieb ordner_namen_lesen, siehe
     _ordner_feststellen). `marken_profil(mandant, name)` -> markenprofil.Profil (im Betrieb marken_profil_lesen, siehe
     _vorgaben)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
               stimme_bereit, tageszaehler, stimmen, konto_stimmen, lippen_bereit, figur_felder, personen,
-              ordner_namen, marken_profil)
+              ordner_namen, marken_profil, deutsche_stimmen, strich_zaehler)
     _personen_aufraeumen(c)          # vor jedem Schritt eines Auftrags; hoechstens stuendlich, wirft nie
     _stimmen_feststellen(c)
     _konto_feststellen(c)

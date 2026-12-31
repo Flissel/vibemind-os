@@ -301,3 +301,27 @@ def test_sperre_greift():
     """Die Sicherung selbst: ohne `oeffnen` geht nichts nach aussen, der Test scheitert laut."""
     with pytest.raises(NetzGesperrt):
         ks.liste(schluessel="geheim-123")
+
+
+def test_deutsche_fertige_nur_premade_mit_deutsch():
+    """`liste` nennt je Stimme nur eine Sprache; hier zaehlt jede, fuer die der Anbieter die Stimme ausweist."""
+    oeffnen, gesehen = seiten(
+        {"voices": [stimme("StimmeEins001", labels={"language": "en"},
+                           verified_languages=[{"language": "en"}, {"language": "de", "locale": "de-DE"}]),
+                    stimme("StimmeZwei002", labels={"language": "en"}),
+                    stimme("StimmeDrei003", labels={"language": "de"}, category="cloned"),
+                    stimme("StimmeVier004", verified_languages=[{"language": "de"}], category="professional"),
+                    {**stimme("StimmeFuenf05", labels={"language": "de"}), "category": None}, "kaputt",
+                    stimme("StimmeSechs06", labels="de", verified_languages=["de", None])],
+         "has_more": True, "next_page_token": "weiter"},
+        {"voices": [stimme("StimmeSieben7", labels={"language": "de"})], "has_more": False})
+    assert ks.deutsche_fertige(oeffnen, "k") == {"StimmeEins001", "StimmeSieben7"}
+    assert len(gesehen) == 2
+
+
+def test_deutsche_fertige_scheitert_wie_die_liste():
+    oeffnen, _ = seiten(OSError("weg"))
+    with pytest.raises(ks.KontoFehler):
+        ks.deutsche_fertige(oeffnen, "k")
+    with pytest.raises(ks.KontoFehler):
+        ks.deutsche_fertige()

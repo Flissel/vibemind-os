@@ -114,6 +114,24 @@ def test_konzept_name_ungueltig(pfad):
     assert konzept_name(pfad) is None
 
 
+def test_konzept_name_im_unterordner_strich():
+    assert konzept_name("knowledge/Konzepte/Strich/Folge 3.html") == "Strich/Folge 3"
+    assert notiz_pfad("Strich/Folge 3") == "knowledge/Konzepte/Strich/Folge 3 \u2013 Video.md"
+    assert "Konzept: [[Konzepte/Strich/Folge 3.html]]" in notiz_text(fertig(), "Strich/Folge 3", "https://x.test")
+    for pfad in ("knowledge/Konzepte/Spass/x.html", "knowledge/Konzepte/Strich/a/b.html",
+                 "knowledge/Konzepte/Strich/../x.html", "knowledge/Konzepte/Strich/.html",
+                 "knowledge/Konzepte/Strich/.x.html", "knowledge/Strich/x.html", "knowledge/Konzepte/Strich/a|b.html"):
+        assert konzept_name(pfad) is None, pfad
+
+
+def test_konzept_ergaenzen_seite_eines_strich_reels():
+    block = '{"art": "konzept", "bezuege": [], "strich": {"titel": "Folge 3", "sketche": []}}'
+    neu = konzept_ergaenzen(seite(block), "Strich/Folge 3", fertig())
+    assert neu is not None and '"bezuege": ["[[Konzepte/Strich/Folge 3 \u2013 Video]]"]' in neu
+    assert 'data-pfad="knowledge/Konzepte/Strich/Folge 3 \u2013 Video.md"' in kasten(neu)
+    assert '"strich": {"titel": "Folge 3", "sketche": []}' in neu
+
+
 def test_konzept_name_laenge_grenze():
     assert konzept_name("knowledge/Konzepte/" + "x" * 160 + ".html") == "x" * 160
     assert konzept_name("knowledge/Konzepte/" + "x" * 161 + ".html") is None

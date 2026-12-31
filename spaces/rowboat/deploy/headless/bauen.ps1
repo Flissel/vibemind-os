@@ -16,7 +16,8 @@
      Dockerfile und requirements.txt aus wissen/ hier, das Paket spaces/rowboat/wissen_suche (*.py) nach
      wissen/wissen_suche/. Legt ~/rowboat-headless/wissen-index (0700) fuer den Index an.
   5. Ohne -NurBauen ausserdem die Disk-Skills skills/wissen-suchen/SKILL.md,
-     skills/zentrale-werkzeuge/SKILL.md, skills/kurzvideo-konzept/SKILL.md und skills/vorbilder/SKILL.md nach
+     skills/zentrale-werkzeuge/SKILL.md, skills/kurzvideo-konzept/SKILL.md,
+     skills/strich-reel/SKILL.md und skills/vorbilder/SKILL.md nach
      ~/rowboat-data/skills/<name>/ (nur diese Ordner; andere Skills bleiben unberuehrt). Von kurzvideo-konzept
      nur SKILL.md: die Muster-Bauanleitungen daneben legt der Betreiber selbst unter knowledge/Bauanleitungen/ ab.
   6. Ohne -NurBauen ausserdem den Bau-Kontext des Werkzeug-Containers (rowboat-werkzeuge) nach
@@ -27,7 +28,7 @@
      Dienstschluessel erzeugt werkzeuge-dienstschluessel.sh erst auf dem Rechner der Zentrale, README
      "Dienstschluessel einrichten").
   7. Ohne -NurBauen ausserdem den Bau-Kontext des Auftraege-Containers (rowboat-auftraege) nach
-     ~/rowboat-headless/auftraege/ (Dockerfile, server.py, konzept_lesen.py, kurzvideo_lesen.py) und legt
+     ~/rowboat-headless/auftraege/ (Dockerfile, server.py, konzept_lesen.py, kurzvideo_lesen.py, strich_lesen.py) und legt
      ~/rowboat-headless/auftraege-log (0700) fuer das Protokoll an. Schluesseldateien und auftraege.env legt dieses Skript NIE an (README "Auftraege").
      Schluesseldateien heissen ueberall auftraege-zugang und sales-schluessel. Reihenfolge beim Ausrollen: SQL in Sales,
      Sales-Code, dieser Dienst mit --profile auftraege, zuletzt der mcp.json-Eintrag (README "Reihenfolge beim Ausrollen").
@@ -100,7 +101,7 @@ function Test-WerkzeugeKontext {
 
 # Auftraege-Container (Konzept-Flaeche Teil B): Bau-Kontext unter ~/rowboat-headless/auftraege/, Protokoll-Ordner daneben.
 $auftraegeOrdner = Join-Path $PSScriptRoot 'auftraege'
-$auftraegeDateien = @('Dockerfile', 'server.py', 'konzept_lesen.py', 'kurzvideo_lesen.py')
+$auftraegeDateien = @('Dockerfile', 'server.py', 'konzept_lesen.py', 'kurzvideo_lesen.py', 'strich_lesen.py')
 function Test-AuftraegeKontext {
     foreach ($datei in $auftraegeDateien) {
         if (-not (Test-Path (Join-Path $auftraegeOrdner $datei))) { throw "Auftraege-Kontext unvollstaendig: $auftraegeOrdner/$datei" }
@@ -206,6 +207,9 @@ $werkzeugSkillZiel = '~/rowboat-data/skills/zentrale-werkzeuge'
 # Skill kurzvideo-konzept (Reel-Konzept als Seite): nur SKILL.md, nur sein eigener Ordner.
 $kurzvideoSkillOrdner = Join-Path $PSScriptRoot 'skills/kurzvideo-konzept'
 $kurzvideoSkillZiel = '~/rowboat-data/skills/kurzvideo-konzept'
+# Skill strich-reel (Strichmaennchen-Reel als Seite, bestellt es selbst): nur SKILL.md, nur sein eigener Ordner.
+$strichSkillOrdner = Join-Path $PSScriptRoot 'skills/strich-reel'
+$strichSkillZiel = '~/rowboat-data/skills/strich-reel'
 if (-not $NurBauen) {
     foreach ($teil in $shimTeile) {
         foreach ($datei in $teil[1]) {
@@ -223,6 +227,7 @@ if (-not $NurBauen) {
     Test-VorbilderKontext
     if (-not (Test-Path (Join-Path $werkzeugSkillOrdner 'SKILL.md'))) { throw "Skill fehlt: $werkzeugSkillOrdner/SKILL.md" }
     if (-not (Test-Path (Join-Path $kurzvideoSkillOrdner 'SKILL.md'))) { throw "Skill fehlt: $kurzvideoSkillOrdner/SKILL.md" }
+    if (-not (Test-Path (Join-Path $strichSkillOrdner 'SKILL.md'))) { throw "Skill fehlt: $strichSkillOrdner/SKILL.md" }
     if ($wissenTeile[1][1] -notcontains 'server.py') { throw "Paket wissen_suche ohne server.py: $wissenPaket" }
     $budgetYaml = Get-Content -Raw (Join-Path $BudgetRepo 'config/agent_budget.yaml')
     if ($budgetYaml -notmatch '(?m)^\s+rowboat-server:') { throw 'agent_budget.yaml kennt rowboat-server nicht (ohne Eintrag lehnt der Waechter jeden Aufruf ab)' }
@@ -247,7 +252,7 @@ if ($NurBauen) { return }
 
 $vmHost, $appPfad, $basis = Get-ZielTeile $Ziel
 
-Invoke-Schritt $PSScriptRoot @('ssh', $vmHost, "mkdir -p $appPfad $basis/shim $basis/wissen/wissen_suche $basis/werkzeuge $basis/auftraege $basis/vorbilder && mkdir -p -m 0700 ~/rowboat-data && mkdir -p -m 0700 $basis/budget && mkdir -p -m 0700 $basis/wissen-index && mkdir -p -m 0700 $basis/auftraege-log && mkdir -p -m 0700 $basis/vorbilder-daten $basis/zahlen-daten && mkdir -p $skillZiel $werkzeugSkillZiel $kurzvideoSkillZiel $vorbilderSkillZiel")
+Invoke-Schritt $PSScriptRoot @('ssh', $vmHost, "mkdir -p $appPfad $basis/shim $basis/wissen/wissen_suche $basis/werkzeuge $basis/auftraege $basis/vorbilder && mkdir -p -m 0700 ~/rowboat-data && mkdir -p -m 0700 $basis/budget && mkdir -p -m 0700 $basis/wissen-index && mkdir -p -m 0700 $basis/auftraege-log && mkdir -p -m 0700 $basis/vorbilder-daten $basis/zahlen-daten && mkdir -p $skillZiel $werkzeugSkillZiel $kurzvideoSkillZiel $strichSkillZiel $vorbilderSkillZiel")
 # Relative Namen aus dist-headless heraus (Invoke-Schritt wechselt hinein und zurueck): kein Laufwerks-
 # Doppelpunkt, den scp als host: deuten koennte; jedes Element ein eigenes Argument.
 $namen = @(Get-ChildItem -LiteralPath $dist -Name)
@@ -265,5 +270,6 @@ foreach ($teil in $wissenTeile) {
 Invoke-Schritt $skillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$skillZiel/")
 Invoke-Schritt $werkzeugSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$werkzeugSkillZiel/")
 Invoke-Schritt $kurzvideoSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$kurzvideoSkillZiel/")
+Invoke-Schritt $strichSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$strichSkillZiel/")
 Invoke-Schritt $vorbilderSkillOrdner @('scp', '-q', 'SKILL.md', "${vmHost}:$vorbilderSkillZiel/")
 Write-Host "Uebertragen nach ${vmHost}:$basis - Beim ersten Ausrollen mit Dienstschluessel zuerst werkzeuge-dienstschluessel.sh laufen lassen, dann erst bauen (README 'Dienstschluessel einrichten'); der Befehl baut auch rowboat-werkzeuge. Start: ssh $vmHost 'cd $basis && docker compose up -d --build' (rowboat-auftraege und rowboat-vorbilder liegen in eigenen Profilen und starten so NICHT mit; dafuer: docker compose --profile auftraege up -d --build rowboat-auftraege bzw. docker compose --profile vorbilder up -d --build rowboat-vorbilder)"
