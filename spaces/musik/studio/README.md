@@ -23,6 +23,10 @@ dem System-Python (`python -m pytest -p no:cacheprovider spaces/musik -q`);
 `docs/superpowers/plans/2026-11-23-musik-studio-plan-1-erstes-set.md`
 (im Wurzelverzeichnis des Repos).
 
+Fuer Musikvideos misst `dj-set song-messen` Schlaege und Wortzeiten, `dj-set
+songtext` traegt den Text nach; das braucht das Extra `.[woerter]`. Das
+Ausgabeformat steht in `../docs/SONG-FUER-VIDEO.md`.
+
 ## Musik-Dienst und Musik-Claw
 
 Drei Dienste laufen am PC (nur `127.0.0.1`):

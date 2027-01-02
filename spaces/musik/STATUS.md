@@ -43,6 +43,12 @@ found are in [`docs/ABNAHME-STUDIO.md`](docs/ABNAHME-STUDIO.md).
 | Tool service + Musik-Claw, music into Laura automatically (Plan 3) | open | the agent cannot order a set or video music over MCP yet; Laura gets the file by hand |
 | Video music from several songs for long videos | open | Plan 2 serves only what one song carries |
 
+**Songs for music videos (2027-01-02, static).** `song_fuer_video` hands a video
+planner the song's lyric lines with times, word times and beats
+([`docs/SONG-FUER-VIDEO.md`](docs/SONG-FUER-VIDEO.md)). Tested with synthetic
+audio and a fake recogniser only; the real recogniser has not run through this
+path on sung material (*open*).
+
 ## Phase
 
 **One agent, driven end to end.** The acceptance criterion — a Mix-Engineer
