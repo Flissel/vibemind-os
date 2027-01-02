@@ -2,8 +2,9 @@
 (MCP-Server, Telegram-Bot, Video-Claw). Sie verbindet Laura-Client, Auftragsablage,
 Laeufer und signierten Datei-Link.
 
-Agenten sehen nur Auftrags-IDs und Dateinamen, nie einen Pfad. Jede oeffentliche Methode
-ist fail-soft: sie wirft nicht, sondern gibt `{"ok": False, "fehler": <Grund>}` zurueck
+Agenten sehen nur Auftrags-IDs und Dateinamen, nie einen Pfad. Einzige Ausnahme ist
+`song_fuer_video`: der Video-Planer laeuft auf demselben Rechner und braucht die
+Tondateien. Jede oeffentliche Methode ist fail-soft: sie wirft nicht, sondern gibt `{"ok": False, "fehler": <Grund>}` zurueck
 (Grund hoechstens 300 Zeichen, ohne den Datenordner).
 """
 from __future__ import annotations
@@ -19,9 +20,17 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import soundfile as sf
 from pydantic import ValidationError
 
-from djset.bestand import Bestand, BestandFehler, pruefe_herkunft, song_id_aus_titel
+from djset.bestand import (
+    Bestand,
+    BestandFehler,
+    SongEintrag,
+    pruefe_herkunft,
+    pruefe_sprache,
+    song_id_aus_titel,
+)
 from djset.dienst import link as datei_link
 from djset.dienst.auftraege import Ablage, Auftrag, reihenfolge
 from djset.video.laenge import VideoFehler, aus_frames, aus_sekunden
@@ -201,6 +210,48 @@ class Werkzeuge:
             eingabe["suno_id"] = suno_id
         auftrag = self.ablage.anlegen("aufnehmen", eingabe, kanal)
         return {"ok": True, "auftrag": auftrag.id}
+
+    # ------------------------------------------------------------ Song fuer Musikvideos
+
+    def _song(self, song: object) -> SongEintrag:
+        if not isinstance(song, str):
+            raise BestandFehler("Song-ID fehlt")
+        return self.bestand.hole(song)  # prueft auch die Herkunft
+
+    @_weich
+    def song_fuer_video(self, song: str) -> dict:
+        """Alles, was der Planer eines Musikvideos braucht; Format in docs/SONG-FUER-VIDEO.md.
+        Liest nur, was schon gemessen ist: `fehlt` nennt den Rest."""
+        s = self._song(song)
+        pfad = self.bestand.pfad(s.id)
+        stimmen = self.bestand.stimmen_pfade(s.id)
+        daten = s.model_dump(mode="json")
+        return {
+            "ok": True, "version": 1, "id": s.id, "titel": s.titel, "herkunft": s.herkunft,
+            "sekunden": round(sf.info(pfad).duration, 3),
+            "bpm": round(s.messung.bpm.value, 1) if s.messung else None,
+            "song": str(pfad), "stimme": str(stimmen[0]) if stimmen else None,
+            **{feld: daten[feld] for feld in (
+                "sprache", "schlaege", "textzeilen", "wortzeiten", "wortzeiten_quelle")},
+            "fehlt": [feld for feld in ("songtext", "schlaege", "wortzeiten") if daten[feld] is None],
+        }
+
+    @_weich
+    def songtext_nachtragen(self, song: str, text: str = "", sprache: str = "") -> dict:
+        s = self._song(song)
+        if not isinstance(text, str):
+            return _fehler("text muss ein Text sein")
+        s = self.bestand.songtext_nachtragen(s.id, text or None, sprache or None)
+        return {"ok": True, "zeilen": len(s.textzeilen or []), "sprache": s.sprache}
+
+    @_weich
+    def song_messen(self, song: str, sprache: str = "", kanal: str = "mcp") -> dict:
+        s = self._song(song)
+        gewaehlt = sprache or s.sprache
+        if not gewaehlt:
+            return _fehler("Sprache fehlt, z. B. 'de' oder 'en'")
+        eingabe = {"song": s.id, "sprache": pruefe_sprache(gewaehlt)}
+        return self._bestellt("song_messen", eingabe, kanal)
 
     # ------------------------------------------------------------ Bestellen
 

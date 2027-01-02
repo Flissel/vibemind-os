@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 
+from djset.bestand import _ID_MUSTER as _SONG_ID  # eine Quelle fuer die ID-Form
 from djset.dienst import laeufer as laeufer_modul
 from djset.dienst import laura as laura_modul
 from djset.dienst import link as datei_link
@@ -80,7 +81,7 @@ def _kanal(ctx: Context | None) -> str:
 
 
 def bauen(werkzeuge: Werkzeuge) -> MCPServer:
-    """Der Server mit den neun Werkzeugen (je in einem Thread) und /health.
+    """Der Server mit den zwoelf Werkzeugen (je in einem Thread) und /health.
     Der Kanal kommt aus dem HTTP-Kopf, nie aus einem Werkzeug-Parameter."""
     server = MCPServer("musik-dienst", log_level="WARNING")
 
@@ -93,6 +94,21 @@ def bauen(werkzeuge: Werkzeuge) -> MCPServer:
         """Song aus dem Eingang in den Bestand aufnehmen (bestellt einen Auftrag). `datei` ist
         ein blosser Dateiname aus dem Eingang, `herkunft` die Quelle des Songs."""
         return werkzeuge.song_aufnehmen(datei, titel, herkunft, suno_id, kanal=_kanal(ctx))
+
+    def song_fuer_video(song: str) -> dict:
+        """Ein Song fuer ein Musikvideo: Laenge, Pfade zu Song und Stimme, Schlaege, Textzeilen
+        mit Zeiten und Guete, Wortzeiten. Misst nicht; `fehlt` nennt, was noch fehlt."""
+        return werkzeuge.song_fuer_video(song)
+
+    def songtext_nachtragen(song: str, text: str = "", sprache: str = "") -> dict:
+        """Songtext zu einem Song im Bestand setzen. Ohne `text` liest der Dienst ihn aus dem
+        Tag der Eingangsdatei. `sprache` ist die des Textes, z. B. de oder en."""
+        return werkzeuge.songtext_nachtragen(song, text, sprache)
+
+    def song_messen(song: str, sprache: str = "", ctx: Context | None = None) -> dict:
+        """Schlaege und Wortzeiten eines Songs messen lassen (bestellt einen Auftrag, dauert
+        Minuten). `sprache` ist die des Gesangs; ohne Angabe gilt die gespeicherte."""
+        return werkzeuge.song_messen(song, sprache, kanal=_kanal(ctx))
 
     def set_bestellen(wunsch: str, minuten: float, songs: list[str] | None = None,
                       ohne_gesang: bool = False, ctx: Context | None = None) -> dict:
@@ -134,7 +150,8 @@ def bauen(werkzeuge: Werkzeuge) -> MCPServer:
         return werkzeuge.laura_rendern(timeline_id, kanal=_kanal(ctx), musik_auftrag=musik_auftrag)
 
     for fn in (bestand_zeigen, song_aufnehmen, set_bestellen, videomusik_bestellen, auftrag_zeigen,
-               auftrag_abbrechen, in_laura_legen, laura_videos_suchen, laura_rendern):
+               auftrag_abbrechen, in_laura_legen, laura_videos_suchen, laura_rendern,
+               song_fuer_video, songtext_nachtragen, song_messen):
         server.tool()(im_thread(fn))
     gesundheit_anmelden(server)
     routen_anmelden(server, werkzeuge)
@@ -336,6 +353,28 @@ def routen_anmelden(server: MCPServer, w: Werkzeuge) -> None:
         if await _koerper(request) is None:
             return _schlecht("Koerper muss ein JSON-Objekt sein")
         return _antwort(await thread(w.auftrag_abbrechen, auftrag_id))
+
+    def song_ok(request: Request) -> str | None:
+        wert = request.path_params.get("id", "")
+        return wert if isinstance(wert, str) and _SONG_ID.fullmatch(wert) else None
+
+    @server.custom_route("/songs/{id}/video", methods=["GET"])
+    async def song_video(request: Request) -> JSONResponse:
+        song = song_ok(request)
+        if song is None:
+            return _schlecht("unbekannter Song", 404)
+        return _antwort(await thread(w.song_fuer_video, song))
+
+    @server.custom_route("/songs/{id}/messen", methods=["POST"])
+    async def song_messen(request: Request) -> JSONResponse:
+        song = song_ok(request)
+        if song is None:
+            return _schlecht("unbekannter Song", 404)
+        b = await _koerper(request)
+        if b is None:
+            return _schlecht("Koerper muss ein JSON-Objekt sein")
+        return _antwort(await thread(
+            w.song_messen, song, b.get("sprache") or "", kanal=kanal_waehlen(b.get("kanal"))))
 
     @server.custom_route("/laura/rendern", methods=["POST"])
     async def rendern(request: Request) -> JSONResponse:

@@ -16,7 +16,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-ART = Literal["video", "set", "aufnehmen", "laura_render"]
+ART = Literal["video", "set", "aufnehmen", "song_messen", "laura_render"]
 ZUSTAND = Literal["wartet", "laeuft", "fertig", "fertig_mit_befund", "gescheitert", "abgebrochen"]
 
 AUFTRAEGE_DIR = "auftraege"

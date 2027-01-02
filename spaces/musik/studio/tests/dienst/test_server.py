@@ -14,7 +14,7 @@ GUELTIG = "20261124-101500-video-ab12"
 ERWARTET = {
     "bestand_zeigen", "song_aufnehmen", "set_bestellen", "videomusik_bestellen",
     "auftrag_zeigen", "auftrag_abbrechen", "in_laura_legen", "laura_videos_suchen",
-    "laura_rendern",
+    "laura_rendern", "song_fuer_video", "songtext_nachtragen", "song_messen",
 }
 
 
