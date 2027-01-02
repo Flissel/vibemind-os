@@ -27,6 +27,9 @@ dev = ["pytest>=8.0"]
 # konkurriert mit anderen Diensten um die Grafikkarte:
 #   pip install torch==2.5.1 torchaudio==2.5.1 --index-url https://download.pytorch.org/whl/cpu
 gesang = ["torch==2.5.1", "torchaudio==2.5.1", "demucs==4.0.1"]
+# Wortzeiten (djset/dsp/woerter.py), laeuft auf der CPU. Das Modell wird nie aus
+# einem Auftrag heraus geladen, die Fehlermeldung nennt den Befehl dafuer.
+woerter = ["faster-whisper>=1.2,<2"]
 
 [project.scripts]
 dj-set = "djset.cli:main"
