@@ -29,12 +29,19 @@ dev = ["pytest>=8.0"]
 gesang = ["torch==2.5.1", "torchaudio==2.5.1", "demucs==4.0.1"]
 # Wortzeiten (djset/dsp/woerter.py), laeuft auf der CPU. Das Modell wird nie aus
 # einem Auftrag heraus geladen, die Fehlermeldung nennt den Befehl dafuer.
-woerter = ["faster-whisper>=1.2,<2"]
+# av ist festgehalten: faster-whisper 1.2 ruft av.open(metadata_errors=...) auf, av 19 kennt das
+# nicht mehr ("unexpected keyword argument"). Geprueft mit 14.4 und 15.1.
+woerter = ["faster-whisper>=1.2,<2", "av>=14,<16"]
 
 [project.scripts]
 dj-set = "djset.cli:main"
 musik-dienst = "djset.dienst.server:main"
 musik-telegram = "djset.claw.telegram:main"
+
+# Nur djset ist das Paket. Im Betrieb liegt daneben der Ordner logs; ohne diese Zeile bricht
+# "pip install -e ." dort ab ("Multiple top-level packages discovered").
+[tool.setuptools.packages.find]
+include = ["djset*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

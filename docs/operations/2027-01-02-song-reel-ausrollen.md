@@ -45,7 +45,9 @@ des Tages (Tagesgrenze in Sales).
 
 1. Vorher sehen, dass der Musik-Dienst keinen Auftrag bearbeitet. Den Ordner mit dem Bestand (`MUSIK_DATEN`) sichern.
 2. `spaces/musik/` im PC-Betrieb auf `<commit>` bringen, auf dem dort üblichen Weg.
-3. In der Umgebung des Studios das Extra `woerter` und das Modell holen (lädt aus dem Netz, vorher Platz prüfen):
+3. Den Prozess des Musik-Dienstes beenden, falls er läuft. **Erst danach** in der Umgebung des Studios das Extra `woerter` und
+   das Modell holen (lädt aus dem Netz, vorher Platz prüfen). Läuft der Dienst dabei, bricht pip mitten im Umbau ab
+   (`WinError 32` an `musik-dienst.exe`), und `dj-set.exe` fehlt danach; dann den Dienst beenden und den Befehl wiederholen.
 
 ```
 cd spaces/musik/studio
@@ -53,7 +55,9 @@ cd spaces/musik/studio
 .venv/Scripts/python -c "import faster_whisper; faster_whisper.download_model('small')"
 ```
 
-4. Den Prozess des Musik-Dienstes beenden (der Starter startet nur fehlende Dienste), dann:
+   Das Extra hält `av` unter 16 fest: Mit `av` 19 scheitert das Messen („unexpected keyword argument 'metadata_errors'“).
+
+4. Den Musik-Dienst starten (der Starter startet nur fehlende Dienste):
 
 ```
 powershell -NoProfile -File spaces/musik/studio/scripts/musik-dienste-starten.ps1 -Nur musik_dienst
