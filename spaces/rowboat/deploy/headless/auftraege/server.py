@@ -1,6 +1,6 @@
 """MCP-Dienst ``rowboat-auftraege`` (Container ``rowboat-auftraege`` auf dem Mini-PC).
 
-Genau drei Werkzeuge mit demselben Ablauf; was sie unterscheidet, steht je Werkzeug in einer ``Form``.
+Genau vier Werkzeuge mit demselben Ablauf; was sie unterscheidet, steht je Werkzeug in einer ``Form``.
 
 ``video_auftrag_aus_konzept(pfad, marke=None)``: liest ein fertiges Videokonzept
 (``knowledge/Konzepte/**/*.html``, hoechstens 1 MB) selbst aus dem nur lesend eingehaengten Wissensordner, prueft den
@@ -25,6 +25,10 @@ traegt sie ein, wenn der Betreiber sie nennt; welche Marken gehen, begrenzt die 
 strich, pfad, name, marke?}``, ``thema`` ist ohne Angabe der Titel. Marke wie beim Kurzvideo. Ob Strich-Reels
 eingeschaltet sind und wie viel gesprochen werden darf, entscheidet Sales; hier gilt nur die harte Grenze des Formats.
 
+``song_auftrag_aus_konzept(pfad, marke=None)`` (Song-Reel, 02.01.2027) uebergibt ebenso eine Seite mit dem Objekt
+``song`` (Auftragsdatei, geprueft mit ``song_lesen``) an ``POST /api/auftraege/song``: Rumpf ``{thema, song, pfad, name,
+marke?}``. Ob es den Song und seine Textzeilen gibt, weiss erst die Werkbank; dieser Dienst erreicht den Musik-Dienst nicht.
+
 Sales antwortet ``200 {"status": "angelegt", "auftrag": "<8 hex>", "marke"?: "<kurzname>", "link"?: "<URL>"}``
 (``marke`` fehlt bei einem aelteren Sales und dann auch im Ergebnis; Link auf die Werkbank-Seite
 in Marketing, geprueft gegen ``MARKETING_ANZEIGE_URL``; ein ungueltiger Link faellt weg) oder ``{"fehler": "<Satz>"}``
@@ -42,7 +46,8 @@ der Datei in ``SALES_SCHLUESSEL_DATEI``. Beide Dateien werden beim START gelesen
 fehlt eine oder ist sie leer, startet der Dienst nicht. Kein Schluessel steht je im Log, im ``repr`` oder in einer
 Antwort. Protokoll ``AUFTRAEGE_LOG``: je Aufruf eine Zeile mit Zeit, Pfad, Ergebnis (``angelegt <auftrag>``,
 ``vorbereitet <vorgang>`` oder Fehlerart) und zuletzt ``marke=<kurzname>`` bzw. ``marke=-`` (ohne oder ungueltige
-Marke), beim Kurzvideo davor ``form=kurzvideo``, beim Strich-Reel ``form=strich``, nie Konzeptinhalt, nie ein Link. Kein Wiederholen: "unklar" heisst es
+Marke), beim Kurzvideo davor ``form=kurzvideo``, beim Strich-Reel ``form=strich``, beim Song-Reel
+``form=song``, nie Konzeptinhalt, nie ein Link. Kein Wiederholen: "unklar" heisst es
 nur, wenn die Anfrage moeglicherweise gesendet wurde (Zeitlimit oder Abbruch danach; das Zeitlimit gilt fuer
 Verbinden, Kopf und Koerper zusammen); jeder Fehler davor sagt, dass nichts vorbereitet wurde.
 """
@@ -72,6 +77,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import konzept_lesen  # noqa: E402
 import kurzvideo_lesen  # noqa: E402
+import song_lesen  # noqa: E402
 import strich_lesen  # noqa: E402
 # Abhaengigkeit von mcp; auf Modulebene, weil FastMCP die (Zeichenketten-)Annotationen erst spaeter aufloest.
 from pydantic import Field  # noqa: E402
@@ -84,6 +90,7 @@ SALES_URL_VORGABE = "http://127.0.0.1:8791"
 ANNAHME_PFAD = "/api/auftraege/video"
 ANNAHME_PFAD_KURZVIDEO = "/api/auftraege/kurzvideo"
 ANNAHME_PFAD_STRICH = "/api/auftraege/strich"
+ANNAHME_PFAD_SONG = "/api/auftraege/song"
 ZEITLIMIT_S = 20                 # EIN Budget: Verbinden + Senden + Antwortkopf + Antwortkoerper, einmal gemessen
 DATEI_MAX = 1_048_576
 PFAD_MAX = 500                   # wie Sales (pfad/name hoechstens 500 UTF-16-Einheiten)
@@ -106,6 +113,11 @@ BESCHREIBUNG_STRICH = ("Übergibt ein Strich-Reel (Strichmännchen, Seite der F�
                        "des Ladens {laden}. Nur wenn der Betreiber ein Strich-Reel bestellt. "
                        "Der Auftrag entsteht sofort, die Werkbank baut das Video. "
                        "Die Antwort nennt die Marke, an die das Video geht.")
+WERKZEUG_SONG = "song_auftrag_aus_konzept"
+BESCHREIBUNG_SONG = ("Übergibt ein Song-Reel (Musikvideo zu einem eigenen Song, Seite der Fähigkeit song-reel) an die "
+                     "Video-Werkbank des Ladens {laden}. Nur nach dem Ja des Betreibers zum Szenenplan. "
+                     "Der Auftrag entsteht sofort, die Werkbank baut das Video. "
+                     "Die Antwort nennt die Marke, an die das Video geht.")
 BESCHREIBUNG_MARKE_KURZVIDEO = ("Kurzname der Marke, nur wenn der Betreiber sie im Gespräch nennt. Sonst weglassen, "
                                 "dann gilt die Marke des Ladens.")
 # Was der Agent bei "angelegt" sagt; steht wortgleich in der Rowboat-Faehigkeit konzept (skill.ts, Schritt 5).
@@ -122,6 +134,7 @@ SATZ_ZU_GROSS = "Die Konzeptdatei ist größer als 1 MB."
 SATZ_KEIN_BLOCK = "In der Datei steht kein Datenblock eines Videokonzepts."
 SATZ_KEIN_BLOCK_KURZVIDEO = "In der Datei steht kein Datenblock eines Kurzvideo-Konzepts."
 SATZ_KEIN_BLOCK_STRICH = "In der Datei steht kein Datenblock eines Strich-Reels."
+SATZ_KEIN_BLOCK_SONG = "In der Datei steht kein Datenblock eines Song-Reels."
 SATZ_ZEICHEN = "Das Konzept enthält ungültige Zeichen (ein einzelnes Surrogat). Es wurde nichts vorbereitet."
 SATZ_NUL = "Das Konzept enthält ein unzulässiges Zeichen. Bitte die Datei prüfen."
 SATZ_NICHT_BEREIT = ("Sales ist gerade nicht bereit. Ist die Übergabe dort schon gespeichert, wird sie von selbst "
@@ -403,16 +416,26 @@ def kurzvideo_rumpf_bauen(kurzvideo: dict, pfad: str, marke: str | None = None) 
     return rumpf
 
 
-def strich_rumpf_bauen(strich: dict, pfad: str, marke: str | None = None) -> dict:
-    """Rumpf von ``POST /api/auftraege/strich``; ``strich`` ist schon geprueft und geht so hinaus, wie es ist."""
-    rumpf: dict[str, Any] = {"thema": konzept_lesen.js_trim(strich.get("thema") or strich["titel"]), "strich": strich,
+def _auftragsdatei_rumpf(feld: str, auftrag: dict, pfad: str, marke: str | None) -> dict:
+    """Rumpf fuer eine Auftragsdatei des Zeichenprogramms; ``auftrag`` ist schon geprueft und geht so hinaus, wie es ist."""
+    rumpf: dict[str, Any] = {"thema": konzept_lesen.js_trim(auftrag.get("thema") or auftrag["titel"]), feld: auftrag,
                              "pfad": pfad, "name": _name_aus(pfad)}
     if marke is not None:
         rumpf["marke"] = marke
     return rumpf
 
 
-# --- Die drei Formen eines Konzepts -------------------------------------------------------------------------------
+def strich_rumpf_bauen(strich: dict, pfad: str, marke: str | None = None) -> dict:
+    """Rumpf von ``POST /api/auftraege/strich``."""
+    return _auftragsdatei_rumpf("strich", strich, pfad, marke)
+
+
+def song_rumpf_bauen(song: dict, pfad: str, marke: str | None = None) -> dict:
+    """Rumpf von ``POST /api/auftraege/song``."""
+    return _auftragsdatei_rumpf("song", song, pfad, marke)
+
+
+# --- Die vier Formen eines Konzepts -------------------------------------------------------------------------------
 
 def _video_lesen(text: str) -> tuple[dict | None, str | None]:
     daten, satz = konzept_lesen.lesen(text)
@@ -438,6 +461,14 @@ def _strich_lesen(text: str) -> tuple[dict | None, str | None]:
     return (None, saetze[0]) if saetze else (strich, None)
 
 
+def _song_lesen(text: str) -> tuple[dict | None, str | None]:
+    song, satz = song_lesen.lesen(text, konzept_lesen)
+    if song is None:
+        return None, satz or SATZ_KEIN_BLOCK_SONG
+    saetze = song_lesen.pruefen(song)
+    return (None, saetze[0]) if saetze else (song, None)
+
+
 @dataclass(frozen=True)
 class Form:
     """Worin sich die Werkzeuge unterscheiden; Pfad, Datei, Zeitbudget und Antwort sind gemeinsam."""
@@ -452,6 +483,7 @@ class Form:
 VIDEO = Form(ANNAHME_PFAD, _video_lesen, lambda daten: daten["video"], rumpf_bauen)
 KURZVIDEO = Form(ANNAHME_PFAD_KURZVIDEO, _kurzvideo_lesen, lambda daten: daten, kurzvideo_rumpf_bauen, "form=kurzvideo ")
 STRICH = Form(ANNAHME_PFAD_STRICH, _strich_lesen, lambda daten: daten, strich_rumpf_bauen, "form=strich ")
+SONG = Form(ANNAHME_PFAD_SONG, _song_lesen, lambda daten: daten, song_rumpf_bauen, "form=song ")
 
 
 # --- HTTP zu Sales -----------------------------------------------------------------------------------------
@@ -731,7 +763,7 @@ class Aufbau(NamedTuple):
 
 def bauen(umgebung: Mapping[str, str] = os.environ, *, senden: HttpSenden = http_senden,
           zeitlimit: float = ZEITLIMIT_S) -> Aufbau:
-    """Server mit genau drei Werkzeugen. StartFehler, wenn eine Einstellung oder Schluesseldatei fehlt."""
+    """Server mit genau vier Werkzeugen. StartFehler, wenn eine Einstellung oder Schluesseldatei fehlt."""
     from mcp.server.fastmcp import FastMCP
     from starlette.responses import JSONResponse
 
@@ -759,6 +791,13 @@ def bauen(umgebung: Mapping[str, str] = os.environ, *, senden: HttpSenden = http
     ) -> dict:
         return dienst.uebergeben(pfad, marke, STRICH)
 
+    def song_auftrag_aus_konzept(
+        pfad: Annotated[str, Field(description="Pfad der Seite im Arbeitsordner, z. B. "
+                                               "knowledge/Konzepte/Song/Name.html")],
+        marke: Annotated[str | None, Field(description=BESCHREIBUNG_MARKE_KURZVIDEO)] = None,
+    ) -> dict:
+        return dienst.uebergeben(pfad, marke, SONG)
+
     mcp = FastMCP("rowboat-auftraege", host=HOST, port=e.port, log_level="WARNING",
                   stateless_http=True, json_response=True, streamable_http_path="/mcp")
     mcp.tool(name=WERKZEUG, description=BESCHREIBUNG.format(laden=e.laden_anzeige))(im_thread(video_auftrag_aus_konzept))
@@ -766,6 +805,8 @@ def bauen(umgebung: Mapping[str, str] = os.environ, *, senden: HttpSenden = http
         im_thread(kurzvideo_auftrag_aus_konzept))
     mcp.tool(name=WERKZEUG_STRICH, description=BESCHREIBUNG_STRICH.format(laden=e.laden_anzeige))(
         im_thread(strich_auftrag_aus_konzept))
+    mcp.tool(name=WERKZEUG_SONG, description=BESCHREIBUNG_SONG.format(laden=e.laden_anzeige))(
+        im_thread(song_auftrag_aus_konzept))
 
     @mcp.custom_route("/health", methods=["GET"])
     async def _gesund(_request):  # noqa: ANN001

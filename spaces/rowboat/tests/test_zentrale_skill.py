@@ -48,19 +48,20 @@ def test_auftraege_werkzeug_in_keiner_kanal_freigabeliste():
     assert '"vibemind-werkzeuge:github_repos"' in vorgabe          # die Liste wurde wirklich gefunden
     # "video_auftrag_aus_konzept" steckt auch in "kurzvideo_auftrag_aus_konzept": die Probe gilt fuer beide.
     assert "video_auftrag_aus_konzept" in "kurzvideo_auftrag_aus_konzept"
-    assert "strich_auftrag_aus_konzept" not in vorgabe
+    assert "strich_auftrag_aus_konzept" not in vorgabe and "song_auftrag_aus_konzept" not in vorgabe
     assert "video_auftrag_aus_konzept" not in vorgabe and "rowboat-auftraege" not in vorgabe
     for datei in HEADLESS.parent.rglob("*.json"):
         inhalt = datei.read_text(encoding="utf-8")
         if "readOnlyMcpTools" in inhalt or datei.name.startswith("channels"):
             assert "video_auftrag_aus_konzept" not in inhalt and "strich_auftrag" not in inhalt, datei
+            assert "song_auftrag" not in inhalt, datei
 
 
 def test_kurzvideo_uebergabe_ist_nicht_vertraut():
     """Rowboat setzt die Marke beim Kurzvideo nicht selbst; darum laeuft das Werkzeug nie an der Rechtepruefung vorbei."""
     vertraut = KANAL_VORGABE.with_name("vertraute-mcp-werkzeuge.ts").read_text(encoding="utf-8")
     assert "video_auftrag_aus_konzept" in vertraut and "kurzvideo_auftrag_aus_konzept" not in vertraut
-    assert "strich_auftrag_aus_konzept" not in vertraut
+    assert "strich_auftrag_aus_konzept" not in vertraut and "song_auftrag_aus_konzept" not in vertraut
 
 
 def test_nur_chat_werkzeuge_in_keiner_kanal_freigabe():

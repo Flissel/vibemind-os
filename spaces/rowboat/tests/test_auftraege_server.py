@@ -36,6 +36,7 @@ LADEN = "Laden Felix (fin2gether)"
 WERKZEUG = "video_auftrag_aus_konzept"
 WERKZEUG_KURZVIDEO = "kurzvideo_auftrag_aus_konzept"
 WERKZEUG_STRICH = "strich_auftrag_aus_konzept"
+WERKZEUG_SONG = "song_auftrag_aus_konzept"
 LINK = "https://sales.example/marketing/werkbank/uebergabe/1a2b3c4d"
 VORBEREITET = {"status": "vorbereitet", "vorgang": "1a2b3c4d", "link": LINK}
 
@@ -251,9 +252,9 @@ def test_schluessel_nicht_im_repr(aufbau_fuer):
     assert dienst.e.zugang == ZUGANG and dienst.e.sales_schluessel == SALES_KEY
 
 
-def test_genau_zwei_werkzeuge_das_erste_mit_beschreibung_des_ladens(aufbau_fuer):
+def test_genau_vier_werkzeuge_das_erste_mit_beschreibung_des_ladens(aufbau_fuer):
     werkzeuge = anyio.run(aufbau_fuer().mcp.list_tools)
-    assert [t.name for t in werkzeuge] == [WERKZEUG, WERKZEUG_KURZVIDEO, WERKZEUG_STRICH]
+    assert [t.name for t in werkzeuge] == [WERKZEUG, WERKZEUG_KURZVIDEO, WERKZEUG_STRICH, WERKZEUG_SONG]
     t = werkzeuge[0]
     assert t.description == (f"Übergibt das Konzept an die Video-Werkbank des Ladens {LADEN}. "
                              "Der Auftrag entsteht sofort, die Werkbank baut ein erstes Video. "
@@ -320,7 +321,7 @@ def test_mcp_mit_schluessel_listet_die_werkzeuge(aufbau_fuer):
     with TestClient(aufbau_fuer().app, base_url="http://127.0.0.1:8156") as c:
         r = c.post("/mcp", json=LISTE, headers={**MCP_KOPF, **RICHTIG})
         assert r.status_code == 200
-        assert [t["name"] for t in r.json()["result"]["tools"]] == [WERKZEUG, WERKZEUG_KURZVIDEO, WERKZEUG_STRICH]
+        assert [t["name"] for t in r.json()["result"]["tools"]] == [WERKZEUG, WERKZEUG_KURZVIDEO, WERKZEUG_STRICH, WERKZEUG_SONG]
 
 
 def test_aufruf_ueber_http_end_zu_ende(ort, sales, aufbau_fuer):
@@ -1463,3 +1464,85 @@ def test_strich_ueber_http_end_zu_ende(ort, strich, sales, aufbau_fuer):
         ergebnis = c.post("/mcp", json=aufruf, headers={**MCP_KOPF, **RICHTIG}).json()["result"]
     assert json.loads(ergebnis["content"][0]["text"])["status"] == "angelegt"
     assert sales.anfragen[0]["pfad"] == "/api/auftraege/strich"
+
+
+# --- Song-Reel (02.01.2027): song_auftrag_aus_konzept -----------------------------------------------------------
+
+SONG_PFAD = "knowledge/Konzepte/Song/Ampellied.html"
+SONG = {
+    "titel": "AMPELLIED", "thema": " Warten an der Ampel ", "song": "ampellied",
+    "rollen": {"saenger": "igel", "partner": "ente", "gaeste": ["frosch"]}, "schauplatz": "platz-nacht",
+    "szenen": [{"ab_zeile": 0, "art": "spiel"}, {"ab_zeile": 2, "art": "nah", "wer": "partner", "zeichen": "herz"}],
+    "schluss": {"gross": "Immer noch rot?", "klein": ["Schreib es in die Kommentare."]},
+}
+
+
+def song_html(**anders) -> bytes:
+    block = json.dumps({"art": "konzept", "bezuege": [], "song": {**copy.deepcopy(SONG), **anders}})
+    return f'<title>x</title><script type="application/json" id="rowboat-konzept">{block}</script>'.encode("utf-8")
+
+
+@pytest.fixture
+def song(ort, sales, aufbau_fuer):
+    (ort / "knowledge" / "Konzepte" / "Song").mkdir(parents=True, exist_ok=True)
+    ablegen(ort, "Konzepte/Song/Ampellied.html", song_html())
+    sales.antwort = {**ANGELEGT, "marke": "markea"}
+    dienst = aufbau_fuer(sales.url, zeitlimit=5, MARKETING_ANZEIGE_URL=MARKETING).dienst
+    return lambda pfad=SONG_PFAD, marke=None: dienst.uebergeben(pfad, marke, server.SONG)
+
+
+@pytest.mark.parametrize("marke", [None, "markea"])
+def test_song_rumpf_antwort_und_protokoll(ort, song, sales, marke):
+    assert song(marke=marke) == {**ANGELEGT, "marke": "markea"}
+    (anfrage,) = sales.anfragen
+    assert anfrage["pfad"] == "/api/auftraege/song"
+    assert json.loads(anfrage["rumpf"]) == {"thema": "Warten an der Ampel", "song": SONG, "pfad": SONG_PFAD,
+                                            "name": "Ampellied", **({"marke": marke} if marke else {})}
+    (zeile,) = protokoll(ort).splitlines()
+    assert "form=song marke=" in zeile and "Warten" not in zeile and "igel" not in zeile
+
+
+def test_song_ohne_thema_nimmt_den_titel():
+    ohne = {k: w for k, w in SONG.items() if k != "thema"}
+    assert server.song_rumpf_bauen(ohne, SONG_PFAD)["thema"] == "AMPELLIED"
+
+
+def test_song_ungueltig_genau_ein_satz_und_nichts_geht_hinaus(ort, song, sales):
+    ablegen(ort, "Konzepte/Song/Ampellied.html", song_html(titel="", songtext="Rot, rot, rot"))
+    assert song() == {"fehler": 'Der Auftrag kennt kein Feld "songtext".'}
+    ablegen(ort, "Konzepte/Song/Ampellied.html", song_html(szenen=[{"ab_zeile": 0, "art": "feuerwerk"}]))
+    assert song()["fehler"].startswith('Szene 1: "art" muss einer von')
+    ablegen(ort, "Konzepte/Song/Ampellied.html", b"<p>nichts</p>")
+    assert song() == {"fehler": "In der Datei steht kein Datenblock eines Song-Reels."}
+    ablegen(ort, "Konzepte/Song/Ampellied.html", strich_html())
+    assert song() == {"fehler": 'Im Datenblock fehlt das Objekt "song".'}
+    assert sales.anfragen == []
+
+
+def test_song_saetze_von_sales_gehen_durch(song, sales):
+    satz = "Song-Reels sind hier noch nicht eingeschaltet."
+    sales.status, sales.antwort = 409, {"fehler": satz}
+    assert song() == {"fehler": satz} and len(sales.anfragen) == 1
+
+
+def test_song_werkzeug_beschreibung(aufbau_fuer):
+    t = anyio.run(aufbau_fuer().mcp.list_tools)[3]
+    assert LADEN in t.description and "Nur nach dem Ja des Betreibers zum Szenenplan." in t.description
+    assert set(t.inputSchema["properties"]) == {"pfad", "marke"} and t.inputSchema["required"] == ["pfad"]
+
+
+def test_song_ueber_http_end_zu_ende(ort, song, sales, aufbau_fuer):
+    aufruf = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+              "params": {"name": WERKZEUG_SONG, "arguments": {"pfad": SONG_PFAD}}}
+    with TestClient(aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).app,
+                    base_url="http://127.0.0.1:8156") as c:
+        ergebnis = c.post("/mcp", json=aufruf, headers={**MCP_KOPF, **RICHTIG}).json()["result"]
+    assert json.loads(ergebnis["content"][0]["text"])["status"] == "angelegt"
+    assert sales.anfragen[0]["pfad"] == "/api/auftraege/song"
+
+
+def test_kein_werkzeug_gibt_frei_sendet_oder_postet(aufbau_fuer):
+    """Der Agent bestellt nur: genau diese vier Werkzeuge, alle mit ``pfad`` und ``marke``."""
+    werkzeuge = anyio.run(aufbau_fuer().mcp.list_tools)
+    assert {t.name for t in werkzeuge} == {WERKZEUG, WERKZEUG_KURZVIDEO, WERKZEUG_STRICH, WERKZEUG_SONG}
+    assert all(set(t.inputSchema["properties"]) == {"pfad", "marke"} for t in werkzeuge)
