@@ -10,6 +10,8 @@ Kennung ohne Bindestriche):
   damit die Szene spaeter mit einem neuen Bild gerendert werden kann, ohne neu zu sprechen.
 - ``<aid8>/strich``: bezahlter Ton eines Strich-Reels je Rolle mit dem Vermerk ``gesendet.txt`` (``strich_stimmen``).
   ``aufraeumen`` laesst ihn liegen: ohne ihn wuerde ein neuer Lauf noch einmal bezahlen.
+- ``<aid8>/song/song.json``: Song-Daten eines Song-Reels (``werkbank_song``), damit alle Teile denselben Stand nehmen.
+  Bleibt beim Aufraeumen liegen (eine kleine Textdatei).
 - ``<aid8>/personen.json``: Vermerk der Personen (nur Kennung und Fassung), deren Szene fuer diesen Auftrag gemeldet
   wurde; der Arbeiter vergleicht ihn vor dem Zusammenfuegen mit den gueltigen Personen (Schlusswelle F19).
 
@@ -70,6 +72,11 @@ def auftrag_ordner(aid: str) -> Path:
 def strich_ordner(aid: str) -> Path:
     """Bezahlter Ton eines Strich-Reels: ``wurzel() / aid8 / "strich"``. Wird nie automatisch geloescht."""
     return wurzel() / _aid8(aid) / "strich"
+
+
+def song_datei(aid: str) -> Path:
+    """Song-Daten eines Song-Reels: ``wurzel() / aid8 / "song" / "song.json"``."""
+    return wurzel() / _aid8(aid) / "song" / "song.json"
 
 
 def ton_ordner(aid: str, nr: int) -> Path:

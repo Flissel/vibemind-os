@@ -40,7 +40,7 @@ from spaces.marketing.claw import (markenprofil, markenwissen, stil_werkbank, to
 from spaces.marketing.claw.werkbank_grenzen import REEL_SATZ
 from spaces.marketing.workers import konto_stimmen as konto_liste
 from spaces.marketing.workers import (kurzform_probe, lippen, strich_stimmen, strichfilm, video_rendern, video_stimme,
-                                      video_takt, werkbank_ablage, werkbank_kurzform, werkbank_strich)
+                                      video_takt, werkbank_ablage, werkbank_kurzform, werkbank_song, werkbank_strich)
 from spaces.marketing.workers.werkbank_kurzform import SATZ_LAENGE, SATZ_UNBAUBAR, KurzformFehler, hinweis_fehlend
 from spaces.marketing.workers.bild_worker import ApiFehler, umgebung_laden
 from spaces.marketing.workers.chat_worker import MODELL, LlmFehler
@@ -354,8 +354,9 @@ class _Lauf:
     def __init__(self, api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
                  stimme_bereit=None, tageszaehler=None, stimmen=None, konto_stimmen=None, lippen_bereit=None,
                  figur_felder=None, personen=None, ordner_namen=None, marken_profil=None, deutsche_stimmen=None,
-                 strich_zaehler=None):
+                 strich_zaehler=None, song_holen=None):
         self.stimme_bereit = stimme_bereit
+        self.song_holen = song_holen if song_holen is not None else werkbank_song.song_holen   # nur fuer Song-Reels
         # Strich-Reel: im Betrieb (echtes szene_sprechen) die fertigen deutschen Stimmen des Anbieters und der eigene
         # Zaehler; mit eingespritztem `sprechen` (Tests) nichts davon, dann gilt keine fremde Stimme als erlaubt.
         if sprechen is szene_sprechen:
@@ -738,6 +739,11 @@ def _ist_strich(werk: dict) -> bool:
     return _ist_reel(werk) and werkbank_strich.ist_strich(werk["eingabe"]["kurzvideo"])
 
 
+def _ist_song(werk: dict) -> bool:
+    """Ein Song-Reel: ein Reel, dessen `kurzvideo` die Form `song` nennt (werkbank_song)."""
+    return _ist_reel(werk) and werkbank_song.ist_song(werk["eingabe"]["kurzvideo"])
+
+
 def _figur_gross_fuer(werk: dict, figur: dict | None = None) -> Callable[[int, int], bool]:
     """figur_gross(nr, anzahl) fuer die Pruefung der Kurzform: dieselbe Figur wie spaeter der Render (hochkant, mit
     `anzahl` Szenen im Werk, Bildart slide). figur: die Figur der Marke (_figur), None wie bisher."""
@@ -756,6 +762,8 @@ def _kurzform_bauen(c: _Lauf, werk: dict) -> werkbank_kurzform.Kurzform | None:
     try:
         if _ist_strich(werk):
             return werkbank_strich.kurzform(werk["eingabe"]["kurzvideo"])
+        if _ist_song(werk):
+            return werkbank_song.kurzform(aid, werk["eingabe"]["kurzvideo"], c.song_holen)
         return werkbank_kurzform.kurzform(aid, werk["eingabe"]["kurzvideo"], _figur_gross_fuer(werk, _figur(c, werk)),
                                           bild_ordner=_ordner_der_marke(werk)[0])
     except (KurzformFehler, ValueError) as f:
@@ -784,6 +792,9 @@ def _kurzform(c: _Lauf, werk: dict) -> str | None:
     if _ist_strich(werk):                 # keine Figur und keine Bilder der Marke: nur der Schalter zaehlt
         if not werkbank_strich.an():
             return _strich_wartet(c, aid, "aus", werkbank_strich.SATZ_AUS)
+    elif _ist_song(werk):                 # ebenso
+        if not werkbank_song.an():
+            return _song_wartet(c, aid, "aus", werkbank_song.SATZ_AUS)
     elif _figur_fehlt_haelt(_figur(c, werk)) or _ordner_wartet(c, werk):
         # der Plan wird nur einmal gebaut: nicht gegen eine andere Figur als die spaeter gerenderte. Der naechste
         # Durchlauf versucht es (ohne eigenen Hinweis). Schon bestellte Motive laufen weiter (Frist, Holen), damit
@@ -792,7 +803,10 @@ def _kurzform(c: _Lauf, werk: dict) -> str | None:
             c.lease(aid)
             _motive_verfolgen(c, werk)
         return None
-    k = _kurzform_bauen(c, werk)
+    try:
+        k = _kurzform_bauen(c, werk)
+    except werkbank_song.SongWartet:
+        return _song_wartet(c, aid, "dienst", werkbank_song.SATZ_DIENST)
     if k is None:
         return "fehler"
     liste = werkbank_kurzform.motive_aus(werk["eingabe"]["kurzvideo"])
@@ -2926,9 +2940,70 @@ def _erzeugen_strich(c: _Lauf, werk: dict) -> str | None:
     return "clip"
 
 
+# --- Song-Reel (02.01.2027): die Szenen zeichnet songfilm aus Auftragsdatei und Song-Daten ------------------------------
+# Gesprochen und bezahlt wird nichts. Schalter und Musik-Dienst werden VOR dem Nehmen einer Szene geprueft.
+
+def _song_wartet(c: _Lauf, aid: str, grund: str, satz: str) -> str:
+    """Das Reel wartet, mit einem Hinweis je Werk, Grund und Tag."""
+    _tag_hinweis(c, aid, f"song_{grund}_{c.heute():%Y_%m_%d}", satz)
+    return "wartet"
+
+
+def _erzeugen_song(c: _Lauf, werk: dict) -> str | None:
+    """Hoechstens eine Szene eines Song-Reels: den Teil zeichnen, hochladen, melden."""
+    aid = str(werk["auftrag"])
+    _fehler_nachmelden(c, werk)
+    if _naechste_szene(c, werk) is None:
+        return None
+    if not werkbank_song.an():
+        return _song_wartet(c, aid, "aus", werkbank_song.SATZ_AUS)
+    auftrag, daten, fehler = None, None, None
+    try:
+        auftrag = werkbank_song.auftrag(werk["eingabe"]["kurzvideo"])
+        daten = werkbank_song.song_daten(aid, auftrag, c.song_holen)
+    except werkbank_song.SongWartet:
+        return _song_wartet(c, aid, "dienst", werkbank_song.SATZ_DIENST)
+    except KurzformFehler as e:           # die Szene scheitert mit dem Satz
+        fehler = e
+    zeile = c.api.szene_nehmen(aid)
+    if not zeile:
+        return None
+    sid, nr, variante = str(zeile["id"]), int(zeile["nr"]), int(zeile.get("variante") or 0)
+    if sid in c.gedaechtnis["fehler_offen"]:
+        return "fehler"
+    if fehler is not None:
+        return _szene_scheitert(c, sid, "vorbereiten", fehler)
+    aid8 = aid.replace("-", "")[:8]
+    ordner = Path(c.ordner(aid8, nr))
+    ziel = ordner / f"wb-{aid8}-s{nr:02d}-f{variante}.mp4"
+    phase = "rendern"
+    try:
+        shutil.rmtree(ordner, ignore_errors=True)   # hoechstens der letzte Versuch je Szene bleibt liegen
+        ordner.mkdir(parents=True, exist_ok=True)
+        ergebnis = werkbank_song.teil_bauen(auftrag, daten, nr, str(zeile.get("sprechtext") or ""), ziel,
+                                            str(werk.get("mandant_name") or "").strip())
+        phase = "hochladen"
+        c.api.hochladen(aid, ziel.name, ziel)
+        phase = "melden"
+        c.api.szene_clip(sid, variante, ziel.name, round(ergebnis.dauer_s, 2), werkbank_song.FORM, werkbank_song.FORM)
+        c.selbst(aid)                     # Selbstlauf (112): der Clip-Vorschlag wird sofort entschieden
+    except Exception as e:  # noqa: BLE001 - jede Ausnahme gehoert dieser einen Szene
+        if phase == "melden" and isinstance(e, ApiFehler) and e.code == 409 and STALE_CLIP in e.grund:
+            LOG.warning("Clip nicht mehr gebraucht (409)")
+            shutil.rmtree(ordner, ignore_errors=True)
+            return None
+        return _szene_scheitert(c, sid, phase, e)
+    shutil.rmtree(ordner, ignore_errors=True)
+    if ergebnis.hinweise:                 # Ersatzfiguren, entfallene Szenen: einmal je Werk; die API nimmt 300 Zeichen
+        _tag_hinweis(c, aid, "song_ersatz", " ".join(ergebnis.hinweise)[:300])
+    return "clip"
+
+
 def _erzeugen(c: _Lauf, werk: dict) -> str | None:
     if _ist_strich(werk):
         return _erzeugen_strich(c, werk)
+    if _ist_song(werk):
+        return _erzeugen_song(c, werk)
     aid = str(werk["auftrag"])
     _fehler_nachmelden(c, werk)
     naechste = _naechste_szene(c, werk)
@@ -3247,7 +3322,8 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
                   fertigstellen=video_fertigstellen, warte=time.sleep, *, marke=video_slides.marke_fuer, ordner=arbeitsordner,
                   brief=_brief, jetzt=time.monotonic, heute=date.today, stimme_bereit=None, tageszaehler=None,
                   stimmen=None, konto_stimmen=None, lippen_bereit=None, figur_felder=None, personen=None,
-                  ordner_namen=None, marken_profil=None, deutsche_stimmen=None, strich_zaehler=None) -> str:
+                  ordner_namen=None, marken_profil=None, deutsche_stimmen=None, strich_zaehler=None,
+                  song_holen=None) -> str:
     """Offene Vorschlaege nachholen, neuen Auftrag uebernehmen, dann jedes Werk der Reihe nach: Gliederung,
     Szenentexte, neue Bilder eines Reels einsetzen (_motive), hoechstens eine Szene erzeugen, fertigstellen.
     Rueckgabe: das letzte Ergebnis - leer, gliederung, texte, motiv, clip, video, wartet, deckel, tagesgrenze,
@@ -3260,12 +3336,13 @@ def ein_durchlauf(api, fragen=shim_fragen, kontext=video_kontext.holen, sprechen
     `lippen_bereit()` -> bool (Vorgabe lippen_laufzeit_bereit), `figur_felder(werte, holen_bild, holen_clip)` (Vorgabe
     lippen.figur_felder) und `personen()` -> frozenset oder None (Vorgabe api.personen, siehe _personen_aufraeumen).
     `deutsche_stimmen()` und `strich_zaehler`: Stimmenliste und Tageszaehler der Strich-Reels (_erzeugen_strich).
+    `song_holen(kennung)`: Song-Daten eines Song-Reels (im Betrieb werkbank_song.song_holen, der Musik-Dienst).
     `ordner_namen()` -> (Bild-Namen, Code-Namen) dieses Rechners (im Betrieb ordner_namen_lesen, siehe
     _ordner_feststellen). `marken_profil(mandant, name)` -> markenprofil.Profil (im Betrieb marken_profil_lesen, siehe
     _vorgaben)."""
     c = _Lauf(api, fragen, kontext, sprechen, rendern, fertigstellen, warte, marke, ordner, brief, jetzt, heute,
               stimme_bereit, tageszaehler, stimmen, konto_stimmen, lippen_bereit, figur_felder, personen,
-              ordner_namen, marken_profil, deutsche_stimmen, strich_zaehler)
+              ordner_namen, marken_profil, deutsche_stimmen, strich_zaehler, song_holen)
     _personen_aufraeumen(c)          # vor jedem Schritt eines Auftrags; hoechstens stuendlich, wirft nie
     _stimmen_feststellen(c)
     _konto_feststellen(c)
