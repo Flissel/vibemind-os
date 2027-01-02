@@ -249,7 +249,7 @@ class Werkzeuge:
             "song": ton(pfad), "stimme": ton(stimmen[0]) if stimmen else None,
             **{feld: daten[feld] for feld in (
                 "sprache", "schlaege", "textzeilen", "wortzeiten", "wortzeiten_quelle")},
-            "fehlt": [feld for feld in ("songtext", "schlaege", "wortzeiten") if daten[feld] is None],
+            "fehlt": s.fehlt(),
         }
 
     @_weich

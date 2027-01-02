@@ -24,7 +24,8 @@ dem System-Python (`python -m pytest -p no:cacheprovider spaces/musik -q`);
 (im Wurzelverzeichnis des Repos).
 
 Fuer Musikvideos misst `dj-set song-messen` Schlaege und Wortzeiten, `dj-set
-songtext` traegt den Text nach; das braucht das Extra `.[woerter]`. Das
+songtext` traegt den Text nach; das braucht das Extra `.[woerter]`. `dj-set
+song-notizen` schreibt je Song eine Notiz in den Wissensordner. Das
 Ausgabeformat steht in `../docs/SONG-FUER-VIDEO.md`.
 
 ## Musik-Dienst und Musik-Claw
@@ -57,7 +58,9 @@ sie selbst, das Skript liest und druckt keine Geheimnisse):
 - Musik-Dienst: `MUSIK_DATEN` (Datenordner; das Skript nimmt den vorhandenen Wert, sonst
   `VibemindDaten\musik` im Benutzerordner), `MUSIK_STUDIO_PORT`, `VIBEMIND_AGENT`
   (`musik-kette`), `VIBEMIND_BUDGET_MODUL`, `MUSIK_LINK_HOST`, `MUSIK_LINK_PORT`,
-  `MUSIK_LINK_SCHLUESSEL`, `LAURA_API_URL`, `LAURA_TOKEN`.
+  `MUSIK_LINK_SCHLUESSEL`, `LAURA_API_URL`, `LAURA_TOKEN`, `MUSIK_SONG_NOTIZEN_ORDNER`
+  (Wissensordner fuer Song-Notizen, leer = aus; kommt aus der Umgebung des Prozesses,
+  nicht aus der `.env`).
 - Musik-Shim: `VIBEMIND_AGENT` (`musik-claw`), `VIBEMIND_BUDGET_MODUL`,
   `SHIM_EXTRA_MCP_CONFIG`, `MCP_TOOL_TIMEOUT`.
 - Musik-Telegram: `MUSIK_TELEGRAM_TOKEN`, `TELEGRAM_CHAT_ID`, `MUSIK_TELEGRAM_PORT`,

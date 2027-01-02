@@ -147,6 +147,14 @@ class SongEintrag(BaseModel):
         except BestandFehler as fehler:
             raise ValueError(str(fehler)) from fehler
 
+    def fehlt(self) -> list[str]:
+        """Was einem Musikvideo noch fehlt. Gilt fuer `song_fuer_video` und
+        die Song-Notiz gleichermassen."""
+        return [
+            feld for feld in ("songtext", "schlaege", "wortzeiten")
+            if getattr(self, feld) is None
+        ]
+
 
 def pruefe_sprache(sprache: object) -> str:
     if isinstance(sprache, str) and _SPRACHE_MUSTER.fullmatch(sprache):
@@ -172,13 +180,13 @@ def _sha256(pfad: Path) -> str:
     return digest.hexdigest()
 
 
-def _schreibe_atomar(ziel: Path, text: str) -> None:
+def _schreibe_atomar(ziel: Path, text: str, newline: str | None = None) -> None:
     """Erst in eine Nachbardatei, dann os.replace - wie Run.write_text."""
     handle, temporaer = tempfile.mkstemp(
         dir=ziel.parent, prefix=f"{ziel.name}.", suffix=".tmp"
     )
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as strom:
+        with os.fdopen(handle, "w", encoding="utf-8", newline=newline) as strom:
             strom.write(text)
         os.replace(temporaer, ziel)
     except BaseException:
@@ -223,10 +231,16 @@ class Bestand:
         return self.songs / f"{song_id}.json"
 
     def _schreibe(self, eintrag: SongEintrag) -> None:
+        """Die eine Stelle, an der ein Eintrag auf die Platte kommt; deshalb
+        haengt hier auch die Song-Notiz (wirft nie, ohne Schalter aus)."""
         leer = {name for name in _VIDEO_FELDER if getattr(eintrag, name) is None}
         _schreibe_atomar(
             self._json(eintrag.id), eintrag.model_dump_json(indent=2, exclude=leer)
         )
+        # Traege, weil songnotiz.py seinerseits bestand importiert (Kreisimport).
+        from djset.songnotiz import notiz_nachfuehren
+
+        notiz_nachfuehren(eintrag)
 
     def _aendern(self, song_id: str, **felder: object) -> SongEintrag:
         """Liest den Eintrag erst jetzt: Messen und Trennen dauern Minuten, und

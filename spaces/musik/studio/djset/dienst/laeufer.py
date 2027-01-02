@@ -36,7 +36,8 @@ WARTEGRENZEN_S: dict[str, float] = {
     "song_messen": 3 * 3600.0,
     "laura_render": 2 * 3600.0,
 }
-# Was dj-set nicht braucht und darum nicht erbt (geprueft per grep: dj-set liest nur MUSIK_DATEN).
+# Was dj-set nicht braucht und darum nicht erbt (geprueft per grep: dj-set liest nur
+# MUSIK_DATEN und MUSIK_SONG_NOTIZEN_ORDNER).
 _KIND_OHNE = ("LAURA_TOKEN", "MUSIK_LINK_SCHLUESSEL", "MUSIK_TELEGRAM_TOKEN")
 _KIND_OHNE_PRAEFIX = ("TELEGRAM_BOT_TOKEN",)
 BUDGET_AGENT = "musik-kette"

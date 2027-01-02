@@ -33,6 +33,13 @@ from djset.contracts import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _keine_echten_song_notizen(monkeypatch) -> None:
+    """Steht der Schalter in der Umgebung des Rechners, schriebe sonst jeder
+    Test mit einem Bestand seine erfundenen Songs in den echten Wissensordner."""
+    monkeypatch.delenv("MUSIK_SONG_NOTIZEN_ORDNER", raising=False)
+
+
 @pytest.fixture
 def profile() -> Profile:
     """Ein realistisches Liquid-DnB-Profil, wie der Profiler es liefert."""
