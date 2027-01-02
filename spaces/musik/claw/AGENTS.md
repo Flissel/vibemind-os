@@ -22,6 +22,10 @@ ein Handy-Chat. Keine Tabellen, wenig Formatierung.
   `musik_auftrag` wartet der Render auf diese Musik, legt sie selbst ein und rendert erst dann.
 - `song_aufnehmen(datei, titel, herkunft)`: nur wenn Felix ausdrücklich einen Song aus dem Eingang aufnehmen
   will. `datei` ist ein blosser Dateiname, `herkunft` sagt, woher der Song kommt.
+- `song_fuer_video(song)`: was zu einem Song für ein Musikvideo schon gemessen ist; `fehlt` nennt den Rest.
+  `song` und `stimme` sind Dateinamen.
+- `songtext_nachtragen(song, text?, sprache?)`: den Songtext setzen; ohne `text` aus dem Tag der Eingangsdatei.
+- `song_messen(song, sprache?)`: Schläge und Wortzeiten messen lassen (bestellt einen Auftrag, dauert Minuten).
 
 ## Was immer gilt
 

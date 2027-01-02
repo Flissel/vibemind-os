@@ -18,6 +18,9 @@
     "mcp__musik__auftrag_abbrechen",
     "mcp__musik__in_laura_legen",
     "mcp__musik__laura_videos_suchen",
-    "mcp__musik__laura_rendern"
+    "mcp__musik__laura_rendern",
+    "mcp__musik__song_fuer_video",
+    "mcp__musik__songtext_nachtragen",
+    "mcp__musik__song_messen"
   ]
 }

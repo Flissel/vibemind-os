@@ -258,6 +258,9 @@ $Dienste = @(
         # Stimme "standard" = Daniel. Tonformat MP3, weil pcm_44100 erst ab dem Pro-Tarif geliefert wird.
         # WERKBANK_ELEVENLABS_TAG: Szenen am Tag ueber ElevenLabs (Zaehler %LOCALAPPDATA%\VibeMind\elevenlabs_tag);
         # der Wert wird beim Ausrollen von Felix festgelegt, bis dahin gilt die Vorgabe im Code (40).
+        # Strich-Reels (31.12.2026): WERKBANK_STRICH, _ZEICHEN, _TAG, _EIGENE_STIMME, _STIMMEN stehen NICHT hier, sondern
+        # in der Benutzer-Umgebung (Stimm-Kennungen nie ins Repo). Ohne WERKBANK_STRICH = '1' ist die Form aus.
+        # docs/operations/2026-12-31-strich-reel-anschluss-ausrollen.md
         Env  = @{ TON_STIMMEN_ORDNER = 'E:\marketing-stimmen'; WERKBANK_ROWBOAT_QUELLEN = ''; WERKBANK_ERKLAER = '1';
                   WERKBANK_STIMME = 'elevenlabs'; ELEVENLABS_FORMAT = 'mp3_44100_192'
                   # Lippen-Bewegung fuer Personen-Figuren: nur wenn die Lippen-Laufzeit am selben Rechner laeuft.

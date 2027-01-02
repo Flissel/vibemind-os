@@ -19,7 +19,8 @@ aendern, Aenderungen nur ueber den Fork und `spaces/rowboat/scripts/sync_desktop
 Das Skript kopiert `dist-headless/` nach `~/rowboat-headless/app/` und `Dockerfile`, `.dockerignore`,
 `compose.yml`, `start.sh`, `rowboat-firewall.nft` nach `~/rowboat-headless/`. Es legt
 `~/rowboat-data` (0700) an, falls er fehlt, und loescht nichts auf der VM.
-Dazu die vier Disk-Skills `skills/wissen-suchen/`, `skills/zentrale-werkzeuge/`, `skills/kurzvideo-konzept/` und
+Dazu die sechs Disk-Skills `skills/wissen-suchen/`, `skills/zentrale-werkzeuge/`, `skills/kurzvideo-konzept/`,
+`skills/strich-reel/`, `skills/song-reel/` und
 `skills/vorbilder/`, von jedem nur `SKILL.md`, nach `~/rowboat-data/skills/<name>/`; andere Skills dort bleiben unberuehrt. Die
 Muster-Bauanleitungen in `skills/kurzvideo-konzept/Bauanleitungen/` kopiert das Skript nicht: Der Betreiber legt sie
 selbst als Notiz unter `knowledge/Bauanleitungen/` ab (`docs/operations/2026-12-22-kurzvideo-stufe-1-ausrollen.md`).
@@ -712,8 +713,10 @@ dunkel):
 `docs/03_RUNBOOK.md`, Abschnitt „Not-Aus für Rowboat-Übergaben" (danach antwortet Sales mit 401, der Dienst meldet
 „Schlüssel nicht angenommen"; offene Übergaben verfallen nach 24 h oder lassen sich mit „Nein" verwerfen).
 
-MCP-Server `rowboat-auftraege` (Streamable HTTP, `http://127.0.0.1:8156/mcp`, dazu `GET /health`) mit genau einem
-Werkzeug, `video_auftrag_aus_konzept(pfad, marke=None)`: Er liest ein Videokonzept `knowledge/Konzepte/**/*.html`
+MCP-Server `rowboat-auftraege` (Streamable HTTP, `http://127.0.0.1:8156/mcp`, dazu `GET /health`) mit genau vier
+Werkzeugen, `video_auftrag_aus_konzept(pfad, marke=None)`, `kurzvideo_auftrag_aus_konzept(pfad, marke=None)`
+(Reel, s. „Kurzvideo“ unten), `strich_auftrag_aus_konzept(pfad, marke=None)` (s. „Strich-Reel“ unten) und
+`song_auftrag_aus_konzept(pfad, marke=None)` (s. „Song-Reel“ unten; Pfadregel, Zeitbudget, Antworten und Protokoll sind gemeinsam). Er liest ein Videokonzept `knowledge/Konzepte/**/*.html`
 (höchstens 1 MB, nie unter `knowledge/Kanal/`) selbst aus dem nur lesend eingehängten Wissensordner, prüft den
 Datenblock wie die App (`auftraege/konzept_lesen.py`, Nachbau von `readKonzept`/`checkVideoKonzept`, gemessen an
 den 236 Fällen in `tests/konzept_vektoren.json`, das Feld `steuerung` an `tests/steuerung_vektoren.json`)
@@ -738,6 +741,26 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
   an Sales. Bei `angelegt` reicht der Dienst `marke` aus der Antwort von Sales durch (z. B. `vibemind`; fehlt bei
   einem älteren Sales) und ergänzt `hinweis`, wenn das Konzept eine andere Marke nennt („Das Konzept nennt
   die Marke … Das Video geht an die aktive Marke markeb.").
+- **Kurzvideo (Stufe 4):** `kurzvideo_auftrag_aus_konzept` nimmt nur Seiten der Fähigkeit `kurzvideo-konzept` (Objekt
+  `kurzvideo` im Datenblock, geprüft mit `auftraege/kurzvideo_lesen.py` an `tests/kurzvideo_vektoren.json`); bei
+  einem ungültigen Konzept nennt es genau einen Satz und sendet nichts. Es schickt
+  `{thema, zielgruppe, sekunden, kurzvideo, pfad, name, marke?}` an `POST /api/auftraege/kurzvideo`. **Die Marke
+  setzt Rowboat hier nicht selbst:** Der Agent füllt `marke` nur aus, wenn der Betreiber sie im Gespräch nennt; sonst
+  gilt die Marke des Ladens, auch wenn in der App eine andere aktiv ist. Welche Marken gehen, begrenzt die
+  Freigabeliste in Sales. Das Werkzeug steht nicht in `vertraute-mcp-werkzeuge.ts`: Jeder Aufruf braucht in Rowboat
+  eine Erlaubnis. Im Auto-Modus (der Vorgabe im Chat) erteilt sie ein Modell, sonst der Betreiber. Die Antwort nennt die Marke, an die das Video geht; einen `hinweis` gibt es nicht. Im Protokoll steht `form=kurzvideo`.
+- **Strich-Reel:** `strich_auftrag_aus_konzept` nimmt nur Seiten der Fähigkeit `strich-reel` (Objekt `strich` im
+  Datenblock, die Auftragsdatei des Zeichenprogramms, geprüft mit `auftraege/strich_lesen.py`). Es schickt
+  `{thema, strich, pfad, name, marke?}` an `POST /api/auftraege/strich`. Marke, Erlaubnis und Antworten wie beim
+  Kurzvideo; im Protokoll steht `form=strich`. Hier gilt nur die harte Grenze des Formats; Schalter und Zeichengrenze
+  stehen in Sales (`STRICH_REEL_BESTELLEN`, `STRICH_ZEICHEN`). Ausrollen:
+  `docs/operations/2026-12-31-strich-reel-anschluss-ausrollen.md`.
+- **Song-Reel:** `song_auftrag_aus_konzept` nimmt nur Seiten der Fähigkeit `song-reel` (Objekt `song` im Datenblock,
+  Form in `spaces/marketing/docs/SONG-REEL.md`, geprüft mit `auftraege/song_lesen.py`). Es schickt
+  `{thema, song, pfad, name, marke?}` an `POST /api/auftraege/song`. Marke, Erlaubnis und Antworten wie beim
+  Kurzvideo; im Protokoll steht `form=song`. Schalter in Sales: `SONG_REEL_BESTELLEN`. Der Musik-Dienst läuft am PC nur
+  auf `127.0.0.1`; weder dieser Dienst noch der Agent erreicht ihn. Songliste und Textzeilen nennt darum der Betreiber,
+  und ob es Song und Zeilen gibt, prüft erst die Werkbank. Ausrollen: `docs/operations/2027-01-02-song-reel-ausrollen.md`.
 - **Steuerung (freiwillig):** Das Videokonzept darf unter `video` das Objekt `steuerung` tragen: acht Vorgaben für Ton
   und Aufbau (`vorwissen`, `ziel`, `ton`, `anrede`, `humor`, `spannung`, `erzaehlform`, `belege`; erlaubte Werte in
   `konzept_lesen.STEUERUNG_WERTE`). Fehlt es, bleibt der Rumpf an Sales wie bisher. Ist es da, müssen alle acht gültig
@@ -757,10 +780,10 @@ Teil B (`Vibemind_V1/docs/superpowers/plans/2026-11-14-konzept-flaeche-teil-b.md
 - **Mit Anmeldung:** außer `GET /health` braucht jede Anfrage `Authorization: Bearer <Dienstschlüssel>`, sonst 401.
   Der Agent erreicht den Dienst (der Schlüssel steht in Rowboats `config/mcp.json`). **Jeder Aufruf legt in Sales
   direkt einen echten Auftrag an**, ohne Klick von Felix. Was bleibt: Der Agent übergibt nur auf ausdrücklichen
-  Wunsch (Fähigkeit `konzept`); solange ein Auftrag aus demselben Konzept läuft, kommt kein zweiter (Doppelschutz,
+  Wunsch (Fähigkeiten `konzept`, `kurzvideo-konzept`, `strich-reel` und `song-reel`); solange ein Auftrag aus demselben Konzept läuft, kommt kein zweiter (Doppelschutz,
   409); je Laden gilt die Tagesgrenze (429). Den Dienstschlüssel darum wie jeden Schlüssel schützen: wer ihn hat,
   kann Aufträge anlegen.
-- **Nie in einer Kanal-Freigabeliste:** `video_auftrag_aus_konzept` gehört weder in die Fork-Vorgabe
+- **Nie in einer Kanal-Freigabeliste:** `video_auftrag_aus_konzept`, `kurzvideo_auftrag_aus_konzept`, `strich_auftrag_aus_konzept` und `song_auftrag_aus_konzept` gehören weder in die Fork-Vorgabe
   `DEFAULT_CHANNEL_READ_ONLY_MCP_TOOLS` noch in `~/rowboat-data/config/channels.json` -> `readOnlyMcpTools`
   (aus Telegram/WhatsApp gibt es keine Übergabe). `tests/test_zentrale_skill.py` prüft die Vorgabe.
 - **Kein Wiederholen:** Der Dienst sendet höchstens einmal. Keine Verbindung -> „Die Annahme ist gerade nicht

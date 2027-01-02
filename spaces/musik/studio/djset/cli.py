@@ -1,5 +1,5 @@
 """Einsprungpunkt mit den Unterkommandos `plan`, `build`, `set`, `record`,
-`import`, `aufnehmen` und `bestand`."""
+`import`, `aufnehmen`, `bestand`, `songtext`, `song-messen` und `song-notizen`."""
 
 import argparse
 import math
@@ -35,6 +35,7 @@ from djset.contracts import (
 )
 from djset.critic import Critique, critique
 from djset.dsp.trennen import INSTALLATION, DemucsTrenner, Trenner, trenner_fehlt
+from djset.dsp.woerter import Erkenner, WhisperErkenner
 from djset.export import to_mp3
 from djset.qa import check_set
 from djset.render.engine import ImpossibleMixPlan, StimmSpur, render
@@ -46,6 +47,7 @@ from djset.render.stretch import (
 from djset.render.tracklist import render_tracklist
 from djset.report import correction_gain_db, render_qa_report, status_line
 from djset.run import FINISHED_MARKER, Run, RunNotFound, slugify
+from djset.songnotiz import ORDNER_ENV, notiz_schreiben
 from djset.tempo import TempoWahl, tempo_unsicher, waehle_tempo
 from djset.watch import (
     AudioFile,
@@ -109,6 +111,11 @@ def _trenner() -> Trenner | None:
     """Der Stimmtrenner, oder None, wenn Demucs nicht installiert ist. Die
     Tests ersetzen diese Funktion, damit kein Modell geladen wird."""
     return DemucsTrenner() if trenner_fehlt() is None else None
+
+
+def _erkenner() -> Erkenner:
+    """Der Worterkenner. Die Tests ersetzen diese Funktion wie _trenner."""
+    return WhisperErkenner()
 
 
 def _laenge_gueltig(length_minutes: float) -> bool:
@@ -745,6 +752,8 @@ def cmd_aufnehmen(
     print(f"  Tempo:  {messung.bpm.value:.1f} BPM")
     print(f"  Tonart: {messung.key.camelot}")
     print(f"  Laenge: {_mm_ss(messung.duration_s)}")
+    if eintrag.textzeilen is not None:
+        print(f"  Songtext: {len(eintrag.textzeilen)} Zeilen aus dem Tag")
     unsicher = tempo_unsicher(
         {eintrag.id: messung.bpm.value}, {eintrag.id: eintrag.tempo_abschnitte or []}
     )
@@ -811,6 +820,95 @@ def cmd_bestand(daten: Path) -> int:
                 feld.ljust(breite) for feld, breite in zip(zeile, breiten)
             ).rstrip()
         )
+    return 0
+
+
+def cmd_songtext(
+    daten: Path, song_id: str, text_datei: Path | None, sprache: str | None
+) -> int:
+    """Traegt den Songtext nach: aus einer Textdatei, sonst aus dem Tag der
+    Eingangsdatei, die zum Song gehoert."""
+    if not daten.is_dir():
+        print(f"Fehler: {daten} ist kein Verzeichnis.", file=sys.stderr)
+        return 1
+    try:
+        text = (
+            text_datei.read_text(encoding="utf-8-sig")
+            if text_datei is not None
+            else None
+        )
+        eintrag = Bestand(daten).songtext_nachtragen(song_id, text, sprache)
+    except (BestandFehler, OSError, UnicodeDecodeError) as error:
+        print(f"Fehler: {error}", file=sys.stderr)
+        return 1
+    print(f"Songtext von {eintrag.id}: {len(eintrag.textzeilen or [])} Zeilen")
+    return 0
+
+
+def cmd_song_messen(daten: Path, song_id: str, sprache: str | None) -> int:
+    """Misst Schlaege und Wortzeiten eines Songs fuer ein Musikvideo.
+
+    Scheitern die Wortzeiten, bleiben die Schlaege gespeichert. Exit 1
+    trotzdem, damit der Fehler nicht untergeht.
+    """
+    if not daten.is_dir():
+        print(f"Fehler: {daten} ist kein Verzeichnis.", file=sys.stderr)
+        return 1
+    bestand = Bestand(daten)
+    try:
+        eintrag = bestand.schlaege_messen(song_id)
+        print(f"Gemessen: {eintrag.id}")
+        print(f"  Schlaege: {len(eintrag.schlaege or [])}")
+        eintrag = bestand.woerter_messen(song_id, _erkenner(), sprache)
+    except Exception as error:  # noqa: BLE001 - jede Messstoerung endet gleich
+        print(f"Fehler: {song_id}: {error}", file=sys.stderr)
+        return 1
+    woran = (
+        "an der getrennten Stimme"
+        if eintrag.wortzeiten_quelle == "stimme"
+        else "am ganzen Song, er ist nicht getrennt"
+    )
+    print(f"  Woerter:  {len(eintrag.wortzeiten or [])} ({woran})")
+    if eintrag.textzeilen is None:
+        print("  Songtext fehlt: mit dj-set songtext nachtragen")
+    else:
+        sicher = sum(zeile.sicher for zeile in eintrag.textzeilen)
+        print(f"  Songtext: {sicher} von {len(eintrag.textzeilen)} Zeilen sicher")
+    return 0
+
+
+def cmd_song_notizen(daten: Path, ordner: Path, trocken: bool) -> int:
+    """Schreibt die Notizen aller Songs in den Wissensordner.
+
+    Nennt nur Zaehlungen und Kennungen. Ein unlesbarer Eintrag haelt die
+    uebrigen nicht auf; sein Fehlertext koennte Songtext enthalten und bleibt
+    deshalb weg. Notizen zu Songs, die es nicht mehr gibt, bleiben liegen.
+    """
+    if not daten.is_dir():
+        print(f"Fehler: {daten} ist kein Verzeichnis.", file=sys.stderr)
+        return 1
+    if not ordner.is_dir():
+        print("Fehler: der Wissensordner besteht nicht.", file=sys.stderr)
+        return 1
+    bestand = Bestand(daten)
+    kennungen: dict[str, list[str]] = {"geschrieben": [], "unveraendert": [], "fehler": []}
+    for pfad in sorted(bestand.songs.glob("*.json")):
+        try:
+            status = notiz_schreiben(bestand.hole(pfad.stem), ordner, trocken=trocken)
+        except (BestandFehler, OSError):
+            status = "fehler"
+        kennungen[status].append(pfad.stem)
+    print(
+        f"Song-Notizen: {len(kennungen['geschrieben'])} "
+        f"{'zu schreiben' if trocken else 'geschrieben'}, "
+        f"{len(kennungen['unveraendert'])} unveraendert, "
+        f"{len(kennungen['fehler'])} gescheitert"
+    )
+    for kennung in kennungen["geschrieben"]:
+        print(f"  {kennung}")
+    if kennungen["fehler"]:
+        print(f"Fehler: nicht geschrieben: {', '.join(kennungen['fehler'])}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -1043,6 +1141,51 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Wurzel des Bestands, sonst die Umgebungsvariable {DATEN_ENV}",
     )
 
+    songtext_parser = subparsers.add_parser(
+        "songtext", help="Songtext zu einem Song im Bestand nachtragen"
+    )
+    messen_parser = subparsers.add_parser(
+        "song-messen", help="Schlaege und Wortzeiten eines Songs messen"
+    )
+    for unterbefehl in (songtext_parser, messen_parser):
+        unterbefehl.add_argument(
+            "--daten",
+            type=Path,
+            default=None,
+            help=f"Wurzel des Bestands, sonst die Umgebungsvariable {DATEN_ENV}",
+        )
+        unterbefehl.add_argument("--song", required=True, help="Song-ID im Bestand")
+        unterbefehl.add_argument(
+            "--sprache",
+            default=None,
+            help="Sprache des Songtexts, z.B. de oder en; sonst die gespeicherte",
+        )
+    songtext_parser.add_argument(
+        "--text-datei",
+        type=Path,
+        default=None,
+        help="Textdatei (UTF-8); ohne Angabe der Tag der Eingangsdatei",
+    )
+
+    notizen_parser = subparsers.add_parser(
+        "song-notizen", help="Notizen aller Songs in den Wissensordner schreiben"
+    )
+    notizen_parser.add_argument(
+        "--daten",
+        type=Path,
+        default=None,
+        help=f"Wurzel des Bestands, sonst die Umgebungsvariable {DATEN_ENV}",
+    )
+    notizen_parser.add_argument(
+        "--ordner",
+        type=Path,
+        default=None,
+        help=f"Wissensordner, sonst die Umgebungsvariable {ORDNER_ENV}",
+    )
+    notizen_parser.add_argument(
+        "--trocken", action="store_true", help="Nur zaehlen, nichts schreiben"
+    )
+
     args = parser.parse_args(argv)
     if args.command == "plan":
         from djset.agents.client import ClaudeClient
@@ -1162,6 +1305,29 @@ def main(argv: list[str] | None = None) -> int:
         if daten is None:
             return 1
         return cmd_bestand(daten)
+    if args.command == "songtext":
+        daten = _daten(args.daten)
+        if daten is None:
+            return 1
+        return cmd_songtext(daten, args.song, args.text_datei, args.sprache)
+    if args.command == "song-messen":
+        daten = _daten(args.daten)
+        if daten is None:
+            return 1
+        return cmd_song_messen(daten, args.song, args.sprache)
+    if args.command == "song-notizen":
+        daten = _daten(args.daten)
+        if daten is None:
+            return 1
+        ordner = args.ordner or os.environ.get(ORDNER_ENV, "").strip()
+        if not ordner:
+            print(
+                f"Fehler: --ordner fehlt und {ORDNER_ENV} ist nicht gesetzt; "
+                "nichts geschrieben.",
+                file=sys.stderr,
+            )
+            return 1
+        return cmd_song_notizen(daten, Path(ordner), args.trocken)
     return 1
 
 

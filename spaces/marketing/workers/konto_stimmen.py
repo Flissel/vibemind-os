@@ -19,6 +19,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterator
 
 from spaces.marketing.workers import video_stimme
 
@@ -97,10 +98,8 @@ def _seite(oeffnen, schluessel: str, token: str) -> dict:
     return daten
 
 
-def liste(oeffnen=None, schluessel: str | None = None) -> list[dict]:
-    """Alle Stimmen des Kontos, je {kennung, name, art, sprache, probe}, in der Reihenfolge der API, jede Kennung
-    einmal, hoechstens HOECHSTENS Stimmen aus hoechstens SEITEN_MAX Seiten. Schluessel aus dem Parameter, sonst aus
-    der Umgebung (wie video_stimme: ELEVENLABS_API_KEY, notfalls aus Vibemind_V1/.env)."""
+def _rohe_stimmen(oeffnen, schluessel: str | None) -> Iterator[object]:
+    """Die Eintraege der Stimmenliste, wie die API sie liefert, Seite fuer Seite (hoechstens SEITEN_MAX)."""
     schluessel = (schluessel or "").strip()
     if not schluessel:
         if not video_stimme._schluessel_laden():
@@ -109,21 +108,44 @@ def liste(oeffnen=None, schluessel: str | None = None) -> list[dict]:
     if not _SCHLUESSEL_MUSTER.fullmatch(schluessel):
         raise KontoFehler("Der ElevenLabs-Schluessel hat ungueltige Zeichen.")
     oeffnen = oeffnen or urllib.request.urlopen
-    stimmen, gesehen, token = [], set(), ""
+    token = ""
     for _ in range(SEITEN_MAX):
         daten = _seite(oeffnen, schluessel, token)
-        for roh in daten["voices"]:
-            s = _stimme(roh)
-            if s is None or s["kennung"] in gesehen:
-                continue
-            gesehen.add(s["kennung"])
-            stimmen.append(s)
-            if len(stimmen) >= HOECHSTENS:
-                return stimmen
+        yield from daten["voices"]
         token = _text(daten.get("next_page_token"))
         if daten.get("has_more") is not True or not token:
+            return
+
+
+def liste(oeffnen=None, schluessel: str | None = None) -> list[dict]:
+    """Alle Stimmen des Kontos, je {kennung, name, art, sprache, probe}, in der Reihenfolge der API, jede Kennung
+    einmal, hoechstens HOECHSTENS Stimmen aus hoechstens SEITEN_MAX Seiten. Schluessel aus dem Parameter, sonst aus
+    der Umgebung (wie video_stimme: ELEVENLABS_API_KEY, notfalls aus Vibemind_V1/.env)."""
+    stimmen, gesehen = [], set()
+    for roh in _rohe_stimmen(oeffnen, schluessel):
+        s = _stimme(roh)
+        if s is None or s["kennung"] in gesehen:
+            continue
+        gesehen.add(s["kennung"])
+        stimmen.append(s)
+        if len(stimmen) >= HOECHSTENS:
             break
     return stimmen
+
+
+def _deutsch(roh: dict) -> bool:
+    """Weist der Anbieter die Stimme fuer Deutsch aus: labels.language oder ein Eintrag in verified_languages."""
+    labels, geprueft = roh.get("labels"), roh.get("verified_languages")
+    sprachen = [labels.get("language")] if isinstance(labels, dict) else []
+    sprachen += [v.get("language") for v in geprueft if isinstance(v, dict)] if isinstance(geprueft, list) else []
+    return any(_text(s).lower().split("-")[0] in ("de", "german", "deutsch") for s in sprachen)
+
+
+def deutsche_fertige(oeffnen=None, schluessel: str | None = None) -> frozenset[str]:
+    """Kennungen der fertigen Stimmen des Anbieters (Art premade), die fuer Deutsch ausgewiesen sind. Geklonte und
+    entworfene Stimmen sind nie dabei. `liste` sagt das nicht: sie nennt je Stimme nur eine Sprache."""
+    return frozenset(s["kennung"] for roh in _rohe_stimmen(oeffnen, schluessel)
+                     if (s := _stimme(roh)) is not None and s["art"].lower() == "premade" and _deutsch(roh))
 
 
 def kennungen(stimmen: list[dict]) -> frozenset[str]:

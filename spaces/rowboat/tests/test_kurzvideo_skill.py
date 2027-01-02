@@ -26,7 +26,8 @@ AUFTRAEGE = HEADLESS / "auftraege"
 RUNTIME = ROWBOAT / "rowboat" / "apps" / "x" / "packages" / "core" / "src" / "runtime"
 WORKER = WURZEL / "spaces" / "marketing" / "workers"
 
-WERKZEUGE = ["file-readText", "file-writeText", "file-editText", "file-mkdir", "file-list", "file-grep", "file-glob"]
+WERKZEUGE = ["file-readText", "file-writeText", "file-editText", "file-mkdir", "file-list", "file-grep", "file-glob",
+             "executeMcpTool"]
 UEBERSCHRIFTEN = ["## Wann", "## Ablauf", "## Harte Regeln", "## Datenblock", "## Steuerung", "## Bildart wählen",
                   "## Vorlage", "## Ändern", "## Übergabe", "## Vor dem Abschluss"]
 BLOCK = '<script type="application/json" id="rowboat-konzept">'
@@ -96,11 +97,13 @@ def test_werkzeuge_gibt_es_im_fork():
 def test_laenge():
     # Harte Grenze: Der Shim schneidet jedes Werkzeugergebnis bei SHIM_RESULT_LIMIT ab (60000 in
     # deploy/headless/compose.yml, ohne Einstellung 20000, siehe Commit 47a302d9); was dahinter steht, sieht das
-    # Modell nie. Die zwei Zahlen hier sind nur ein Kontextbudget, weil der Skill bei jeder Nutzung ganz gelesen
-    # wird: eine fuer die Steuerung, eine fuer alles andere. Nicht weiter anheben, sondern kuerzen.
-    steuerung = len(_abschnitt("## Steuerung"))
+    # Modell nie. Die drei Zahlen hier sind nur ein Kontextbudget, weil der Skill bei jeder Nutzung ganz gelesen
+    # wird: eine fuer die Steuerung, eine fuer die Uebergabe (Stufe 4, 31.12.2026), eine fuer alles andere (bis dahin
+    # 25500 samt dem alten Hinweis zur Uebergabe). Nicht weiter anheben, sondern kuerzen.
+    steuerung, uebergabe = len(_abschnitt("## Steuerung")), len(_abschnitt("## Übergabe"))
     assert steuerung <= 6200
-    assert len(_text()) - steuerung <= 25500
+    assert uebergabe <= 800
+    assert len(_text()) - steuerung - uebergabe <= 25250
 
 
 def test_ueberschriften_in_reihenfolge():
@@ -713,10 +716,30 @@ def test_vorlage_zeigt_unbekannten_wert_als_text(tmp_path):
     assert "Ton: <b>lustig</b>" in zeilen and "Ziel: constructor" in zeilen and len(zeilen) == 8
 
 
-def test_uebergabe_gibt_es_noch_nicht():
+def _dienst():
+    return (AUFTRAEGE / "server.py").read_text(encoding="utf-8")
+
+
+def test_uebergabe_ruft_das_kurzvideo_werkzeug():
     teil = _abschnitt("## Übergabe")
-    assert "gibt es noch nicht" in teil
-    assert "video_auftrag_aus_konzept" in teil and "nie" in teil
+    dienst = _dienst()
+    aufruf = re.search(r'executeMcpTool\(\{serverName: "([^"]+)", toolName: "([^"]+)", arguments: \{(\w+):', teil)
+    assert aufruf.groups() == ("rowboat-auftraege", "kurzvideo_auftrag_aus_konzept", "pfad")
+    assert f'WERKZEUG_KURZVIDEO = "{aufruf[2]}"' in dienst and f'FastMCP("{aufruf[1]}"' in dienst
+    assert "video_auftrag_aus_konzept` ist für lange Videos, nie für ein Kurzvideo-Konzept" in teil
+
+
+def test_uebergabe_nur_auf_bitte_und_marke_nur_auf_nennung():
+    teil = " ".join(_abschnitt("## Übergabe").split())
+    assert "Nur wenn der Betreiber ausdrücklich darum bittet" in teil and "nie von selbst" in teil
+    assert "nur dazu, wenn der Betreiber sie im Gespräch nennt" in teil
+    assert "Nie selbst noch einmal rufen" in teil and "Marketing → Lange Videos" in teil
+    assert "Bei „nicht eingeschaltet“ sag: Es ist nichts bestellt." in teil      # Schalter in Sales aus (409)
+
+
+def test_uebergabe_nennt_den_satz_des_dienstes():
+    satz = re.search(r'^SATZ_ANGELEGT = "(.+)"$', _dienst(), re.M).group(1)
+    assert f"„{satz}“" in " ".join(_abschnitt("## Übergabe").split())
 
 
 def test_datei_nur_auf_nennung():

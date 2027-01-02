@@ -45,6 +45,8 @@ from spaces.marketing.workers import konzept_lesen
 
 KASTEN_ID = "rowboat-video-rueckweg"
 KONZEPT_ORDNER = "knowledge/Konzepte"
+UNTERORDNER = ("Strich", "Song")    # auch hier darf ein Konzept liegen (Strich-Reel, Song-Reel); der Name traegt den
+                                    # Ordner mit
 PFAD_MAX = 500                  # UTF-16-Einheiten, wie String.length in Rowboat
 NAME_MAX = 160                  # Zeichen des Namens allein
 WERT_MAX = 160
@@ -83,7 +85,8 @@ def _steuerzeichen(z: str) -> bool:
 def konzept_name(pfad: object) -> str | None:
     """Name aus ``knowledge/Konzepte/<Name>.html``; None fuer jeden anderen Pfad.
 
-    Genau drei Segmente, ``<Name>`` nicht leer, hoechstens 160 Zeichen, ohne ``/``, ``\\``, ``:``, ``..``, ohne die
+    Aus ``knowledge/Konzepte/Strich/<Name>.html`` wird ``Strich/<Name>`` (nur Ordner aus ``UNTERORDNER``). Sonst genau
+    drei Segmente, ``<Name>`` nicht leer, hoechstens 160 Zeichen, ohne ``/``, ``\\``, ``:``, ``..``, ohne die
     Wikilink-Zeichen ``[ ] | # ^``, ohne Steuerzeichen (< U+0020, U+007F), ohne Surrogate, nicht mit ``.`` beginnend
     (Rowboat lehnt solche Segmente ab), Gesamtlaenge <= 500. Ein so gepruefter Name wird ueberall unveraendert benutzt
     (Notiz, Konzept-Link, Kasten maskiert, ``bezuege``); Klammern ``( )`` bleiben erlaubt.
@@ -95,6 +98,9 @@ def konzept_name(pfad: object) -> str | None:
     if konzept_lesen.utf16_laenge(pfad) > PFAD_MAX:
         return None
     teile = pfad.split("/")
+    ordner = ""
+    if len(teile) == 4 and teile[2] in UNTERORDNER:
+        ordner = teile.pop(2) + "/"
     if len(teile) != 3 or teile[0] != "knowledge" or teile[1] != "Konzepte":
         return None
     datei = teile[2]
@@ -105,7 +111,7 @@ def konzept_name(pfad: object) -> str | None:
         return None
     if any(z in _NAME_VERBOTEN for z in name):
         return None
-    return name
+    return ordner + name
 
 
 def _gueltiger_name(name: object) -> bool:
@@ -400,11 +406,12 @@ MAX_KONZEPT_VERSUCHE = 10       # danach gibt der Rueckweg den Verweis fuer dies
 # Abgebrochene Auftraege (Betreiber, 15.12.) fallen heraus, im SQL und noch einmal in Python. Ist der juengste Auftrag
 # eines Konzepts abgebrochen, wird er einfach nicht gewaehlt; hatte er schon geschrieben, sperrt sein angelegt_ts im
 # Merker aeltere Auftraege weiter. Notizen eines spaeter abgebrochenen Auftrags bleiben stehen (kein Loeschen).
+# Der Pfad der Konzeptseite steht bei der langen Form unter konzept, bei Kurzvideo und Strich-Reel unter kurzvideo.
 _FERTIGE_SQL = """
 SELECT a.id::text AS id,
        a.mandant::text AS mandant,
        a.stand AS stand,
-       a.eingabe->'konzept'->>'pfad' AS konzept_pfad,
+       coalesce(a.eingabe->'konzept'->>'pfad', a.eingabe->'kurzvideo'->>'pfad') AS konzept_pfad,
        a.ergebnis->'datei' AS datei,
        a.ergebnis->'fassung' AS fassung,
        a.ergebnis->'dauer_s' AS dauer_s,
@@ -415,7 +422,7 @@ SELECT a.id::text AS id,
  WHERE a.art = 'video'
    AND a.mandant::text = %(mandant)s
    AND a.stand <> 'abgebrochen'
-   AND left(a.eingabe->'konzept'->>'pfad', 19) = 'knowledge/Konzepte/'
+   AND left(coalesce(a.eingabe->'konzept'->>'pfad', a.eingabe->'kurzvideo'->>'pfad'), 19) = 'knowledge/Konzepte/'
    AND a.ergebnis ? 'datei'
    AND a.geaendert > now() - interval '14 days'
 """

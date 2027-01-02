@@ -5,6 +5,7 @@ nur vor (Spec Abschnitt 14): Sales antwortet ``{"status": "vorbereitet", "vorgan
 """
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import os
@@ -33,6 +34,9 @@ SALES_KEY = "sales-rowboat-fedcba9876543210"
 KERN = "Geheime Kernaussage Zitrone"
 LADEN = "Laden Felix (fin2gether)"
 WERKZEUG = "video_auftrag_aus_konzept"
+WERKZEUG_KURZVIDEO = "kurzvideo_auftrag_aus_konzept"
+WERKZEUG_STRICH = "strich_auftrag_aus_konzept"
+WERKZEUG_SONG = "song_auftrag_aus_konzept"
 LINK = "https://sales.example/marketing/werkbank/uebergabe/1a2b3c4d"
 VORBEREITET = {"status": "vorbereitet", "vorgang": "1a2b3c4d", "link": LINK}
 
@@ -248,9 +252,9 @@ def test_schluessel_nicht_im_repr(aufbau_fuer):
     assert dienst.e.zugang == ZUGANG and dienst.e.sales_schluessel == SALES_KEY
 
 
-def test_genau_ein_werkzeug_mit_beschreibung_des_ladens(aufbau_fuer):
+def test_genau_vier_werkzeuge_das_erste_mit_beschreibung_des_ladens(aufbau_fuer):
     werkzeuge = anyio.run(aufbau_fuer().mcp.list_tools)
-    assert [t.name for t in werkzeuge] == [WERKZEUG]
+    assert [t.name for t in werkzeuge] == [WERKZEUG, WERKZEUG_KURZVIDEO, WERKZEUG_STRICH, WERKZEUG_SONG]
     t = werkzeuge[0]
     assert t.description == (f"Übergibt das Konzept an die Video-Werkbank des Ladens {LADEN}. "
                              "Der Auftrag entsteht sofort, die Werkbank baut ein erstes Video. "
@@ -313,11 +317,11 @@ def test_fremder_host_wird_abgewiesen_auch_mit_schluessel(aufbau_fuer):
         assert WERKZEUG not in r.text
 
 
-def test_mcp_mit_schluessel_listet_das_werkzeug(aufbau_fuer):
+def test_mcp_mit_schluessel_listet_die_werkzeuge(aufbau_fuer):
     with TestClient(aufbau_fuer().app, base_url="http://127.0.0.1:8156") as c:
         r = c.post("/mcp", json=LISTE, headers={**MCP_KOPF, **RICHTIG})
         assert r.status_code == 200
-        assert [t["name"] for t in r.json()["result"]["tools"]] == [WERKZEUG]
+        assert [t["name"] for t in r.json()["result"]["tools"]] == [WERKZEUG, WERKZEUG_KURZVIDEO, WERKZEUG_STRICH, WERKZEUG_SONG]
 
 
 def test_aufruf_ueber_http_end_zu_ende(ort, sales, aufbau_fuer):
@@ -1247,3 +1251,298 @@ def test_protokoll_nennt_marke(ort, sales, aufbau_fuer):
     assert zeilen[2].endswith("ergebnis=fehler pfad marke=markeb")
     for geheim in ("Acme", "hinweis", MARKETING_LINK, KERN):
         assert geheim not in protokoll(ort), geheim
+
+
+# --- Kurzvideo (Reel), Stufe 4: kurzvideo_auftrag_aus_konzept ----------------------------------------------------
+
+KURZ_BASIS = json.loads((Path(__file__).parent / "kurzvideo_vektoren.json").read_text(encoding="utf-8"))["basis"]
+KEIN_KURZVIDEO = "In der Datei steht kein Datenblock eines Kurzvideo-Konzepts."
+KURZ_PFAD = "knowledge/Konzepte/Reel.html"
+
+
+def kurzvideo(**anders) -> dict:
+    return {**copy.deepcopy(KURZ_BASIS), **anders}
+
+
+def kurz_html(v: dict | None = None) -> bytes:
+    block = json.dumps({"art": "konzept", "bezuege": [], "kurzvideo": kurzvideo() if v is None else v},
+                       ensure_ascii=False)
+    return (f'<!doctype html><title>Reel</title><script type="application/json" id="rowboat-konzept">{block}'
+            '</script><p>Seite</p>').encode("utf-8")
+
+
+@pytest.fixture
+def kurz(ort, sales, aufbau_fuer):
+    """Dienst gegen die Attrappe, dazu ein gueltiges Kurzvideo-Konzept unter KURZ_PFAD."""
+    ablegen(ort, "Konzepte/Reel.html", kurz_html())
+    sales.antwort = {**ANGELEGT, "marke": "markea"}
+    dienst = aufbau_fuer(sales.url, zeitlimit=5, MARKETING_ANZEIGE_URL=MARKETING).dienst
+    return lambda pfad=KURZ_PFAD, marke=None: dienst.uebergeben(pfad, marke, server.KURZVIDEO)
+
+
+def test_kurzvideo_beschreibung_und_eingabe(aufbau_fuer):
+    t = anyio.run(aufbau_fuer().mcp.list_tools)[1]
+    assert LADEN in t.description and "Reel" in t.description
+    assert "Nur auf ausdrückliche Bitte des Betreibers." in t.description
+    assert set(t.inputSchema["properties"]) == {"pfad", "marke"} and t.inputSchema["required"] == ["pfad"]
+    marke = t.inputSchema["properties"]["marke"]
+    # Anders als beim Videokonzept setzt Rowboat die Marke hier nicht selbst.
+    assert "nur wenn der Betreiber sie im Gespräch nennt" in marke["description"]
+    assert marke.get("default") is None
+
+
+@pytest.mark.parametrize("marke", [None, "markea"])
+def test_kurzvideo_rumpf_und_antwort(kurz, sales, marke):
+    assert kurz(marke=marke) == {**ANGELEGT, "marke": "markea"}
+    (anfrage,) = sales.anfragen
+    assert anfrage["pfad"] == "/api/auftraege/kurzvideo"
+    assert anfrage["kopf"]["Authorization"] == f"Bearer {SALES_KEY}"
+    erwartet = {"thema": KURZ_BASIS["thema"].strip(), "zielgruppe": KURZ_BASIS["zielgruppe"].strip(),
+                "sekunden": KURZ_BASIS["sekunden"], "kurzvideo": KURZ_BASIS, "pfad": KURZ_PFAD, "name": "Reel"}
+    if marke:
+        erwartet["marke"] = marke
+    assert json.loads(anfrage["rumpf"]) == erwartet
+
+
+def test_kurzvideo_trimmt_oben_und_schickt_ganze_zahlen(ort, kurz, sales):
+    ablegen(ort, "Konzepte/Reel.html",
+            kurz_html(kurzvideo(thema="  Kerzen im Winter ", version=2.0, sekunden=float(KURZ_BASIS["sekunden"]))))
+    assert kurz()["status"] == "angelegt"
+    rumpf = json.loads(sales.anfragen[0]["rumpf"])
+    assert rumpf["thema"] == "Kerzen im Winter" and rumpf["kurzvideo"]["thema"] == "  Kerzen im Winter "
+    for wert in (rumpf["sekunden"], rumpf["kurzvideo"]["sekunden"], rumpf["kurzvideo"]["version"]):
+        assert type(wert) is int
+
+
+@pytest.mark.parametrize("anders, teil", [
+    ({"sekunden": 5}, '"sekunden" muss'),
+    ({"marke": "markeb"}, 'Unbekanntes Feld "marke"'),       # eine Marke aus der Datei gilt nie
+    ({"version": 1}, "alte Form"),
+    ({"thema": "", "sekunden": 5}, '"thema" muss'),          # zwei Fehler, genannt wird der erste
+])
+def test_kurzvideo_ungueltig_genau_ein_satz(ort, kurz, sales, anders, teil):
+    v = kurzvideo(**anders)
+    ablegen(ort, "Konzepte/Reel.html", kurz_html(v))
+    ergebnis = kurz()
+    assert set(ergebnis) == {"fehler"} and teil in ergebnis["fehler"]
+    assert ergebnis["fehler"] == server.kurzvideo_lesen.pruefen(v)[0]
+    assert sales.anfragen == [] and "ergebnis=fehler konzept" in protokoll(ort)
+
+
+def test_werkzeuge_nehmen_nur_ihre_form(ort, kurz, sales, aufbau_fuer):
+    ablegen(ort, "Konzepte/lang.html", konzept_html())
+    ablegen(ort, "Konzepte/leer.html", b"<p>nichts</p>")
+    assert set(kurz("knowledge/Konzepte/lang.html")) == {"fehler"}
+    assert kurz("knowledge/Konzepte/leer.html") == {"fehler": KEIN_KURZVIDEO}
+    assert set(aufbau_fuer(sales.url).dienst.uebergeben(KURZ_PFAD)) == {"fehler"}
+    assert sales.anfragen == []
+
+
+@pytest.mark.parametrize("pfad, teil", [("knowledge/Kanal/x.html", "knowledge/Kanal/"),
+                                        ("knowledge/Konzepte/../x.html", "ungültig"),
+                                        ("knowledge/Konzepte/fehlt.html", "nicht gefunden")])
+def test_kurzvideo_gleiche_pfadregel(kurz, sales, pfad, teil):
+    assert teil in kurz(pfad)["fehler"] and sales.anfragen == []
+
+
+def test_kurzvideo_ungueltige_marke(ort, kurz, sales):
+    assert kurz(marke="Marke A") == {"fehler": MARKE_UNGUELTIG}
+    assert sales.anfragen == [] and "Marke A" not in protokoll(ort)
+
+
+@pytest.mark.parametrize("status, antwort, erwartet", [
+    (409, {"fehler": LAEUFT, "link": MARKETING_LINK}, {"fehler": LAEUFT, "link": MARKETING_LINK}),
+    (429, {"fehler": "Heute sind schon zwei Videos bestellt – morgen wieder."}, {"fehler": TAGESGRENZE}),
+    (503, {"fehler": "Satz von Sales."}, {"fehler": "Satz von Sales."}),
+    (404, {"detail": "Not Found"}, {"fehler": UNERWARTET}),              # Sales kennt den Eingang noch nicht
+])
+def test_kurzvideo_antworten_wie_beim_video(kurz, sales, status, antwort, erwartet):
+    sales.status, sales.antwort = status, antwort
+    assert kurz() == erwartet
+    assert len(sales.anfragen) == 1
+
+
+def test_kurzvideo_zeitbudget(ort, sales, aufbau_fuer):
+    pfad = ablegen(ort, "Konzepte/Reel.html", kurz_html())
+    sales.verzoegerung = 1.5
+    dienst = aufbau_fuer(sales.url, zeitlimit=0.3).dienst
+    assert dienst.uebergeben(pfad, None, server.KURZVIDEO) == {"fehler": UNKLAR_ZEIT}
+    assert len(sales.anfragen) == 1
+
+
+def test_kurzvideo_ueber_http_end_zu_ende(ort, sales, aufbau_fuer):
+    pfad = ablegen(ort, "Konzepte/Reel.html", kurz_html())
+    sales.antwort = {**ANGELEGT, "marke": "markeb"}
+    aufruf = {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+              "params": {"name": WERKZEUG_KURZVIDEO, "arguments": {"pfad": pfad, "marke": "markeb"}}}
+    with TestClient(aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).app,
+                    base_url="http://127.0.0.1:8156") as c:
+        r = c.post("/mcp", json=aufruf, headers={**MCP_KOPF, **RICHTIG})
+    ergebnis = r.json()["result"]
+    assert ergebnis.get("isError") is not True, ergebnis
+    assert json.loads(ergebnis["content"][0]["text"]) == {**ANGELEGT, "marke": "markeb"}
+    assert sales.anfragen[0]["pfad"] == "/api/auftraege/kurzvideo"
+    assert json.loads(sales.anfragen[0]["rumpf"])["marke"] == "markeb"
+
+
+def test_kurzvideo_protokoll_ohne_inhalt(ort, kurz):
+    kurz(marke="markea")
+    (zeile,) = protokoll(ort).splitlines()
+    assert zeile.endswith('pfad="knowledge/Konzepte/Reel.html" ergebnis=angelegt 1a2b3c4d form=kurzvideo marke=markea')
+    for geheim in (KURZ_BASIS["thema"], KURZ_BASIS["hook"], ZUGANG, SALES_KEY, MARKETING_LINK):
+        assert geheim not in zeile
+
+
+# --- Strich-Reel (31.12.2026): strich_auftrag_aus_konzept -------------------------------------------------------
+
+STRICH_PFAD = "knowledge/Konzepte/Strich/Folge 1.html"
+STRICH = {
+    "titel": "PROBE", "thema": " Handy am Esstisch ",
+    "rollen": {"TIM": {"art": "tim", "farbe": [24, 24, 28]}},
+    "sketche": [{"figuren": {"TIM": {"x": 300}}, "ablauf": [{"wer": "TIM", "text": "Erst ein Foto."}]}] * 2,
+    "schluss": {"gross": "{s} Sekunden.", "danach": "Gern.", "frage": "Und jetzt?", "klein": "Ende."},
+}
+
+
+def strich_html(**anders) -> bytes:
+    block = json.dumps({"art": "konzept", "bezuege": [], "strich": {**copy.deepcopy(STRICH), **anders}})
+    return f'<title>x</title><script type="application/json" id="rowboat-konzept">{block}</script>'.encode("utf-8")
+
+
+@pytest.fixture
+def strich(ort, sales, aufbau_fuer):
+    (ort / "knowledge" / "Konzepte" / "Strich").mkdir(parents=True, exist_ok=True)
+    ablegen(ort, "Konzepte/Strich/Folge 1.html", strich_html())
+    sales.antwort = {**ANGELEGT, "marke": "markea"}
+    dienst = aufbau_fuer(sales.url, zeitlimit=5, MARKETING_ANZEIGE_URL=MARKETING).dienst
+    return lambda pfad=STRICH_PFAD, marke=None: dienst.uebergeben(pfad, marke, server.STRICH)
+
+
+@pytest.mark.parametrize("marke", [None, "markea"])
+def test_strich_rumpf_antwort_und_protokoll(ort, strich, sales, marke):
+    assert strich(marke=marke) == {**ANGELEGT, "marke": "markea"}
+    (anfrage,) = sales.anfragen
+    assert anfrage["pfad"] == "/api/auftraege/strich"
+    assert json.loads(anfrage["rumpf"]) == {"thema": "Handy am Esstisch", "strich": STRICH, "pfad": STRICH_PFAD,
+                                            "name": "Folge 1", **({"marke": marke} if marke else {})}
+    (zeile,) = protokoll(ort).splitlines()
+    assert "form=strich marke=" in zeile and "Esstisch" not in zeile
+
+
+def test_strich_ohne_thema_nimmt_den_titel(ort, strich, sales):
+    ohne = {k: w for k, w in STRICH.items() if k != "thema"}
+    assert server.strich_rumpf_bauen(ohne, STRICH_PFAD)["thema"] == "PROBE"
+
+
+def test_strich_ungueltig_genau_ein_satz_und_nichts_geht_hinaus(ort, strich, sales):
+    ablegen(ort, "Konzepte/Strich/Folge 1.html", strich_html(titel="", stimme="konto:x"))
+    assert strich() == {"fehler": 'Der Auftrag kennt kein Feld "stimme".'}
+    ablegen(ort, "Konzepte/Strich/Folge 1.html", b"<p>nichts</p>")
+    assert strich() == {"fehler": "In der Datei steht kein Datenblock eines Strich-Reels."}
+    ablegen(ort, "Konzepte/Strich/Folge 1.html", kurz_html())
+    assert strich() == {"fehler": 'Im Datenblock fehlt das Objekt "strich".'}
+    assert sales.anfragen == []
+
+
+def test_strich_saetze_von_sales_gehen_durch(strich, sales):
+    satz = "Strich-Reels sind hier noch nicht eingeschaltet."
+    sales.status, sales.antwort = 409, {"fehler": satz}
+    assert strich() == {"fehler": satz} and len(sales.anfragen) == 1
+
+
+def test_strich_werkzeug_beschreibung(aufbau_fuer):
+    t = anyio.run(aufbau_fuer().mcp.list_tools)[2]
+    assert LADEN in t.description and "Nur wenn der Betreiber ein Strich-Reel bestellt." in t.description
+    assert set(t.inputSchema["properties"]) == {"pfad", "marke"} and t.inputSchema["required"] == ["pfad"]
+
+
+def test_strich_ueber_http_end_zu_ende(ort, strich, sales, aufbau_fuer):
+    aufruf = {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+              "params": {"name": WERKZEUG_STRICH, "arguments": {"pfad": STRICH_PFAD}}}
+    with TestClient(aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).app,
+                    base_url="http://127.0.0.1:8156") as c:
+        ergebnis = c.post("/mcp", json=aufruf, headers={**MCP_KOPF, **RICHTIG}).json()["result"]
+    assert json.loads(ergebnis["content"][0]["text"])["status"] == "angelegt"
+    assert sales.anfragen[0]["pfad"] == "/api/auftraege/strich"
+
+
+# --- Song-Reel (02.01.2027): song_auftrag_aus_konzept -----------------------------------------------------------
+
+SONG_PFAD = "knowledge/Konzepte/Song/Ampellied.html"
+SONG = {
+    "titel": "AMPELLIED", "thema": " Warten an der Ampel ", "song": "ampellied",
+    "rollen": {"saenger": "igel", "partner": "ente", "gaeste": ["frosch"]}, "schauplatz": "platz-nacht",
+    "szenen": [{"ab_zeile": 0, "art": "spiel"}, {"ab_zeile": 2, "art": "nah", "wer": "partner", "zeichen": "herz"}],
+    "schluss": {"gross": "Immer noch rot?", "klein": ["Schreib es in die Kommentare."]},
+}
+
+
+def song_html(**anders) -> bytes:
+    block = json.dumps({"art": "konzept", "bezuege": [], "song": {**copy.deepcopy(SONG), **anders}})
+    return f'<title>x</title><script type="application/json" id="rowboat-konzept">{block}</script>'.encode("utf-8")
+
+
+@pytest.fixture
+def song(ort, sales, aufbau_fuer):
+    (ort / "knowledge" / "Konzepte" / "Song").mkdir(parents=True, exist_ok=True)
+    ablegen(ort, "Konzepte/Song/Ampellied.html", song_html())
+    sales.antwort = {**ANGELEGT, "marke": "markea"}
+    dienst = aufbau_fuer(sales.url, zeitlimit=5, MARKETING_ANZEIGE_URL=MARKETING).dienst
+    return lambda pfad=SONG_PFAD, marke=None: dienst.uebergeben(pfad, marke, server.SONG)
+
+
+@pytest.mark.parametrize("marke", [None, "markea"])
+def test_song_rumpf_antwort_und_protokoll(ort, song, sales, marke):
+    assert song(marke=marke) == {**ANGELEGT, "marke": "markea"}
+    (anfrage,) = sales.anfragen
+    assert anfrage["pfad"] == "/api/auftraege/song"
+    assert json.loads(anfrage["rumpf"]) == {"thema": "Warten an der Ampel", "song": SONG, "pfad": SONG_PFAD,
+                                            "name": "Ampellied", **({"marke": marke} if marke else {})}
+    (zeile,) = protokoll(ort).splitlines()
+    assert "form=song marke=" in zeile and "Warten" not in zeile and "igel" not in zeile
+
+
+def test_song_ohne_thema_nimmt_den_titel():
+    ohne = {k: w for k, w in SONG.items() if k != "thema"}
+    assert server.song_rumpf_bauen(ohne, SONG_PFAD)["thema"] == "AMPELLIED"
+
+
+def test_song_ungueltig_genau_ein_satz_und_nichts_geht_hinaus(ort, song, sales):
+    ablegen(ort, "Konzepte/Song/Ampellied.html", song_html(titel="", songtext="Rot, rot, rot"))
+    assert song() == {"fehler": 'Der Auftrag kennt kein Feld "songtext".'}
+    ablegen(ort, "Konzepte/Song/Ampellied.html", song_html(szenen=[{"ab_zeile": 0, "art": "feuerwerk"}]))
+    assert song()["fehler"].startswith('Szene 1: "art" muss einer von')
+    ablegen(ort, "Konzepte/Song/Ampellied.html", b"<p>nichts</p>")
+    assert song() == {"fehler": "In der Datei steht kein Datenblock eines Song-Reels."}
+    ablegen(ort, "Konzepte/Song/Ampellied.html", strich_html())
+    assert song() == {"fehler": 'Im Datenblock fehlt das Objekt "song".'}
+    assert sales.anfragen == []
+
+
+def test_song_saetze_von_sales_gehen_durch(song, sales):
+    satz = "Song-Reels sind hier noch nicht eingeschaltet."
+    sales.status, sales.antwort = 409, {"fehler": satz}
+    assert song() == {"fehler": satz} and len(sales.anfragen) == 1
+
+
+def test_song_werkzeug_beschreibung(aufbau_fuer):
+    t = anyio.run(aufbau_fuer().mcp.list_tools)[3]
+    assert LADEN in t.description and "Nur nach dem Ja des Betreibers zum Szenenplan." in t.description
+    assert set(t.inputSchema["properties"]) == {"pfad", "marke"} and t.inputSchema["required"] == ["pfad"]
+
+
+def test_song_ueber_http_end_zu_ende(ort, song, sales, aufbau_fuer):
+    aufruf = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+              "params": {"name": WERKZEUG_SONG, "arguments": {"pfad": SONG_PFAD}}}
+    with TestClient(aufbau_fuer(sales.url, MARKETING_ANZEIGE_URL=MARKETING).app,
+                    base_url="http://127.0.0.1:8156") as c:
+        ergebnis = c.post("/mcp", json=aufruf, headers={**MCP_KOPF, **RICHTIG}).json()["result"]
+    assert json.loads(ergebnis["content"][0]["text"])["status"] == "angelegt"
+    assert sales.anfragen[0]["pfad"] == "/api/auftraege/song"
+
+
+def test_kein_werkzeug_gibt_frei_sendet_oder_postet(aufbau_fuer):
+    """Der Agent bestellt nur: genau diese vier Werkzeuge, alle mit ``pfad`` und ``marke``."""
+    werkzeuge = anyio.run(aufbau_fuer().mcp.list_tools)
+    assert {t.name for t in werkzeuge} == {WERKZEUG, WERKZEUG_KURZVIDEO, WERKZEUG_STRICH, WERKZEUG_SONG}
+    assert all(set(t.inputSchema["properties"]) == {"pfad", "marke"} for t in werkzeuge)

@@ -690,7 +690,7 @@ def test_musik_mcp_json_wie_vereinbart():
                      "headers": {"X-Musik-Kanal": "telegram"}, "timeout": 1200000}
     erwartet = {"bestand_zeigen", "song_aufnehmen", "set_bestellen", "videomusik_bestellen",
                 "auftrag_zeigen", "auftrag_abbrechen", "in_laura_legen", "laura_videos_suchen",
-                "laura_rendern"}
+                "laura_rendern", "song_fuer_video", "songtext_nachtragen", "song_messen"}
     assert set(daten["allowedTools"]) == {f"mcp__musik__{n}" for n in erwartet}
 
 

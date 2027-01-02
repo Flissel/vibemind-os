@@ -1,7 +1,7 @@
 """Auftrags-Laeufer des Musik-Dienstes.
 
-Arbeitet die Auftragsablage nacheinander ab: `video`, `set` und `aufnehmen` laufen als
-Unterprozess von `dj-set`, `laura_render` ruft eine injizierte Funktion. stdout und
+Arbeitet die Auftragsablage nacheinander ab: `video`, `set`, `aufnehmen` und `song_messen`
+laufen als Unterprozess von `dj-set`, `laura_render` ruft eine injizierte Funktion. stdout und
 stderr des Unterprozesses gehen in Dateien im Auftragsordner, nie in eine Pipe: sonst
 erben Kindprozesse die Leitung und `wait` haengt.
 """
@@ -33,9 +33,11 @@ WARTEGRENZEN_S: dict[str, float] = {
     "video": 30 * 60.0,
     "set": 3 * 3600.0,
     "aufnehmen": 3 * 3600.0,
+    "song_messen": 3 * 3600.0,
     "laura_render": 2 * 3600.0,
 }
-# Was dj-set nicht braucht und darum nicht erbt (geprueft per grep: dj-set liest nur MUSIK_DATEN).
+# Was dj-set nicht braucht und darum nicht erbt (geprueft per grep: dj-set liest nur
+# MUSIK_DATEN und MUSIK_SONG_NOTIZEN_ORDNER).
 _KIND_OHNE = ("LAURA_TOKEN", "MUSIK_LINK_SCHLUESSEL", "MUSIK_TELEGRAM_TOKEN")
 _KIND_OHNE_PRAEFIX = ("TELEGRAM_BOT_TOKEN",)
 BUDGET_AGENT = "musik-kette"
@@ -43,6 +45,7 @@ ZEITLIMITS_S: dict[str, float] = {
     "video": 600.0,
     "set": 2700.0,
     "aufnehmen": 1800.0,
+    "song_messen": 1800.0,
     "laura_render": 900.0,
 }
 _RUN_ZEILE = re.compile(r"^Run:\s*(\S+)\s*$", re.MULTILINE)
@@ -240,6 +243,8 @@ def _argumente(auftrag: Auftrag) -> list[str]:
         if e.get("suno_id"):
             arg.append(opt("suno-id", e["suno_id"]))
         return arg
+    if art == "song_messen":
+        return ["song-messen", opt("song", e["song"]), opt("sprache", e["sprache"])]
     raise ValueError(f"keine dj-set-Art: {art}")
 
 

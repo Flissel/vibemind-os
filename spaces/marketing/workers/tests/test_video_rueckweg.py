@@ -114,6 +114,24 @@ def test_konzept_name_ungueltig(pfad):
     assert konzept_name(pfad) is None
 
 
+def test_konzept_name_im_unterordner_strich():
+    assert konzept_name("knowledge/Konzepte/Strich/Folge 3.html") == "Strich/Folge 3"
+    assert notiz_pfad("Strich/Folge 3") == "knowledge/Konzepte/Strich/Folge 3 \u2013 Video.md"
+    assert "Konzept: [[Konzepte/Strich/Folge 3.html]]" in notiz_text(fertig(), "Strich/Folge 3", "https://x.test")
+    for pfad in ("knowledge/Konzepte/Spass/x.html", "knowledge/Konzepte/Strich/a/b.html",
+                 "knowledge/Konzepte/Strich/../x.html", "knowledge/Konzepte/Strich/.html",
+                 "knowledge/Konzepte/Strich/.x.html", "knowledge/Strich/x.html", "knowledge/Konzepte/Strich/a|b.html"):
+        assert konzept_name(pfad) is None, pfad
+
+
+def test_konzept_ergaenzen_seite_eines_strich_reels():
+    block = '{"art": "konzept", "bezuege": [], "strich": {"titel": "Folge 3", "sketche": []}}'
+    neu = konzept_ergaenzen(seite(block), "Strich/Folge 3", fertig())
+    assert neu is not None and '"bezuege": ["[[Konzepte/Strich/Folge 3 \u2013 Video]]"]' in neu
+    assert 'data-pfad="knowledge/Konzepte/Strich/Folge 3 \u2013 Video.md"' in kasten(neu)
+    assert '"strich": {"titel": "Folge 3", "sketche": []}' in neu
+
+
 def test_konzept_name_laenge_grenze():
     assert konzept_name("knowledge/Konzepte/" + "x" * 160 + ".html") == "x" * 160
     assert konzept_name("knowledge/Konzepte/" + "x" * 161 + ".html") is None
@@ -476,3 +494,14 @@ def test_konzept_ergaenzen_fremder_kasten_vor_body_wird_ersetzt():
     assert neu.count("<aside " + KASTEN_ID) == 1
     assert "<p>alt</p>" not in neu
     assert vr.KASTEN_ID == "rowboat-video-rueckweg"
+
+
+def test_konzept_name_im_unterordner_song():
+    assert konzept_name("knowledge/Konzepte/Song/Ampellied.html") == "Song/Ampellied"
+    assert notiz_pfad("Song/Ampellied") == "knowledge/Konzepte/Song/Ampellied \u2013 Video.md"
+    for pfad in ("knowledge/Konzepte/Song/a/b.html", "knowledge/Konzepte/Song/../x.html", "knowledge/Konzepte/song/x.html"):
+        assert konzept_name(pfad) is None, pfad
+    block = '{"art": "konzept", "bezuege": [], "song": {"titel": "AMPELLIED"}}'
+    neu = konzept_ergaenzen(seite(block), "Song/Ampellied", fertig())
+    assert neu is not None and '"song": {"titel": "AMPELLIED"}' in neu
+    assert '"bezuege": ["[[Konzepte/Song/Ampellied \u2013 Video]]"]' in neu

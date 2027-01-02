@@ -16,6 +16,7 @@ bleibt songs/ unveraendert.
 """
 
 import hashlib
+import math
 import os
 import re
 import shutil
@@ -23,6 +24,7 @@ import tempfile
 import unicodedata
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ValidationError, field_validator
 
@@ -35,8 +37,17 @@ from djset.dsp.analyze import (
     tempo_abschnitte,
 )
 from djset.dsp.trennen import Trenner
+from djset.dsp.woerter import Erkenner
 from djset.render.stretch import RenderToolMissing
 from djset.run import slugify
+from djset.songtext import (
+    Textzeile,
+    Wortzeit,
+    text_aus_datei,
+    textzeilen_bilden,
+    wortteile,
+    zeilen_zuordnen,
+)
 from djset.watch import AUDIO_SUFFIXES
 
 Herkunft = str  # geprueft durch pruefe_herkunft
@@ -44,6 +55,14 @@ Herkunft = str  # geprueft durch pruefe_herkunft
 _FESTE_HERKUNFT = ("suno-eigen", "eigen-aufgenommen")
 _LIZENZ_PRAEFIX = "lizenz:"
 _ID_MUSTER = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+_SPRACHE_MUSTER = re.compile(r"[a-z]{2,3}")
+SONGTEXT_MAX = 20_000  # Zeichen; ein langer Song hat rund 3000
+
+# Diese Felder kamen spaeter dazu und stehen nur im Eintrag, wenn sie einen
+# Wert haben: ein alter Eintrag wird so unveraendert zurueckgeschrieben.
+_VIDEO_FELDER = (
+    "songtext", "textzeilen", "wortzeiten", "wortzeiten_quelle", "schlaege", "sprache"
+)
 
 
 # Deutsche Umschrift vor dem Abstreifen der Akzente: NFKD allein machte aus
@@ -107,6 +126,14 @@ class SongEintrag(BaseModel):
     # Stimme und Begleitung als eigene Dateien (Plan 1c). None: noch nicht
     # getrennt; set holt es nach, wenn Demucs bereitsteht.
     stimmen: Stimmen | None = None
+    # Grundlage fuer Musikvideos (docs/SONG-FUER-VIDEO.md). None: nicht
+    # vorhanden oder noch nicht gemessen; eine leere Liste ist ein Messergebnis.
+    songtext: str | None = None  # roh, mit Abschnittsmarken
+    textzeilen: list[Textzeile] | None = None  # immer da, wenn songtext da ist
+    wortzeiten: list[Wortzeit] | None = None
+    wortzeiten_quelle: Literal["stimme", "song"] | None = None
+    schlaege: list[float] | None = None  # echte Schlagzeiten in Sekunden
+    sprache: str | None = None  # des Songtexts, wie "de" oder "en"
 
     @field_validator("herkunft")
     @classmethod
@@ -120,6 +147,30 @@ class SongEintrag(BaseModel):
         except BestandFehler as fehler:
             raise ValueError(str(fehler)) from fehler
 
+    def fehlt(self) -> list[str]:
+        """Was einem Musikvideo noch fehlt. Gilt fuer `song_fuer_video` und
+        die Song-Notiz gleichermassen."""
+        return [
+            feld for feld in ("songtext", "schlaege", "wortzeiten")
+            if getattr(self, feld) is None
+        ]
+
+
+def pruefe_sprache(sprache: object) -> str:
+    if isinstance(sprache, str) and _SPRACHE_MUSTER.fullmatch(sprache):
+        return sprache
+    raise BestandFehler(
+        f"ungueltige Sprache {sprache!r}: erwartet wird ein Kuerzel wie 'de' oder 'en'"
+    )
+
+
+def _textzeilen(
+    songtext: str | None, wortzeiten: list[Wortzeit] | None
+) -> list[Textzeile] | None:
+    if songtext is None:
+        return None
+    return zeilen_zuordnen(textzeilen_bilden(songtext), wortzeiten or [])
+
 
 def _sha256(pfad: Path) -> str:
     digest = hashlib.sha256()
@@ -129,13 +180,13 @@ def _sha256(pfad: Path) -> str:
     return digest.hexdigest()
 
 
-def _schreibe_atomar(ziel: Path, text: str) -> None:
+def _schreibe_atomar(ziel: Path, text: str, newline: str | None = None) -> None:
     """Erst in eine Nachbardatei, dann os.replace - wie Run.write_text."""
     handle, temporaer = tempfile.mkstemp(
         dir=ziel.parent, prefix=f"{ziel.name}.", suffix=".tmp"
     )
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as strom:
+        with os.fdopen(handle, "w", encoding="utf-8", newline=newline) as strom:
             strom.write(text)
         os.replace(temporaer, ziel)
     except BaseException:
@@ -179,6 +230,25 @@ class Bestand:
             raise BestandFehler(f"ungueltige Song-ID {song_id!r}")
         return self.songs / f"{song_id}.json"
 
+    def _schreibe(self, eintrag: SongEintrag) -> None:
+        """Die eine Stelle, an der ein Eintrag auf die Platte kommt; deshalb
+        haengt hier auch die Song-Notiz (wirft nie, ohne Schalter aus)."""
+        leer = {name for name in _VIDEO_FELDER if getattr(eintrag, name) is None}
+        _schreibe_atomar(
+            self._json(eintrag.id), eintrag.model_dump_json(indent=2, exclude=leer)
+        )
+        # Traege, weil songnotiz.py seinerseits bestand importiert (Kreisimport).
+        from djset.songnotiz import notiz_nachfuehren
+
+        notiz_nachfuehren(eintrag)
+
+    def _aendern(self, song_id: str, **felder: object) -> SongEintrag:
+        """Liest den Eintrag erst jetzt: Messen und Trennen dauern Minuten, und
+        was inzwischen dazukam (etwa ein Songtext), soll stehen bleiben."""
+        aktualisiert = self.hole(song_id).model_copy(update=felder)
+        self._schreibe(aktualisiert)
+        return aktualisiert
+
     def aufnehmen(
         self,
         dateiname: str,
@@ -202,6 +272,11 @@ class Bestand:
         if self._json(song_id).exists():
             raise BestandFehler(f"die ID {song_id!r} ist im Bestand schon vergeben")
 
+        songtext = text_aus_datei(quelle)
+        if songtext is not None and (
+            len(songtext) > SONGTEXT_MAX or not textzeilen_bilden(songtext)
+        ):
+            songtext = None
         eintrag = SongEintrag(
             id=song_id,
             titel=titel,
@@ -210,6 +285,8 @@ class Bestand:
             suno_id=suno_id,
             aufgenommen_am=heute,
             pruefsumme=summe,
+            songtext=songtext,
+            textzeilen=_textzeilen(songtext, None),
         )
 
         arbeit = Path(tempfile.mkdtemp(dir=self.wurzel, prefix=".aufnahme-"))
@@ -222,9 +299,7 @@ class Bestand:
             wav = self.songs / eintrag.datei
             os.replace(fertig, wav)
             try:
-                _schreibe_atomar(
-                    self._json(song_id), eintrag.model_dump_json(indent=2)
-                )
+                self._schreibe(eintrag)
             except BaseException:
                 wav.unlink(missing_ok=True)
                 raise
@@ -233,24 +308,18 @@ class Bestand:
         return eintrag
 
     def messen(self, song_id: str) -> SongEintrag:
-        eintrag = self.hole(song_id)
         pfad = self.pfad(song_id)
         messung = measure_track(pfad, song_id)
-        aktualisiert = eintrag.model_copy(
-            update={"messung": messung, "tempo_abschnitte": tempo_abschnitte(pfad)}
+        return self._aendern(
+            song_id, messung=messung, tempo_abschnitte=tempo_abschnitte(pfad)
         )
-        _schreibe_atomar(self._json(song_id), aktualisiert.model_dump_json(indent=2))
-        return aktualisiert
 
     def abschnitte_messen(self, song_id: str) -> SongEintrag:
         """Nur die Tempo-Abschnitte, fuer Eintraege, die schon eine Messung
         haben - die bleibt unberuehrt."""
-        eintrag = self.hole(song_id)
-        aktualisiert = eintrag.model_copy(
-            update={"tempo_abschnitte": tempo_abschnitte(self.pfad(song_id))}
+        return self._aendern(
+            song_id, tempo_abschnitte=tempo_abschnitte(self.pfad(song_id))
         )
-        _schreibe_atomar(self._json(song_id), aktualisiert.model_dump_json(indent=2))
-        return aktualisiert
 
     def raster_messen(self, song_id: str) -> SongEintrag:
         """Nur die lokalen Raster der Mischbereiche (Fund 3), fuer Messungen
@@ -262,9 +331,7 @@ class Bestand:
         messung = eintrag.messung.model_copy(
             update={"lokale_raster": lokale_raster_messen(beats, eintrag.messung)}
         )
-        aktualisiert = eintrag.model_copy(update={"messung": messung})
-        _schreibe_atomar(self._json(song_id), aktualisiert.model_dump_json(indent=2))
-        return aktualisiert
+        return self._aendern(song_id, messung=messung)
 
     def trennen(self, song_id: str, trenner: Trenner) -> SongEintrag:
         """Legt Stimme und Begleitung neben den Song.
@@ -273,7 +340,6 @@ class Bestand:
         Arbeitsordner, erst danach wandern beide Dateien nach songs/ und der
         Eintrag wird geschrieben. Die Messung bleibt unberuehrt.
         """
-        eintrag = self.hole(song_id)
         quelle = self.pfad(song_id)
         stimmen = Stimmen(
             stimme=f"{song_id}.stimme.wav",
@@ -290,13 +356,10 @@ class Bestand:
                 raise BestandFehler(
                     f"Trennen von {song_id} gescheitert: {fehler}"
                 ) from fehler
-            aktualisiert = eintrag.model_copy(update={"stimmen": stimmen})
             try:
                 for von, nach in zip(entwurf, ziele):
                     os.replace(von, nach)
-                _schreibe_atomar(
-                    self._json(song_id), aktualisiert.model_dump_json(indent=2)
-                )
+                aktualisiert = self._aendern(song_id, stimmen=stimmen)
             except BaseException:
                 for ziel in ziele:
                     ziel.unlink(missing_ok=True)
@@ -320,6 +383,94 @@ class Bestand:
                     f"{pfad.name} zu {song_id!r} ist eingetragen, fehlt aber unter songs/"
                 )
         return pfade
+
+    # ------------------------------------------------ Grundlage fuer Musikvideos
+
+    def _text_aus_eingang(self, eintrag: SongEintrag) -> str:
+        """Der Tag der urspruenglichen Eingangsdatei, gefunden an ihrer
+        Pruefsumme. Fuer Songs, die vor dem Textfeld aufgenommen wurden."""
+        for datei in sorted(self.eingang.iterdir()):
+            if (
+                datei.is_file()
+                and datei.suffix.lower() in AUDIO_SUFFIXES
+                and _sha256(datei) == eintrag.pruefsumme
+            ):
+                text = text_aus_datei(datei)
+                if text is None:
+                    raise BestandFehler(
+                        f"die Eingangsdatei zu {eintrag.id!r} hat keinen Songtext im Tag"
+                    )
+                return text
+        raise BestandFehler(
+            f"die Eingangsdatei zu {eintrag.id!r} liegt nicht mehr im Eingang, "
+            "der Songtext muss mitgegeben werden"
+        )
+
+    def songtext_nachtragen(
+        self, song_id: str, text: str | None = None, sprache: str | None = None
+    ) -> SongEintrag:
+        """Setzt den Songtext; ohne `text` aus dem Tag der Eingangsdatei.
+
+        Vorhandene Wortzeiten werden gleich neu zugeordnet. Nennt `sprache`
+        eine andere als die gemessene, fallen sie weg: in der falschen Sprache
+        gehoerte Woerter taugen nichts.
+        """
+        eintrag = self.hole(song_id)
+        if sprache is not None:
+            pruefe_sprache(sprache)
+        if text is None:
+            text = self._text_aus_eingang(eintrag)
+        if len(text) > SONGTEXT_MAX:
+            raise BestandFehler(f"der Songtext ist laenger als {SONGTEXT_MAX} Zeichen")
+        if not textzeilen_bilden(text):
+            raise BestandFehler("der Songtext enthaelt keine einzige Textzeile")
+        felder: dict[str, object] = {"songtext": text}
+        wortzeiten = eintrag.wortzeiten
+        if sprache is not None and sprache != eintrag.sprache:
+            wortzeiten = None
+            felder |= {"sprache": sprache, "wortzeiten": None, "wortzeiten_quelle": None}
+        return self._aendern(
+            song_id, textzeilen=_textzeilen(text, wortzeiten), **felder
+        )
+
+    def schlaege_messen(self, song_id: str) -> SongEintrag:
+        """Die echten Schlagzeiten, kein festes Raster."""
+        zeiten = beat_times(self.pfad(song_id))
+        return self._aendern(song_id, schlaege=[round(float(z), 3) for z in zeiten])
+
+    def woerter_messen(
+        self, song_id: str, erkenner: Erkenner, sprache: str | None = None
+    ) -> SongEintrag:
+        """Misst die Wortzeiten an der getrennten Stimme, sonst am ganzen Song,
+        und ordnet sie den Textzeilen zu. Ohne `sprache` gilt die gespeicherte."""
+        sprache = sprache if sprache is not None else self.hole(song_id).sprache
+        if sprache is None:
+            raise BestandFehler(f"Sprache fehlt: zu {song_id!r} ist keine eingetragen")
+        pruefe_sprache(sprache)
+        stimmen = self.stimmen_pfade(song_id)
+        quelle = stimmen[0] if stimmen is not None else self.pfad(song_id)
+        try:
+            gehoert = erkenner(quelle, sprache)
+        except Exception as fehler:  # noqa: BLE001 - jede Erkennerstoerung endet gleich
+            raise BestandFehler(
+                f"Wortzeiten von {song_id} nicht gemessen: {fehler}"
+            ) from fehler
+        # Notensymbole sind keine Woerter, und Zeiten ohne Sinn helfen keinem.
+        wortzeiten = sorted(
+            (
+                Wortzeit(ab=round(ab, 3), bis=round(bis, 3), wort=wort)
+                for ab, bis, wort in gehoert
+                if wortteile(wort) and 0 <= ab <= bis and math.isfinite(bis)
+            ),
+            key=lambda wort: wort.ab,
+        )
+        return self._aendern(
+            song_id,
+            sprache=sprache,
+            wortzeiten=wortzeiten,
+            wortzeiten_quelle="stimme" if stimmen is not None else "song",
+            textzeilen=_textzeilen(self.hole(song_id).songtext, wortzeiten),
+        )
 
     def alle(self) -> list[SongEintrag]:
         return sorted(

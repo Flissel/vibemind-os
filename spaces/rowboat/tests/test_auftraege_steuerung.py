@@ -113,7 +113,7 @@ def test_kurzvideo_hat_dieselben_werte_ohne_quelle_nennen():
     assert kv.STEUERUNG_WERTE == tuple(erwartet.items())
 
 
-@pytest.mark.parametrize("name", ["konzept_lesen.py", "kurzvideo_lesen.py"])
+@pytest.mark.parametrize("name", ["konzept_lesen.py", "kurzvideo_lesen.py", "strich_lesen.py", "song_lesen.py"])
 def test_kopie_im_marketing_byte_gleich(name):
     roh = (ORDNER / name).read_bytes()
     assert (MARKETING / "workers" / name).read_bytes() == roh

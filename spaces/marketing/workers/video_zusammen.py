@@ -9,7 +9,10 @@ Sprechtexte oder Ausnahmetexte.
 
 Hochformat im Takt (22.12.2026): Clips mit der Kennung des Takts (`video_rendern.TAKT_KENNUNG`) werden mit einer
 weichen Szenenblende neu kodiert verbunden (`blende_argumente`); nur das Bild blendet, der Ton wird aneinandergehaengt,
-damit die Atempause still bleibt. Hochkante Clips ohne Kennung werden verbunden wie quer."""
+damit die Atempause still bleibt. Hochkante Clips ohne Kennung werden verbunden wie quer.
+
+Song-Reel (02.01.2027): Der Ton eines Songs vertraegt keine Naht. Darum kommt er am fertigen Video noch einmal aus einem
+Guss vom ganzen Song (`werkbank_song.ton_des_ganzen`), schon auf seiner Lautheit, und ohne Musikbett der Marke."""
 from __future__ import annotations
 
 import json
@@ -17,10 +20,12 @@ import logging
 import os
 import re
 import shutil
+import wave
 from pathlib import Path
 
 from spaces.marketing.claw import video_slides, video_texte
-from spaces.marketing.workers import video_claw
+from spaces.marketing.workers import video_claw, werkbank_song
+from spaces.marketing.workers.strichfilm import FilmFehler
 from spaces.marketing.workers.video_rendern import RenderFehler, _lauf, pruefen
 from spaces.marketing.workers.video_takt import FPS, SZENENBLENDE_BILDER, VORLAUF_S
 
@@ -31,6 +36,7 @@ WPM_ZIEL = (190, 230)
 TRUEPEAK = -1.5
 LRA_ZIEL = 11
 MUSIK_PEGEL = 0.06
+SONG_TOLERANZ_S = 0.25           # so weit duerfen die Summe der Teile und der Song auseinanderliegen
 MESSNOTIZ_MAX = 1500             # wie die Werkbank-API
 PLATZ_FAKTOR = 3                 # frei sein muss: Summe der Clip-Groessen x 3 (Clips, Verbindung, Endfassung)
 PLATZ_START_BYTES = 512 * 1024 ** 2   # vor dem ersten Clip, dessen Groesse noch niemand kennt
@@ -152,6 +158,12 @@ def lautheit_argumente(quelle: Path, ziel: Path, gemessen: dict, musik: Path | N
             "-movflags", "+faststart", str(ziel)]
 
 
+def ton_einsetzen_argumente(quelle: Path, ton: Path, ziel: Path) -> list[str]:
+    """Bild kopiert, Ton aus einer fertigen Tondatei (AAC 48 kHz Stereo), ohne weitere Aenderung."""
+    return ["ffmpeg", "-y", "-loglevel", "error", "-i", str(quelle), "-i", str(ton), "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(ziel)]
+
+
 def musik_datei(mandant: str) -> Path | None:
     """`MARKETING_VIDEO_MUSIK_ORDNER/<mandant>.mp3`, sonst None (dann kein Bett)."""
     ordner = os.environ.get("MARKETING_VIDEO_MUSIK_ORDNER", "")
@@ -244,7 +256,13 @@ def _lautheit_lesen(protokoll: Path) -> dict:
     return gemessen
 
 
-def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zeitlimit_s: float = 1800) -> None:
+def _bild_dauer(dauer_s: float) -> float:
+    """Dauer der Bildspur: ganze Bilder. Die Tonspur eines Clips ragt bis zu einem AAC-Block darueber hinaus."""
+    return round(dauer_s * FPS) / FPS
+
+
+def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zeitlimit_s: float = 1800,
+                   ton_ganz: Path | None = None) -> None:
     """Clips (in Reihenfolge) verbinden, dann auf -14 LUFS bringen (Bild kopiert). Vorher wird geprueft, dass alle
     Clips dieselben Masse, 30 fps und Ton haben; sonst `ZusammenFehler` mit der Szenennummer. Die Masse bestimmt der
     erste Clip, wenn sie einem Format aus video_slides.MASSE entsprechen (quer 1920x1080, hoch 1080x1920); sonst gilt
@@ -254,7 +272,10 @@ def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zei
     Szenenblende neu kodiert verbunden (`blende_argumente`), weil nur sie Vorlauf und Nachlauf haben; dort bekommt
     ein Clip ohne Tonspur Stille, und jeder Clip muss mindestens BLENDE_MIN_CLIP_S lang sein. Traegt kein Clip die
     Kennung, wird auch hochkant wie oben verbunden; tragen sie nur manche, `ZusammenFehler`, der alle Clips ohne
-    Kennung nennt (nur sie muessen neu gerendert werden)."""
+    Kennung nennt (nur sie muessen neu gerendert werden).
+
+    `ton_ganz` (WAV, Song-Reel): ersetzt den Ton aller Clips; Lautheit und `musik` entfallen. Die Clips stehen dann genau
+    auf Bildgrenzen hintereinander, damit Bild und Song nicht auseinanderlaufen."""
     clips, ziel = [Path(c) for c in clips], Path(ziel)
     if not clips:
         raise ZusammenFehler("Es gibt keine Clips zum Zusammenfügen.")
@@ -300,11 +321,16 @@ def zusammenfuegen(clips: list[Path], ziel: Path, musik: Path | None = None, zei
         if takt:
             _ffmpeg(blende_argumente(clips, dauern, roh, ton), zeitlimit_s, "Das Verbinden der Clips")
         else:
-            liste.write_text("\n".join(_liste_zeile(c) for c in clips) + "\n", encoding="utf-8")
+            zeilen = [_liste_zeile(c) + (f"\nduration {_bild_dauer(d):.6f}" if ton_ganz is not None else "")
+                      for c, d in zip(clips, dauern)]
+            liste.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
             _ffmpeg(concat_argumente(liste, roh), zeitlimit_s, "Das Verbinden der Clips")
-        _ffmpeg(lautheit_messen_argumente(roh, musik), zeitlimit_s, "Das Messen der Lautheit", protokoll)
-        gemessen = _lautheit_lesen(protokoll)
-        _ffmpeg(lautheit_argumente(roh, ziel, gemessen, musik), zeitlimit_s, "Das Angleichen der Lautheit")
+        if ton_ganz is not None:
+            _ffmpeg(ton_einsetzen_argumente(roh, ton_ganz, ziel), zeitlimit_s, "Das Einsetzen des Songs")
+        else:
+            _ffmpeg(lautheit_messen_argumente(roh, musik), zeitlimit_s, "Das Messen der Lautheit", protokoll)
+            gemessen = _lautheit_lesen(protokoll)
+            _ffmpeg(lautheit_argumente(roh, ziel, gemessen, musik), zeitlimit_s, "Das Angleichen der Lautheit")
         if not ziel.is_file():
             raise ZusammenFehler("Das fertige Video wurde nicht geschrieben.")
     except BaseException:
@@ -358,6 +384,11 @@ def arbeitsordner(aid8: str) -> Path:
     """%LOCALAPPDATA%\\VibeMind\\werkbank\\<aid8>\\video"""
     wurzel = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
     return Path(wurzel) / "VibeMind" / "werkbank" / aid8 / "video"
+
+
+def _wav_dauer(pfad: Path) -> float:
+    with wave.open(str(pfad), "rb") as w:
+        return w.getnframes() / w.getframerate()
 
 
 def _frei(ordner: Path) -> int:
@@ -425,9 +456,17 @@ def fertigstellen(api, werk: dict, ordner: Path | None = None) -> str:
             clips.append(ziel)
         angelegt.append(name)
         video = ordner / name
-        musik = musik_datei(str(werk.get("mandant") or ""))
         dauer = sum(float(s["dauer_s"]) for s in marken_szenen if isinstance(s.get("dauer_s"), (int, float)))
-        zusammenfuegen(clips, video, musik, zeitlimit_s=max(1800.0, 2 * dauer))
+        ton_ganz = werkbank_song.ton_des_ganzen(werk, ordner / f"wb-{aid8}-song.wav")
+        if ton_ganz is None:
+            musik = musik_datei(str(werk.get("mandant") or ""))
+            zusammenfuegen(clips, video, musik, zeitlimit_s=max(1800.0, 2 * dauer))
+        else:
+            angelegt.append(ton_ganz.name)
+            if abs(_wav_dauer(ton_ganz) - dauer) > SONG_TOLERANZ_S:
+                raise ZusammenFehler("Bild und Song sind nicht gleich lang. Gib das Konzept neu in Auftrag.")
+            zusammenfuegen(clips, video, None, zeitlimit_s=max(1800.0, 2 * dauer), ton_ganz=ton_ganz)
+            szenen = [{**s, "sprechtext": ""} for s in szenen]      # gesungen: ein Sprechtempo gibt es nicht
         gesamt = pruefen(video)["dauer_s"]
         log = video_claw.video_messen(str(video), zeitlimit_s=max(120, 2 * gesamt),
                                       melden=lambda g: LOG.warning("Messung: %s", g))
@@ -439,7 +478,7 @@ def fertigstellen(api, werk: dict, ordner: Path | None = None) -> str:
                          "titel": kopf["titel"], "beschreibung": kopf["beschreibung"],
                          "zeitmarken": kopf["zeitmarken"], "messnotiz": notiz, "warnungen": warnungen,
                          "hf_dateien": [datei for datei, ist_uebergang in folge if ist_uebergang]})
-    except ZusammenFehler as e:
+    except (ZusammenFehler, FilmFehler) as e:
         LOG.warning("Video %s: %s", aid8, e.grund)
         _scheitern(api, aid, key, versuch, f"{SATZ_VIDEO} {e.grund}")
         return "fehler"

@@ -13,7 +13,8 @@ Oeffentlich:
   ``KurzformFehler`` mit genau einem Satz; erst danach wird gebaut (``bauen``). ``figur_gross(nr, anzahl)`` sagt, ob
   Szene ``nr`` (ab 1) von ``anzahl`` die grosse Figur zeigt.
 
-  1. ``kurzvideo_lesen.pruefen``: der erste Fehlersatz.
+  1. ``kurzvideo_lesen.pruefen``: der erste Fehlersatz. Die Felder der Uebergabe aus Rowboat (``UEBERGABE_FELDER``,
+     Sales legt sie neben das Konzept) sind dabei schon weg; sie gehoeren nicht zum Konzept.
   2. Satztrenner: je Abschnitt dieselbe Wortzahl wie ``sagt.split()`` (``SATZ_WORTE``), dann je Nachbarpaar, dass
      der Satztrenner an der Grenze trennt (``SATZ_GRENZE`` mit der Nummer des vorderen Abschnitts; z. B. ein
      Abschnitt, der auf "usw." oder einer Ordnungszahl endet).
@@ -349,11 +350,17 @@ def _hoch_fehler(szene: dict, satz: str) -> str:
     return SATZ_HOCH.format(nr=nr, grund=grund.rstrip().removesuffix("."))   # endet sauber auf ")." statt ".)."
 
 
+# Legt Sales bei einer Uebergabe aus Rowboat in ``eingabe.kurzvideo`` dazu; fuer den Bau ohne Bedeutung.
+UEBERGABE_FELDER = ("pfad", "name", "marke")
+
+
 def kurzform(auftrag: str, kurzvideo: dict, figur_gross: Callable[[int, int], bool],
              bild_ordner: frozenset[str] | None = None) -> Kurzform:
     """Prueft das Konzept in fester Reihenfolge (siehe Modultext) und baut erst danach; der erste Fund wirft
     ``KurzformFehler``. Vor ``bauen`` entsteht nichts; ``bauen`` laeuft nur fuer ein Konzept ohne Fund in 1 bis 3.
     ``bild_ordner``: die Bildordner, mit denen spaeter gerendert wird (None = alle wie bisher)."""
+    if isinstance(kurzvideo, dict):
+        kurzvideo = {k: w for k, w in kurzvideo.items() if k not in UEBERGABE_FELDER}
     fehler = kurzvideo_lesen.pruefen(kurzvideo)
     if fehler:
         raise KurzformFehler(fehler[0])

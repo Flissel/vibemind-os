@@ -205,6 +205,22 @@ def test_kurzform_gueltig(tmp_path, monkeypatch):
     assert k == bauen("aid", KONZEPT)
 
 
+def test_uebergabe_felder_stoeren_nicht(tmp_path, monkeypatch):
+    # Sales legt eingabe.kurzvideo samt pfad, name und marke an (Uebergabe aus Rowboat, Stufe 4).
+    bilder_anlegen(tmp_path, monkeypatch)
+    uebergeben = {**deepcopy(KONZEPT), "pfad": "knowledge/Konzepte/Brot.html", "name": "Brot", "marke": "markea"}
+    vorher = deepcopy(uebergeben)
+    assert kurzform("aid", uebergeben, lambda nr, n: False) == kurzform("aid", deepcopy(KONZEPT), lambda nr, n: False)
+    assert uebergeben == vorher
+
+
+def test_andere_unbekannte_felder_bleiben_ein_fehler(tmp_path, monkeypatch):
+    bilder_anlegen(tmp_path, monkeypatch)
+    with pytest.raises(KurzformFehler) as e:
+        kurzform("aid", {**deepcopy(KONZEPT), "pfad": "x", "firma": "markea"}, lambda nr, n: False)
+    assert e.value.satz == 'Unbekanntes Feld "firma" im Kurzvideo-Konzept.'
+
+
 def test_alte_version_erster_satz(tmp_path, monkeypatch):
     with pytest.raises(KurzformFehler) as f:
         kurzform("aid", {**KONZEPT, "version": 1}, lambda nr, n: False)

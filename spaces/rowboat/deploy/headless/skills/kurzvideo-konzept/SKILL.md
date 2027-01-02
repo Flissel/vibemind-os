@@ -1,7 +1,7 @@
 ---
 name: kurzvideo-konzept
 description: "Kurzvideo-Konzept als Seite – laden, wenn der Betreiber ein „Reel-Konzept“, ein „Kurzvideo-Konzept“ oder ein „Reel nach Bauanleitung“ will; plant ein Reel Abschnitt für Abschnitt nach einer Bauanleitung als Seite unter knowledge/Konzepte/, lange Videokonzepte bleiben bei der Fähigkeit konzept."
-tools: [file-readText, file-writeText, file-editText, file-mkdir, file-list, file-grep, file-glob]
+tools: [file-readText, file-writeText, file-editText, file-mkdir, file-list, file-grep, file-glob, executeMcpTool]
 ---
 
 # Kurzvideo-Konzept (Reel) als Seite
@@ -546,9 +546,16 @@ th { font-size: .85rem; color: var(--leise); white-space: nowrap; overflow-wrap:
 
 ## Übergabe
 
-Die Übergabe von Kurzvideo-Konzepten an die Werkbank gibt es noch nicht; bittet der Betreiber darum, sag das
-in einem Satz. `video_auftrag_aus_konzept` nie für ein Kurzvideo-Konzept rufen, auch nicht auf anderem Weg;
-`auftrag` bleibt `null`.
+Nur wenn der Betreiber ausdrücklich darum bittet, nie von selbst: Der Aufruf legt sofort einen Auftrag an.
+
+`executeMcpTool({serverName: "rowboat-auftraege", toolName: "kurzvideo_auftrag_aus_konzept", arguments: {pfad: "knowledge/Konzepte/<Name>.html"}})`
+
+- `marke` (Kurzname) nur dazu, wenn der Betreiber sie im Gespräch nennt.
+- `angelegt`: „Auftrag angelegt. Die Werkbank baut ein erstes Video. Ansehen und verbessern in Marketing.“ Dazu
+  `marke` und `link`, falls da.
+- `fehler`: Satz und `link` weitergeben. Bei „nicht eingeschaltet“ sag: Es ist nichts bestellt. Nie selbst noch
+  einmal rufen; ist der Ausgang unklar, erst in Marketing → Lange Videos nachsehen.
+- `video_auftrag_aus_konzept` ist für lange Videos, nie für ein Kurzvideo-Konzept. `auftrag` bleibt `null`.
 
 ## Vor dem Abschluss
 

@@ -49,7 +49,8 @@ VORLAEUFIG_MAX_S = 6 * 3600    # so lange wird bei Telegram-Pannen (Netz, 5xx) w
 POST_VERSUCHE = 10             # so oft darf `gemeldet` scheitern
 DATEI_MAX = 50 * 1024 * 1024   # Telegram: Bots senden bis 50 MB
 DIENST_ZEITLIMIT_S = 120
-ART_NAME = {"video": "Videomusik", "set": "DJ-Set", "aufnehmen": "Aufnahme", "laura_render": "Laura-Video"}
+ART_NAME = {"video": "Videomusik", "set": "DJ-Set", "aufnehmen": "Aufnahme",
+            "song_messen": "Song-Messung", "laura_render": "Laura-Video"}
 ZUSTAND_TEXT = {"fertig": "ist fertig", "fertig_mit_befund": "ist fertig, mit Befunden",
                 "gescheitert": "ist gescheitert", "abgebrochen": "wurde abgebrochen"}
 FERTIG = ("fertig", "fertig_mit_befund")
