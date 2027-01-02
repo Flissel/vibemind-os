@@ -65,7 +65,7 @@ ROT, ROSA = (230, 50, 80), (255, 120, 150)
 STRAHLEN = {"saenger": ((40, 56, 92), (58, 82, 128)), "partner": ((20, 70, 64), (30, 100, 90)),
             "beide": ((110, 50, 80), (150, 72, 108)), "herz": ((96, 40, 60), (130, 58, 84)),
             "frage": ((60, 40, 96), (84, 58, 130)), "ausruf": ((120, 90, 20), (160, 124, 34))}
-GAESTE_X = {1: (540,), 2: (400, 690), 3: (120, 540, 960), 4: (90, 400, 690, 990)}
+GAESTE_X = {1: (690,), 2: (400, 690), 3: (90, 400, 690), 4: (90, 400, 690, 990)}   # nie hinter dem Netz
 _STEUERZEICHEN = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]")
 
 
@@ -525,9 +525,9 @@ def _licht(bild: Image.Image, m: Moment, staerke: float = 0.16, hoch: int = 900)
     """Auf jedem Schlag blitzt der obere Teil in einer anderen Farbe auf."""
     if m.takt.puls < 0.05:
         return
-    oben = bild.crop((0, 0, B, hoch))
-    farbe = Image.new("RGB", (B, hoch), LICHT[m.takt.nr % len(LICHT)])
-    bild.paste(Image.blend(oben, farbe, staerke * m.takt.puls), (0, 0))
+    zeilen = np.minimum(1.0, np.arange(hoch, 0, -1, dtype=np.float32) / 300) * 255 * staerke * m.takt.puls
+    maske = Image.fromarray(np.repeat(zeilen.astype(np.uint8)[:, None], B, axis=1))      # unten laeuft das Licht weich aus
+    bild.paste(LICHT[m.takt.nr % len(LICHT)], (0, 0, B, hoch), maske)
 
 
 def _gaeste(f: Film, bild: Image.Image, m: Moment, y: float = BODEN - 620, breite: float = 170) -> None:
