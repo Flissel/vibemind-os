@@ -4,9 +4,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import sys
 from pathlib import Path
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from wissens_spiegel import besitzer  # noqa: E402
 
 HEADLESS = Path(__file__).resolve().parents[1] / "deploy" / "headless"
 AUFTRAEGE = HEADLESS / "auftraege"
@@ -158,6 +162,11 @@ def test_ausroll_liste():
     for anfang, ende in zip(schritte, schritte[1:]):
         teil = text[anfang:ende]
         assert "**Rückweg" in teil and "**Startet neu:**" in teil and "**Prüfen" in teil, teil[:40]
+    notizen = text.split("## Schritt 9: Song-Notizen", 1)[1].split("\n## ", 1)[0]
+    for wort in ("MUSIK_SONG_NOTIZEN_ORDNER", "dj-set song-notizen", "**Rückweg", "**Startet neu:**", "**Prüfen",
+                 "Songtitel und Songtexte auch auf der Zentrale", "Löschen wirkt nur von dort", "eigenes Ja"):
+        assert wort in notizen, wort
+    assert besitzer("Musik/Songs/ampellied.md") == "vm"   # sonst stimmt die Aussage zum Loeschen nicht mehr
     for wort in ("cc/song-reel", "cc/song-reel-annahme", "WERKBANK_SONG", "MARKETING_SONG_FIGUREN_ORDNER",
                  "SONG_REEL_BESTELLEN", "`sales-ui`", "`auftrag-bote`", "woerter", "Kurzvideo Stufe 4",
                  "Nichts davon ist gelaufen", "/api/auftraege/song"):

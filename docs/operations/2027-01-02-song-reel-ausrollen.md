@@ -12,7 +12,8 @@ Keine Datenbank-Änderung, kein neuer Zugang, kein neuer Port, kein Eintrag in `
 `127.0.0.1`.
 
 **Reihenfolge: Musik-Dienst, Werkbank-Arbeiter, Sales, Dienst, Skill, Werkbank-Bote, dann einschalten.** Zurück in
-umgekehrter Reihenfolge.
+umgekehrter Reihenfolge. Schritt 9 (Song-Notizen im Wissen) ist eine Zugabe: Ohne ihn fügt der Betreiber die Textzeilen wie bisher
+selbst ein.
 
 **Voraussetzung:** zuerst Kurzvideo Stufe 4 (`2026-12-31-kurzvideo-stufe-4-uebergabe-ausrollen.md`), dann der
 Strich-Reel-Anschluss (`2026-12-31-strich-reel-anschluss-ausrollen.md`), dann diese Liste. Die Zweige bauen aufeinander auf:
@@ -33,6 +34,7 @@ Wurzelordner eines Checkouts auf `<commit>`.
 | Werkbank-Arbeiter | `WERKBANK_SONG` | leer = aus | nur `1` baut; sonst wartet das Reel mit Hinweis |
 | Werkbank-Arbeiter | `MARKETING_SONG_FIGUREN_ORDNER` | leer | Ordner mit `figuren/` und `orte/`; leer heißt gezeichneter Ersatz |
 | Werkbank-Arbeiter | `MUSIK_STUDIO_URL` | `http://127.0.0.1:8148` | Musik-Dienst; nur setzen, wenn er woanders lauscht |
+| Musik-Dienst | `MUSIK_SONG_NOTIZEN_ORDNER` | leer = aus | Wissensordner am PC, den der Wissens-Spiegel abgleicht; gesetzt schreibt der Dienst je Song eine Notiz (Schritt 9) |
 
 Aufbau des Figuren-Ordners: `spaces/marketing/docs/SONG-REEL.md`. Bilder und Ordnerpfad gehören nie in dieses Repo.
 
@@ -189,10 +191,55 @@ leeren und den Arbeiter neu starten: Schon angelegte Reels warten mit Hinweis.
 4. In Marketing entstehen zwei bis sechs Szenen und ein Video, danach steht in der Seite der Knopf „Video ansehen“.
 5. In Sales nachsehen, dass nichts veröffentlicht ist und die Freigabe noch aussteht.
 
+## Schritt 9: Song-Notizen im Wissen
+
+Der Musik-Dienst schreibt je Song eine Notiz nach `<Wissensordner>/Musik/Songs/<Kennung>.md`, mit Kennung, Textzeilen und dem, was
+fehlt. Der Wissens-Spiegel bringt sie auf die Zentrale, der Skill liest sie zuerst. Dann muss der Betreiber die Zeilen nicht
+mehr aus Telegram einfügen. Geht nur nach Schritt 1 und 5. `<Wissensordner>` ist der Ordner `knowledge` am PC, den der
+Wissens-Spiegel abgleicht.
+
+**Das vorher wissen, es braucht ein eigenes Ja:**
+
+- **Mit dem Schalter liegen Songtitel und Songtexte auch auf der Zentrale**, und zwar von allen Songs im Bestand, nicht nur von
+  denen für ein Video. Rowboat führt dort eine eigene Historie des Wissensordners; gelöschte Notizen können darin stehen
+  bleiben.
+- Der Ordner `Musik` gehört nach der Besitzer-Regel des Spiegels der Zentrale. **Löschen wirkt nur von dort.** Eine am PC
+  gelöschte Notiz spielt der Spiegel zurück.
+
+Einschalten:
+
+1. Zuerst zählen, das schreibt nichts:
+
+```
+cd spaces/musik/studio
+.venv/Scripts/dj-set song-notizen --daten <Datenordner> --ordner <Wissensordner> --trocken
+```
+
+2. In der Benutzer-Umgebung von Windows `MUSIK_SONG_NOTIZEN_ORDNER` auf `<Wissensordner>` setzen. Aus der `.env` liest der Dienst
+   ihn nicht. Der Ordner muss schon bestehen, der Dienst legt ihn nie an.
+3. Den Prozess des Musik-Dienstes beenden und neu starten wie in Schritt 1, Punkt 4. Die startende Sitzung muss die neue Umgebung
+   sehen. Ab jetzt schreibt jede Änderung an einem Song (Aufnehmen, Songtext, Messen) dessen Notiz.
+4. Einmal nachfüllen: der Befehl aus Punkt 1 ohne `--trocken`.
+
+`<Datenordner>` ist der Bestand (`MUSIK_DATEN`).
+
+**Startet neu:** nur der Musik-Dienst.
+
+**Prüfen:** `dj-set song-notizen` meldet `0 gescheitert`, ein zweiter Lauf `0 geschrieben`. Nach dem nächsten Lauf des Spiegels (alle
+fünf Minuten) liegen die Notizen unter `knowledge/Musik/Songs/` auf der Zentrale. Im Rowboat-Chat nennt „Welche Zeilen hat
+<Titel>?“ die Zeilen mit Nummern, ohne nach Telegram zu fragen.
+
+**Rückweg:** `MUSIK_SONG_NOTIZEN_ORDNER` leeren und den Musik-Dienst neu starten: Es kommen keine Notizen mehr dazu. Die vorhandenen
+bleiben liegen und veralten. Sollen sie weg, den Ordner `Musik/Songs` mit eigenem Ja **auf der Zentrale** löschen; der Spiegel
+räumt den PC nach. Ab 21 Dateien auf einmal hält ihn seine Löschgrenze an, dann in kleineren Gruppen löschen. Der Skill fragt
+ohne Notiz wieder den Betreiber.
+
 ## Wenn es klemmt
 
 - **Das Reel wartet:** Der Hinweis am Video nennt den Grund (Schalter aus oder Musik-Dienst antwortet nicht).
 - **„Der Musik-Space kennt diesen Song nicht …“:** Die Kennung in der Seite stimmt nicht. Neue Seite, neu bestellen.
 - **„Zu diesem Song fehlen …“:** Songtext nachtragen oder messen lassen (Schritt 1, Punkt 5).
 - **„Der Auftrag nennt Zeile …“:** Die Nummern der Seite passen nicht zum Song. Zeilen neu abfragen, neue Seite.
+- **Der Agent kennt einen Song nicht oder nennt alte Zeilen:** Die Notiz fehlt oder ist alt. Nachfüllen (Schritt 9, Punkt 4), fünf
+  Minuten warten. Bis dahin die Zeilen aus Telegram einfügen.
 - **Eine Figur sieht schlicht aus:** Ihr Bild fehlt im Figuren-Ordner; der Hinweis am Video nennt sie.
