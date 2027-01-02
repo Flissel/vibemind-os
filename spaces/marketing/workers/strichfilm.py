@@ -26,7 +26,7 @@ import sys
 import tempfile
 import wave
 import zlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -786,30 +786,18 @@ def _kodieren(ton: Path, ziel: Path, dauer: float, abblenden: bool) -> list[str]
             "-t", f"{dauer:.4f}", str(ziel)]
 
 
-def rendern(plan: Plan, ziel: Path, teil: int | None = None, marke: str = "") -> float:
-    """Das Reel (oder einen Teil) als MP4 schreiben: 1080x1920, 30 Bilder je Sekunde, AAC 48 kHz Stereo. Rueckgabe: die
-    Dauer in Sekunden. Bei jedem Fehler FilmFehler, und `ziel` bleibt nicht halb fertig liegen."""
-    von, bis = spanne(plan, teil)
-    dauer, ziel = bis - von, Path(ziel)
-    ziel.parent.mkdir(parents=True, exist_ok=True)
-    spur = tonspur(plan)[int(round(von * RATE)):int(round(bis * RATE))]
-    with tempfile.TemporaryDirectory(prefix="strich-", dir=ziel.parent, ignore_cleanup_errors=True) as ablage:
-        ton, fehlertext = Path(ablage) / "ton.wav", Path(ablage) / "ffmpeg.txt"
-        with wave.open(str(ton), "wb") as w:
-            w.setnchannels(1)
-            w.setsampwidth(2)
-            w.setframerate(RATE)
-            w.writeframes((spur * 32767).astype(np.int16).tobytes())
-        fertig = False
-        proc = None
+def film_schreiben(bilder: Iterable[Image.Image], ton: Path, ziel: Path, dauer: float, abblenden: bool) -> None:
+    """Gezeichnete Bilder (BxH, BILDER_S je Sekunde) und eine Tonspur als Clip in der Form der Werkbank schreiben. Bei
+    einem Fehler von ffmpeg FilmFehler; `ziel` bleibt nie halb fertig liegen. Auch ``songfilm`` schreibt so."""
+    fertig, proc = False, None
+    with tempfile.TemporaryFile() as log:
         try:
-            with open(fehlertext, "wb") as log:
-                proc = subprocess.Popen(_kodieren(ton, ziel, dauer, teil in (None, 2)), stdin=subprocess.PIPE,
-                                        stdout=subprocess.DEVNULL, stderr=log)
-                for nr in range(round(von * BILDER_S), round(bis * BILDER_S)):
-                    proc.stdin.write(bild_zeichnen(plan, nr, marke).tobytes())
-                proc.stdin.close()
-                fertig = proc.wait(timeout=ZEITLIMIT_S) == 0 and ziel.is_file()
+            proc = subprocess.Popen(_kodieren(ton, ziel, dauer, abblenden), stdin=subprocess.PIPE,
+                                    stdout=subprocess.DEVNULL, stderr=log)
+            for bild in bilder:
+                proc.stdin.write(bild.tobytes())
+            proc.stdin.close()
+            fertig = proc.wait(timeout=ZEITLIMIT_S) == 0 and ziel.is_file()
         except (OSError, subprocess.TimeoutExpired) as e:
             raise FilmFehler(f"Der Film ließ sich nicht schreiben ({type(e).__name__}).") from None
         finally:
@@ -818,8 +806,26 @@ def rendern(plan: Plan, ziel: Path, teil: int | None = None, marke: str = "") ->
                 proc.wait()
             if not fertig:
                 ziel.unlink(missing_ok=True)
-        if not fertig:
-            raise FilmFehler("Der Film ließ sich nicht schreiben (ffmpeg).")
+    if not fertig:
+        raise FilmFehler("Der Film ließ sich nicht schreiben (ffmpeg).")
+
+
+def rendern(plan: Plan, ziel: Path, teil: int | None = None, marke: str = "") -> float:
+    """Das Reel (oder einen Teil) als MP4 schreiben: 1080x1920, 30 Bilder je Sekunde, AAC 48 kHz Stereo. Rueckgabe: die
+    Dauer in Sekunden. Bei jedem Fehler FilmFehler, und `ziel` bleibt nicht halb fertig liegen."""
+    von, bis = spanne(plan, teil)
+    dauer, ziel = bis - von, Path(ziel)
+    ziel.parent.mkdir(parents=True, exist_ok=True)
+    spur = tonspur(plan)[int(round(von * RATE)):int(round(bis * RATE))]
+    with tempfile.TemporaryDirectory(prefix="strich-", dir=ziel.parent, ignore_cleanup_errors=True) as ablage:
+        ton = Path(ablage) / "ton.wav"
+        with wave.open(str(ton), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(RATE)
+            w.writeframes((spur * 32767).astype(np.int16).tobytes())
+        bilder = (bild_zeichnen(plan, nr, marke) for nr in range(round(von * BILDER_S), round(bis * BILDER_S)))
+        film_schreiben(bilder, ton, ziel, dauer, teil in (None, 2))
     return dauer
 
 
