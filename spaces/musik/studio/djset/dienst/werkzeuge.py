@@ -3,8 +3,8 @@
 Laeufer und signierten Datei-Link.
 
 Agenten sehen nur Auftrags-IDs und Dateinamen, nie einen Pfad. Einzige Ausnahme ist
-`song_fuer_video`: der Video-Planer laeuft auf demselben Rechner und braucht die
-Tondateien. Jede oeffentliche Methode ist fail-soft: sie wirft nicht, sondern gibt `{"ok": False, "fehler": <Grund>}` zurueck
+`song_fuer_video` fuer den Kanal `PLANER_KANAL`: der Video-Planer laeuft auf demselben
+Rechner und braucht die Tondateien. Jede oeffentliche Methode ist fail-soft: sie wirft nicht, sondern gibt `{"ok": False, "fehler": <Grund>}` zurueck
 (Grund hoechstens 300 Zeichen, ohne den Datenordner).
 """
 from __future__ import annotations
@@ -51,6 +51,10 @@ GAIN_UNTER_SPRACHE = 25          # Musik unter Sprecher/Originalton
 GAIN_ALLEIN = 100                # Musik ohne andere Tonspur
 MUSIK_MARKE = "musik:"           # Labelteil, an dem die eigenen Musik-Clips erkennbar sind
 
+# Der lokale Weg des Video-Planers (JSON-Route). Steht absichtlich nicht in server.KANAELE:
+# so kann ihn kein MCP-Aufrufer ueber seinen Kopf waehlen.
+PLANER_KANAL = "planer-lokal"
+
 _LAURA_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _LAUF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _BEENDET = ("fertig", "fertig_mit_befund", "gescheitert", "abgebrochen")
@@ -73,10 +77,17 @@ def _fehler(text: str) -> dict:
 
 
 def _ohne_pfade(text: str, daten: Path | None = None) -> str:
-    """Absolute Pfade (und den Datenordner) aus Text fuer Agenten entfernen."""
+    """Absolute Pfade aus Text fuer Agenten entfernen; unter dem Datenordner bleibt der
+    Dateiname stehen. Der Ordner wird auch in repr-Schreibweise (doppelter Backslash) erkannt:
+    `_PFAD` allein risse an einem Leerzeichen im Ordnernamen ab."""
     if daten is not None:
-        for geheim in (str(daten), str(daten).replace("\\", "/")):
-            text = text.replace(geheim, "<daten>")
+        ordner = str(daten)
+        for geheim in (ordner.replace("\\", "\\\\"), ordner, ordner.replace("\\", "/")):
+            text = re.sub(
+                re.escape(geheim) + r"((?:[\\/]+[^\\/\s\"']+)*)",
+                lambda treffer: re.split(r"[\\/]+", treffer[1])[-1] or "<daten>",
+                text, flags=re.IGNORECASE,
+            )
     return _PFAD.sub("<pfad>", text)
 
 
@@ -219,18 +230,23 @@ class Werkzeuge:
         return self.bestand.hole(song)  # prueft auch die Herkunft
 
     @_weich
-    def song_fuer_video(self, song: str) -> dict:
+    def song_fuer_video(self, song: str, kanal: str = "mcp") -> dict:
         """Alles, was der Planer eines Musikvideos braucht; Format in docs/SONG-FUER-VIDEO.md.
-        Liest nur, was schon gemessen ist: `fehlt` nennt den Rest."""
+        Liest nur, was schon gemessen ist: `fehlt` nennt den Rest. Volle Pfade bekommt
+        nur `PLANER_KANAL`, jeder andere Kanal blosse Dateinamen."""
         s = self._song(song)
         pfad = self.bestand.pfad(s.id)
         stimmen = self.bestand.stimmen_pfade(s.id)
         daten = s.model_dump(mode="json")
+
+        def ton(datei: Path) -> str:
+            return str(datei) if kanal == PLANER_KANAL else datei.name
+
         return {
             "ok": True, "version": 1, "id": s.id, "titel": s.titel, "herkunft": s.herkunft,
             "sekunden": round(sf.info(pfad).duration, 3),
             "bpm": round(s.messung.bpm.value, 1) if s.messung else None,
-            "song": str(pfad), "stimme": str(stimmen[0]) if stimmen else None,
+            "song": ton(pfad), "stimme": ton(stimmen[0]) if stimmen else None,
             **{feld: daten[feld] for feld in (
                 "sprache", "schlaege", "textzeilen", "wortzeiten", "wortzeiten_quelle")},
             "fehlt": [feld for feld in ("songtext", "schlaege", "wortzeiten") if daten[feld] is None],

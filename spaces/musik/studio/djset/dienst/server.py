@@ -32,7 +32,7 @@ from djset.dienst import link as datei_link
 from djset.dienst.auftraege import _ID as _AUFTRAG_ID  # eine Quelle fuer die ID-Form
 from djset.dienst.auftraege import Ablage
 from djset.dienst.huelle import gesundheit_anmelden, im_thread
-from djset.dienst.werkzeuge import EXPORT_DATEI, Werkzeuge
+from djset.dienst.werkzeuge import EXPORT_DATEI, PLANER_KANAL, Werkzeuge
 
 LOG = logging.getLogger("djset.dienst.server")
 
@@ -95,10 +95,10 @@ def bauen(werkzeuge: Werkzeuge) -> MCPServer:
         ein blosser Dateiname aus dem Eingang, `herkunft` die Quelle des Songs."""
         return werkzeuge.song_aufnehmen(datei, titel, herkunft, suno_id, kanal=_kanal(ctx))
 
-    def song_fuer_video(song: str) -> dict:
-        """Ein Song fuer ein Musikvideo: Laenge, Pfade zu Song und Stimme, Schlaege, Textzeilen
-        mit Zeiten und Guete, Wortzeiten. Misst nicht; `fehlt` nennt, was noch fehlt."""
-        return werkzeuge.song_fuer_video(song)
+    def song_fuer_video(song: str, ctx: Context | None = None) -> dict:
+        """Ein Song fuer ein Musikvideo: Laenge, Dateinamen von Song und Stimme, Schlaege,
+        Textzeilen mit Zeiten und Guete, Wortzeiten. Misst nicht; `fehlt` nennt, was noch fehlt."""
+        return werkzeuge.song_fuer_video(song, kanal=_kanal(ctx))
 
     def songtext_nachtragen(song: str, text: str = "", sprache: str = "") -> dict:
         """Songtext zu einem Song im Bestand setzen. Ohne `text` liest der Dienst ihn aus dem
@@ -363,7 +363,8 @@ def routen_anmelden(server: MCPServer, w: Werkzeuge) -> None:
         song = song_ok(request)
         if song is None:
             return _schlecht("unbekannter Song", 404)
-        return _antwort(await thread(w.song_fuer_video, song))
+        # Der einzige Weg mit vollen Pfaden; NurLokal schuetzt ihn wie jede andere Route.
+        return _antwort(await thread(w.song_fuer_video, song, kanal=PLANER_KANAL))
 
     @server.custom_route("/songs/{id}/messen", methods=["POST"])
     async def song_messen(request: Request) -> JSONResponse:

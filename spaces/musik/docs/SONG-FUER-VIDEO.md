@@ -8,9 +8,12 @@ Schläge, Textzeilen mit Zeiten und Wortzeiten.
 | MCP | `song_fuer_video(song)` |
 | JSON | `GET http://127.0.0.1:8148/songs/<id>/video` |
 
+Volle Pfade in `song` und `stimme` gibt es nur über die lokale JSON-Route; das
+MCP-Werkzeug nennt in jedem Kanal nur die Dateinamen.
+
 Der Aufruf liest nur und misst nichts. `<id>` kommt aus `bestand_zeigen`.
 
-## Antwort
+## Antwort der JSON-Route
 
 ```json
 {
@@ -40,7 +43,7 @@ Alle Zeiten sind Sekunden ab Songanfang.
 | Feld | Bedeutung |
 | --- | --- |
 | `bpm` | Gesamttempo, `null` ohne Messung. Nur zur Orientierung; für Schnitte gilt `schlaege`. |
-| `song`, `stimme` | Absolute Pfade auf dem Rechner des Dienstes. `stimme` ist `null`, wenn der Song nicht getrennt ist. |
+| `song`, `stimme` | Absolute Pfade auf dem Rechner des Dienstes, über MCP nur Dateinamen. `stimme` ist `null`, wenn der Song nicht getrennt ist. |
 | `schlaege` | Gemessene Schlagzeiten, kein festes Raster. Welcher Schlag die Eins ist, steht hier nicht. |
 | `textzeilen` | Alle Zeilen in Textfolge, ohne Abschnittsmarken. Zeilen über 44 Zeichen sind am Komma geteilt. |
 | `ab`, `bis` | Anfang des ersten und Ende des letzten **gefundenen** Worts. Fehlt das erste oder letzte Wort (`treffer` < `woerter`), ist die Zeile in Wahrheit etwas länger. |

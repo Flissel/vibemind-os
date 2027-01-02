@@ -10,7 +10,8 @@ from starlette.testclient import TestClient
 from djset.dienst.auftraege import Ablage
 from djset.dienst.laeufer import _argumente
 from djset.dienst.server import app_bauen, bauen
-from djset.dienst.werkzeuge import Werkzeuge
+from djset.dienst.werkzeuge import PLANER_KANAL, Werkzeuge
+from tests.dienst.test_server import _werkzeug_rufen
 from tests.fixtures.make_audio import click_track
 from tests.fixtures.trenner import HalbTrenner
 
@@ -23,6 +24,7 @@ def _erkenner(pfad: Path, sprache: str):
 
 @pytest.fixture
 def w(tmp_path) -> Werkzeuge:
+    tmp_path = tmp_path / "Daten Ordner"  # Leerzeichen: daran rissen Pfade im Fehlertext ab
     werkzeuge = Werkzeuge(tmp_path, Ablage(tmp_path), None, None, None, None,
                           reel_ordner=tmp_path / "reels")
     click_track(werkzeuge.bestand.eingang / "lied.wav", bpm=120.0, bars=4)
@@ -35,7 +37,7 @@ def test_ungemessener_song_sagt_was_fehlt_und_misst_nicht(w, monkeypatch):
         raise AssertionError("song_fuer_video darf nicht messen")
 
     monkeypatch.setattr("djset.bestand.beat_times", verboten)
-    r = w.song_fuer_video("mein-lied")
+    r = w.song_fuer_video("mein-lied", kanal=PLANER_KANAL)
     assert r == {
         "ok": True, "version": 1, "id": "mein-lied", "titel": "Mein Lied",
         "herkunft": "suno-eigen", "sekunden": 9.0, "bpm": None,
@@ -51,7 +53,7 @@ def test_gemessener_song_liefert_alles(w):
     w.bestand.woerter_messen("mein-lied", _erkenner)
     w.bestand.schlaege_messen("mein-lied")
 
-    r = w.song_fuer_video("mein-lied")
+    r = w.song_fuer_video("mein-lied", kanal=PLANER_KANAL)
 
     assert r["fehlt"] == []
     assert r["stimme"] == str(w.bestand.songs / "mein-lied.stimme.wav")
@@ -122,3 +124,91 @@ def test_routen(w):
         assert w.ablage.hole(r.json()["auftrag"]).kanal == "app"
         assert client.post("/songs/A%20b/messen", json={}).status_code == 404
         assert client.post("/songs/mein-lied/messen", json=[1]).status_code == 400
+
+
+# ---------------------------------------------------------------- Pfade nur fuer den Planer
+
+
+@pytest.fixture
+def client(w):
+    with TestClient(app_bauen(bauen(w), 8148), base_url="http://127.0.0.1:8148") as c:
+        yield c
+
+
+def _ohne_ordner(w, antwort: object) -> None:
+    text = json.dumps(antwort, ensure_ascii=False)
+    for teil in ("Daten Ordner", "Ordner", "songs", w.daten.parent.name, "/"):
+        assert teil not in text, (teil, text)
+    assert "\\" not in text, text
+
+
+@pytest.mark.parametrize("kanal", ["telegram", "video-claw", "app", "mcp", "", "quatsch", None])
+def test_jeder_andere_kanal_bekommt_nur_dateinamen(w, kanal):
+    w.bestand.trennen("mein-lied", HalbTrenner())
+    r = w.song_fuer_video("mein-lied", kanal=kanal)
+    assert (r["song"], r["stimme"]) == ("mein-lied.wav", "mein-lied.stimme.wav")
+    _ohne_ordner(w, r)
+
+
+def test_ohne_kanal_gibt_es_nur_dateinamen(w):
+    r = w.song_fuer_video("mein-lied")
+    assert (r["song"], r["stimme"]) == ("mein-lied.wav", None)
+
+
+@pytest.mark.parametrize("kopf", [
+    {"X-Musik-Kanal": "telegram"}, {}, {"X-Musik-Kanal": "video-claw"}, {"X-Musik-Kanal": PLANER_KANAL},
+])
+def test_mcp_gibt_nie_einen_ordner_heraus(w, client, kopf):
+    """Auch nicht, wer den Planer-Kanal in den Kopf schreibt."""
+    w.bestand.trennen("mein-lied", HalbTrenner())
+    ergebnis = _werkzeug_rufen(client, "song_fuer_video", {"song": "mein-lied"}, kopf)["result"]
+    assert ergebnis["isError"] is False
+    r = json.loads(ergebnis["content"][0]["text"])
+    assert (r["song"], r["stimme"]) == ("mein-lied.wav", "mein-lied.stimme.wav")
+    assert w.daten.name not in json.dumps(ergebnis)
+
+
+def test_planer_route_liefert_volle_pfade(w, client):
+    w.bestand.trennen("mein-lied", HalbTrenner())
+    r = client.get("/songs/mein-lied/video").json()
+    assert r["song"] == str(w.bestand.songs / "mein-lied.wav")
+    assert r["stimme"] == str(w.bestand.songs / "mein-lied.stimme.wav")
+
+
+def test_song_routen_haben_den_schutz_der_anderen(w, client):
+    for kopf in ({"Host": "evil.example:8148"}, {"Origin": "http://evil.example"}):
+        r = client.get("/songs/mein-lied/video", headers=kopf)
+        assert r.status_code == 403 and "song" not in r.json()
+        r = client.post("/songs/mein-lied/messen", json={"sprache": "de"}, headers=kopf)
+        assert r.status_code == 403
+    assert client.post("/songs/mein-lied/messen", content=b"{}",
+                       headers={"Content-Type": "text/plain"}).status_code == 415
+    assert w.ablage.alle() == []
+
+
+def test_fehlertexte_verraten_keinen_ordner(w, monkeypatch):
+    wav = w.bestand.songs / "mein-lied.wav"
+    wav.write_bytes(b"kein ton")
+    r = w.song_fuer_video("mein-lied")
+    assert r["ok"] is False and "mein-lied.wav" in r["fehler"]
+    _ohne_ordner(w, r)
+
+    for pfad in (str(wav), wav.as_posix(), repr(str(wav)), str(wav).upper()):
+        def kaputt(*a, pfad=pfad, **k):
+            raise OSError(f"Zugriff verweigert: {pfad}")
+
+        monkeypatch.setattr(w.bestand, "songtext_nachtragen", kaputt)
+        monkeypatch.setattr(w.ablage, "anlegen", kaputt)
+        for antwort in (w.songtext_nachtragen("mein-lied", TEXT), w.song_messen("mein-lied", "de")):
+            assert antwort["ok"] is False
+            _ohne_ordner(w, antwort)
+
+
+def test_antworten_von_nachtragen_und_messen_ohne_ordner(w):
+    _ohne_ordner(w, w.songtext_nachtragen("mein-lied", TEXT, "de"))
+    bestellt = w.song_messen("mein-lied")
+    _ohne_ordner(w, bestellt)
+    a = w.ablage.hole(bestellt["auftrag"])
+    a.zustand, a.grund = "gescheitert", f"Exit 1: Fehler: {w.bestand.songs / 'mein-lied.wav'}"
+    w.ablage.speichern(a)
+    _ohne_ordner(w, w.auftrag_zeigen(a.id))
