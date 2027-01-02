@@ -60,12 +60,13 @@ def anfrage(methode: str, pfad: str, daten: dict | None = None, zeitlimit_s: flo
         status, rumpf = _roh(methode, _basis() + pfad, roh, kopf, zeitlimit_s=zeitlimit_s)
     except Exception as e:  # noqa: BLE001 - fail-soft
         fehler = _fehler(f"Musik-Dienst nicht erreichbar: {type(e).__name__}: {e}")
+        fehler["unerreichbar"] = True     # der Dienst hat nicht geantwortet; spaeter kann es gehen
         if _ist_zeitlimit(e):
             fehler["zeitlimit"] = True    # der Dienst kann trotzdem weiterarbeiten
         return fehler
     text = rumpf.decode("utf-8", "replace")
     if not 200 <= status < 300:
-        return _fehler(f"Musik-Dienst HTTP {status}: {text}")
+        return {**_fehler(f"Musik-Dienst HTTP {status}: {text}"), **({"unerreichbar": True} if status >= 500 else {})}
     try:
         antwort = json.loads(text) if text.strip() else {}
     except ValueError:
@@ -90,6 +91,15 @@ def bestellen(timeline_id: str, wunsch: str) -> dict:
     if not isinstance(r.get("auftrag"), str) or not _ID.fullmatch(r["auftrag"]):
         return _fehler("Musik-Dienst lieferte keine Auftrags-ID")
     return {"ok": True, "auftrag": r["auftrag"]}
+
+
+def song_fuer_video(song: str) -> dict:
+    """Was der Dienst zu einem Song fuer ein Musikvideo weiss (GET /songs/{id}/video, Format in
+    spaces/musik/docs/SONG-FUER-VIDEO.md). Traegt der Fehler "unerreichbar": True, hat der Dienst nicht
+    geantwortet; sonst kennt er den Song nicht."""
+    if not isinstance(song, str) or not _ID.fullmatch(song):
+        return _fehler("song ungueltig")
+    return anfrage("GET", f"/songs/{song}/video", zeitlimit_s=POLL_ZEITLIMIT_S)
 
 
 def warten(auftrag: str, max_s: float = 600, takt_s: float = 5.0, schlafen=None, uhr=None) -> dict:

@@ -434,3 +434,27 @@ def test_agents_md_hat_musikregel():
     from pathlib import Path
     agents = (Path(w.__file__).parent / "AGENTS.md").read_text(encoding="utf-8")
     assert "ohne Musik" in agents and "reel_fertigstellen" in agents and "musik_auftrag" in agents
+
+
+# --- Song-Daten fuer ein Musikvideo ---------------------------------------------------------------------------------
+
+def test_song_fuer_video_fragt_genau_diesen_song(welt):
+    welt.setze_musik([(200, {"ok": True, "version": 1, "id": "ampellied"})])
+    assert musik_studio.song_fuer_video("ampellied")["version"] == 1
+    assert welt.musik.aufrufe[0][:3] == ("GET", "/songs/ampellied/video", None)
+    assert welt.musik.limits == [musik_studio.POLL_ZEITLIMIT_S]
+
+
+@pytest.mark.parametrize("antwort, unerreichbar", [
+    (OSError("weg"), True), (TimeoutError(), True), ((503, {"ok": False}), True),
+    ((404, {"ok": False}), False), ((200, {"ok": False, "fehler": "unbekannter Song"}), False)])
+def test_song_fuer_video_trennt_dienst_weg_von_song_fehlt(welt, antwort, unerreichbar):
+    welt.setze_musik([antwort])
+    r = musik_studio.song_fuer_video("ampellied")
+    assert r["ok"] is False and bool(r.get("unerreichbar")) is unerreichbar
+
+
+@pytest.mark.parametrize("song", [None, "", "../x", "a/b"])
+def test_song_fuer_video_ohne_gueltige_kennung_ruft_niemanden(welt, song):
+    welt.setze_musik([])
+    assert musik_studio.song_fuer_video(song)["ok"] is False and welt.musik.aufrufe == []
