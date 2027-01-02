@@ -553,8 +553,8 @@ Nur wenn der Betreiber ausdrücklich darum bittet, nie von selbst: Der Aufruf le
 - `marke` (Kurzname) nur dazu, wenn der Betreiber sie im Gespräch nennt.
 - `angelegt`: „Auftrag angelegt. Die Werkbank baut ein erstes Video. Ansehen und verbessern in Marketing.“ Dazu
   `marke` und `link`, falls da.
-- `fehler`: Satz und `link` weitergeben. Nie selbst noch einmal rufen; ist der Ausgang unklar, erst in
-  Marketing → Lange Videos nachsehen.
+- `fehler`: Satz und `link` weitergeben. Bei „nicht eingeschaltet“ sag: Es ist nichts bestellt. Nie selbst noch
+  einmal rufen; ist der Ausgang unklar, erst in Marketing → Lange Videos nachsehen.
 - `video_auftrag_aus_konzept` ist für lange Videos, nie für ein Kurzvideo-Konzept. `auftrag` bleibt `null`.
 
 ## Vor dem Abschluss

@@ -7,8 +7,8 @@ Stufe 4 übergibt ein Reel-Konzept aus Rowboat an die Werkbank: Werkzeug `kurzvi
 `rowboat-auftraege`, Eingang `POST /api/auftraege/kurzvideo` in Sales, Abschnitt „Übergabe“ im Skill
 `kurzvideo-konzept`. Keine Datenbank-Änderung, kein neuer Schlüssel, kein neuer Port, kein Eintrag in `mcp.json`.
 
-**Reihenfolge: Werkbank, Sales, Dienst, Skill.** Bis zum letzten Schritt kann der Agent nichts übergeben. Zurück geht
-es in umgekehrter Reihenfolge, der Skill zuerst.
+**Reihenfolge: Werkbank, Sales, Dienst, Skill, dann einschalten.** Bis zum Einschalten (Schritt 5) nimmt Sales kein
+Kurzvideo an. Zurück geht es in umgekehrter Reihenfolge, der Schalter zuerst.
 
 **`bauen.ps1` wird hier nicht benutzt.** Der volle Lauf und `-NurGedaechtnis` übertragen auch den Kontext des
 Claude-Shims samt Budget-Dateien. Der Shim wird in keinem Schritt übertragen, gebaut oder neu gestartet. (`-NurAuftraege`
@@ -17,6 +17,16 @@ fasst den Shim nicht an, überschreibt aber `compose.yml` am Ziel; darum kopiert
 Platzhalter: `<host>` ist der Rechner mit Rowboat-Server und Sales, `<Arbeitsordner>` der Arbeitsordner des
 Rowboat-Servers (darin `skills/`), `<commit>` der Stand von vibemind-os mit dieser Stufe. Befehle am PC in Git Bash, im
 Wurzelordner eines Checkouts auf `<commit>`.
+
+## Der Schalter
+
+| Wo | Variable | Vorgabe | Wirkung |
+|---|---|---|---|
+| Sales (`sales-ui` und `auftrag-bote`) | `KURZVIDEO_BESTELLEN` | leer = aus | nur `an` nimmt Bestellungen an |
+
+Aus heißt: Sales antwortet 409 „Kurzvideos sind hier noch nicht eingeschaltet. Es wurde nichts bestellt.“ Der Schalter gilt
+nur für das einfache Kurzvideo. Strich- und Song-Reels haben eigene Schalter und brauchen diesen nicht; lange Videos
+haben keinen.
 
 ## Schritt 1: Werkbank-Arbeiter am PC
 
@@ -40,14 +50,15 @@ Kurzvideo-Übergabe offen ist.
 
 ## Schritt 2: Sales
 
-Zweig `cc/kurzvideo-annahme` im Sales-Repo zusammenführen und auf dem üblichen Weg ausrollen (Runbook dort, Abschnitt
-„Übergaben aus Rowboat“). Kein SQL. Den laufenden Stand vorher notieren und das laufende Abbild mit einem eigenen Tag
+Zweig `cc/song-reel-annahme` im Sales-Repo zusammenführen und auf dem üblichen Weg ausrollen (Runbook dort, Abschnitt
+„Übergaben aus Rowboat“). Er enthält `cc/kurzvideo-annahme` und den Schalter. **`cc/kurzvideo-annahme` allein kennt den
+Schalter nicht** und nähme Bestellungen sofort an. Kein SQL. Den laufenden Stand vorher notieren und das laufende Abbild mit einem eigenen Tag
 sichern. Vorher die WhatsApp-Sitzung prüfen: Steht sie auf `failed`, wird die Abnahme rot und das Update nimmt sich
 zurück.
 
 **Startet neu:** `sales-ui` (neuer Eingang) und `auftrag-bote` (holt offene Übergaben nach) brauchen den neuen Code
 **beide**; ein alter Bote verwirft eine offene Kurzvideo-Übergabe. Das übliche Update stellt alle Sales-Dienste neu und
-zieht Marketing auf demselben Rechner mit; das vorher wissen.
+zieht Marketing auf demselben Rechner mit; das vorher wissen. `KURZVIDEO_BESTELLEN` bleibt leer.
 
 **Prüfen** (legt nichts an, weil kein Schlüssel mitgeht), auf `<host>`:
 
@@ -98,7 +109,19 @@ ssh <host> 'cat > <Arbeitsordner>/skills/kurzvideo-konzept/SKILL.md' < spaces/ro
 
 **Rückweg:** `ssh <host> 'cp ~/kurzvideo-konzept.SKILL.vor-stufe-4.md <Arbeitsordner>/skills/kurzvideo-konzept/SKILL.md'`
 
-## Schritt 5: Probe
+## Schritt 5: Einschalten
+
+Mit eigenem Ja, nach den Schritten 1 bis 4 und vor der Probe: In der Umgebungsdatei von Sales `KURZVIDEO_BESTELLEN=an`, dann
+`sales-ui` und `auftrag-bote` neu anlegen. Beide brauchen den Wert.
+
+**Startet neu:** `sales-ui`, `auftrag-bote`. **Prüfen:** Beide laufen, ihre Protokolle zeigen keinen Fehler. Ob der Schalter
+wirkt, zeigt erst die Probe.
+
+**Rückweg (Not-Aus):** `KURZVIDEO_BESTELLEN` leeren und beide Container neu anlegen: Es kommt nichts mehr an. Schon angelegte
+Aufträge laufen weiter. Eine noch offene Übergabe bleibt liegen und verfällt nach 24 Stunden; bis dahin warten auch jüngere
+offene Übergaben, lange Videos eingeschlossen.
+
+## Schritt 6: Probe
 
 **Das legt einen echten Auftrag an** und zählt zur Tagesgrenze (zwei Videos je Laden und Tag, lange und kurze zusammen).
 Die Werkbank baut danach ein Video; was dabei kostet, hängt von Stimme und Bildern des Konzepts ab. Nur mit eigenem Ja.

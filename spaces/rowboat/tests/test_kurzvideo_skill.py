@@ -734,6 +734,7 @@ def test_uebergabe_nur_auf_bitte_und_marke_nur_auf_nennung():
     assert "Nur wenn der Betreiber ausdrücklich darum bittet" in teil and "nie von selbst" in teil
     assert "nur dazu, wenn der Betreiber sie im Gespräch nennt" in teil
     assert "Nie selbst noch einmal rufen" in teil and "Marketing → Lange Videos" in teil
+    assert "Bei „nicht eingeschaltet“ sag: Es ist nichts bestellt." in teil      # Schalter in Sales aus (409)
 
 
 def test_uebergabe_nennt_den_satz_des_dienstes():
