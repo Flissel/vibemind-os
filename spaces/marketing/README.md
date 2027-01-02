@@ -100,6 +100,10 @@ Zustandswechsel ist eine SQL-Funktion `marketing.video_*`.
   bestellte Bilder zeichnet. `workers/strich_lesen.py` (Auftragsdatei), `strichfilm.py` (Film), `strich_stimmen.py`
   (Stimme je Figur, nichts wird zweimal bezahlt), `werkbank_strich.py` (Schalter und Grenzen). Variablen und Ausrollen:
   `docs/operations/2026-12-31-strich-reel-anschluss-ausrollen.md`.
+- Song-Reel (seit 02.01.2027, Vorgabe aus): eine weitere Form des Kurzvideos. Figuren singen einen fertigen Song aus dem
+  Musik-Space, im Takt seiner gemessenen Schlaege; ohne Modell, ohne Stimme, ohne Kosten. `workers/song_lesen.py`,
+  `songfiguren.py`, `songfilm.py`, `werkbank_song.py`. Schalter `WERKBANK_SONG`, Auftragsdatei, Figuren-Ordner und der
+  Aufruf ohne Werkbank: `docs/SONG-REEL.md`.
 - Tagesgrenze fuer ElevenLabs (seit 15.12.2026): `WERKBANK_ELEVENLABS_TAG` am Werkbank-Arbeiter ist die Hoechstzahl
   der Szenen am Tag ueber ElevenLabs (ganze Zahl ab 0, Standard 40; ungueltig gilt ebenfalls 40). Gezaehlt wird in
   `%LOCALAPPDATA%\VibeMind\elevenlabs_tag\<JJJJ-MM-TT>.jsonl` (eine Datei je Tag, ohne Text und Schluessel). An der
