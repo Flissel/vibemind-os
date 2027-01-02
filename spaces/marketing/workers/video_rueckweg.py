@@ -45,7 +45,8 @@ from spaces.marketing.workers import konzept_lesen
 
 KASTEN_ID = "rowboat-video-rueckweg"
 KONZEPT_ORDNER = "knowledge/Konzepte"
-UNTERORDNER = ("Strich",)       # auch hier darf ein Konzept liegen (Skill strich-reel); der Name traegt den Ordner mit
+UNTERORDNER = ("Strich", "Song")    # auch hier darf ein Konzept liegen (Strich-Reel, Song-Reel); der Name traegt den
+                                    # Ordner mit
 PFAD_MAX = 500                  # UTF-16-Einheiten, wie String.length in Rowboat
 NAME_MAX = 160                  # Zeichen des Namens allein
 WERT_MAX = 160

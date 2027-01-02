@@ -1075,3 +1075,11 @@ def test_merker_laden_behaelt_notiz_und_fehlt(tmp_path):
     assert m["a"] == {"auftrag": AID, "fassung": 1, "konzept": True, "notiz": False, "fehlt": True, "versuche": 0}
     assert m["b"] == {"auftrag": AID, "fassung": 1, "konzept": False, "versuche": 2}      # ohne notiz: geschrieben
     assert m["c"] == {"auftrag": AID, "fassung": 1, "konzept": False, "versuche": 0}      # kaputte Werte fallen weg
+
+
+def test_song_reel_bekommt_notiz_und_verweis(tmp_path):
+    name = "Song/Ampellied"
+    rpc = FakeRPC({kpfad(name): seite('{"art": "konzept", "bezuege": [], "song": {"titel": "AMPELLIED"}}')})
+    assert lauf(FakeDB([zeile(name=name)]), rpc, tmp_path / "m.json") == Z(notizen=1, konzepte=1)
+    assert "[Video ansehen](" + URL in rpc.dateien["knowledge/Konzepte/Song/Ampellied \u2013 Video.md"][0]
+    assert "Konzepte/Song/Ampellied \u2013 Video]]" in rpc.dateien[kpfad(name)][0]

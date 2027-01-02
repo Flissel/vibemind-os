@@ -494,3 +494,14 @@ def test_konzept_ergaenzen_fremder_kasten_vor_body_wird_ersetzt():
     assert neu.count("<aside " + KASTEN_ID) == 1
     assert "<p>alt</p>" not in neu
     assert vr.KASTEN_ID == "rowboat-video-rueckweg"
+
+
+def test_konzept_name_im_unterordner_song():
+    assert konzept_name("knowledge/Konzepte/Song/Ampellied.html") == "Song/Ampellied"
+    assert notiz_pfad("Song/Ampellied") == "knowledge/Konzepte/Song/Ampellied \u2013 Video.md"
+    for pfad in ("knowledge/Konzepte/Song/a/b.html", "knowledge/Konzepte/Song/../x.html", "knowledge/Konzepte/song/x.html"):
+        assert konzept_name(pfad) is None, pfad
+    block = '{"art": "konzept", "bezuege": [], "song": {"titel": "AMPELLIED"}}'
+    neu = konzept_ergaenzen(seite(block), "Song/Ampellied", fertig())
+    assert neu is not None and '"song": {"titel": "AMPELLIED"}' in neu
+    assert '"bezuege": ["[[Konzepte/Song/Ampellied \u2013 Video]]"]' in neu
